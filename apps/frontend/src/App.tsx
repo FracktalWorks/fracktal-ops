@@ -1,0 +1,100 @@
+import { Toaster } from "@/components/ui/toaster";
+import { Toaster as Sonner } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createBrowserRouter, RouterProvider, Outlet } from "react-router-dom";
+
+// Layouts
+import { CustomerLayout } from "@/components/layout/CustomerLayout";
+import { InternalLayout } from "@/components/layout/InternalLayout";
+import { AdminLayout } from "@/components/layout/AdminLayout";
+
+// Customer pages
+import CustomerHomePage from "@/pages/customer/CustomerHomePage";
+import CheckoutPage from "@/pages/customer/CheckoutPage";
+import OrderPage from "@/pages/customer/OrderPage";
+import OrdersListPage from "@/pages/customer/OrdersListPage";
+
+// Internal pages
+import InternalDashboard from "@/pages/internal/InternalDashboard";
+import InternalQuoteBuilder from "@/pages/internal/InternalQuoteBuilder";
+import InternalQuoteDetail from "@/pages/internal/InternalQuoteDetail";
+import InternalQuotesList from "@/pages/internal/InternalQuotesList";
+import InternalOrdersList from "@/pages/internal/InternalOrdersList";
+
+// Admin pages
+import AdminDashboard from "@/pages/admin/AdminDashboard";
+import AdminMaterials from "@/pages/admin/AdminMaterials";
+import AdminProcesses from "@/pages/admin/AdminProcesses";
+import AdminPrinters from "@/pages/admin/AdminPrinters";
+import AdminInfill from "@/pages/admin/AdminInfill";
+import AdminPricing from "@/pages/admin/AdminPricing";
+import AdminSettings from "@/pages/admin/AdminSettings";
+
+// Other
+import NotFound from "@/pages/NotFound";
+
+const queryClient = new QueryClient();
+
+// Create router with future flags to suppress warnings
+const router = createBrowserRouter(
+  [
+    // Customer Portal
+    {
+      element: <CustomerLayout />,
+      children: [
+        { path: "/", element: <CustomerHomePage /> },
+        { path: "/checkout", element: <CheckoutPage /> },
+        { path: "/orders", element: <OrdersListPage /> },
+        { path: "/order/:id", element: <OrderPage /> },
+      ],
+    },
+    // Internal Portal
+    {
+      path: "/internal",
+      element: <InternalLayout />,
+      children: [
+        { index: true, element: <InternalDashboard /> },
+        { path: "quote/new", element: <InternalQuoteBuilder /> },
+        { path: "quote/:id", element: <InternalQuoteDetail /> },
+        { path: "quotes", element: <InternalQuotesList /> },
+        { path: "orders", element: <InternalOrdersList /> },
+      ],
+    },
+    // Admin Portal
+    {
+      path: "/admin",
+      element: <AdminLayout />,
+      children: [
+        { index: true, element: <AdminDashboard /> },
+        { path: "materials", element: <AdminMaterials /> },
+        { path: "processes", element: <AdminProcesses /> },
+        { path: "printers", element: <AdminPrinters /> },
+        { path: "infill", element: <AdminInfill /> },
+        { path: "pricing", element: <AdminPricing /> },
+        { path: "settings", element: <AdminSettings /> },
+      ],
+    },
+    // 404
+    { path: "*", element: <NotFound /> },
+  ],
+  {
+    future: {
+      // @ts-expect-error - v7 future flags for compatibility
+      v7_startTransition: true,
+      v7_relativeSplatPath: true,
+    },
+  }
+);
+
+const App = () => (
+  <QueryClientProvider client={queryClient}>
+    <TooltipProvider>
+      <Toaster />
+      <Sonner />
+      <RouterProvider router={router} />
+    </TooltipProvider>
+  </QueryClientProvider>
+);
+
+export default App;

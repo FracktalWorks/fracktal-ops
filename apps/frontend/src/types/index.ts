@@ -1,0 +1,96 @@
+// Core domain types for Fracktal OPS
+
+export interface Material {
+  id: string;
+  name: string;
+  density: number;
+  costPerKg: number;
+  speedFactor: number;
+  supportFactor: number;
+  color: string;
+  available: boolean;
+}
+
+export interface Process {
+  id: string;
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface Infill {
+  id: string;
+  name: string;
+  percentage: number;
+  description: string;
+}
+
+export interface Precision {
+  id: string;
+  name: string;
+  layerHeight: number;
+  description: string;
+}
+
+export interface Printer {
+  id: string;
+  name: string;
+  costPerHour: number;
+  nozzleDiameter: number;
+  buildVolume: { x: number; y: number; z: number };
+  available: boolean;
+}
+
+export interface SlicerOutput {
+  printTimeSeconds: number;
+  filamentGrams: number;
+  supportVolumeMm3: number;
+  layers: number;
+  boundingBox: [number, number, number];
+  volumeMm3: number;
+  surfaceAreaMm2: number;
+  convexHullVolumeMm3: number;
+}
+
+export interface PricingBreakdown {
+  materialCost: number;
+  machineTimeCost: number;
+  supportCost: number;
+  startupCost: number;
+  margin: number;
+  unitPrice: number;
+  totalPrice: number;
+}
+
+export interface Quote {
+  id: string;
+  fileName: string;
+  fileSize: number;
+  createdAt: string;
+  status: 'uploading' | 'slicing' | 'pricing' | 'ready' | 'error';
+  material?: Material;
+  process?: Process;
+  infill?: Infill;
+  precision?: Precision;
+  printer?: Printer;
+  quantity: number;
+  slicerOutput?: SlicerOutput;
+  pricing?: PricingBreakdown;
+  debugVariables?: Record<string, number>;
+}
+
+export interface UploadedFile {
+  id: string;
+  name: string;
+  size: number;
+  type: string;
+  url?: string;
+  geometryHash?: string;
+}
+
+export interface DashboardStats {
+  totalQuotes: number;
+  quotesThisWeek: number;
+  avgQuoteValue: number;
+  conversionRate: number;
+}

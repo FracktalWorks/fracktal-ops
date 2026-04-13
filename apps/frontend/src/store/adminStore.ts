@@ -1,0 +1,203 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
+import type { PrinterOption, ProcessOption } from '@/types/internal';
+
+// ===========================================
+// ADMIN STORE - Configuration management
+// ===========================================
+
+interface AdminState {
+  // Materials
+  materials: MaterialOption[];
+  
+  // Infill options
+  infillOptions: InfillOption[];
+  
+  // Precision options
+  precisionOptions: PrecisionOption[];
+  
+  // Printers (internal only)
+  printers: PrinterOption[];
+  
+  // Processes (internal only)
+  processes: ProcessOption[];
+  
+  // Settings
+  settings: {
+    companyName: string;
+    companyEmail: string;
+    defaultTaxRate: number;
+    defaultMargin: number;
+    maxFileSize: number;
+    maxFilesPerUpload: number;
+    quoteValidityDays: number;
+  };
+}
+
+interface AdminActions {
+  // Materials
+  addMaterial: (material: MaterialOption) => void;
+  updateMaterial: (id: string, updates: Partial<MaterialOption>) => void;
+  deleteMaterial: (id: string) => void;
+  
+  // Infill
+  addInfillOption: (option: InfillOption) => void;
+  updateInfillOption: (id: string, updates: Partial<InfillOption>) => void;
+  deleteInfillOption: (id: string) => void;
+  
+  // Precision
+  addPrecisionOption: (option: PrecisionOption) => void;
+  updatePrecisionOption: (id: string, updates: Partial<PrecisionOption>) => void;
+  deletePrecisionOption: (id: string) => void;
+  
+  // Printers
+  addPrinter: (printer: PrinterOption) => void;
+  updatePrinter: (id: string, updates: Partial<PrinterOption>) => void;
+  deletePrinter: (id: string) => void;
+  
+  // Processes
+  addProcess: (process: ProcessOption) => void;
+  updateProcess: (id: string, updates: Partial<ProcessOption>) => void;
+  deleteProcess: (id: string) => void;
+  
+  // Settings
+  updateSettings: (updates: Partial<AdminState['settings']>) => void;
+}
+
+// Default mock data
+const defaultMaterials: MaterialOption[] = [
+  { id: '1', name: 'PLA', colors: ['White', 'Black', 'Gray', 'Red', 'Blue', 'Green', 'Yellow', 'Orange'], pricePerGram: 0.05, description: 'Standard PLA filament' },
+  { id: '2', name: 'ABS', colors: ['White', 'Black', 'Gray', 'Red', 'Blue'], pricePerGram: 0.06, description: 'High-strength ABS' },
+  { id: '3', name: 'PETG', colors: ['Clear', 'White', 'Black', 'Blue'], pricePerGram: 0.07, description: 'Chemical resistant PETG' },
+  { id: '4', name: 'TPU', colors: ['Black', 'White', 'Clear'], pricePerGram: 0.12, description: 'Flexible TPU' },
+  { id: '5', name: 'Nylon', colors: ['Natural', 'Black'], pricePerGram: 0.15, description: 'Engineering-grade Nylon' },
+];
+
+const defaultInfillOptions: InfillOption[] = [
+  { id: '1', name: 'Light', percent: 10, description: 'Decorative parts, low stress' },
+  { id: '2', name: 'Standard', percent: 20, description: 'General purpose' },
+  { id: '3', name: 'Medium', percent: 40, description: 'Moderate strength' },
+  { id: '4', name: 'Strong', percent: 60, description: 'High strength parts' },
+  { id: '5', name: 'Solid', percent: 100, description: 'Maximum strength' },
+];
+
+const defaultPrecisionOptions: PrecisionOption[] = [
+  { id: '1', name: 'Draft', layerHeight: 0.3, description: 'Fast printing, visible layers' },
+  { id: '2', name: 'Standard', layerHeight: 0.2, description: 'Balanced quality and speed' },
+  { id: '3', name: 'Fine', layerHeight: 0.1, description: 'High detail, smooth finish' },
+];
+
+const defaultPrinters: PrinterOption[] = [
+  { id: '1', name: 'Julia Pro', model: 'Fracktal Julia Pro', buildVolume: [200, 200, 200], nozzleDiameter: 0.4, costPerHour: 150, isAvailable: true },
+  { id: '2', name: 'Julia Extended', model: 'Fracktal Julia Extended', buildVolume: [200, 200, 400], nozzleDiameter: 0.4, costPerHour: 180, isAvailable: true },
+  { id: '3', name: 'Julia Advanced', model: 'Fracktal Julia Advanced', buildVolume: [300, 300, 300], nozzleDiameter: 0.4, costPerHour: 200, isAvailable: true },
+  { id: '4', name: 'Piocreat G12', model: 'Piocreat G12', buildVolume: [1000, 1000, 1000], nozzleDiameter: 0.8, costPerHour: 350, isAvailable: false },
+];
+
+const defaultProcesses: ProcessOption[] = [
+  { id: '1', name: 'FDM', description: 'Fused Deposition Modeling', baseMultiplier: 1.0 },
+  { id: '2', name: 'SLA', description: 'Stereolithography', baseMultiplier: 2.5 },
+  { id: '3', name: 'SLS', description: 'Selective Laser Sintering', baseMultiplier: 3.0 },
+];
+
+export const useAdminStore = create<AdminState & AdminActions>()(
+  persist(
+    (set) => ({
+      // Initial state with defaults
+      materials: defaultMaterials,
+      infillOptions: defaultInfillOptions,
+      precisionOptions: defaultPrecisionOptions,
+      printers: defaultPrinters,
+      processes: defaultProcesses,
+      settings: {
+        companyName: 'Fracktal Works',
+        companyEmail: 'quotes@fracktal.in',
+        defaultTaxRate: 18,
+        defaultMargin: 35,
+        maxFileSize: 40 * 1024 * 1024, // 40MB
+        maxFilesPerUpload: 50,
+        quoteValidityDays: 30,
+      },
+
+      // Materials
+      addMaterial: (material) =>
+        set((state) => ({ materials: [...state.materials, material] })),
+      updateMaterial: (id, updates) =>
+        set((state) => ({
+          materials: state.materials.map((m) =>
+            m.id === id ? { ...m, ...updates } : m
+          ),
+        })),
+      deleteMaterial: (id) =>
+        set((state) => ({
+          materials: state.materials.filter((m) => m.id !== id),
+        })),
+
+      // Infill
+      addInfillOption: (option) =>
+        set((state) => ({ infillOptions: [...state.infillOptions, option] })),
+      updateInfillOption: (id, updates) =>
+        set((state) => ({
+          infillOptions: state.infillOptions.map((o) =>
+            o.id === id ? { ...o, ...updates } : o
+          ),
+        })),
+      deleteInfillOption: (id) =>
+        set((state) => ({
+          infillOptions: state.infillOptions.filter((o) => o.id !== id),
+        })),
+
+      // Precision
+      addPrecisionOption: (option) =>
+        set((state) => ({ precisionOptions: [...state.precisionOptions, option] })),
+      updatePrecisionOption: (id, updates) =>
+        set((state) => ({
+          precisionOptions: state.precisionOptions.map((o) =>
+            o.id === id ? { ...o, ...updates } : o
+          ),
+        })),
+      deletePrecisionOption: (id) =>
+        set((state) => ({
+          precisionOptions: state.precisionOptions.filter((o) => o.id !== id),
+        })),
+
+      // Printers
+      addPrinter: (printer) =>
+        set((state) => ({ printers: [...state.printers, printer] })),
+      updatePrinter: (id, updates) =>
+        set((state) => ({
+          printers: state.printers.map((p) =>
+            p.id === id ? { ...p, ...updates } : p
+          ),
+        })),
+      deletePrinter: (id) =>
+        set((state) => ({
+          printers: state.printers.filter((p) => p.id !== id),
+        })),
+
+      // Processes
+      addProcess: (process) =>
+        set((state) => ({ processes: [...state.processes, process] })),
+      updateProcess: (id, updates) =>
+        set((state) => ({
+          processes: state.processes.map((p) =>
+            p.id === id ? { ...p, ...updates } : p
+          ),
+        })),
+      deleteProcess: (id) =>
+        set((state) => ({
+          processes: state.processes.filter((p) => p.id !== id),
+        })),
+
+      // Settings
+      updateSettings: (updates) =>
+        set((state) => ({
+          settings: { ...state.settings, ...updates },
+        })),
+    }),
+    {
+      name: 'fracktal-admin-store',
+    }
+  )
+);

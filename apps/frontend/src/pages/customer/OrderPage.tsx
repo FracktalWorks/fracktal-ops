@@ -1,0 +1,332 @@
+import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useCustomerJobStore } from '@/store/customerJobStore';
+import type { OrderStatus } from '@/types/customer';
+import {
+  CheckCircle,
+  Package,
+  Truck,
+  Clock,
+  Download,
+  Mail,
+  Phone,
+  MapPin,
+  ArrowRight,
+  Copy,
+  FileText,
+  CreditCard,
+  Factory,
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+const statusSteps: Array<{
+  key: OrderStatus;
+  label: string;
+  icon: typeof CheckCircle;
+}> = [
+  { key: 'placed', label: 'Order Placed', icon: CheckCircle },
+  { key: 'review_pending', label: 'Under Review', icon: FileText },
+  { key: 'awaiting_payment', label: 'Awaiting Payment', icon: CreditCard },
+  { key: 'in_production', label: 'In Production', icon: Factory },
+  { key: 'completed', label: 'Completed', icon: Package },
+];
+
+export default function OrderPage() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const { orders } = useCustomerJobStore();
+
+  const order = orders.find((o) => o.id === id);
+
+  if (!order) {
+    return (
+      <div className="max-w-2xl mx-auto text-center py-16">
+        <div className="mx-auto h-20 w-20 rounded-2xl bg-muted flex items-center justify-center mb-6">
+          <Package className="h-10 w-10 text-muted-foreground" />
+        </div>
+        <h1 className="text-2xl font-bold text-foreground">Order Not Found</h1>
+        <p className="text-muted-foreground mt-2">
+          This order doesn't exist or has been removed
+        </p>
+        <button onClick={() => navigate('/upload')} className="btn-primary mt-6">
+          Start New Order
+        </button>
+      </div>
+    );
+  }
+
+  const currentStepIndex = statusSteps.findIndex((s) => s.key === order.status);
+
+  const copyOrderNumber = () => {
+    navigator.clipboard.writeText(order.orderNumber);
+  };
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-8">
+      {/* Success Header */}
+      <div className="text-center animate-fade-in">
+        <div className="inline-flex h-20 w-20 items-center justify-center rounded-full bg-success/10 mb-6">
+          <CheckCircle className="h-10 w-10 text-success" />
+        </div>
+        <h1 className="text-3xl font-bold text-foreground">
+          Order Placed Successfully!
+        </h1>
+        <p className="mt-2 text-muted-foreground">
+          Thank you for your order. We'll send you updates via email.
+        </p>
+
+        {/* Order number */}
+        <div className="mt-6 inline-flex items-center gap-3 px-6 py-3 rounded-xl bg-muted">
+          <span className="text-sm text-muted-foreground">Order Number:</span>
+          <span className="font-mono font-bold text-lg text-foreground">
+            {order.orderNumber}
+          </span>
+          <button
+            onClick={copyOrderNumber}
+            className="p-1.5 rounded hover:bg-background transition-colors"
+            title="Copy order number"
+          >
+            <Copy className="h-4 w-4 text-muted-foreground" />
+          </button>
+        </div>
+      </div>
+
+      {/* Status Timeline */}
+      <div className="card-industrial p-6">
+        <h2 className="font-semibold text-foreground mb-6">Order Status</h2>
+        <div className="flex items-center justify-between">
+          {statusSteps.map((step, index) => {
+            const isCompleted = index <= currentStepIndex;
+            const isCurrent = index === currentStepIndex;
+            const StepIcon = step.icon;
+
+            return (
+              <div
+                key={step.key}
+                className="flex flex-col items-center relative flex-1"
+              >
+                {/* Connector line */}
+                {index > 0 && (
+                  <div
+                    className={cn(
+                      'absolute top-5 right-1/2 w-full h-0.5 -z-10',
+                      index <= currentStepIndex ? 'bg-primary' : 'bg-border'
+                    )}
+                  />
+                )}
+
+                {/* Icon */}
+                <div
+                  className={cn(
+                    'h-10 w-10 rounded-full flex items-center justify-center transition-all',
+                    isCompleted
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-muted text-muted-foreground',
+                    isCurrent && 'ring-4 ring-primary/20'
+                  )}
+                >
+                  <StepIcon className="h-5 w-5" />
+                </div>
+
+                {/* Label */}
+                <span
+                  className={cn(
+                    'text-xs mt-2 text-center',
+                    isCompleted
+                      ? 'text-foreground font-medium'
+                      : 'text-muted-foreground'
+                  )}
+                >
+                  {step.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Status history */}
+        {order.statusHistory.length > 0 && (
+          <div className="mt-6 pt-6 border-t border-border">
+            <h3 className="text-sm font-medium text-foreground mb-3">
+              Status History
+            </h3>
+            <div className="space-y-2">
+              {order.statusHistory.map((event, index) => (
+                <div
+                  key={index}
+                  className="flex items-center gap-3 text-sm"
+                >
+                  <div className="h-2 w-2 rounded-full bg-primary" />
+                  <span className="text-foreground capitalize">
+                    {event.status.replace('_', ' ')}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {new Date(event.timestamp).toLocaleString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Order Items */}
+        <div className="card-industrial p-5 space-y-4">
+          <h2 className="font-semibold text-foreground">
+            Order Items ({order.items.length})
+          </h2>
+
+          <div className="space-y-3">
+            {order.items.map((item) => (
+              <div
+                key={item.jobItemId}
+                className="flex items-center gap-3 p-3 rounded-lg bg-muted/30"
+              >
+                <div className="h-12 w-12 rounded-lg bg-muted flex items-center justify-center shrink-0">
+                  <Package className="h-5 w-5 text-muted-foreground" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-mono text-sm font-medium truncate">
+                    {item.jobItem.file.name}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Qty: {item.quantity}
+                  </p>
+                </div>
+                <p className="font-mono font-semibold">
+                  ₹{item.totalPrice.toLocaleString()}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          {/* Totals */}
+          <div className="pt-4 border-t border-border space-y-2 text-sm">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Subtotal</span>
+              <span className="font-mono">₹{order.subtotal.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Shipping</span>
+              <span className="font-mono">
+                ₹{order.deliveryCost.toLocaleString()}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">GST</span>
+              <span className="font-mono">₹{order.tax.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between pt-2 border-t border-border">
+              <span className="font-semibold">Total</span>
+              <span className="font-mono font-bold text-lg">
+                ₹{order.total.toLocaleString()}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Shipping & Customer Info */}
+        <div className="space-y-4">
+          {/* Shipping */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Delivery Details</h2>
+
+            <div className="space-y-3">
+              <div className="flex items-start gap-3">
+                <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
+                <div className="text-sm">
+                  <p className="font-medium text-foreground">
+                    {order.customer.fullName}
+                  </p>
+                  {order.customer.company && (
+                    <p className="text-muted-foreground">{order.customer.company}</p>
+                  )}
+                  {order.delivery.method === 'courier' && order.delivery.address && (
+                    <>
+                      <p className="text-muted-foreground">
+                        {order.delivery.address.line1}
+                      </p>
+                      {order.delivery.address.line2 && (
+                        <p className="text-muted-foreground">
+                          {order.delivery.address.line2}
+                        </p>
+                      )}
+                      <p className="text-muted-foreground">
+                        {order.delivery.address.city}, {order.delivery.address.state}{' '}
+                        {order.delivery.address.postalCode}
+                      </p>
+                    </>
+                  )}
+                  {order.delivery.method === 'pickup' && (
+                    <p className="text-muted-foreground">Factory Pickup</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <Truck className="h-4 w-4 text-muted-foreground" />
+                <div className="text-sm">
+                  <p className="font-medium text-foreground capitalize">
+                    {order.delivery.method === 'pickup'
+                      ? 'Factory Pickup'
+                      : 'Courier Delivery'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Contact */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Contact Information</h2>
+
+            <div className="space-y-3">
+              <div className="flex items-center gap-3">
+                <Mail className="h-4 w-4 text-muted-foreground" />
+                <span className="text-sm text-foreground">
+                  {order.customer.email}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <Phone className="h-4 w-4 text-muted-foreground" />
+                <span className="text-sm text-foreground">
+                  {order.customer.phone}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Actions */}
+          <div className="card-industrial p-5 space-y-3">
+            <button className="w-full btn-secondary">
+              <Download className="h-4 w-4" />
+              Download Invoice
+            </button>
+            <button className="w-full btn-secondary">
+              <Mail className="h-4 w-4" />
+              Email Confirmation
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Next Steps */}
+      <div className="card-industrial p-6 text-center">
+        <h3 className="font-semibold text-foreground mb-2">What's Next?</h3>
+        <p className="text-sm text-muted-foreground mb-4">
+          Our team will review your order and begin production. You'll receive
+          email updates at each stage.
+        </p>
+        <div className="flex justify-center gap-4">
+          <Link to="/upload" className="btn-primary group">
+            Start New Order
+            <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
+          </Link>
+          <Link to="/" className="btn-secondary">
+            Back to Dashboard
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
