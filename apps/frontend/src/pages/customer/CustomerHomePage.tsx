@@ -5,15 +5,12 @@ import { useAdminStore } from '@/store/adminStore';
 import { useUIStore } from '@/store/uiStore';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
-import { StickyCartSummary } from '@/components/parts/StickyCartSummary';
 import {
   Upload,
   FileText,
-  X,
-  CheckCircle,
-  AlertCircle,
   Loader2,
-  Info,
+  ShoppingCart,
+  Package,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -35,23 +32,25 @@ export default function CustomerHomePage() {
   const { 
     currentJob, 
     addFilesToJob, 
+    removeFileFromJob,
     updateItemConfig, 
     calculateItemPricing,
     addToCart,
     cart,
-    removeFromCart,
-    updateCartQuantity,
-    clearCart,
   } = useCustomerJobStore();
   
-  const { materials, settings } = useAdminStore();
+  const { materials } = useAdminStore();
   const { addNotification } = useUIStore();
   
   const [files, setFiles] = useState<FileWithStatus[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isCartBouncing, setIsCartBouncing] = useState(false);
+  const [enteringCardIds, setEnteringCardIds] = useState<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cartButtonRef = useRef<HTMLButtonElement>(null);
   const geometryHashes = useRef<Set<string>>(new Set());
+  const previousItemIdsRef = useRef<string[]>([]);
 
   const validateFile = (file: File): { valid: boolean; error?: string } => {
     const ext = '.' + file.name.split('.').pop()?.toLowerCase();
@@ -205,6 +204,7 @@ export default function CustomerHomePage() {
 
   const handleAddToCart = (itemId: string) => {
     addToCart([itemId]);
+    removeFileFromJob(itemId);
     addNotification({
       type: 'success',
       title: 'Success',
@@ -212,44 +212,98 @@ export default function CustomerHomePage() {
     });
   };
 
-  const handleCheckout = () => {
-    navigate('/checkout');
-  };
+  const getCartTargetRect = useCallback(() => {
+    return cartButtonRef.current?.getBoundingClientRect() ?? null;
+  }, []);
+
+  const triggerCartBounce = useCallback(() => {
+    setIsCartBouncing(true);
+    window.setTimeout(() => {
+      setIsCartBouncing(false);
+    }, 420);
+  }, []);
 
   const jobItems = currentJob?.items || [];
   const colors = ['White', 'Black', 'Red', 'Blue', 'Green', 'Yellow', 'Orange'];
 
-  // Convert cart items for StickyCartSummary
+  // Build cart summary from the snapshot stored in cart state
   const cartItems = cart.map((cartItem) => {
-    const jobItem = jobItems.find((item) => item.id === cartItem.jobItemId);
-    const material = materials.find((m) => m.id === jobItem?.config.materialId);
+    const jobItem = cartItem.jobItem;
+    const material = materials.find((m) => m.id === jobItem.config.materialId);
     
     return {
       id: cartItem.jobItemId,
-      name: jobItem?.file.name.replace(/\.[^/.]+$/, '') || '',
-      thumbnailUrl: jobItem?.file.url,
+      name: jobItem.file.name.replace(/\.[^/.]+$/, ''),
+      thumbnailUrl: jobItem.file.url,
       quantity: cartItem.quantity,
-      unitPrice: jobItem?.pricing?.unitPrice || 0,
-      totalPrice: jobItem?.pricing?.totalPrice || 0,
+      unitPrice: cartItem.unitPrice,
+      totalPrice: cartItem.totalPrice,
       material: material?.name || 'PLA',
-      color: jobItem?.config.color || 'White',
+      color: jobItem.config.color || 'White',
     };
   });
 
+  const subtotal = cartItems.reduce((sum, item) => sum + item.totalPrice, 0);
+  const tax = subtotal * 0.18;
+  const total = subtotal + tax;
+
+  useEffect(() => {
+    const currentIds = jobItems.map((item) => item.id);
+    const previousIds = new Set(previousItemIdsRef.current);
+    const addedIds = currentIds.filter((id) => !previousIds.has(id));
+
+    if (addedIds.length > 0) {
+      setEnteringCardIds((prev) => {
+        const next = new Set(prev);
+        addedIds.forEach((id) => next.add(id));
+        return next;
+      });
+
+      window.setTimeout(() => {
+        setEnteringCardIds((prev) => {
+          const next = new Set(prev);
+          addedIds.forEach((id) => next.delete(id));
+          return next;
+        });
+      }, 650);
+    }
+
+    previousItemIdsRef.current = currentIds;
+  }, [jobItems]);
+
   return (
     <div className="min-h-screen bg-[#0a0a0a] pb-32">
+      <button
+        onClick={() => navigate('/checkout')}
+        ref={cartButtonRef}
+        className={cn(
+          'fixed left-0 top-1/2 z-50 flex -translate-y-1/2 items-center gap-2 rounded-r-xl border border-l-0 border-[#ff806b] bg-[#ff5b43] px-3 py-3 text-white shadow-xl transition-all hover:brightness-110',
+          isCartBouncing && 'animate-cart-bounce',
+          cartItems.length === 0 && 'opacity-70'
+        )}
+      >
+        <div className="relative">
+          <ShoppingCart className="h-4 w-4" />
+          <span className="absolute -top-2 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[10px] font-bold text-[#ff5b43]">
+            {cartItems.length}
+          </span>
+        </div>
+        <span className="text-[10px] font-bold uppercase tracking-wider">Cart</span>
+      </button>
+
       {/* Header */}
       <div className="bg-[#111] border-b border-[#222] sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 py-4">
-          <h1 className="text-2xl font-bold text-white">Get Instant Quote</h1>
-          <p className="text-sm text-gray-400 mt-1">
-            Upload your 3D files, configure, and order
-          </p>
+          <div>
+            <h1 className="text-2xl font-bold text-white">Get Instant Quote</h1>
+            <p className="text-sm text-gray-400 mt-1">
+              Upload your 3D files, configure, and order
+            </p>
+          </div>
         </div>
       </div>
 
       <div className="max-w-7xl mx-auto px-4 py-8">
-        {/* Upload Zone - Always visible */}
         <div
           onDrop={handleDrop}
           onDragOver={handleDragOver}
@@ -314,30 +368,34 @@ export default function CustomerHomePage() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
               {jobItems.map((item) => {
-                const material = materials.find((m) => m.id === item.config.materialId);
-                
                 return (
-                  <InlinePartCard
+                  <div
                     key={item.id}
-                    id={item.id}
-                    name={item.file.name.replace(/\.[^/.]+$/, '')}
-                    thumbnailUrl={item.file.url}
-                    status={item.file.analysisStatus === 'ready' ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
-                    boundingBox={item.file.boundingBox}
-                    materialId={item.config.materialId}
-                    materials={materials}
-                    color={item.config.color}
-                    colors={colors}
-                    infillPercent={item.config.infillPercent}
-                    quantity={item.config.quantity}
-                    unitPrice={item.pricing?.unitPrice}
-                    totalPrice={item.pricing?.totalPrice}
-                    onRemove={() => handleRemoveFile(item.file.id)}
-                    onConfigChange={(config) => handleConfigChange(item.id, config)}
-                    onAddToCart={() => handleAddToCart(item.id)}
-                  />
+                    className={cn(enteringCardIds.has(item.id) && 'animate-part-card-enter')}
+                  >
+                    <InlinePartCard
+                      id={item.id}
+                      name={item.file.name.replace(/\.[^/.]+$/, '')}
+                      thumbnailUrl={item.file.url}
+                      status={item.file.analysisStatus === 'ready' ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
+                      boundingBox={item.file.boundingBox}
+                      materialId={item.config.materialId}
+                      materials={materials}
+                      color={item.config.color}
+                      colors={colors}
+                      infillPercent={item.config.infillPercent}
+                      quantity={item.config.quantity}
+                      unitPrice={item.pricing?.unitPrice}
+                      totalPrice={item.pricing?.totalPrice}
+                      onRemove={() => handleRemoveFile(item.file.id)}
+                      onConfigChange={(config) => handleConfigChange(item.id, config)}
+                      onAddToCart={() => handleAddToCart(item.id)}
+                      getCartTargetRect={getCartTargetRect}
+                      onCartReceipt={triggerCartBounce}
+                    />
+                  </div>
                 );
               })}
             </div>
@@ -359,15 +417,6 @@ export default function CustomerHomePage() {
           </div>
         )}
       </div>
-
-      {/* Sticky Cart Summary */}
-      <StickyCartSummary
-        items={cartItems}
-        onRemoveItem={removeFromCart}
-        onUpdateQuantity={updateCartQuantity}
-        onCheckout={handleCheckout}
-        onClearCart={clearCart}
-      />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
+import { useUIStore } from '@/store/uiStore';
 import {
   ShoppingCart,
   ArrowRight,
@@ -14,10 +15,49 @@ export default function CartPage() {
   const navigate = useNavigate();
   const { cart, removeFromCart, updateCartQuantity, clearCart, getCartTotal } =
     useCustomerJobStore();
+  const { addNotification } = useUIStore();
 
   const subtotal = getCartTotal();
   const tax = subtotal * 0.18;
   const total = subtotal + tax;
+
+  const handleRemoveItem = (itemId: string, itemName: string) => {
+    const itemExists = cart.some((item) => item.jobItemId === itemId);
+
+    if (!itemExists) {
+      addNotification({
+        type: 'error',
+        title: 'Item not found',
+        message: 'This part is no longer in the cart.',
+      });
+      return;
+    }
+
+    removeFromCart(itemId);
+    addNotification({
+      type: 'success',
+      title: 'Removed from cart',
+      message: `${itemName} was removed successfully.`,
+    });
+  };
+
+  const handleClearCart = () => {
+    if (cart.length === 0) {
+      addNotification({
+        type: 'warning',
+        title: 'Cart already empty',
+        message: 'There is nothing left to clear.',
+      });
+      return;
+    }
+
+    clearCart();
+    addNotification({
+      type: 'info',
+      title: 'Cart cleared',
+      message: 'All items were removed from the cart.',
+    });
+  };
 
   if (cart.length === 0) {
     return (
@@ -67,7 +107,7 @@ export default function CartPage() {
                 Items ({cart.length})
               </h2>
               <button
-                onClick={clearCart}
+                onClick={handleClearCart}
                 className="text-xs text-muted-foreground hover:text-destructive transition-colors"
               >
                 Clear All
@@ -147,7 +187,7 @@ export default function CartPage() {
                         ₹{item.unitPrice.toLocaleString()}/unit
                       </p>
                       <button
-                        onClick={() => removeFromCart(item.jobItemId)}
+                        onClick={() => handleRemoveItem(item.jobItemId, item.jobItem.file.name)}
                         className="mt-2 p-1.5 text-muted-foreground hover:text-destructive transition-colors"
                       >
                         <Trash2 className="h-4 w-4" />

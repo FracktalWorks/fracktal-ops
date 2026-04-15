@@ -95,7 +95,7 @@ export default function JobPage() {
     if (!currentJob) return;
     const itemIds = currentJob.items.filter((item) => item.pricing).map((item) => item.id);
     addToCart(itemIds);
-    navigate('/cart');
+    navigate('/checkout');
   };
 
   if (!currentJob) return null;

@@ -79,7 +79,7 @@ export default function JobPage() {
   const handleAddToCart = () => {
     if (selectedItems.size === 0) return;
     addToCart(Array.from(selectedItems));
-    navigate('/cart');
+    navigate('/checkout');
   };
 
   const selectedItem = currentJob?.items.find(item => item.id === selectedItemId) || null;

@@ -56,6 +56,7 @@ interface CustomerJobActions {
   
   // Checkout actions
   setCheckoutInfo: (info: Partial<CheckoutInfo>) => void;
+  placeOrderWithCheckout: (info: Partial<CheckoutInfo>) => Order | null;
   placeOrder: () => Order | null;
   
   // Quote actions
@@ -115,8 +116,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
 
       addFilesToJob: (files) => {
         const { currentJob } = get();
-        
-        // Create job if doesn't exist
+
         if (!currentJob) {
           const newJob: Job = {
             id: crypto.randomUUID(),
@@ -125,7 +125,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             createdAt: new Date(),
             updatedAt: new Date(),
           };
-          
+
           const newItems: JobItem[] = files.map((file) => ({
             id: crypto.randomUUID(),
             file,
@@ -145,7 +145,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             existsInLibrary: false,
             addedAt: new Date(),
           }));
-          
+
           set({
             currentJob: {
               ...newJob,
@@ -278,18 +278,23 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         const { currentJob, cart } = get();
         if (!currentJob) return;
         
-        const itemsToAdd = currentJob.items.filter(
-          (item) => itemIds.includes(item.id) && item.pricing
-        );
+        const itemsToAdd = currentJob.items.filter((item) => itemIds.includes(item.id));
         
-        const newCartItems: CartItem[] = itemsToAdd.map((item) => ({
-          jobItemId: item.id,
-          jobItem: item,
-          quantity: item.config.quantity,
-          unitPrice: item.pricing!.unitPrice,
-          totalPrice: item.pricing!.totalPrice,
-          addedToCartAt: new Date(),
-        }));
+        const newCartItems: CartItem[] = itemsToAdd.map((item) => {
+          const pricing = item.pricing ?? calculateMockPricing(item.file, item.config);
+
+          return {
+            jobItemId: item.id,
+            jobItem: {
+              ...item,
+              pricing,
+            },
+            quantity: item.config.quantity,
+            unitPrice: pricing.unitPrice,
+            totalPrice: pricing.totalPrice,
+            addedToCartAt: new Date(),
+          };
+        });
         
         // Filter out duplicates
         const existingIds = cart.map((c) => c.jobItemId);
@@ -333,6 +338,46 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         set((state) => ({
           checkoutInfo: { ...state.checkoutInfo, ...info },
         }));
+      },
+
+      placeOrderWithCheckout: (info) => {
+        const { cart, checkoutInfo } = get();
+        const mergedCheckout = { ...checkoutInfo, ...info };
+
+        if (cart.length === 0 || !mergedCheckout?.customer || !mergedCheckout?.delivery) {
+          return null;
+        }
+
+        const subtotal = cart.reduce((sum, item) => sum + item.totalPrice, 0);
+        const tax = subtotal * 0.18;
+        const deliveryCost = mergedCheckout.delivery.method === 'courier' ? 150 : 0;
+        const total = subtotal + tax + deliveryCost;
+
+        const order: Order = {
+          id: crypto.randomUUID(),
+          orderNumber: generateOrderNumber(),
+          items: cart,
+          customer: mergedCheckout.customer,
+          delivery: mergedCheckout.delivery,
+          payment: mergedCheckout.payment || { method: 'bank_transfer' },
+          notes: mergedCheckout.notes || '',
+          status: 'placed',
+          subtotal,
+          tax,
+          deliveryCost,
+          total,
+          placedAt: new Date(),
+          statusHistory: [{ status: 'placed', timestamp: new Date() }],
+        };
+
+        set((state) => ({
+          orders: [...state.orders, order],
+          cart: [],
+          checkoutInfo: null,
+          currentJob: null,
+        }));
+
+        return order;
       },
 
       placeOrder: () => {
@@ -395,10 +440,14 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
     }),
     {
       name: 'fracktal-customer-store',
+      version: 2,
+      migrate: (persistedState: any) => ({
+        ...persistedState,
+        cart: [],
+      }),
       partialize: (state) => ({
         // Don't persist currentJob since blob URLs expire
         // currentJob: state.currentJob,
-        cart: state.cart,
         orders: state.orders,
         quotes: state.quotes,
       }),

@@ -55,7 +55,7 @@ export default function CheckoutPage() {
 
   // Redirect if cart is empty
   if (cart.length === 0) {
-    navigate('/cart');
+    navigate('/upload');
     return null;
   }
 
@@ -139,7 +139,7 @@ export default function CheckoutPage() {
             </p>
           </div>
           <button
-            onClick={() => navigate('/cart')}
+            onClick={() => navigate('/checkout')}
             className="btn-secondary"
           >
             <ArrowLeft className="h-4 w-4" />

@@ -5,7 +5,6 @@ import { CustomerLayout } from '@/components/layout/CustomerLayout';
 import CustomerDashboard from '@/pages/customer/CustomerDashboard';
 import UploadPage from '@/pages/customer/UploadPage';
 import JobPage from '@/pages/customer/JobPage';
-import CartPage from '@/pages/customer/CartPage';
 import CheckoutPage from '@/pages/customer/CheckoutPage';
 import OrderPage from '@/pages/customer/OrderPage';
 import QuoteDetailPage from '@/pages/customer/QuoteDetailPage';
@@ -18,7 +17,7 @@ export function CustomerRouter() {
         <Route index element={<CustomerDashboard />} />
         <Route path="upload" element={<UploadPage />} />
         <Route path="job" element={<JobPage />} />
-        <Route path="cart" element={<CartPage />} />
+        <Route path="cart" element={<CheckoutPage />} />
         <Route path="checkout" element={<CheckoutPage />} />
         <Route path="order/:id" element={<OrderPage />} />
         <Route path="quote/:id" element={<QuoteDetailPage />} />

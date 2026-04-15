@@ -62,7 +62,7 @@ export default function CustomerDashboard() {
         </Link>
 
         <Link
-          to="/cart"
+          to="/checkout"
           className="card-industrial p-5 group hover:border-primary/50 transition-all duration-300"
         >
           <div className="flex items-center gap-4">

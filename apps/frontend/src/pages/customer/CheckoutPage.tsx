@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useUIStore } from '@/store/uiStore';
@@ -14,8 +14,14 @@ import {
   Building2,
   Check,
   AlertCircle,
+  Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+
+const inputShellClass =
+  'w-full rounded-xl border border-border/70 bg-background/70 px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-0';
+
+const labelClass = 'text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground';
 
 const deliveryOptions = [
   {
@@ -54,7 +60,7 @@ interface FormErrors {
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
-  const { cart, getCartTotal, setCheckoutInfo, placeOrder } = useCustomerJobStore();
+  const { cart, getCartTotal, placeOrderWithCheckout, removeFromCart, clearCart } = useCustomerJobStore();
   const { addNotification } = useUIStore();
 
   const [customer, setCustomer] = useState<CustomerInfo>({
@@ -84,9 +90,13 @@ export default function CheckoutPage() {
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Redirect if cart is empty
+  useEffect(() => {
+    if (cart.length === 0 && !isSubmitting) {
+      navigate('/');
+    }
+  }, [cart.length, isSubmitting, navigate]);
+
   if (cart.length === 0) {
-    navigate('/cart');
     return null;
   }
 
@@ -94,6 +104,45 @@ export default function CheckoutPage() {
   const selectedDelivery = deliveryOptions.find((d) => d.method === delivery.method)!;
   const tax = subtotal * 0.18;
   const total = subtotal + selectedDelivery.cost + tax;
+
+  const handleRemoveItem = (itemId: string, itemName: string) => {
+    const itemExists = cart.some((item) => item.jobItemId === itemId);
+
+    if (!itemExists) {
+      addNotification({
+        type: 'error',
+        title: 'Item not found',
+        message: 'This part is no longer in the cart.',
+      });
+      return;
+    }
+
+    removeFromCart(itemId);
+    addNotification({
+      type: 'success',
+      title: 'Removed from cart',
+      message: `${itemName} was removed successfully.`,
+    });
+  };
+
+  const handleClearCart = () => {
+    if (cart.length === 0) {
+      addNotification({
+        type: 'warning',
+        title: 'Cart already empty',
+        message: 'There is nothing left to clear.',
+      });
+      return;
+    }
+
+    clearCart();
+    addNotification({
+      type: 'info',
+      title: 'Cart cleared',
+      message: 'All items were removed from the cart.',
+    });
+    navigate('/');
+  };
 
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
@@ -104,14 +153,10 @@ export default function CheckoutPage() {
 
     if (!customer.email.trim()) {
       newErrors.email = 'Email is required';
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)) {
-      newErrors.email = 'Invalid email address';
     }
 
     if (!customer.phone.trim()) {
       newErrors.phone = 'Phone number is required';
-    } else if (!/^[+]?[\d\s-]{10,}$/.test(customer.phone)) {
-      newErrors.phone = 'Invalid phone number';
     }
 
     if (delivery.method === 'courier') {
@@ -145,191 +190,213 @@ export default function CheckoutPage() {
 
     setIsSubmitting(true);
 
-    // Save checkout info
-    setCheckoutInfo({
-      customer,
-      delivery,
-      payment,
-      notes,
-    });
+    try {
+      // Simulate API call
+      await new Promise((resolve) => setTimeout(resolve, 1500));
 
-    // Simulate API call
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-
-    // Place order
-    const order = placeOrder();
-
-    if (order) {
-      addNotification({
-        type: 'success',
-        title: 'Order Placed!',
-        message: `Your order ${order.orderNumber} has been placed successfully`,
+      // Place order
+      const order = placeOrderWithCheckout({
+        customer,
+        delivery,
+        payment,
+        notes,
       });
-      navigate(`/order/${order.id}`);
-    } else {
+
+      if (order) {
+        addNotification({
+          type: 'success',
+          title: 'Order Placed!',
+          message: `Your order ${order.orderNumber} has been placed successfully`,
+        });
+        navigate(`/order/${order.id}`);
+        return;
+      }
+
       addNotification({
         type: 'error',
         title: 'Error',
         message: 'Failed to place order. Please try again.',
       });
+      setIsSubmitting(false);
+    } catch {
+      addNotification({
+        type: 'error',
+        title: 'Error',
+        message: 'Something went wrong while placing the order.',
+      });
+      setIsSubmitting(false);
     }
-
-    setIsSubmitting(false);
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div className="mx-auto max-w-6xl space-y-8 pb-10">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-start justify-between gap-4 rounded-3xl border border-border/70 bg-gradient-to-br from-card/90 via-card/75 to-background/60 p-6 shadow-card">
         <div className="animate-fade-in">
-          <div className="flex items-center gap-3 mb-1">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-              <CreditCard className="h-5 w-5 text-primary" />
+          <div className="flex items-center gap-3 mb-2">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/20">
+              <CreditCard className="h-5 w-5" />
             </div>
-            <h1 className="text-3xl font-bold text-foreground">Checkout</h1>
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-primary/90">Checkout</p>
+              <h1 className="text-3xl font-bold text-foreground">Complete your order</h1>
+            </div>
           </div>
-          <p className="text-muted-foreground ml-[52px]">
-            Complete your order details
+          <p className="max-w-xl text-sm text-muted-foreground sm:ml-[56px]">
+            Review your cart, choose delivery, and enter contact details in one clean step.
           </p>
         </div>
-        <button onClick={() => navigate('/cart')} className="btn-secondary">
+        <button onClick={() => navigate('/')} className="btn-secondary shrink-0 self-start">
           <ArrowLeft className="h-4 w-4" />
-          Back to Cart
+          Back to Upload
         </button>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        {/* Form */}
-        <div className="lg:col-span-2 space-y-6">
-          {/* Contact Information */}
-          <div className="card-industrial p-5 space-y-4">
-            <h2 className="font-semibold text-foreground">Contact Information</h2>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className="text-sm font-medium text-foreground">
-                  Full Name *
-                </label>
-                <input
-                  type="text"
-                  value={customer.fullName}
-                  onChange={(e) =>
-                    setCustomer({ ...customer, fullName: e.target.value })
-                  }
-                  className={cn('input-field mt-1.5', errors.fullName && 'border-destructive')}
-                  placeholder="John Doe"
-                />
-                {errors.fullName && (
-                  <p className="text-xs text-destructive mt-1 flex items-center gap-1">
-                    <AlertCircle className="h-3 w-3" />
-                    {errors.fullName}
-                  </p>
-                )}
-              </div>
-              <div>
-                <label className="text-sm font-medium text-foreground">
-                  Company (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={customer.company}
-                  onChange={(e) =>
-                    setCustomer({ ...customer, company: e.target.value })
-                  }
-                  className="input-field mt-1.5"
-                  placeholder="ACME Corp"
-                />
-              </div>
-              <div>
-                <label className="text-sm font-medium text-foreground">Email *</label>
-                <input
-                  type="email"
-                  value={customer.email}
-                  onChange={(e) =>
-                    setCustomer({ ...customer, email: e.target.value })
-                  }
-                  className={cn('input-field mt-1.5', errors.email && 'border-destructive')}
-                  placeholder="john@example.com"
-                />
-                {errors.email && (
-                  <p className="text-xs text-destructive mt-1 flex items-center gap-1">
-                    <AlertCircle className="h-3 w-3" />
-                    {errors.email}
-                  </p>
-                )}
-              </div>
-              <div>
-                <label className="text-sm font-medium text-foreground">Phone *</label>
-                <input
-                  type="tel"
-                  value={customer.phone}
-                  onChange={(e) =>
-                    setCustomer({ ...customer, phone: e.target.value })
-                  }
-                  className={cn('input-field mt-1.5', errors.phone && 'border-destructive')}
-                  placeholder="+91 98765 43210"
-                />
-                {errors.phone && (
-                  <p className="text-xs text-destructive mt-1 flex items-center gap-1">
-                    <AlertCircle className="h-3 w-3" />
-                    {errors.phone}
-                  </p>
-                )}
-              </div>
+      <div className="space-y-8">
+        <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card backdrop-blur-sm">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Cart</p>
+              <h2 className="mt-1 text-lg font-semibold text-foreground">Review your parts</h2>
             </div>
+            <span className="rounded-full border border-border bg-background/70 px-3 py-1 text-sm text-muted-foreground font-mono">
+              {cart.length} items
+            </span>
           </div>
 
-          {/* Delivery Method */}
-          <div className="card-industrial p-5 space-y-4">
-            <h2 className="font-semibold text-foreground">Delivery Method</h2>
+          <div className="space-y-3">
+            {cart.map((item, index) => (
+              <div
+                key={item.jobItemId}
+                className="relative grid grid-cols-[88px_minmax(0,1fr)] items-center gap-4 rounded-2xl border border-border/70 bg-background/40 px-4 py-4 pr-24 shadow-sm transition-transform duration-200 hover:-translate-y-0.5 hover:border-primary/30"
+                style={{ animationDelay: `${index * 50}ms` }}
+              >
+                <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-border/70 bg-gradient-to-br from-muted/90 to-muted/40 text-muted-foreground shadow-inner">
+                  <Package className="h-8 w-8" />
+                </div>
 
-            <div className="grid gap-3">
-              {deliveryOptions.map((option) => (
-                <button
-                  key={option.method}
-                  onClick={() => setDelivery({ ...delivery, method: option.method })}
-                  className={cn(
-                    'flex items-center gap-4 p-4 rounded-lg border transition-all text-left',
-                    delivery.method === option.method
-                      ? 'border-primary bg-primary/10'
-                      : 'border-border hover:border-primary/50'
-                  )}
-                >
-                  <div
-                    className={cn(
-                      'h-10 w-10 rounded-lg flex items-center justify-center',
-                      delivery.method === option.method
-                        ? 'bg-primary text-primary-foreground'
-                        : 'bg-muted text-muted-foreground'
-                    )}
-                  >
-                    <option.icon className="h-5 w-5" />
-                  </div>
-                  <div className="flex-1">
-                    <p className="font-medium text-foreground">{option.label}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {option.description}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className="truncate text-base font-semibold text-foreground">
+                      {item.jobItem.file.name.replace(/\.[^/.]+$/, '')}
                     </p>
+                    <span className="inline-flex shrink-0 items-center rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-primary">
+                      x{item.quantity}
+                    </span>
                   </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
+                      {item.jobItem.config.materialId}
+                    </span>
+                    <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
+                      {item.jobItem.config.color}
+                    </span>
+                    <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
+                      Qty {item.quantity}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="absolute right-4 top-1/2 flex -translate-y-1/2 items-center gap-2">
                   <div className="text-right">
-                    <p className="font-mono font-semibold text-foreground">
-                      {option.cost === 0 ? 'Free' : `₹${option.cost}`}
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+                      Total
+                    </p>
+                    <p className="mt-1 text-lg font-bold text-emerald-400">
+                      ₹{item.totalPrice.toLocaleString()}
                     </p>
                   </div>
-                  {delivery.method === option.method && (
-                    <Check className="h-5 w-5 text-primary" />
-                  )}
-                </button>
-              ))}
+
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveItem(item.jobItemId, item.jobItem.file.name.replace(/\.[^/.]+$/, ''))}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-destructive/30 bg-destructive/10 text-destructive transition-colors hover:bg-destructive/20"
+                    aria-label={`Remove ${item.jobItem.file.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
+          <div className="space-y-6">
+            <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">
+              <div className="mb-5 flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Contact</p>
+                  <h2 className="mt-1 text-lg font-semibold text-foreground">Customer details</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">Tell us who to contact about this order.</p>
+                </div>
+                <span className="rounded-full border border-primary/20 bg-primary/10 px-3 py-1 text-xs font-medium text-primary">
+                  Required
+                </span>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="space-y-2 sm:col-span-2">
+                  <span className={labelClass}>Full name</span>
+                  <input
+                    type="text"
+                    value={customer.fullName}
+                    onChange={(e) => setCustomer({ ...customer, fullName: e.target.value })}
+                    className={inputShellClass}
+                    placeholder="Enter full name"
+                  />
+                </label>
+
+                <label className="space-y-2 sm:col-span-2">
+                  <span className={labelClass}>Company</span>
+                  <input
+                    type="text"
+                    value={customer.company}
+                    onChange={(e) => setCustomer({ ...customer, company: e.target.value })}
+                    className={inputShellClass}
+                    placeholder="Company name (optional)"
+                  />
+                </label>
+
+                <label className="space-y-2">
+                  <span className={labelClass}>Email</span>
+                  <input
+                    type="email"
+                    value={customer.email}
+                    onChange={(e) => setCustomer({ ...customer, email: e.target.value })}
+                    className={inputShellClass}
+                    placeholder="name@company.com"
+                  />
+                </label>
+
+                <label className="space-y-2">
+                  <span className={labelClass}>Phone</span>
+                  <input
+                    type="tel"
+                    value={customer.phone}
+                    onChange={(e) => setCustomer({ ...customer, phone: e.target.value })}
+                    className={inputShellClass}
+                    placeholder="Phone number"
+                  />
+                </label>
+              </div>
             </div>
 
-            {/* Address fields for courier */}
-            {delivery.method === 'courier' && (
-              <div className="grid gap-4 pt-4 border-t border-border">
+            <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">
+              <div className="mb-5 flex items-start justify-between gap-4">
                 <div>
-                  <label className="text-sm font-medium text-foreground">
-                    Address Line 1 *
-                  </label>
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Delivery</p>
+                  <h2 className="mt-1 text-lg font-semibold text-foreground">Address and method</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">Pickup does not require a full delivery address.</p>
+                </div>
+                <span className="rounded-full border border-border bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground">
+                  Optional for pickup
+                </span>
+              </div>
+
+              <div className="grid gap-4">
+                <label className="space-y-2">
+                  <span className={labelClass}>Address line 1</span>
                   <input
                     type="text"
                     value={delivery.address?.line1}
@@ -339,20 +406,13 @@ export default function CheckoutPage() {
                         address: { ...delivery.address!, line1: e.target.value },
                       })
                     }
-                    className={cn(
-                      'input-field mt-1.5',
-                      errors.addressLine1 && 'border-destructive'
-                    )}
-                    placeholder="123 Main Street"
+                    className={inputShellClass}
+                    placeholder="Street address, building, suite"
                   />
-                  {errors.addressLine1 && (
-                    <p className="text-xs text-destructive mt-1">{errors.addressLine1}</p>
-                  )}
-                </div>
-                <div>
-                  <label className="text-sm font-medium text-foreground">
-                    Address Line 2
-                  </label>
+                </label>
+
+                <label className="space-y-2">
+                  <span className={labelClass}>Address line 2</span>
                   <input
                     type="text"
                     value={delivery.address?.line2}
@@ -362,13 +422,14 @@ export default function CheckoutPage() {
                         address: { ...delivery.address!, line2: e.target.value },
                       })
                     }
-                    className="input-field mt-1.5"
-                    placeholder="Apt, Suite, Building"
+                    className={inputShellClass}
+                    placeholder="Landmark, area, floor"
                   />
-                </div>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <label className="text-sm font-medium text-foreground">City *</label>
+                </label>
+
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="space-y-2 sm:col-span-1 lg:col-span-2">
+                    <span className={labelClass}>City</span>
                     <input
                       type="text"
                       value={delivery.address?.city}
@@ -378,15 +439,13 @@ export default function CheckoutPage() {
                           address: { ...delivery.address!, city: e.target.value },
                         })
                       }
-                      className={cn('input-field mt-1.5', errors.city && 'border-destructive')}
-                      placeholder="Bangalore"
+                      className={inputShellClass}
+                      placeholder="City"
                     />
-                    {errors.city && (
-                      <p className="text-xs text-destructive mt-1">{errors.city}</p>
-                    )}
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium text-foreground">State *</label>
+                  </label>
+
+                  <label className="space-y-2 sm:col-span-1 lg:col-span-2">
+                    <span className={labelClass}>State</span>
                     <input
                       type="text"
                       value={delivery.address?.state}
@@ -396,17 +455,13 @@ export default function CheckoutPage() {
                           address: { ...delivery.address!, state: e.target.value },
                         })
                       }
-                      className={cn('input-field mt-1.5', errors.state && 'border-destructive')}
-                      placeholder="Karnataka"
+                      className={inputShellClass}
+                      placeholder="State"
                     />
-                    {errors.state && (
-                      <p className="text-xs text-destructive mt-1">{errors.state}</p>
-                    )}
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium text-foreground">
-                      PIN Code *
-                    </label>
+                  </label>
+
+                  <label className="space-y-2">
+                    <span className={labelClass}>PIN</span>
                     <input
                       type="text"
                       value={delivery.address?.postalCode}
@@ -416,153 +471,120 @@ export default function CheckoutPage() {
                           address: { ...delivery.address!, postalCode: e.target.value },
                         })
                       }
-                      className={cn(
-                        'input-field mt-1.5',
-                        errors.postalCode && 'border-destructive'
-                      )}
-                      placeholder="560001"
+                      className={inputShellClass}
+                      placeholder="PIN"
                     />
-                    {errors.postalCode && (
-                      <p className="text-xs text-destructive mt-1">{errors.postalCode}</p>
-                    )}
-                  </div>
+                  </label>
+
+                  <label className="space-y-2">
+                    <span className={labelClass}>Method</span>
+                    <select
+                      value={delivery.method}
+                      onChange={(e) => setDelivery({ ...delivery, method: e.target.value as DeliveryInfo['method'] })}
+                      className={inputShellClass}
+                    >
+                      <option value="pickup">Pickup</option>
+                      <option value="courier">Courier</option>
+                    </select>
+                  </label>
                 </div>
               </div>
-            )}
-          </div>
+            </div>
 
-          {/* Payment Method */}
-          <div className="card-industrial p-5 space-y-4">
-            <h2 className="font-semibold text-foreground">Payment Method</h2>
-
-            <div className="grid gap-2">
-              {paymentOptions.map((option) => (
-                <button
-                  key={option.method}
-                  onClick={() => setPayment({ method: option.method })}
-                  className={cn(
-                    'flex items-center gap-3 p-3 rounded-lg border transition-all text-left',
-                    payment.method === option.method
-                      ? 'border-primary bg-primary/10'
-                      : 'border-border hover:border-primary/50'
-                  )}
-                >
-                  <div
+            <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">
+              <div className="mb-4 flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Shipping</p>
+                  <h2 className="mt-1 text-lg font-semibold text-foreground">Delivery option</h2>
+                </div>
+              </div>
+              <div className="grid gap-3 md:grid-cols-2">
+                {deliveryOptions.map((option) => (
+                  <button
+                    key={option.method}
+                    onClick={() => setDelivery({ ...delivery, method: option.method })}
                     className={cn(
-                      'h-4 w-4 rounded-full border-2 flex items-center justify-center',
-                      payment.method === option.method
-                        ? 'border-primary'
-                        : 'border-muted-foreground'
+                      'flex items-center justify-between rounded-2xl border px-4 py-4 text-left transition-all',
+                      delivery.method === option.method
+                        ? 'border-primary/40 bg-primary/10 shadow-sm'
+                        : 'border-border bg-background/40 hover:border-primary/50 hover:bg-background'
                     )}
                   >
-                    {payment.method === option.method && (
-                      <div className="h-2 w-2 rounded-full bg-primary" />
-                    )}
-                  </div>
-                  <div>
-                    <p className="font-medium text-foreground">{option.label}</p>
-                    <p className="text-xs text-muted-foreground">{option.description}</p>
-                  </div>
-                </button>
-              ))}
+                    <div className="flex items-center gap-3">
+                      <div className={cn('flex h-10 w-10 items-center justify-center rounded-xl', delivery.method === option.method ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>
+                        <option.icon className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <p className="font-medium text-foreground">{option.label}</p>
+                        <p className="text-xs text-muted-foreground">{option.description}</p>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-mono text-sm text-foreground">{option.cost === 0 ? 'Free' : `₹${option.cost}`}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
-          {/* Notes */}
-          <div className="card-industrial p-5 space-y-4">
-            <h2 className="font-semibold text-foreground">Order Notes (Optional)</h2>
-            <textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              className="input-field min-h-[100px] resize-none"
-              placeholder="Any special instructions for your order..."
-            />
-          </div>
-        </div>
-
-        {/* Order Summary */}
-        <div className="space-y-4">
-          <div className="card-industrial p-5 space-y-4 sticky top-6">
-            <h2 className="font-semibold text-foreground">Order Summary</h2>
-
-            {/* Items preview */}
-            <div className="space-y-2 max-h-48 overflow-y-auto">
-              {cart.map((item) => (
-                <div
-                  key={item.jobItemId}
-                  className="flex items-center gap-3 p-2 rounded bg-muted/30"
-                >
-                  <div className="h-10 w-10 rounded bg-muted flex items-center justify-center shrink-0">
-                    <Package className="h-4 w-4 text-muted-foreground" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-mono truncate">
-                      {item.jobItem.file.name}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      Qty: {item.quantity}
-                    </p>
-                  </div>
-                  <p className="text-xs font-mono">
-                    ₹{item.totalPrice.toLocaleString()}
-                  </p>
+          <div className="space-y-4">
+            <div className="sticky top-6 rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card backdrop-blur-sm">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Summary</p>
+                  <h2 className="mt-1 text-lg font-semibold text-foreground">Order total</h2>
                 </div>
-              ))}
+                <button
+                  type="button"
+                  onClick={handleClearCart}
+                  className="rounded-full border border-border bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-destructive/30 hover:text-destructive"
+                >
+                  Clear all
+                </button>
+              </div>
+
+              <div className="space-y-3 rounded-2xl border border-border/60 bg-background/40 p-4 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Subtotal</span>
+                  <span className="font-mono text-foreground">₹{subtotal.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Shipping</span>
+                  <span className="font-mono text-foreground">{selectedDelivery.cost === 0 ? 'Free' : `₹${selectedDelivery.cost}`}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">GST (18%)</span>
+                  <span className="font-mono text-foreground">₹{tax.toLocaleString()}</span>
+                </div>
+              </div>
+
+              <div className="mt-4 border-t border-border/70 pt-4">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-foreground">Total</span>
+                  <span className="font-mono text-2xl font-bold text-foreground">₹{total.toLocaleString()}</span>
+                </div>
+              </div>
+
+              <button
+                onClick={handleSubmit}
+                disabled={isSubmitting}
+                className="mt-6 w-full rounded-2xl bg-[#ff5b43] px-5 py-3 text-sm font-bold uppercase tracking-wider text-white shadow-lg shadow-[#ff5b43]/20 transition-colors hover:bg-[#ff4e35] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isSubmitting ? (
+                  <span className="inline-flex items-center gap-2">
+                    <Clock className="h-4 w-4 animate-spin" />
+                    Processing...
+                  </span>
+                ) : (
+                  'Place Order'
+                )}
+              </button>
+
+              <p className="mt-3 text-center text-xs text-muted-foreground">
+                By placing this order, you agree to our terms and conditions
+              </p>
             </div>
-
-            <div className="space-y-3 text-sm pt-4 border-t border-border">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Subtotal</span>
-                <span className="font-mono text-foreground">
-                  ₹{subtotal.toLocaleString()}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Shipping</span>
-                <span className="font-mono text-foreground">
-                  {selectedDelivery.cost === 0
-                    ? 'Free'
-                    : `₹${selectedDelivery.cost}`}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">GST (18%)</span>
-                <span className="font-mono text-foreground">
-                  ₹{tax.toLocaleString()}
-                </span>
-              </div>
-            </div>
-
-            <div className="pt-4 border-t border-border">
-              <div className="flex justify-between items-center">
-                <span className="font-semibold text-foreground">Total</span>
-                <span className="font-mono font-bold text-2xl text-foreground">
-                  ₹{total.toLocaleString()}
-                </span>
-              </div>
-            </div>
-
-            <button
-              onClick={handleSubmit}
-              disabled={isSubmitting}
-              className="w-full btn-primary group"
-            >
-              {isSubmitting ? (
-                <>
-                  <Clock className="h-4 w-4 animate-spin" />
-                  Processing...
-                </>
-              ) : (
-                <>
-                  Place Order
-                  <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
-                </>
-              )}
-            </button>
-
-            <p className="text-xs text-center text-muted-foreground">
-              By placing this order, you agree to our terms and conditions
-            </p>
           </div>
         </div>
       </div>

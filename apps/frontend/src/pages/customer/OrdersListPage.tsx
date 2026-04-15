@@ -4,6 +4,11 @@ import { Package, Clock, CheckCircle, Truck, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const statusConfig = {
+  placed: {
+    label: 'Placed',
+    icon: Clock,
+    color: 'bg-slate-100 text-slate-800',
+  },
   pending: {
     label: 'Pending',
     icon: Clock,
@@ -71,7 +76,11 @@ export default function OrdersListPage() {
 
       <div className="space-y-4">
         {orders.map((order) => {
-          const status = statusConfig[order.status];
+          const status = statusConfig[order.status] ?? {
+            label: 'Unknown',
+            icon: Clock,
+            color: 'bg-slate-100 text-slate-800',
+          };
           const StatusIcon = status.icon;
 
           return (

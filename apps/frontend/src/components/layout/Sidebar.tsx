@@ -25,7 +25,7 @@ const customerItems = [
   { icon: LayoutDashboard, label: 'Dashboard', path: '/' },
   { icon: Upload, label: 'Upload Parts', path: '/upload' },
   { icon: Package, label: 'My Job', path: '/job' },
-  { icon: ShoppingCart, label: 'Cart', path: '/cart' },
+  { icon: ShoppingCart, label: 'Cart', path: '/checkout' },
   { icon: FileText, label: 'Quotes', path: '/quotes' },
 ];
 
