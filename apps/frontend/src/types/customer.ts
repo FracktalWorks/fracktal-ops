@@ -10,6 +10,7 @@ export interface UploadedFile {
   type: string;
   url: string;
   uploadedAt: Date;
+  rawFile?: File;
 }
 
 export interface AnalyzedFile extends UploadedFile {
