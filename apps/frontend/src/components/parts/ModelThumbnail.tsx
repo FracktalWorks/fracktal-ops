@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { Box } from 'lucide-react';
+import { Box, Eye } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -41,13 +41,13 @@ function getOrCreateRenderer(): THREE.WebGLRenderer {
     canvas.height = 128;
     sharedRenderer = new THREE.WebGLRenderer({ 
       canvas,
-      antialias: false, // Disable for performance
+      antialias: true, // Enable for super smooth curves and edges
       alpha: false,
       preserveDrawingBuffer: true,
       powerPreference: 'low-power',
     });
     sharedRenderer.setSize(128, 128);
-    sharedRenderer.setClearColor(0x2a2a2a, 1);
+    sharedRenderer.setClearColor(0x1e1e1e, 1);
   }
   return sharedRenderer;
 }
@@ -94,7 +94,7 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
           try {
             // Setup scene
             const scene = new THREE.Scene();
-            scene.background = new THREE.Color(0x2a2a2a);
+            scene.background = new THREE.Color(0x1e1e1e);
             const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
             
             // Center and scale geometry
@@ -108,29 +108,32 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
               bbox.getSize(size);
               const maxDim = Math.max(size.x, size.y, size.z);
               if (maxDim > 0) {
-                const scale = 1.5 / maxDim;
+                const scale = 1.85 / maxDim; // Scaled up from 1.5 to fill the preview square beautifully
                 geometry.scale(scale, scale, scale);
               }
             }
 
-            // Create mesh with basic material for better visibility
-            const material = new THREE.MeshPhongMaterial({
-              color: 0xcccccc,
-              specular: 0x111111,
-              shininess: 50,
+            // Create mesh with high-tech cyan material to match the theme
+            const material = new THREE.MeshStandardMaterial({
+              color: 0x14b8a6,
+              metalness: 0.5,
+              roughness: 0.3,
+              flatShading: false,
             });
             const mesh = new THREE.Mesh(geometry, material);
             scene.add(mesh);
 
             // Lighting
-            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
             scene.add(ambientLight);
+            
             const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
-            directionalLight.position.set(2, 3, 2);
+            directionalLight.position.set(5, 5, 5);
             scene.add(directionalLight);
-            const backLight = new THREE.DirectionalLight(0xffffff, 0.3);
-            backLight.position.set(-2, -1, -2);
-            scene.add(backLight);
+            
+            const fillLight = new THREE.DirectionalLight(0x60a5fa, 0.45);
+            fillLight.position.set(-5, 3, -5);
+            scene.add(fillLight);
 
             // Camera position
             camera.position.set(1.8, 1.2, 1.8);
@@ -180,21 +183,32 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
     <button
       onClick={onClick}
       className={cn(
-        'w-16 h-16 rounded-lg bg-[#2a2a2a] flex items-center justify-center shrink-0',
-        'hover:bg-[#333] transition-colors cursor-pointer overflow-hidden',
+        'w-16 h-16 rounded-lg bg-[#2a2a2a] flex items-center justify-center shrink-0 relative overflow-hidden group border border-border/50 hover:border-primary/50 transition-all cursor-pointer shadow-sm',
         className
       )}
     >
       {isLoading ? (
         <div className="w-6 h-6 border-2 border-gray-500 border-t-transparent rounded-full animate-spin" />
-      ) : thumbnailUrl && !hasError ? (
-        <img 
-          src={thumbnailUrl} 
-          alt="Model preview"
-          className="w-full h-full object-contain"
-        />
       ) : (
-        <Box className="h-8 w-8 text-gray-500" />
+        <>
+          {thumbnailUrl && !hasError ? (
+            <img 
+              src={thumbnailUrl} 
+              alt="Model preview"
+              className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+            />
+          ) : (
+            <Box className="h-12 w-12 text-gray-500 group-hover:text-primary/70 transition-colors" />
+          )}
+          
+          {/* 3D View Mini Badge Overlay */}
+          {modelUrl && (
+            <div className="absolute bottom-0 left-0 right-0 bg-black/75 backdrop-blur-xs py-0.5 sm:py-1 flex items-center justify-center gap-1 border-t border-white/10 transition-all duration-300 group-hover:bg-emerald-950/80 group-hover:border-emerald-500/20">
+              <Eye className="h-2.5 w-2.5 text-emerald-400 group-hover:scale-110 transition-transform" />
+              <span className="text-[9px] font-mono font-medium tracking-wider text-emerald-400 uppercase group-hover:text-emerald-300">3D View</span>
+            </div>
+          )}
+        </>
       )}
     </button>
   );

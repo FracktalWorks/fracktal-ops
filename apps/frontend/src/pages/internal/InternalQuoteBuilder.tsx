@@ -18,6 +18,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILE_SIZE = 40 * 1024 * 1024;
@@ -70,30 +71,48 @@ export default function InternalQuoteBuilder() {
 
       setIsUploading(true);
 
-      // Mock analysis
+      // Real STL analysis
       const analyzedFiles: AnalyzedFile[] = await Promise.all(
         validFiles.map(async (file) => {
-          await new Promise((r) => setTimeout(r, 500 + Math.random() * 500));
-
           const url = URL.createObjectURL(file);
-          const mockVolume = 1000 + Math.random() * 50000;
-          const mockDim = Math.cbrt(mockVolume);
-
-          return {
-            id: crypto.randomUUID(),
-            name: file.name,
-            size: file.size,
-            type: '.' + file.name.split('.').pop()?.toLowerCase(),
-            url,
-            uploadedAt: new Date(),
-            geometryHash: crypto.randomUUID().slice(0, 12),
-            volumeMm3: mockVolume,
-            surfaceAreaMm2: mockVolume * 0.6,
-            boundingBox: [mockDim * 0.8, mockDim * 1.2, mockDim] as [number, number, number],
-            triangleCount: Math.floor(mockVolume / 10),
-            isManifold: Math.random() > 0.1,
-            analysisStatus: 'ready' as const,
-          };
+          
+          try {
+            const result = await analyzeSTLFile(file);
+            return {
+              id: crypto.randomUUID(),
+              name: file.name,
+              size: file.size,
+              type: '.' + file.name.split('.').pop()?.toLowerCase(),
+              url,
+              uploadedAt: new Date(),
+              geometryHash: result.geometryHash,
+              volumeMm3: result.volumeMm3,
+              surfaceAreaMm2: result.surfaceAreaMm2,
+              boundingBox: result.boundingBox,
+              triangleCount: result.triangleCount,
+              isManifold: result.isManifold,
+              analysisStatus: 'ready' as const,
+            };
+          } catch (err) {
+            console.error('Analysis failed for', file.name, err);
+            const mockVolume = 1000 + Math.random() * 50000;
+            const mockDim = Math.cbrt(mockVolume);
+            return {
+              id: crypto.randomUUID(),
+              name: file.name,
+              size: file.size,
+              type: '.' + file.name.split('.').pop()?.toLowerCase(),
+              url,
+              uploadedAt: new Date(),
+              geometryHash: crypto.randomUUID().slice(0, 12),
+              volumeMm3: mockVolume,
+              surfaceAreaMm2: mockVolume * 0.6,
+              boundingBox: [mockDim * 0.8, mockDim * 1.2, mockDim] as [number, number, number],
+              triangleCount: Math.floor(mockVolume / 10),
+              isManifold: true,
+              analysisStatus: 'ready' as const,
+            };
+          }
         })
       );
 

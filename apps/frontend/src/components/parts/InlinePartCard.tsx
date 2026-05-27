@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { X, Check, Loader2, ShoppingCart } from 'lucide-react';
+import { X, Check, Loader2, ShoppingCart, Eye } from 'lucide-react';
+import { ModelViewer } from '@/components/quote/ModelViewer';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { usePriceCalculator } from '@/hooks/usePriceCalculator';
@@ -35,6 +36,8 @@ export interface InlinePartCardProps {
   onAddToCart: () => void;
   getCartTargetRect?: () => DOMRect | null;
   onCartReceipt?: () => void;
+  show3D?: boolean;
+  onShow3DChange?: (show: boolean) => void;
 }
 
 export function InlinePartCard({
@@ -56,6 +59,8 @@ export function InlinePartCard({
   onAddToCart,
   getCartTargetRect,
   onCartReceipt,
+  show3D,
+  onShow3DChange,
 }: InlinePartCardProps) {
   const [isAdding, setIsAdding] = useState(false);
   const [isFlying, setIsFlying] = useState(false);
@@ -117,6 +122,9 @@ export function InlinePartCard({
   };
 
   const isReady = status === 'ready';
+  const [localShow3D, setLocalShow3D] = useState(false);
+  const is3DActive = show3D !== undefined ? show3D : localShow3D;
+  const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
 
   return (
     <div
@@ -137,15 +145,8 @@ export function InlinePartCard({
         zIndex: isFlying ? 60 : undefined,
       }}
     >
-      {/* Header with thumbnail and remove button */}
+      {/* Header with thumbnail */}
       <div className="relative bg-[#111] p-4">
-        <button
-          onClick={onRemove}
-          className="absolute top-2 right-2 z-10 p-1.5 bg-[#2a2a2a] rounded-full shadow-sm hover:bg-red-900/20 hover:text-red-500 transition-colors text-gray-400"
-        >
-          <X className="h-4 w-4" />
-        </button>
-        
         <div className="flex items-center justify-center h-40">
           {status === 'analyzing' ? (
             <div className="flex flex-col items-center gap-2">
@@ -156,11 +157,26 @@ export function InlinePartCard({
             <div className="text-center">
               <p className="text-sm text-red-400">Failed to analyze</p>
             </div>
-          ) : (
-            <ModelThumbnail modelUrl={thumbnailUrl} className="w-32 h-32" />
+            ) : (
+            <ModelThumbnail modelUrl={thumbnailUrl} className="w-32 h-32" onClick={() => setIs3DActive(true)} />
           )}
         </div>
       </div>
+
+      {is3DActive && thumbnailUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-md" onClick={() => setIs3DActive(false)} />
+          <div className="relative w-[95vw] md:w-[85vw] max-w-4xl h-[60vh] md:h-[80vh] max-h-[750px] bg-background rounded-xl border border-border shadow-2xl overflow-hidden">
+            <button
+              onClick={() => setIs3DActive(false)}
+              className="absolute top-6 right-6 z-40 p-2 rounded bg-background/80 backdrop-blur hover:bg-muted/70"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <ModelViewer className="w-full h-full" fileUrl={thumbnailUrl} />
+          </div>
+        </div>
+      )}
 
       {/* Content */}
       <div className="p-4 space-y-4 flex-1">

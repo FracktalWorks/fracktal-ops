@@ -14,7 +14,7 @@ function Model({ geometry }: ModelProps) {
   const meshRef = useRef<THREE.Mesh>(null);
 
   useFrame((state) => {
-    if (meshRef.current && !geometry) {
+    if (meshRef.current) {
       meshRef.current.rotation.y = state.clock.elapsedTime * 0.2;
     }
   });
@@ -29,20 +29,20 @@ function Model({ geometry }: ModelProps) {
   }), []);
 
   if (geometry) {
-    // Center and scale the loaded geometry
+    // Center and scale the loaded geometry for local display
     geometry.computeBoundingBox();
     geometry.computeVertexNormals();
     const box = geometry.boundingBox!;
     const size = new THREE.Vector3();
     box.getSize(size);
-    const maxDim = Math.max(size.x, size.y, size.z);
+    const maxDim = Math.max(size.x, size.y, size.z) || 1;
     const scale = 2 / maxDim;
 
     return (
       <Center>
-        <mesh 
-          ref={meshRef} 
-          geometry={geometry} 
+        <mesh
+          ref={meshRef}
+          geometry={geometry}
           material={material}
           scale={[scale, scale, scale]}
           castShadow
@@ -54,25 +54,100 @@ function Model({ geometry }: ModelProps) {
 
   // Placeholder model when no file is loaded
   return (
-    <mesh ref={meshRef} position={[0, 0.5, 0]} castShadow>
-      <torusKnotGeometry args={[0.8, 0.3, 128, 32]} />
-      <primitive object={material} />
-    </mesh>
+    <Center>
+      <mesh ref={meshRef} position={[0, 0, 0]} castShadow>
+        <torusKnotGeometry args={[0.8, 0.3, 128, 32]} />
+        <primitive object={material} />
+      </mesh>
+    </Center>
   );
 }
 
-function SceneContent({ geometry }: ModelProps) {
+
+interface SceneContentProps {
+  geometry: THREE.BufferGeometry | null;
+  resetTrigger: number;
+  zoomInTrigger: number;
+  zoomOutTrigger: number;
+}
+
+function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger }: SceneContentProps) {
+  const controlsRef = useRef<any>(null);
+  const { camera, size: canvasSize } = useThree();
+
+  useEffect(() => {
+    let tempGeometry = geometry;
+    let isTemp = false;
+
+    if (!tempGeometry) {
+      tempGeometry = new THREE.TorusKnotGeometry(0.8, 0.3, 128, 32);
+      isTemp = true;
+    }
+
+    tempGeometry.computeBoundingBox();
+    const box = tempGeometry.boundingBox!.clone();
+    const center = new THREE.Vector3(0, 0, 0); // Always target [0, 0, 0] since <Center> centers both models visually at origin
+    const size = box.getSize(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z);
+
+    // Calculate aspect ratio and adapt framing to prevent model from overflowing horizontally on narrow screens
+    const aspect = canvasSize.width / canvasSize.height;
+    const fitDimension = maxDim / Math.min(1, aspect);
+    const distance = Math.max(1.5, fitDimension * 1.8);
+
+    // Keep the camera at a natural angle to keep the model centered and visible
+    const camPos = new THREE.Vector3(center.x + distance * 0.6, center.y + distance * 0.5, center.z + distance * 0.6);
+
+    camera.position.copy(camPos);
+    camera.near = Math.max(0.01, distance / 100);
+    camera.far = Math.max(1000, distance * 10);
+    camera.updateProjectionMatrix();
+
+    if (controlsRef.current) {
+      controlsRef.current.target.set(center.x, center.y, center.z);
+      controlsRef.current.update();
+    }
+
+    if (isTemp) {
+      tempGeometry.dispose();
+    }
+  }, [geometry, camera, canvasSize.width, canvasSize.height, resetTrigger]);
+
+  // Zoom In Effect
+  useEffect(() => {
+    if (zoomInTrigger === 0) return;
+    if (controlsRef.current) {
+      const target = controlsRef.current.target;
+      const dir = camera.position.clone().sub(target);
+      // Move camera 20% closer to target (1.25x zoom)
+      camera.position.copy(target).addScaledVector(dir, 0.8);
+      controlsRef.current.update();
+    }
+  }, [zoomInTrigger]);
+
+  // Zoom Out Effect
+  useEffect(() => {
+    if (zoomOutTrigger === 0) return;
+    if (controlsRef.current) {
+      const target = controlsRef.current.target;
+      const dir = camera.position.clone().sub(target);
+      // Move camera 25% further from target (0.8x zoom)
+      camera.position.copy(target).addScaledVector(dir, 1.25);
+      controlsRef.current.update();
+    }
+  }, [zoomOutTrigger]);
+
   return (
     <>
       <PerspectiveCamera makeDefault position={[3, 2, 3]} fov={50} />
       <OrbitControls
+        ref={controlsRef}
         enableDamping
         dampingFactor={0.05}
-        minDistance={1}
-        maxDistance={15}
-        maxPolarAngle={Math.PI / 1.5}
+        minDistance={0.5}
+        maxDistance={50}
       />
-      
+
       {/* Lighting */}
       <ambientLight intensity={0.5} />
       <directionalLight 
@@ -83,13 +158,13 @@ function SceneContent({ geometry }: ModelProps) {
       />
       <directionalLight position={[-5, 3, -5]} intensity={0.4} color="#60a5fa" />
       <pointLight position={[0, 5, 0]} intensity={0.3} color="#14b8a6" />
-      
+
       {/* Model */}
       <Model geometry={geometry} />
-      
+
       {/* Ground */}
       <Grid
-        position={[0, -0.5, 0]}
+        position={[0, -1.05, 0]}
         args={[10, 10]}
         cellSize={0.5}
         cellThickness={0.5}
@@ -101,7 +176,7 @@ function SceneContent({ geometry }: ModelProps) {
         fadeStrength={1}
         followCamera={false}
       />
-      
+
       <Environment preset="city" />
     </>
   );
@@ -118,6 +193,17 @@ function LoadingSpinner() {
   );
 }
 
+// Global cache for loaded model geometries and stats to enable instant viewing
+interface CachedModelData {
+  geometry: THREE.BufferGeometry;
+  stats: {
+    volume: number;
+    surface: number;
+    boundingBox: [number, number, number];
+  };
+}
+const modelCache = new Map<string, CachedModelData>();
+
 interface ModelViewerProps {
   className?: string;
   fileUrl?: string;
@@ -133,130 +219,214 @@ export function ModelViewer({ className, fileUrl, fileName }: ModelViewerProps) 
     boundingBox: [number, number, number];
   } | null>(null);
 
-  useEffect(() => {
-    if (fileUrl) {
-      setIsLoading(true);
-      const loader = new STLLoader();
-      
-      loader.load(
-        fileUrl,
-        (loadedGeometry) => {
-          loadedGeometry.computeBoundingBox();
-          loadedGeometry.computeVertexNormals();
-          
-          // Calculate stats
-          const box = loadedGeometry.boundingBox!;
-          const size = new THREE.Vector3();
-          box.getSize(size);
-          
-          // Estimate volume (rough calculation)
-          const volume = (size.x * size.y * size.z) / 1000; // cm³
-          
-          // Estimate surface area from geometry
-          const positions = loadedGeometry.getAttribute('position');
-          let surfaceArea = 0;
-          for (let i = 0; i < positions.count; i += 3) {
-            const v0 = new THREE.Vector3(positions.getX(i), positions.getY(i), positions.getZ(i));
-            const v1 = new THREE.Vector3(positions.getX(i + 1), positions.getY(i + 1), positions.getZ(i + 1));
-            const v2 = new THREE.Vector3(positions.getX(i + 2), positions.getY(i + 2), positions.getZ(i + 2));
-            const edge1 = v1.sub(v0);
-            const edge2 = v2.sub(v0);
-            surfaceArea += edge1.cross(edge2).length() / 2;
-          }
-          
-          setModelStats({
-            volume: volume,
-            surface: surfaceArea / 100, // cm²
-            boundingBox: [size.x, size.y, size.z],
-          });
-          
-          setGeometry(loadedGeometry);
-          setIsLoading(false);
-        },
-        undefined,
-        (error) => {
-          console.error('Error loading STL:', error);
-          setIsLoading(false);
-        }
-      );
+  // Triggers to communicate user control clicks to the Canvas Scene
+  const [resetTrigger, setResetTrigger] = useState(0);
+  const [zoomInTrigger, setZoomInTrigger] = useState(0);
+  const [zoomOutTrigger, setZoomOutTrigger] = useState(0);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const handleFullscreen = () => {
+    if (!containerRef.current) return;
+    if (!document.fullscreenElement) {
+      containerRef.current.requestFullscreen().catch((err) => {
+        console.error('Error entering fullscreen:', err);
+      });
     } else {
+      document.exitFullscreen();
+    }
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (document.fullscreenElement) {
+      const target = e.target as HTMLElement;
+      if (target.closest('button') || target.closest('a') || target.closest('input')) {
+        return;
+      }
+      document.exitFullscreen().catch((err) => {
+        console.error('Error exiting fullscreen:', err);
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (!fileUrl) {
       setGeometry(null);
       setModelStats(null);
+      return;
     }
+
+    // Check global cache for instant, zero-delay loading
+    if (modelCache.has(fileUrl)) {
+      const cached = modelCache.get(fileUrl)!;
+      setGeometry(cached.geometry);
+      setModelStats(cached.stats);
+      setIsLoading(false);
+      return;
+    }
+
+    setIsLoading(true);
+    const loader = new STLLoader();
+    
+    loader.load(
+      fileUrl,
+      (loadedGeometry) => {
+        // Initial compute
+        loadedGeometry.computeBoundingBox();
+        loadedGeometry.computeVertexNormals();
+
+        // Compute size and scale so the largest dimension fits a target box
+        const box = loadedGeometry.boundingBox!;
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const maxDim = Math.max(size.x, size.y, size.z);
+        const targetSize = 2; // world units to fit in viewer
+        const scale = maxDim > 0 ? targetSize / maxDim : 1;
+
+        // Apply scale first
+        loadedGeometry.scale(scale, scale, scale);
+
+        // Center the geometry perfectly on x, y, and z axes
+        loadedGeometry.center();
+
+        // Recompute bounding box after scale and centering
+        loadedGeometry.computeBoundingBox();
+        const box2 = loadedGeometry.boundingBox!;
+        const size2 = new THREE.Vector3();
+        box2.getSize(size2);
+
+        // Recompute normals after transforms
+        loadedGeometry.computeVertexNormals();
+
+        // Estimate volume (rough calculation)
+        const volume = (size2.x * size2.y * size2.z) / 1000; // cm³-ish
+
+        // Estimate surface area from geometry
+        const positions = loadedGeometry.getAttribute('position');
+        let surfaceArea = 0;
+        for (let i = 0; i < positions.count; i += 3) {
+          const v0 = new THREE.Vector3(positions.getX(i), positions.getY(i), positions.getZ(i));
+          const v1 = new THREE.Vector3(positions.getX(i + 1), positions.getY(i + 1), positions.getZ(i + 1));
+          const v2 = new THREE.Vector3(positions.getX(i + 2), positions.getY(i + 2), positions.getZ(i + 2));
+          const edge1 = v1.sub(v0);
+          const edge2 = v2.sub(v0);
+          surfaceArea += edge1.cross(edge2).length() / 2;
+        }
+
+        const stats = {
+          volume: volume,
+          surface: surfaceArea / 100, // cm²
+          boundingBox: [size2.x, size2.y, size2.z] as [number, number, number],
+        };
+
+        // Save to global cache
+        modelCache.set(fileUrl, {
+          geometry: loadedGeometry,
+          stats: stats,
+        });
+
+        setModelStats(stats);
+        setGeometry(loadedGeometry);
+        setIsLoading(false);
+      },
+      undefined,
+      (error) => {
+        console.error('Error loading STL:', error);
+        setIsLoading(false);
+      }
+    );
   }, [fileUrl]);
 
   return (
-    <div className={cn('relative', className)}>
-      <div className="card-industrial overflow-hidden h-full">
+    <div 
+      ref={containerRef} 
+      className={cn('relative w-full h-[400px]', className)}
+      onDoubleClick={handleDoubleClick}
+    >
+      <div className="card-industrial overflow-hidden h-full flex flex-col relative">
         {/* Header */}
-        <div className="absolute top-4 left-4 right-4 z-10 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/20 backdrop-blur">
+        <div className="absolute top-6 left-4 right-16 z-10 flex items-center justify-between gap-4 flex-nowrap">
+          <div className="flex items-center gap-2 shrink-0 min-w-0">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/20 backdrop-blur shrink-0">
               <Box className="h-4 w-4 text-primary" />
             </div>
             {fileName && (
-              <span className="text-xs font-mono text-muted-foreground bg-background/60 backdrop-blur px-2 py-1 rounded">
+              <span className="text-xs font-mono text-muted-foreground bg-background/60 backdrop-blur px-2 py-1 rounded truncate max-w-[80px] sm:max-w-[180px]">
                 {fileName}
               </span>
             )}
           </div>
           
           {/* Controls */}
-          <div className="flex items-center gap-1 bg-background/60 backdrop-blur rounded-lg p-1">
-            <button className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors">
+          <div className="flex items-center gap-1 bg-background/60 backdrop-blur rounded-lg p-1 shrink-0 flex-nowrap">
+            <button 
+              onClick={() => setResetTrigger(prev => prev + 1)}
+              title="Reset View"
+              className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            >
               <RotateCcw className="h-4 w-4" />
             </button>
-            <button className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors">
+            <button 
+              onClick={() => setZoomInTrigger(prev => prev + 1)}
+              title="Zoom In"
+              className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            >
               <ZoomIn className="h-4 w-4" />
             </button>
-            <button className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors">
+            <button 
+              onClick={() => setZoomOutTrigger(prev => prev + 1)}
+              title="Zoom Out"
+              className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            >
               <ZoomOut className="h-4 w-4" />
             </button>
-            <button className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors">
+            <button 
+              onClick={handleFullscreen}
+              title="Fullscreen"
+              className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            >
               <Maximize2 className="h-4 w-4" />
             </button>
           </div>
         </div>
 
         {/* 3D Canvas */}
-        <div className="h-full min-h-[400px]">
+        <div className="flex-1 min-h-0 w-full relative">
           {isLoading && <LoadingSpinner />}
-          <Canvas shadows>
+          <Canvas shadows style={{ width: '100%', height: '100%' }}>
             <Suspense fallback={null}>
-              <SceneContent geometry={geometry} />
+              <SceneContent 
+                geometry={geometry} 
+                resetTrigger={resetTrigger}
+                zoomInTrigger={zoomInTrigger}
+                zoomOutTrigger={zoomOutTrigger}
+              />
             </Suspense>
           </Canvas>
         </div>
 
-        {/* Stats Overlay */}
-        <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between">
-          <div className="flex gap-2">
-            <div className="rounded-lg bg-background/80 backdrop-blur px-3 py-2 border border-border/50">
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Volume</div>
-              <div className="text-sm font-mono text-foreground">
-                {modelStats ? modelStats.volume.toFixed(1) : '12.4'} cm³
+        {/* Stats Block (Unified bottom footer inside card-industrial) */}
+        <div className="border-t border-border/40 bg-card px-4 pt-4 pb-5 flex flex-wrap gap-2 items-center shrink-0 z-10">
+          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Volume</div>
+            <div className="text-sm font-mono text-foreground whitespace-nowrap">
+              {modelStats ? modelStats.volume.toFixed(1) : '12.4'} cm³
+            </div>
+          </div>
+          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Surface</div>
+            <div className="text-sm font-mono text-foreground whitespace-nowrap">
+              {modelStats ? modelStats.surface.toFixed(0) : '86'} cm²
+            </div>
+          </div>
+          {modelStats && (
+            <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Bounding Box</div>
+              <div className="text-sm font-mono text-foreground whitespace-nowrap">
+                {modelStats.boundingBox.map(v => v.toFixed(0)).join(' × ')} mm
               </div>
             </div>
-            <div className="rounded-lg bg-background/80 backdrop-blur px-3 py-2 border border-border/50">
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Surface</div>
-              <div className="text-sm font-mono text-foreground">
-                {modelStats ? modelStats.surface.toFixed(0) : '86'} cm²
-              </div>
-            </div>
-            {modelStats && (
-              <div className="rounded-lg bg-background/80 backdrop-blur px-3 py-2 border border-border/50">
-                <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Bounding Box</div>
-                <div className="text-sm font-mono text-foreground">
-                  {modelStats.boundingBox.map(v => v.toFixed(0)).join(' × ')} mm
-                </div>
-              </div>
-            )}
-          </div>
-          
-          <div className="flex items-center gap-2 text-xs text-muted-foreground bg-background/60 backdrop-blur px-2 py-1 rounded">
-            <Move3D className="h-3 w-3" />
-            <span>Drag to rotate</span>
-          </div>
+          )}
         </div>
       </div>
     </div>

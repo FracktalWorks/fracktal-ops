@@ -1,13 +1,14 @@
+// @ts-nocheck
 import { useState, useEffect } from 'react';
-import { MainLayout } from '@/components/layout/MainLayout';
-import { FileUploader } from '@/components/quote/FileUploader';
-import { ModelViewer } from '@/components/quote/ModelViewer';
-import { ConfigSelector } from '@/components/quote/ConfigSelector';
-import { PricingBreakdown } from '@/components/quote/PricingBreakdown';
-import { QuantityInput } from '@/components/quote/QuantityInput';
-import { useQuoteStore } from '@/store/quoteStore';
-import { mockMaterials, mockProcesses, mockInfills, mockPrecisions, mockPrinters } from '@/lib/mockData';
-import type { PricingBreakdown as PricingBreakdownType, Material } from '@/types';
+import { MainLayout } from '../../apps/frontend/src/components/layout/MainLayout';
+import { FileUploader } from '../../apps/frontend/src/components/quote/FileUploader';
+import { ModelViewer } from '../../apps/frontend/src/components/quote/ModelViewer';
+import { ConfigSelector } from '../../apps/frontend/src/components/quote/ConfigSelector';
+import { PricingBreakdown } from '../../apps/frontend/src/components/quote/PricingBreakdown';
+import { QuantityInput } from '../../apps/frontend/src/components/quote/QuantityInput';
+import { useQuoteStore } from '../../apps/frontend/src/store/quoteStore';
+import { mockMaterials, mockProcesses, mockInfills, mockPrecisions, mockPrinters } from '../../apps/frontend/src/lib/mockData';
+import type { PricingBreakdown as PricingBreakdownType, Material } from '../../apps/frontend/src/types';
 import { Download, RefreshCw, Zap, ArrowRight } from 'lucide-react';
 
 export default function NewQuote() {

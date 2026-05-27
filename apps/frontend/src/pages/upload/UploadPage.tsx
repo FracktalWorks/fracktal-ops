@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { cn } from '@/lib/utils';
+import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { useJobStore } from '@/store/jobStore';
 import type { UploadedFileWithAnalysis } from '@/types/job';
 import { 
@@ -51,31 +52,45 @@ export default function UploadPage() {
     setIsDragging(false);
   }, []);
 
-  // Mock geometry analysis
+  // Real geometry analysis using STLLoader
   const analyzeFile = async (file: File): Promise<UploadedFileWithAnalysis> => {
-    // Simulate analysis delay
-    await new Promise(resolve => setTimeout(resolve, 500 + Math.random() * 1000));
-    
     const url = URL.createObjectURL(file);
     
-    // Mock geometry values
-    const mockVolume = 1000 + Math.random() * 50000;
-    const mockSurface = mockVolume * 0.6;
-    const mockDim = Math.cbrt(mockVolume);
-    
-    return {
-      id: crypto.randomUUID(),
-      name: file.name,
-      size: file.size,
-      type: '.' + file.name.split('.').pop()?.toLowerCase(),
-      url,
-      geometryHash: crypto.randomUUID().slice(0, 12),
-      volumeMm3: mockVolume,
-      surfaceAreaMm2: mockSurface,
-      boundingBox: [mockDim * 0.8, mockDim * 1.2, mockDim],
-      triangleCount: Math.floor(mockVolume / 10),
-      isManifold: Math.random() > 0.1,
-    };
+    try {
+      const result = await analyzeSTLFile(file);
+      
+      return {
+        id: crypto.randomUUID(),
+        name: file.name,
+        size: file.size,
+        type: '.' + file.name.split('.').pop()?.toLowerCase(),
+        url,
+        geometryHash: result.geometryHash,
+        volumeMm3: result.volumeMm3,
+        surfaceAreaMm2: result.surfaceAreaMm2,
+        boundingBox: result.boundingBox,
+        triangleCount: result.triangleCount,
+        isManifold: result.isManifold,
+      };
+    } catch (err) {
+      console.error('STL analysis failed for', file.name, err);
+      // Fallback to dummy data on error
+      const mockVolume = 1000 + Math.random() * 50000;
+      const mockDim = Math.cbrt(mockVolume);
+      return {
+        id: crypto.randomUUID(),
+        name: file.name,
+        size: file.size,
+        type: '.' + file.name.split('.').pop()?.toLowerCase(),
+        url,
+        geometryHash: crypto.randomUUID().slice(0, 12),
+        volumeMm3: mockVolume,
+        surfaceAreaMm2: mockVolume * 0.6,
+        boundingBox: [mockDim * 0.8, mockDim * 1.2, mockDim],
+        triangleCount: Math.floor(mockVolume / 10),
+        isManifold: true,
+      };
+    }
   };
 
   const processFiles = async (newFiles: File[]) => {

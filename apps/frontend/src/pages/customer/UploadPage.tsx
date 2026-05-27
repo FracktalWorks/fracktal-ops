@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 
 const ACCEPTED_EXTENSIONS = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
@@ -59,61 +60,60 @@ export default function UploadPage() {
   };
 
   const analyzeFile = async (fileWithStatus: FileWithStatus): Promise<AnalyzedFile | null> => {
-    // Simulate analysis with progress
-    return new Promise((resolve) => {
-      let progress = 0;
-      const interval = setInterval(() => {
-        progress += Math.random() * 30;
-        if (progress >= 100) {
-          clearInterval(interval);
-          
-          // Generate mock analysis data
-          const mockVolume = 1000 + Math.random() * 50000;
-          const mockDim = Math.cbrt(mockVolume);
-          const geometryHash = crypto.randomUUID().slice(0, 12);
-          
-          // Check for duplicates
-          if (geometryHashes.current.has(geometryHash)) {
-            setFiles((prev) =>
-              prev.map((f) =>
-                f.id === fileWithStatus.id
-                  ? { ...f, status: 'duplicate', error: 'Duplicate geometry detected' }
-                  : f
-              )
-            );
-            resolve(null);
-            return;
-          }
-          
-          geometryHashes.current.add(geometryHash);
-          
-            const analyzed: AnalyzedFile = {
-              id: fileWithStatus.id,
-              name: fileWithStatus.file.name,
-              size: fileWithStatus.file.size,
-              type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-              url: URL.createObjectURL(fileWithStatus.file),
-              uploadedAt: new Date(),
-              rawFile: fileWithStatus.file,
-              geometryHash,
-            volumeMm3: mockVolume,
-            surfaceAreaMm2: mockVolume * 0.6,
-            boundingBox: [mockDim * 0.8, mockDim * 1.2, mockDim] as [number, number, number],
-            triangleCount: Math.floor(mockVolume / 10),
-            isManifold: Math.random() > 0.1,
-            analysisStatus: 'ready',
-          };
-          
-          resolve(analyzed);
-        } else {
-          setFiles((prev) =>
-            prev.map((f) =>
-              f.id === fileWithStatus.id ? { ...f, progress } : f
-            )
-          );
-        }
-      }, 100);
-    });
+    // Show initial progress
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.id === fileWithStatus.id ? { ...f, progress: 20 } : f
+      )
+    );
+
+    try {
+      // Perform real STL analysis
+      const result = await analyzeSTLFile(fileWithStatus.file);
+
+      // Update progress to 80% after analysis
+      setFiles((prev) =>
+        prev.map((f) =>
+          f.id === fileWithStatus.id ? { ...f, progress: 80 } : f
+        )
+      );
+
+      // Check for duplicates using real geometry hash
+      if (geometryHashes.current.has(result.geometryHash)) {
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === fileWithStatus.id
+              ? { ...f, status: 'duplicate', error: 'Duplicate geometry detected' }
+              : f
+          )
+        );
+        return null;
+      }
+
+      geometryHashes.current.add(result.geometryHash);
+
+      const analyzed: AnalyzedFile = {
+        id: fileWithStatus.id,
+        name: fileWithStatus.file.name,
+        size: fileWithStatus.file.size,
+        type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
+        url: URL.createObjectURL(fileWithStatus.file),
+        uploadedAt: new Date(),
+        rawFile: fileWithStatus.file,
+        geometryHash: result.geometryHash,
+        volumeMm3: result.volumeMm3,
+        surfaceAreaMm2: result.surfaceAreaMm2,
+        boundingBox: result.boundingBox,
+        triangleCount: result.triangleCount,
+        isManifold: result.isManifold,
+        analysisStatus: 'ready',
+      };
+
+      return analyzed;
+    } catch (err) {
+      console.error('File analysis failed:', err);
+      return null;
+    }
   };
 
   const processFiles = async (newFiles: File[]) => {

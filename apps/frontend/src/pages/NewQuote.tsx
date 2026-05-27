@@ -8,7 +8,7 @@ import { QuantityInput } from '@/components/quote/QuantityInput';
 import { useQuoteStore } from '@/store/quoteStore';
 import { mockMaterials, mockProcesses, mockInfills, mockPrecisions, mockPrinters } from '@/lib/mockData';
 import type { PricingBreakdown as PricingBreakdownType, Material } from '@/types';
-import { Download, RefreshCw, Zap, ArrowRight } from 'lucide-react';
+import { Download, RefreshCw, Zap, ArrowRight, Eye, X } from 'lucide-react';
 
 export default function NewQuote() {
   const {
@@ -28,6 +28,7 @@ export default function NewQuote() {
 
   const [pricing, setPricing] = useState<PricingBreakdownType | null>(null);
   const [isCalculating, setIsCalculating] = useState(false);
+  const [show3D, setShow3D] = useState(false);
 
   // Simulate pricing calculation when selections change
   useEffect(() => {
@@ -110,6 +111,16 @@ export default function NewQuote() {
                 fileUrl={uploadedFile.url}
                 fileName={uploadedFile.name}
               />
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setShow3D(true)}
+                  className="btn-primary flex items-center"
+                  aria-label="View 3D model in fullscreen"
+                >
+                  <Eye className="h-4 w-4 mr-2" />
+                  View 3D
+                </button>
+              </div>
               <FileUploader />
             </div>
 
@@ -187,6 +198,20 @@ export default function NewQuote() {
           </div>
         )}
       </div>
+      {show3D && uploadedFile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-md" onClick={() => setShow3D(false)} />
+          <div className="relative w-[95vw] md:w-[85vw] max-w-4xl h-[60vh] md:h-[80vh] max-h-[750px] bg-background rounded-xl border border-border shadow-2xl overflow-hidden">
+            <button
+              onClick={() => setShow3D(false)}
+              className="absolute top-6 right-6 z-40 p-2 rounded bg-background/80 backdrop-blur hover:bg-muted/70"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <ModelViewer className="w-full h-full" fileUrl={uploadedFile.url} fileName={uploadedFile.name} />
+          </div>
+        </div>
+      )}
     </MainLayout>
   );
 }
