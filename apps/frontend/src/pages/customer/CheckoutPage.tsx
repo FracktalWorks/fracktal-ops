@@ -16,6 +16,7 @@ import {
   AlertCircle,
   Trash2,
 } from 'lucide-react';
+import { uploadFiles } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 const inputShellClass =
@@ -191,10 +192,25 @@ export default function CheckoutPage() {
     setIsSubmitting(true);
 
     try {
-      // Simulate API call
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      // 1. Gather files from cart
+      const filesToUpload: File[] = [];
+      console.log("Cart contents during checkout:", cart);
+      
+      cart.forEach((item) => {
+        console.log("Checking item file:", item.jobItem.file);
+        if (item.jobItem.file.rawFile) {
+          filesToUpload.push(item.jobItem.file.rawFile);
+        }
+      });
+      
+      console.log("Files collected to upload:", filesToUpload);
 
-      // Place order
+      // 2. Upload if there are any
+      if (filesToUpload.length > 0) {
+        await uploadFiles(filesToUpload);
+      }
+
+      // 3. Place order
       const order = placeOrderWithCheckout({
         customer,
         delivery,
@@ -215,14 +231,15 @@ export default function CheckoutPage() {
       addNotification({
         type: 'error',
         title: 'Error',
-        message: 'Failed to place order. Please try again.',
+        message: 'Something went wrong while placing the order.',
       });
       setIsSubmitting(false);
-    } catch {
+    } catch (err) {
+      console.error("Order placement failed:", err);
       addNotification({
         type: 'error',
         title: 'Error',
-        message: 'Something went wrong while placing the order.',
+        message: err instanceof Error ? err.message : 'Something went wrong while placing the order.',
       });
       setIsSubmitting(false);
     }

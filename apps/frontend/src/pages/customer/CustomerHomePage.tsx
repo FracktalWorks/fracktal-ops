@@ -99,6 +99,7 @@ export default function CustomerHomePage() {
             type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
             url: URL.createObjectURL(fileWithStatus.file),
             uploadedAt: new Date(),
+            rawFile: fileWithStatus.file,
             geometryHash,
             volumeMm3: mockVolume,
             surfaceAreaMm2: mockVolume * 0.6,

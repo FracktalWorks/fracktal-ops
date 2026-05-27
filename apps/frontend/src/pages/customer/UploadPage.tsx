@@ -87,14 +87,15 @@ export default function UploadPage() {
           
           geometryHashes.current.add(geometryHash);
           
-          const analyzed: AnalyzedFile = {
-            id: fileWithStatus.id,
-            name: fileWithStatus.file.name,
-            size: fileWithStatus.file.size,
-            type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-            url: URL.createObjectURL(fileWithStatus.file),
-            uploadedAt: new Date(),
-            geometryHash,
+            const analyzed: AnalyzedFile = {
+              id: fileWithStatus.id,
+              name: fileWithStatus.file.name,
+              size: fileWithStatus.file.size,
+              type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
+              url: URL.createObjectURL(fileWithStatus.file),
+              uploadedAt: new Date(),
+              rawFile: fileWithStatus.file,
+              geometryHash,
             volumeMm3: mockVolume,
             surfaceAreaMm2: mockVolume * 0.6,
             boundingBox: [mockDim * 0.8, mockDim * 1.2, mockDim] as [number, number, number],
