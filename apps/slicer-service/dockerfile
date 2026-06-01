@@ -1,0 +1,42 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y \
+    curl \
+    ca-certificates \
+    libgomp1 \
+    patchelf \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+ENV PATH="/root/.local/bin:$PATH"
+
+WORKDIR /app
+
+# ── THE FIX ──
+# Unpack the complete tarball directly into /app/bin/
+# This places the executable perfectly at /app/bin/CuraEngine
+ADD bin/cura-env.tar.gz /app/bin/
+
+# Copy all the missing shared libraries (like libArcus.so, libSavitar.so, libQt6Core.so.6, etc.)
+COPY bin/squashfs-root/*.so* /app/bin/
+
+RUN patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine
+
+# Point the system to the libraries sitting alongside it
+# ── FIX: Point directly to the nested x86_64 directory ──
+ENV LD_LIBRARY_PATH="/app/bin:/app/bin/usr/lib:/app/bin/usr/lib/x86_64-linux-gnu"
+
+# Set the search paths for Fracktal configurations
+ENV CURA_ENGINE_SEARCH_PATH="/app/profiles/definitions:/app/profiles/extruders"
+
+COPY profiles/ /app/profiles/
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen
+
+COPY main.py models.py slicer.py geometry.py ./
+
+EXPOSE 8002
+
+CMD ["uv", "run", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8002"]
