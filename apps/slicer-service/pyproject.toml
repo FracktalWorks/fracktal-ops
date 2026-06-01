@@ -1,0 +1,13 @@
+[project]
+name = "slicer-service"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.136.1",
+    "httpx>=0.28.1",
+    "python-multipart>=0.0.29",
+    "trimesh>=4.12.2",
+    "uvicorn>=0.47.0",
+]
