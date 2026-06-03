@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+*.egg-info/
+
+# Environment
+.env
+
+# Binaries — never commit these
+bin/
+
+# Cura source (large, cloned separately)
+cura-engine-src/
+
+# Docker
+.dockerignore
+dockerfile
+
+# Large files
+*.tar.gz
+
+# OS
+.DS_Store
+Thumbs.db

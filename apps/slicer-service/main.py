@@ -1,0 +1,70 @@
+import os
+import tempfile
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from models import GeometryOutput, AnalyzeResponse
+from slicer import slice_object
+from geometry import analyze_geometry, parse_print_statistics
+
+app = FastAPI()
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
+
+@app.post("/analyze", response_model=AnalyzeResponse)
+async def analyze_file(
+    file: UploadFile = File(...),
+    printerId: str = Form("fdmprinter"),
+    infillPercent: int = Form(20),
+    layerHeight: float = Form(0.2)
+):
+    if not file.filename.lower().endswith(".stl"):
+        raise HTTPException(status_code=400, detail="Only STL files are supported")
+        
+    fd, temp_path = tempfile.mkstemp(suffix=".stl")
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            while chunk := await file.read(1024 * 1024):
+                f.write(chunk)
+                
+        geometry_data = analyze_geometry(temp_path)
+        
+        config = {
+            "printerId": printerId,
+            "infillPercent": infillPercent,
+            "layerHeight": layerHeight
+        }
+
+        # Slice the object (returns gcode path + raw logs)
+        slice_result = slice_object(temp_path, config)
+        gcode_path = slice_result["gcodePath"]
+
+        try:
+            # Parse print statistics from logs and generated G-code
+            slicer_data = parse_print_statistics(slice_result["logOutput"], gcode_path)
+        finally:
+            # Clean up the temporary G-code file
+            if os.path.exists(gcode_path):
+                os.remove(gcode_path)
+        
+        return AnalyzeResponse(
+            geometry=geometry_data,
+            slicer=slicer_data
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except Exception:
+                pass
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=8002,
+        reload=True
+    )
