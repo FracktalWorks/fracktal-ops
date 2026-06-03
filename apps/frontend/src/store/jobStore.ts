@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { useAdminStore } from './adminStore';
 import type { 
   Job, 
   JobItem, 
@@ -33,17 +34,27 @@ const defaultConfig: JobItemConfig = {
 
 // Mock pricing calculation (will be replaced with real API)
 function mockCalculatePrice(item: JobItem): PricingBreakdown {
-  const basePrice = (item.file.volumeMm3 || 1000) / 1000 * 0.5; // ₹0.5 per cm³
-  const materialMultiplier = item.config.materialId === '1' ? 1 : 1.5;
+  const volumeCm3 = (item.file.volumeMm3 || 5000) / 1000;
+  const material = useAdminStore.getState().materials.find((m) => m.id === item.config.materialId);
+  const density = material?.density ?? 1.24;
+  const pricePerGram = material?.pricePerGram ?? 8;
   const quantityDiscount = item.config.quantity >= 10 ? 0.9 : 1;
+
+  const safeInfill = 20; 
+  const infillFactor = 0.2 + (safeInfill / 100) * 0.8;
+  const massGrams = volumeCm3 * density * infillFactor;
   
-  const materialCost = basePrice * materialMultiplier * item.config.quantity;
-  const machineTimeCost = 50 * item.config.quantity; // Mock ₹50 per part
+  const materialCost = massGrams * pricePerGram * item.config.quantity;
+  
+  const printTimeHours = volumeCm3 * 0.12 * (0.5 + safeInfill / 200);
+  const machineTimeCost = printTimeHours * 100 * item.config.quantity;
+  
   const supportCost = 10 * item.config.quantity;
-  const startupCost = 100;
+  const startupCost = 18;
+  
   const subtotal = materialCost + machineTimeCost + supportCost + startupCost;
   const margin = subtotal * 0.25;
-  const totalPrice = (subtotal + margin) * quantityDiscount;
+  const totalPrice = Math.max(100 * item.config.quantity, (subtotal + margin) * quantityDiscount);
   const unitPrice = totalPrice / item.config.quantity;
 
   return {
@@ -58,11 +69,15 @@ function mockCalculatePrice(item: JobItem): PricingBreakdown {
 }
 
 // Mock slicer output
-function mockSlicerOutput(file: UploadedFileWithAnalysis): SlicerOutput {
+function mockSlicerOutput(file: UploadedFileWithAnalysis, materialId?: string | null): SlicerOutput {
   const volume = file.volumeMm3 || 5000;
+  const volumeCm3 = volume / 1000;
+  const material = materialId ? useAdminStore.getState().materials.find((m) => m.id === materialId) : null;
+  const density = material?.density ?? 1.24;
+
   return {
-    printTimeSeconds: Math.round(volume / 10) * 60, // ~6 min per cm³
-    filamentGrams: volume * 0.00124, // PLA density
+    printTimeSeconds: Math.round(volumeCm3 * 180 + 1800),
+    filamentGrams: Math.round(volumeCm3 * density),
     supportVolumeMm3: volume * 0.15,
     layers: Math.round((file.boundingBox?.[2] || 50) / 0.2),
     boundingBox: file.boundingBox || [50, 50, 50],
@@ -238,7 +253,7 @@ export const useJobStore = create<JobStore>()(
               ...state.currentJob,
               items: state.currentJob.items.map((item) => {
                 if (item.id !== itemId) return item;
-                const slicerOutput = mockSlicerOutput(item.file);
+                const slicerOutput = mockSlicerOutput(item.file, item.config.materialId);
                 const pricing = mockCalculatePrice({ ...item, slicerOutput });
                 return {
                   ...item,

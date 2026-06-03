@@ -67,11 +67,22 @@ interface AdminActions {
 
 // Default mock data
 const defaultMaterials: MaterialOption[] = [
-  { id: '1', name: 'PLA', colors: ['White', 'Black', 'Gray', 'Red', 'Blue', 'Green', 'Yellow', 'Orange'], pricePerGram: 0.05, description: 'Standard PLA filament' },
-  { id: '2', name: 'ABS', colors: ['White', 'Black', 'Gray', 'Red', 'Blue'], pricePerGram: 0.06, description: 'High-strength ABS' },
-  { id: '3', name: 'PETG', colors: ['Clear', 'White', 'Black', 'Blue'], pricePerGram: 0.07, description: 'Chemical resistant PETG' },
-  { id: '4', name: 'TPU', colors: ['Black', 'White', 'Clear'], pricePerGram: 0.12, description: 'Flexible TPU' },
-  { id: '5', name: 'Nylon', colors: ['Natural', 'Black'], pricePerGram: 0.15, description: 'Engineering-grade Nylon' },
+  { id: '1', name: 'PLA', colors: ['White', 'Black', 'Gray', 'Red', 'Blue', 'Green', 'Yellow', 'Orange'], pricePerGram: 8, density: 1.24, description: 'Standard PLA filament' },
+  { id: '2', name: 'ABS', colors: ['White', 'Black', 'Gray', 'Red', 'Blue'], pricePerGram: 15, density: 1.04, description: 'High-strength ABS' },
+  { id: '3', name: 'PETG', colors: ['Clear', 'White', 'Black', 'Blue'], pricePerGram: 15, density: 1.27, description: 'Chemical resistant PETG' },
+  { id: '4', name: 'TPU', colors: ['Black', 'White', 'Clear'], pricePerGram: 30, density: 1.21, description: 'Flexible TPU' },
+  { id: '5', name: 'PEEK', colors: ['Natural', 'Black'], pricePerGram: 650, density: 1.30, description: 'High-performance PEEK' },
+  { id: '6', name: 'FR/PA6-CF', colors: ['Black'], pricePerGram: 35, density: 1.22, description: 'Fibre Reinforced PA6 (Carbon Fibre)' },
+  { id: '7', name: 'FR/PEEK', colors: ['Black'], pricePerGram: 650, density: 1.40, description: 'Fibre Reinforced PEEK' },
+  { id: '8', name: 'ULTEM-1010', colors: ['Natural', 'Black'], pricePerGram: 220, density: 1.27, description: 'ULTEM 1010 high-temp thermoplastic' },
+  { id: '9', name: 'ULTEM-9085', colors: ['Tan', 'Black'], pricePerGram: 250, density: 1.34, description: 'ULTEM 9085 flame-retardant' },
+  { id: '10', name: 'Flame-retardant-ABS (FR)', colors: ['White', 'Black'], pricePerGram: 20, density: 1.05, description: 'Flame-retardant ABS' },
+  { id: '11', name: 'Nylon-PA', colors: ['Natural', 'Black'], pricePerGram: 25, density: 1.14, description: 'Nylon PA' },
+  { id: '12', name: 'PC', colors: ['Clear', 'White', 'Black'], pricePerGram: 20, density: 1.20, description: 'Polycarbonate' },
+  { id: '13', name: 'FR/PC', colors: ['Black', 'White'], pricePerGram: 40, density: 1.30, description: 'Fibre Reinforced Polycarbonate' },
+  { id: '14', name: 'Nylon-PA12', colors: ['Natural', 'Black'], pricePerGram: 65, density: 1.01, description: 'Nylon PA12' },
+  { id: '15', name: 'FR/PA12', colors: ['Black'], pricePerGram: 70, density: 1.15, description: 'Fibre Reinforced PA12' },
+  { id: '16', name: 'Polypropylene', colors: ['Natural', 'Black'], pricePerGram: 35, density: 0.90, description: 'Polypropylene (PolyPro/Xylene)' },
 ];
 
 const defaultInfillOptions: InfillOption[] = [

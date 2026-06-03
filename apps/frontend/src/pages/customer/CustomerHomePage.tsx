@@ -393,6 +393,7 @@ export default function CustomerHomePage() {
                       thumbnailUrl={item.file.url}
                       status={item.file.analysisStatus === 'ready' ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
                       boundingBox={item.file.boundingBox}
+                      volumeMm3={item.file.volumeMm3}
                       materialId={item.config.materialId}
                       materials={materials}
                       color={item.config.color}

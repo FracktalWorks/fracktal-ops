@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { useAdminStore } from './adminStore';
 import type {
   InternalQuote,
   InternalQuoteItem,
@@ -82,9 +83,12 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   const shellVolume = volumeCm3 * 0.15;
   const supportVolume = config.supportType !== 'none' ? volumeCm3 * 0.1 : 0;
   
+  const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
+  const density = material?.density ?? 1.24;
+
   return {
     printTimeSeconds: Math.round(volumeCm3 * 180 + 1800),
-    filamentGrams: Math.round((infillVolume + shellVolume + supportVolume) * 1.24),
+    filamentGrams: Math.round((infillVolume + shellVolume + supportVolume) * density),
     filamentMeters: Math.round((infillVolume + shellVolume + supportVolume) * 0.4),
     layers: Math.round(file.boundingBox[2] / (config.precisionId === '1' ? 0.3 : config.precisionId === '2' ? 0.2 : 0.1)),
     supportVolumeMm3: Math.round(supportVolume * 1000),
@@ -99,15 +103,19 @@ const calculateInternalPricing = (
   config: InternalJobItemConfig,
   slicerOutput: SlicerOutput
 ): InternalPricing => {
-  const materialCost = slicerOutput.filamentGrams * 0.08;
-  const machineTimeCost = (slicerOutput.printTimeSeconds / 3600) * 150;
-  const supportCost = (slicerOutput.supportVolumeMm3 / 1000) * 2;
+  const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
+  const pricePerGram = material?.pricePerGram ?? 8;
+
+  const materialCost = slicerOutput.filamentGrams * pricePerGram;
+  const machineTimeCost = (slicerOutput.printTimeSeconds / 3600) * 100; // subsequent hour rate: ₹100
+  const supportCost = (slicerOutput.supportVolumeMm3 / 1000) * pricePerGram;
   const laborCost = 50;
   const overheadCost = 25;
   
   const totalCost = materialCost + machineTimeCost + supportCost + laborCost + overheadCost;
   const margin = totalCost * 0.35;
-  const calculatedPrice = (totalCost + margin) * config.quantity;
+  // Apply "Minimum operational cost: ₹100.00" per part
+  const calculatedPrice = Math.max(100 * config.quantity, (totalCost + margin) * config.quantity);
   
   return {
     calculatedPrice: Math.round(calculatedPrice),

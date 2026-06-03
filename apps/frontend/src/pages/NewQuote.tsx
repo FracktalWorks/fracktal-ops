@@ -110,6 +110,7 @@ export default function NewQuote() {
                 className="h-[520px]" 
                 fileUrl={uploadedFile.url}
                 fileName={uploadedFile.name}
+                materialDensity={selectedMaterial?.density}
               />
               <div className="flex gap-2">
                 <button
@@ -208,7 +209,7 @@ export default function NewQuote() {
             >
               <X className="h-5 w-5" />
             </button>
-            <ModelViewer className="w-full h-full" fileUrl={uploadedFile.url} fileName={uploadedFile.name} />
+            <ModelViewer className="w-full h-full" fileUrl={uploadedFile.url} fileName={uploadedFile.name} materialDensity={selectedMaterial?.density} />
           </div>
         </div>
       )}

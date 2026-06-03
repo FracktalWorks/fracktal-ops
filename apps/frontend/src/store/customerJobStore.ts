@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { useAdminStore } from './adminStore';
 import type {
   Job,
   JobItem,
@@ -67,11 +68,37 @@ interface CustomerJobActions {
 // Mock pricing calculation
 const calculateMockPricing = (file: AnalyzedFile, config: JobItemConfig): MockPricing => {
   const volumeCm3 = file.volumeMm3 / 1000;
-  const materialCost = volumeCm3 * 2.5 * (config.infillPercent / 100);
-  const printingCost = volumeCm3 * 1.5;
-  const finishingCost = config.precisionId === '1' ? 50 : config.precisionId === '2' ? 100 : 150;
-  
-  const unitPrice = materialCost + printingCost + finishingCost;
+  const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
+  const density = material?.density ?? 1.24;
+  const pricePerGram = material?.pricePerGram ?? 8;
+
+  const safeInfill = Math.min(100, Math.max(10, config.infillPercent || 10));
+  const infillFactor = 0.2 + (safeInfill / 100) * 0.8;
+  const massGrams = volumeCm3 * density * infillFactor;
+
+  const normalizedColor = (config.color || 'White').trim().toLowerCase();
+  let colorMult = 1.08;
+  if (normalizedColor === 'black' || normalizedColor === 'gray' || normalizedColor === 'grey') {
+    colorMult = 1.04;
+  } else if (normalizedColor === 'white' || normalizedColor === 'clear') {
+    colorMult = 1;
+  } else if (normalizedColor === 'red' || normalizedColor === 'blue' || normalizedColor === 'green') {
+    colorMult = 1.06;
+  }
+
+  const materialCost = massGrams * pricePerGram * colorMult;
+
+  // print hours cost ₹100.00/hr
+  const printTimeHours = volumeCm3 * 0.12 * (0.5 + safeInfill / 200);
+  const printingCost = printTimeHours * 100;
+
+  const finishingCost = 20;
+  const quantityEfficiency = Math.max(0.8, 1 - Math.log2(config.quantity + 1) * 0.025);
+  const setupFee = 18;
+
+  const rawUnitPrice = (materialCost + printingCost + finishingCost) * quantityEfficiency + setupFee;
+  // Minimum operational cost: ₹100.00
+  const unitPrice = Math.max(100, rawUnitPrice);
   const totalPrice = unitPrice * config.quantity;
   
   return {

@@ -186,6 +186,7 @@ export interface MaterialOption {
   colors: string[];
   pricePerGram: number;
   description?: string;
+  density?: number;
 }
 
 export interface InfillOption {
