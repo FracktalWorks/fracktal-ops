@@ -197,9 +197,7 @@ function LoadingSpinner() {
 interface CachedModelData {
   geometry: THREE.BufferGeometry;
   stats: {
-    volume: number;
-    surface: number;
-    boundingBox: [number, number, number];
+    volumeCm3: number;
   };
 }
 const modelCache = new Map<string, CachedModelData>();
@@ -208,15 +206,14 @@ interface ModelViewerProps {
   className?: string;
   fileUrl?: string;
   fileName?: string;
+  materialDensity?: number; // g/cm³ — defaults to PLA (1.24)
 }
 
-export function ModelViewer({ className, fileUrl, fileName }: ModelViewerProps) {
+export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24 }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [modelStats, setModelStats] = useState<{
-    volume: number;
-    surface: number;
-    boundingBox: [number, number, number];
+    volumeCm3: number;
   } | null>(null);
 
   // Triggers to communicate user control clicks to the Canvas Scene
@@ -259,10 +256,15 @@ export function ModelViewer({ className, fileUrl, fileName }: ModelViewerProps) 
     // Check global cache for instant, zero-delay loading
     if (modelCache.has(fileUrl)) {
       const cached = modelCache.get(fileUrl)!;
-      setGeometry(cached.geometry);
-      setModelStats(cached.stats);
-      setIsLoading(false);
-      return;
+      // Evict stale cache entries from before the volumeCm3 change
+      if (cached.stats && 'volumeCm3' in cached.stats) {
+        setGeometry(cached.geometry);
+        setModelStats(cached.stats);
+        setIsLoading(false);
+        return;
+      } else {
+        modelCache.delete(fileUrl);
+      }
     }
 
     setIsLoading(true);
@@ -275,7 +277,20 @@ export function ModelViewer({ className, fileUrl, fileName }: ModelViewerProps) 
         loadedGeometry.computeBoundingBox();
         loadedGeometry.computeVertexNormals();
 
-        // Compute size and scale so the largest dimension fits a target box
+        // --- Compute REAL volume from original geometry (before scaling) ---
+        // Uses signed-volume / divergence-theorem method (same as stlAnalyzer)
+        const positions = loadedGeometry.getAttribute('position');
+        let realVolumeMm3 = 0;
+        for (let i = 0; i < positions.count; i += 3) {
+          const p1 = new THREE.Vector3(positions.getX(i), positions.getY(i), positions.getZ(i));
+          const p2 = new THREE.Vector3(positions.getX(i + 1), positions.getY(i + 1), positions.getZ(i + 1));
+          const p3 = new THREE.Vector3(positions.getX(i + 2), positions.getY(i + 2), positions.getZ(i + 2));
+          realVolumeMm3 += p1.dot(p2.clone().cross(p3)) / 6.0;
+        }
+        realVolumeMm3 = Math.abs(realVolumeMm3);
+        const realVolumeCm3 = realVolumeMm3 / 1000; // mm³ → cm³
+
+        // --- Now scale geometry for 3D viewer display ---
         const box = loadedGeometry.boundingBox!;
         const size = new THREE.Vector3();
         box.getSize(size);
@@ -283,40 +298,13 @@ export function ModelViewer({ className, fileUrl, fileName }: ModelViewerProps) 
         const targetSize = 2; // world units to fit in viewer
         const scale = maxDim > 0 ? targetSize / maxDim : 1;
 
-        // Apply scale first
         loadedGeometry.scale(scale, scale, scale);
-
-        // Center the geometry perfectly on x, y, and z axes
         loadedGeometry.center();
-
-        // Recompute bounding box after scale and centering
         loadedGeometry.computeBoundingBox();
-        const box2 = loadedGeometry.boundingBox!;
-        const size2 = new THREE.Vector3();
-        box2.getSize(size2);
-
-        // Recompute normals after transforms
         loadedGeometry.computeVertexNormals();
 
-        // Estimate volume (rough calculation)
-        const volume = (size2.x * size2.y * size2.z) / 1000; // cm³-ish
-
-        // Estimate surface area from geometry
-        const positions = loadedGeometry.getAttribute('position');
-        let surfaceArea = 0;
-        for (let i = 0; i < positions.count; i += 3) {
-          const v0 = new THREE.Vector3(positions.getX(i), positions.getY(i), positions.getZ(i));
-          const v1 = new THREE.Vector3(positions.getX(i + 1), positions.getY(i + 1), positions.getZ(i + 1));
-          const v2 = new THREE.Vector3(positions.getX(i + 2), positions.getY(i + 2), positions.getZ(i + 2));
-          const edge1 = v1.sub(v0);
-          const edge2 = v2.sub(v0);
-          surfaceArea += edge1.cross(edge2).length() / 2;
-        }
-
         const stats = {
-          volume: volume,
-          surface: surfaceArea / 100, // cm²
-          boundingBox: [size2.x, size2.y, size2.z] as [number, number, number],
+          volumeCm3: parseFloat(realVolumeCm3.toFixed(2)),
         };
 
         // Save to global cache
@@ -405,28 +393,26 @@ export function ModelViewer({ className, fileUrl, fileName }: ModelViewerProps) 
           </Canvas>
         </div>
 
-        {/* Stats Block (Unified bottom footer inside card-industrial) */}
-        <div className="border-t border-border/40 bg-card px-4 pt-4 pb-5 flex flex-wrap gap-2 items-center shrink-0 z-10">
+        {/* Stats Block */}
+        <div className="border-t border-border/40 bg-card px-4 pt-4 pb-5 flex flex-wrap gap-3 items-center shrink-0 z-10">
           <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
             <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Volume</div>
             <div className="text-sm font-mono text-foreground whitespace-nowrap">
-              {modelStats ? modelStats.volume.toFixed(1) : '12.4'} cm³
+              {modelStats ? modelStats.volumeCm3.toFixed(2) : '—'} cm³
             </div>
           </div>
           <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Surface</div>
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Density</div>
             <div className="text-sm font-mono text-foreground whitespace-nowrap">
-              {modelStats ? modelStats.surface.toFixed(0) : '86'} cm²
+              {materialDensity.toFixed(2)} g/cm³
             </div>
           </div>
-          {modelStats && (
-            <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Bounding Box</div>
-              <div className="text-sm font-mono text-foreground whitespace-nowrap">
-                {modelStats.boundingBox.map(v => v.toFixed(0)).join(' × ')} mm
-              </div>
+          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Mass</div>
+            <div className="text-sm font-mono text-foreground whitespace-nowrap">
+              {modelStats ? (modelStats.volumeCm3 * materialDensity).toFixed(2) : '—'} g
             </div>
-          )}
+          </div>
         </div>
       </div>
     </div>

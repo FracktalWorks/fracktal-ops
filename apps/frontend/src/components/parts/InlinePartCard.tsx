@@ -12,10 +12,11 @@ export interface InlinePartCardProps {
   thumbnailUrl?: string;
   status: 'analyzing' | 'ready' | 'error';
   boundingBox?: [number, number, number];
+  volumeMm3?: number;
   
   // Configuration
   materialId: string;
-  materials: Array<{ id: string; name: string; pricePerGram: number }>;
+  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number }>;
   color: string;
   colors: string[];
   infillPercent: number;
@@ -46,6 +47,7 @@ export function InlinePartCard({
   thumbnailUrl,
   status,
   boundingBox,
+  volumeMm3,
   materialId,
   materials,
   color,
@@ -73,6 +75,7 @@ export function InlinePartCard({
     color,
     infillPercent,
     quantity,
+    volumeMm3,
   });
   const animatedTotal = useAnimatedNumber(calculatedTotalPrice || totalPrice || 0, { durationMs: 500, decimals: 2 });
   const animatedUnit = useAnimatedNumber(calculatedUnitPrice || unitPrice || 0, { durationMs: 500, decimals: 2 });

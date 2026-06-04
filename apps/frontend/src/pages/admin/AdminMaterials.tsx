@@ -37,6 +37,9 @@ export default function AdminMaterials() {
                 Colors
               </th>
               <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                Density
+              </th>
+              <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
                 Price/gram
               </th>
               <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
@@ -69,6 +72,11 @@ export default function AdminMaterials() {
                       </span>
                     )}
                   </div>
+                </td>
+                <td className="px-6 py-4">
+                  <span className="font-mono text-foreground">
+                    {material.density ? `${material.density.toFixed(2)} g/cm³` : '—'}
+                  </span>
                 </td>
                 <td className="px-6 py-4">
                   <span className="font-mono text-foreground">
