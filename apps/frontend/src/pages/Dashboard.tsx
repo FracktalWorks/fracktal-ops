@@ -3,7 +3,7 @@ import { MainLayout } from '@/components/layout/MainLayout';
 import { StatCard } from '@/components/dashboard/StatCard';
 import { RecentQuotesTable } from '@/components/dashboard/RecentQuotesTable';
 import { mockDashboardStats, mockRecentQuotes } from '@/lib/mockData';
-import { FileText, TrendingUp, DollarSign, Users, Plus, ArrowRight, Printer, Database, Sparkles } from 'lucide-react';
+import { FileText, TrendingUp, IndianRupee, Users, Plus, ArrowRight, Printer, Database, Sparkles } from 'lucide-react';
 
 export default function Dashboard() {
   return (
@@ -47,8 +47,8 @@ export default function Dashboard() {
           />
           <StatCard
             label="Avg. Quote Value"
-            value={`$${mockDashboardStats.avgQuoteValue.toFixed(2)}`}
-            icon={<DollarSign className="h-5 w-5" />}
+            value={`₹${mockDashboardStats.avgQuoteValue.toFixed(2)}`}
+            icon={<IndianRupee className="h-5 w-5" />}
             trend={{ value: 3.1, isPositive: false }}
             delay={100}
           />

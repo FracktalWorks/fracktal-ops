@@ -9,7 +9,7 @@ function calculatePrice(params) {
   const { volume, surfaceArea, material, infill, precision, quantity } = params;
   
   // Material cost
-  const materialCost = volume * material.pricePerGram * 1.24; // density factor
+  const materialCost = volume * material.pricePerGram * material.density; // using material density
   
   // Machine time cost (based on volume and precision)
   const printTime = volume * (1 / precision.layerHeight) * 0.001;

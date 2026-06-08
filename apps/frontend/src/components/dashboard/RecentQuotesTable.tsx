@@ -64,7 +64,7 @@ export function RecentQuotesTable({ quotes }: RecentQuotesTableProps) {
               <div className="text-right">
                 {quote.pricing ? (
                   <p className="font-mono font-semibold text-foreground">
-                    ${quote.pricing.totalPrice.toFixed(2)}
+                    ₹{quote.pricing.totalPrice.toLocaleString()}
                   </p>
                 ) : (
                   <p className="text-sm text-muted-foreground">—</p>

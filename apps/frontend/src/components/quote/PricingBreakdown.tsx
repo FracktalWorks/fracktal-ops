@@ -100,7 +100,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakd
                 <span className="text-sm">{item.label}</span>
               </div>
               <span className="font-mono text-sm text-foreground tabular-nums">
-                ${item.value.toFixed(2)}
+                ₹{item.value.toLocaleString()}
               </span>
             </div>
           ))}
@@ -110,7 +110,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakd
           <div className="flex items-center justify-between">
             <span className="text-sm text-muted-foreground">Unit Price</span>
             <span className="font-mono font-semibold text-foreground">
-              ${pricing.unitPrice.toFixed(2)}
+              ₹{pricing.unitPrice.toLocaleString()}
             </span>
           </div>
           <div className="flex items-center justify-between">
@@ -119,7 +119,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakd
             </span>
             <div className="relative">
               <span className="font-mono font-bold text-gradient text-2xl">
-                ${pricing.totalPrice.toFixed(2)}
+                ₹{pricing.totalPrice.toLocaleString()}
               </span>
               <div className="absolute -inset-2 bg-primary/10 blur-xl rounded-full -z-10" />
             </div>

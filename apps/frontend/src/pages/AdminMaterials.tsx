@@ -65,7 +65,7 @@ export default function AdminMaterials() {
                     <span className="font-mono text-foreground">{material.density} g/cm³</span>
                   </td>
                   <td className="px-6 py-4">
-                    <span className="font-mono text-foreground">${material.costPerKg}</span>
+                    <span className="font-mono text-foreground">₹{material.costPerKg}</span>
                   </td>
                   <td className="px-6 py-4">
                     <span className="font-mono text-foreground">{material.speedFactor}x</span>

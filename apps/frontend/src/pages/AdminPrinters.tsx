@@ -61,7 +61,7 @@ export default function AdminPrinters() {
                     </div>
                   </td>
                   <td className="px-6 py-4">
-                    <span className="font-mono text-foreground">${printer.costPerHour}/hr</span>
+                    <span className="font-mono text-foreground">₹{printer.costPerHour}/hr</span>
                   </td>
                   <td className="px-6 py-4">
                     <span className="font-mono text-foreground">{printer.nozzleDiameter}mm</span>

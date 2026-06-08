@@ -1,5 +1,5 @@
 import { MainLayout } from '@/components/layout/MainLayout';
-import { Save, Building2, DollarSign, Bell, Shield, Palette } from 'lucide-react';
+import { Save, Building2, IndianRupee, Bell, Shield, Palette } from 'lucide-react';
 
 export default function AdminSettings() {
   return (
@@ -70,7 +70,7 @@ export default function AdminSettings() {
           <div className="card-industrial p-6 space-y-5">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-success/10">
-                <DollarSign className="h-5 w-5 text-success" />
+                <IndianRupee className="h-5 w-5 text-success" />
               </div>
               <h2 className="font-semibold text-foreground">Pricing Defaults</h2>
             </div>

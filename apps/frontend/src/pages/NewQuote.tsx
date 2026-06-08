@@ -35,14 +35,29 @@ export default function NewQuote() {
     if (uploadedFile && selectedMaterial && selectedProcess && selectedInfill && selectedPrecision && selectedPrinter) {
       setIsCalculating(true);
       const timer = setTimeout(() => {
-        // Mock pricing calculation
-        const materialCost = (selectedMaterial.costPerKg * 0.042) * quantity;
-        const machineTimeCost = selectedPrinter.costPerHour * 2.3 * quantity;
-        const supportCost = 5 * quantity;
-        const startupCost = 10;
+        const volumeCm3 = 15; // simulated volume for mock file
+        const pricePerGram = selectedMaterial.costPerKg / 1000;
+        const density = selectedMaterial.density;
+        
+        // Material Cost
+        const infillFactor = 0.2 + (selectedInfill.percentage / 100) * 0.8;
+        const massGrams = volumeCm3 * density * infillFactor;
+        const materialCost = massGrams * pricePerGram * quantity;
+        
+        // Machine Time Cost (₹100/hr subsequent print hours rate)
+        const printTimeHours = volumeCm3 * 0.12 * (0.5 + selectedInfill.percentage / 200) * (0.2 / selectedPrecision.layerHeight);
+        const machineTimeCost = printTimeHours * 100 * quantity;
+        
+        // Support and startup costs
+        const supportCost = 10 * quantity;
+        const startupCost = 18;
+        
         const subtotal = materialCost + machineTimeCost + supportCost + startupCost;
         const margin = subtotal * 0.25;
-        const totalPrice = subtotal + margin;
+        
+        // Enforce Minimum Operational Cost: ₹100.00 per part
+        const rawTotalPrice = subtotal + margin;
+        const totalPrice = Math.max(100 * quantity, rawTotalPrice);
         const unitPrice = totalPrice / quantity;
 
         setPricing({
@@ -146,7 +161,7 @@ export default function NewQuote() {
                   onChange={setSelectedMaterial}
                   renderExtra={(material: Material) => (
                     <span className="text-xs font-mono text-primary/80 bg-primary/10 px-2 py-0.5 rounded">
-                      ${material.costPerKg}/kg
+                      ₹{material.costPerKg}/kg
                     </span>
                   )}
                 />

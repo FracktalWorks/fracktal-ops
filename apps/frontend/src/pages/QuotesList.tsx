@@ -105,7 +105,7 @@ export default function QuotesList() {
                     <td className="px-6 py-4">
                       {quote.pricing ? (
                         <span className="font-mono font-semibold text-foreground">
-                          ${quote.pricing.totalPrice.toFixed(2)}
+                          ₹{quote.pricing.totalPrice.toLocaleString()}
                         </span>
                       ) : (
                         <span className="text-muted-foreground">—</span>
