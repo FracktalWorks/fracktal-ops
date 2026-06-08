@@ -1,0 +1,36 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./apps/backend
+      dockerfile: Dockerfile
+    container_name: backend
+    ports:
+      - "8001:8001"
+    environment:
+      - SLICER_SERVICE_URL=http://slicer-service:8002
+    env_file:
+      - ./apps/backend/.env
+    depends_on:
+      - slicer-service
+    volumes:
+      - ./apps/backend:/app
+    networks:
+      - fracktal_net
+
+  slicer-service:
+    build:
+      context: ./apps/slicer-service
+      dockerfile: dockerfile
+    container_name: slicer-service
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./apps/slicer-service:/app
+    networks:
+      - fracktal_net
+
+networks:
+  fracktal_net:
+    driver: bridge
