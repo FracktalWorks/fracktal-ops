@@ -4,6 +4,7 @@ class SlicerOutput(BaseModel):
     printTimeSeconds: float
     filamentGrams: float
     filamentMeters: float
+    massGrams: float
     layers: int
     supportVolumeMm3: float
     infillVolumeMm3: float

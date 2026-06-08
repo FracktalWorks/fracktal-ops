@@ -29,6 +29,12 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
     Parses CuraEngine log output and the generated G-code file to extract
     print statistics such as time, filament usage, layers, and extrusion
     breakdowns by type (support, infill, shell).
+
+    Mass calculation:
+      CuraEngine reports total extruded filament volume in mm³ (stdout log).
+      massGrams = filament_volume_mm³ × PLA density (0.00124 g/mm³)
+      This is the definitive mass of material consumed to print the object.
+      A G-code header fallback is used if stdout does not contain the volume.
     """
     # --- Parse from CuraEngine stdout logs ---
     print_time_seconds = 0
@@ -42,17 +48,39 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
     if filament_match:
         filament_volume_mm3 = float(filament_match.group(1))
 
-    # --- Calculate filament weight and length ---
-    pla_density = 0.00124  # g/mm³
-    filament_grams = filament_volume_mm3 * pla_density
+    # --- Material constants ---
+    PLA_DENSITY_G_PER_MM3 = 0.00124  # g/mm³  (PLA: 1.24 g/cm³)
+    FILAMENT_RADIUS_MM = 0.875        # mm  (1.75 mm diameter filament)
+    cross_section_area = math.pi * (FILAMENT_RADIUS_MM ** 2)
 
-    radius = 0.875  # mm (for 1.75mm filament)
-    cross_section_area = math.pi * (radius ** 2)
-
+    # --- Filament length ---
     if cross_section_area > 0:
         filament_meters = (filament_volume_mm3 / cross_section_area) / 1000.0
     else:
         filament_meters = 0.0
+
+    # --- Mass of material: primary source is CuraEngine stdout volume ---
+    #     Fallback: parse the G-code header  ";Filament used: X.XXm"
+    #     so we always return a reliable value.
+    if filament_volume_mm3 == 0.0:
+        gcode_filament_match = None
+        if Path(gcode_path).exists():
+            with open(gcode_path, 'r', encoding='utf-8') as _f:
+                for _line in _f:
+                    _line = _line.strip()
+                    if not _line.startswith(';'):
+                        break  # Stop at first non-comment (header is at the top)
+                    m = re.search(r';Filament used:\s*([\d\.]+)m', _line)
+                    if m:
+                        gcode_filament_match = float(m.group(1))
+                        break
+        if gcode_filament_match is not None:
+            # Convert meters → mm³ using filament cross-section
+            filament_volume_mm3 = (gcode_filament_match * 1000.0) * cross_section_area
+
+    # massGrams = volume of extruded filament (mm³) × material density (g/mm³)
+    mass_grams = filament_volume_mm3 * PLA_DENSITY_G_PER_MM3
+    filament_grams = mass_grams  # kept for backward compatibility
 
     # --- Parse G-code for layer count and extrusion breakdown ---
     layers = 0
@@ -61,7 +89,7 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
     shell_extrusion_mm = 0.0
 
     current_state = None
-    previous_e = 0.0
+    max_e = 0.0
 
     if Path(gcode_path).exists():
         with open(gcode_path, 'r', encoding='utf-8') as f:
@@ -83,15 +111,15 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
                         if part.startswith('E'):
                             try:
                                 current_e = float(part[1:])
-                                delta_e = current_e - previous_e
-                                if delta_e > 0:
+                                if current_e > max_e:
+                                    delta_e = current_e - max_e
+                                    max_e = current_e
                                     if current_state == "SUPPORT":
                                         support_extrusion_mm += delta_e
                                     elif current_state == "INFILL":
                                         infill_extrusion_mm += delta_e
                                     elif current_state == "SHELL":
                                         shell_extrusion_mm += delta_e
-                                previous_e = current_e
                             except ValueError:
                                 pass
                             break
@@ -100,7 +128,7 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
                     for part in parts[1:]:
                         if part.startswith('E'):
                             try:
-                                previous_e = float(part[1:])
+                                max_e = float(part[1:])
                             except ValueError:
                                 pass
                             break
@@ -113,6 +141,7 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
         "printTimeSeconds": print_time_seconds,
         "filamentGrams": float(filament_grams),
         "filamentMeters": float(filament_meters),
+        "massGrams": float(mass_grams),   # mass of material used to print, in grams
         "layers": int(layers),
         "supportVolumeMm3": float(support_volume_mm3),
         "infillVolumeMm3": float(infill_volume_mm3),

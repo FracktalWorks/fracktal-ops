@@ -3,29 +3,128 @@ import tempfile
 import os
 from fastapi import HTTPException
 
+# Maps printer ID to the global quality profile directory name.
+# CuraEngine inherits from a parent definition; the quality profiles
+# are stored under the parent's name in /app/profiles/quality/.
+_PRINTER_QUALITY_DIR = {
+    "julia_basic":        "julia_extended",
+    "julia_extended":     "julia_extended",
+    "julia_intermediate": "julia_extended",
+    "julia_advanced":     "julia_extended",
+    "julia_plus":         "julia_extended",
+    "julia_pro_single":   "julia_extended",
+    "julia_pro_dual":     "julia_pro_dual",
+    "snowflake":          "julia_extended",
+}
+
+
+def _quality_profile_path(printer_id: str, quality_type: str) -> str | None:
+    """
+    Returns the path to the global quality .inst.cfg for the given printer
+    and quality type (e.g. 'normal', 'fast', 'draft'), or None if not found.
+    These profiles define the key speed / layer settings that match the GUI.
+    """
+    dir_name = _PRINTER_QUALITY_DIR.get(printer_id, printer_id)
+    filename = f"{dir_name}_global_{quality_type}.inst.cfg"
+    path = f"/app/profiles/quality/{dir_name}/{filename}"
+    return path if os.path.exists(path) else None
+
 
 def slice_object(stl_path: str, config: dict) -> dict:
     """
     Slices an STL file using CuraEngine.
     Returns the path to the generated G-code file and the raw engine log output.
     The caller is responsible for cleaning up the G-code file after use.
+
+    config keys:
+      printerId      - printer definition ID (e.g. 'julia_basic')
+      infillPercent  - infill density %
+      layerHeight    - layer height in mm
+      qualityType    - quality preset: 'normal' | 'fast' | 'draft' | 'high' etc.
+                       Loads the matching global quality profile so that speed
+                       settings match the GUI. Defaults to 'normal'.
+      speedPrint     - optional explicit print speed override (mm/s)
     """
     fd, gcode_path = tempfile.mkstemp(suffix='.gcode')
     os.close(fd)
 
+    printer_id   = config['printerId']
+    quality_type = config.get('qualityType', 'normal')
+
+    import json
+    
+    printer_def_path = f"/app/profiles/definitions/{printer_id}.def.json"
     cmd = [
         "/app/bin/CuraEngine",
         "slice",
-        "-j", f"/app/profiles/definitions/{config['printerId']}.def.json",
+        "-j", printer_def_path,
+    ]
+
+    # Load extruder definitions (required for multi-extruder printers and correct nozzle limits)
+    if os.path.exists(printer_def_path):
+        try:
+            with open(printer_def_path, 'r', encoding='utf-8') as f:
+                printer_data = json.load(f)
+                extruders = printer_data.get("metadata", {}).get("machine_extruder_trains", {})
+                for idx in sorted(extruders.keys(), key=int):
+                    extruder_id = extruders[idx]
+                    extruder_path = f"/app/profiles/extruders/{extruder_id}.def.json"
+                    if os.path.exists(extruder_path):
+                        cmd += ["-j", extruder_path]
+                
+                # Extract the nozzle size from the preferred variant (e.g., "Model 0.6 mm" -> 0.6)
+                variant_name = printer_data.get("metadata", {}).get("preferred_variant_name", "")
+                import re
+                match = re.search(r'([\d\.]+)', variant_name)
+                if match:
+                    nozzle_size = float(match.group(1))
+                    # These must apply to the extruder, so we prepend -e0
+                    cmd += [
+                        "-e0",
+                        "-s", f"machine_nozzle_size={nozzle_size}",
+                        "-s", f"line_width={nozzle_size}"
+                    ]
+        except Exception:
+            pass
+
+    # Load the global quality profile so CuraEngine uses the same speed/layer
+    # settings as the Fracktory GUI, which gives a much closer time estimate.
+    quality_path = _quality_profile_path(printer_id, quality_type)
+    if quality_path:
+        import configparser
+        cfg = configparser.ConfigParser()
+        cfg.optionxform = str
+        cfg.read(quality_path)
+        if 'values' in cfg:
+            for key, val in cfg['values'].items():
+                cmd += ["-s", f"{key}={val}"]
+
+    cmd += [
         "-s", f"infill_sparse_density={config['infillPercent']}",
         "-s", f"layer_height={config['layerHeight']}",
         "-s", "material_print_temperature=200",
         "-s", "material_bed_temperature=60",
-        "-e0",
+    ]
+    
+    if 'supportEnabled' in config and config['supportEnabled']:
+        cmd += ["-s", "support_enable=True"]
+
+    # If the caller supplies an explicit speed, forward it so it overrides
+    # whatever the quality profile defines.
+    if config.get('speedPrint'):
+        cmd += ["-s", f"speed_print={config['speedPrint']}"]
+
+    # If -e0 was not added by the nozzle size logic, add it now
+    if "-e0" not in cmd:
+        cmd += ["-e0"]
+
+    cmd += [
         "-l", stl_path,
         "-o", gcode_path,
         "-p"
     ]
+    
+    print("CURA COMMAND:", " ".join(cmd), flush=True)
 
     result = subprocess.run(cmd, capture_output=True, text=True)
 
