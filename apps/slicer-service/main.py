@@ -16,7 +16,10 @@ async def analyze_file(
     file: UploadFile = File(...),
     printerId: str = Form("fdmprinter"),
     infillPercent: int = Form(20),
-    layerHeight: float = Form(0.2)
+    layerHeight: float = Form(0.2),
+    qualityType: str = Form("normal"),   # e.g. 'normal', 'fast', 'draft', 'high'
+    speedPrint: float = Form(None),      # mm/s — overrides quality profile speed
+    supportEnabled: bool = Form(False),  # whether to enable support structures
 ):
     if not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
@@ -32,7 +35,10 @@ async def analyze_file(
         config = {
             "printerId": printerId,
             "infillPercent": infillPercent,
-            "layerHeight": layerHeight
+            "layerHeight": layerHeight,
+            "qualityType": qualityType,
+            "speedPrint": speedPrint,
+            "supportEnabled": supportEnabled,
         }
 
         # Slice the object (returns gcode path + raw logs)

@@ -1,6 +1,7 @@
 import os
 import uuid
 from typing import List
+import httpx
 from fastapi import APIRouter, UploadFile, File, HTTPException, status
 from app.api.core.supabase import supabase
 
@@ -54,11 +55,36 @@ async def upload_files(files: List[UploadFile] = File(...)):
             # Retrieve the public URL for the uploaded file
             public_url = supabase.storage.from_("models").get_public_url(unique_filename)
             
+            # Forward the file to the slicer-service
+            slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
+            analyze_url = f"{slicer_url}/analyze"
+            
+            analysis_result = None
+            try:
+                async with httpx.AsyncClient() as client:
+                    files_data = {
+                        "file": (file.filename, content, file.content_type or "application/octet-stream")
+                    }
+                    data = {
+                        "printerId": "fdmprinter",
+                        "infillPercent": "20",
+                        "layerHeight": "0.2"
+                    }
+                    # We might need a longer timeout since slicing can take some time
+                    response = await client.post(analyze_url, files=files_data, data=data, timeout=300.0)
+                    if response.status_code == 200:
+                        analysis_result = response.json()
+                    else:
+                        print(f"Failed to analyze {file.filename}: {response.status_code} - {response.text}")
+            except Exception as e:
+                print(f"Error calling slicer-service for {file.filename}: {str(e)}")
+            
             uploaded_files_info.append({
                 "original_name": file.filename,
                 "stored_name": unique_filename,
                 "url": public_url,
                 "size": len(content),
+                "analysis": analysis_result,
             })
         except Exception as e:
             raise HTTPException(
