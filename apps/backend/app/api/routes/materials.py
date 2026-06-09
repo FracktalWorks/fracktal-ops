@@ -1,0 +1,162 @@
+from typing import Optional, List
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
+from app.api.core.db import db      # shared connected Prisma instance
+
+router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# Pydantic Schemas
+# ──────────────────────────────────────────────
+
+class MaterialCreate(BaseModel):
+    name: str
+    colors: List[str]               # multiple values e.g. ["White", "Black", "Gray"]
+    density: Optional[float] = None  # g/cm³ e.g. 1.24
+    pricePerGram: int                # price in ₹ per gram
+    description: Optional[str] = None
+    isActive: bool = True
+
+
+class MaterialUpdate(BaseModel):
+    name: Optional[str] = None
+    colors: Optional[List[str]] = None   # full replacement list of colors
+    density: Optional[float] = None
+    pricePerGram: Optional[int] = None
+    description: Optional[str] = None
+    isActive: Optional[bool] = None
+
+
+# ──────────────────────────────────────────────
+# GET  /  — List all materials
+# ──────────────────────────────────────────────
+
+@router.get("/")
+async def get_materials():
+    """Return every material record, newest first."""
+    try:
+        materials = await db.material.find_many(
+            order={"createdAt": "desc"},
+        )
+        return {"materials": materials}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch materials: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# POST  /  — Create a new material
+# ──────────────────────────────────────────────
+
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_material(body: MaterialCreate):
+    """
+    Create a new material.
+
+    Body fields:
+    - **name** (str, required) — unique material name e.g. "PLA"
+    - **colors** (list[str], required) — one or more color options e.g. ["White", "Black"]
+    - **density** (float, optional) — density in g/cm³ e.g. 1.24
+    - **pricePerGram** (int, required) — price in ₹ per gram
+    - **description** (str, optional) — short description
+    - **isActive** (bool, default true)
+    """
+    try:
+        material = await db.material.create(
+            data={
+                "name": body.name,
+                "colors": body.colors,
+                "density": body.density,
+                "pricePerGram": body.pricePerGram,
+                "description": body.description,
+                "isActive": body.isActive,
+            }
+        )
+        return {"message": "Material created successfully", "material": material}
+    except Exception as e:
+        if "Unique constraint" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A material with the name '{body.name}' already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create material: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# PATCH  /{material_id}  — Edit a material
+# ──────────────────────────────────────────────
+
+@router.patch("/{material_id}")
+async def update_material(material_id: str, body: MaterialUpdate):
+    """
+    Partially update an existing material.
+    Only the fields you include in the request body will be changed.
+
+    - **colors** accepts a full replacement list e.g. ["White", "Black", "Red"]
+    - All other fields are optional
+    """
+    update_data = body.model_dump(exclude_unset=True)
+
+    if not update_data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No fields provided to update.",
+        )
+
+    try:
+        existing = await db.material.find_unique(where={"id": material_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Material with id '{material_id}' not found.",
+            )
+
+        material = await db.material.update(
+            where={"id": material_id},
+            data=update_data,
+        )
+        return {"message": "Material updated successfully", "material": material}
+    except HTTPException:
+        raise
+    except Exception as e:
+        if "Unique constraint" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A material with this name already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update material: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# DELETE  /{material_id}  — Delete a material
+# ──────────────────────────────────────────────
+
+@router.delete("/{material_id}", status_code=status.HTTP_200_OK)
+async def delete_material(material_id: str):
+    """Delete a material by its UUID."""
+    try:
+        existing = await db.material.find_unique(where={"id": material_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Material with id '{material_id}' not found.",
+            )
+
+        await db.material.delete(where={"id": material_id})
+        return {"message": f"Material '{existing.name}' deleted successfully."}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete material: {str(e)}",
+        )

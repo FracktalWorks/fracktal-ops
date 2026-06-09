@@ -5,11 +5,13 @@ from contextlib import asynccontextmanager
 import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from prisma import Prisma
+from app.api.core.db import db          # single shared Prisma instance
 from app.api.routes import upload
+from app.api.routes import materials
+from app.api.routes import processes
+from app.api.routes import printers
 
 logger = logging.getLogger("uvicorn")
-db = Prisma()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -32,7 +34,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(upload.router, prefix="/api/files", tags=["files"])
+app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
+app.include_router(materials.router,  prefix="/api/admin/materials",   tags=["materials"])
+app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["processes"])
+app.include_router(printers.router,   prefix="/api/admin/printers",    tags=["printers"])
 
 def main():
     print("Hello from Backend")
