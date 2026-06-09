@@ -1,0 +1,140 @@
+from typing import Optional
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
+from app.api.core.db import db      # shared connected Prisma instance
+
+router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# Pydantic Schemas
+# ──────────────────────────────────────────────
+
+class ProcessCreate(BaseModel):
+    name: str
+    description: Optional[str] = None
+    multiplier: float = 1.0
+    isActive: bool = True
+
+
+class ProcessUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    multiplier: Optional[float] = None
+    isActive: Optional[bool] = None
+
+
+# ──────────────────────────────────────────────
+# GET  /  — List all processes
+# ──────────────────────────────────────────────
+
+@router.get("/")
+async def get_processes():
+    """Return every process, newest first."""
+    try:
+        processes = await db.process.find_many(
+            order={"createdAt": "desc"},
+        )
+        return {"processes": processes}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch processes: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# POST  /  — Create a new process
+# ──────────────────────────────────────────────
+
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_process(body: ProcessCreate):
+    """Create a new process record."""
+    try:
+        process = await db.process.create(
+            data={
+                "name": body.name,
+                "description": body.description,
+                "multiplier": body.multiplier,
+                "isActive": body.isActive,
+            }
+        )
+        return {"message": "Process created successfully", "process": process}
+    except Exception as e:
+        if "Unique constraint" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A process with the name '{body.name}' already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create process: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# PATCH  /{process_id}  — Update a process
+# ──────────────────────────────────────────────
+
+@router.patch("/{process_id}")
+async def update_process(process_id: str, body: ProcessUpdate):
+    """Partially update an existing process."""
+    update_data = body.model_dump(exclude_unset=True)
+
+    if not update_data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No fields provided to update.",
+        )
+
+    try:
+        existing = await db.process.find_unique(where={"id": process_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Process with id '{process_id}' not found.",
+            )
+
+        process = await db.process.update(
+            where={"id": process_id},
+            data=update_data,
+        )
+        return {"message": "Process updated successfully", "process": process}
+    except HTTPException:
+        raise
+    except Exception as e:
+        if "Unique constraint" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A process with this name already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update process: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# DELETE  /{process_id}  — Delete a process
+# ──────────────────────────────────────────────
+
+@router.delete("/{process_id}", status_code=status.HTTP_200_OK)
+async def delete_process(process_id: str):
+    """Delete a process by its UUID."""
+    try:
+        existing = await db.process.find_unique(where={"id": process_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Process with id '{process_id}' not found.",
+            )
+
+        await db.process.delete(where={"id": process_id})
+        return {"message": f"Process '{existing.name}' deleted successfully."}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete process: {str(e)}",
+        )

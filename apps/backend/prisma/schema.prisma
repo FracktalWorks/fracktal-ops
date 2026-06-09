@@ -80,6 +80,7 @@ model Material {
   name         String   @unique
   description  String?
   pricePerGram Float
+  density      Float?   // g/cm³ e.g. 1.24 for PLA
   colors       String[] // e.g. ["White", "Black", "Gray"]
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
