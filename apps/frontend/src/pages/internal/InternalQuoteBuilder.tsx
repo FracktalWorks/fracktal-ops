@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
+import { uploadFiles } from '@/lib/api';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILE_SIZE = 40 * 1024 * 1024;
@@ -71,11 +72,38 @@ export default function InternalQuoteBuilder() {
 
       setIsUploading(true);
 
-      // Real STL analysis
       const analyzedFiles: AnalyzedFile[] = await Promise.all(
         validFiles.map(async (file) => {
-          const url = URL.createObjectURL(file);
-          
+          let fileInfo: any = null;
+          try {
+            const uploadRes = await uploadFiles([file]);
+            if (uploadRes && uploadRes.files && uploadRes.files.length > 0) {
+              fileInfo = uploadRes.files[0];
+            }
+          } catch (uploadErr) {
+            console.warn('Backend file upload failed in internal builder, falling back to local analysis:', uploadErr);
+          }
+
+          if (fileInfo && fileInfo.analysis) {
+            const { geometry, slicer } = fileInfo.analysis;
+            return {
+              id: crypto.randomUUID(),
+              name: file.name,
+              size: file.size,
+              type: '.' + file.name.split('.').pop()?.toLowerCase(),
+              url: fileInfo.url,
+              uploadedAt: new Date(),
+              geometryHash: geometry.geometryHash,
+              volumeMm3: geometry.volumeMm3,
+              surfaceAreaMm2: geometry.surfaceAreaMm2,
+              boundingBox: geometry.boundingBox as [number, number, number],
+              triangleCount: geometry.triangleCount,
+              isManifold: geometry.isManifold,
+              analysisStatus: 'ready' as const,
+              slicer,
+            };
+          }
+
           try {
             const result = await analyzeSTLFile(file);
             return {
@@ -83,7 +111,7 @@ export default function InternalQuoteBuilder() {
               name: file.name,
               size: file.size,
               type: '.' + file.name.split('.').pop()?.toLowerCase(),
-              url,
+              url: fileInfo?.url || URL.createObjectURL(file),
               uploadedAt: new Date(),
               geometryHash: result.geometryHash,
               volumeMm3: result.volumeMm3,
@@ -102,7 +130,7 @@ export default function InternalQuoteBuilder() {
               name: file.name,
               size: file.size,
               type: '.' + file.name.split('.').pop()?.toLowerCase(),
-              url,
+              url: fileInfo?.url || URL.createObjectURL(file),
               uploadedAt: new Date(),
               geometryHash: crypto.randomUUID().slice(0, 12),
               volumeMm3: mockVolume,

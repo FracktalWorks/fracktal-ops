@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
+import { uploadFiles } from '@/lib/api';
 
 const ACCEPTED_EXTENSIONS = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
@@ -77,15 +78,78 @@ export default function CustomerHomePage() {
     );
 
     try {
-      // Perform real STL analysis
-      const result = await analyzeSTLFile(fileWithStatus.file);
-
-      // Update progress to 80% after analysis
+      // 1. Try uploading to backend to get the real URL & slicer analysis
       setFiles((prev) =>
         prev.map((f) =>
-          f.id === fileWithStatus.id ? { ...f, progress: 80 } : f
+          f.id === fileWithStatus.id ? { ...f, progress: 40 } : f
         )
       );
+
+      let fileInfo: any = null;
+      try {
+        const uploadRes = await uploadFiles([fileWithStatus.file]);
+        if (uploadRes && uploadRes.files && uploadRes.files.length > 0) {
+          fileInfo = uploadRes.files[0];
+        }
+      } catch (uploadErr) {
+        console.warn('Backend file upload failed, falling back to local analysis:', uploadErr);
+      }
+
+      setFiles((prev) =>
+        prev.map((f) =>
+          f.id === fileWithStatus.id ? { ...f, progress: 70 } : f
+        )
+      );
+
+      // 2. If backend analysis succeeded, use its analysis (geometry + slicer)
+      if (fileInfo && fileInfo.analysis) {
+        const { geometry, slicer } = fileInfo.analysis;
+
+        // Check for duplicates using geometry hash
+        if (geometryHashes.current.has(geometry.geometryHash)) {
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === fileWithStatus.id
+                ? { ...f, status: 'duplicate', error: 'Duplicate geometry detected' }
+                : f
+            )
+          );
+          return null;
+        }
+
+        geometryHashes.current.add(geometry.geometryHash);
+
+        const analyzed: AnalyzedFile = {
+          id: fileWithStatus.id,
+          name: fileWithStatus.file.name,
+          size: fileWithStatus.file.size,
+          type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
+          url: fileInfo.url, // Supabase public URL
+          uploadedAt: new Date(),
+          rawFile: fileWithStatus.file,
+          geometryHash: geometry.geometryHash,
+          volumeMm3: geometry.volumeMm3,
+          surfaceAreaMm2: geometry.surfaceAreaMm2,
+          boundingBox: geometry.boundingBox as [number, number, number],
+          triangleCount: geometry.triangleCount,
+          isManifold: geometry.isManifold,
+          analysisStatus: 'ready',
+          slicer: slicer,
+        };
+
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === fileWithStatus.id
+              ? { ...f, status: 'ready', analyzed, progress: 100 }
+              : f
+          )
+        );
+
+        return analyzed;
+      }
+
+      // 3. Fallback to client-side STL analysis if backend failed or analysis is null (e.g. non-STL)
+      const result = await analyzeSTLFile(fileWithStatus.file);
 
       // Check for duplicates using real geometry hash
       if (geometryHashes.current.has(result.geometryHash)) {
@@ -101,12 +165,12 @@ export default function CustomerHomePage() {
 
       geometryHashes.current.add(result.geometryHash);
 
-      const analyzed: AnalyzedFile = {
+      const analyzedFallback: AnalyzedFile = {
         id: fileWithStatus.id,
         name: fileWithStatus.file.name,
         size: fileWithStatus.file.size,
         type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-        url: URL.createObjectURL(fileWithStatus.file),
+        url: fileInfo?.url || URL.createObjectURL(fileWithStatus.file),
         uploadedAt: new Date(),
         rawFile: fileWithStatus.file,
         geometryHash: result.geometryHash,
@@ -121,12 +185,12 @@ export default function CustomerHomePage() {
       setFiles((prev) =>
         prev.map((f) =>
           f.id === fileWithStatus.id
-            ? { ...f, status: 'ready', analyzed, progress: 100 }
+            ? { ...f, status: 'ready', analyzed: analyzedFallback, progress: 100 }
             : f
         )
       );
 
-      return analyzed;
+      return analyzedFallback;
     } catch (err) {
       console.error('File analysis failed:', err);
       setFiles((prev) =>
@@ -394,6 +458,7 @@ export default function CustomerHomePage() {
                       status={item.file.analysisStatus === 'ready' ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
                       boundingBox={item.file.boundingBox}
                       volumeMm3={item.file.volumeMm3}
+                      slicer={item.file.slicer}
                       materialId={item.config.materialId}
                       materials={materials}
                       color={item.config.color}

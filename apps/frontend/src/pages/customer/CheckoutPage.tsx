@@ -198,12 +198,12 @@ export default function CheckoutPage() {
       
       cart.forEach((item) => {
         console.log("Checking item file:", item.jobItem.file);
-        if (item.jobItem.file.rawFile) {
+        if (item.jobItem.file.rawFile && item.jobItem.file.url.startsWith('blob:')) {
           filesToUpload.push(item.jobItem.file.rawFile);
         }
       });
       
-      console.log("Files collected to upload:", filesToUpload);
+      console.log("Files collected to upload (only local blobs):", filesToUpload);
 
       // 2. Upload if there are any
       if (filesToUpload.length > 0) {

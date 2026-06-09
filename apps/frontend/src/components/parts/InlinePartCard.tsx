@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { X, Check, Loader2, ShoppingCart, Eye } from 'lucide-react';
+import { X, Check, Loader2, ShoppingCart, Eye, Clock, Layers, Scale, Ruler, Box, Sparkles, AlertCircle } from 'lucide-react';
+import type { SlicerData } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
@@ -13,6 +14,7 @@ export interface InlinePartCardProps {
   status: 'analyzing' | 'ready' | 'error';
   boundingBox?: [number, number, number];
   volumeMm3?: number;
+  slicer?: SlicerData;
   
   // Configuration
   materialId: string;
@@ -48,6 +50,7 @@ export function InlinePartCard({
   status,
   boundingBox,
   volumeMm3,
+  slicer,
   materialId,
   materials,
   color,
@@ -133,7 +136,7 @@ export function InlinePartCard({
     <div
       ref={cardRef}
       className={cn(
-        'bg-[#1a1a1a] rounded-xl border border-[#333] overflow-hidden hover:shadow-lg transition-all duration-300 flex h-full min-h-[610px] flex-col',
+        'bg-[#1a1a1a] rounded-xl border border-[#333] overflow-hidden hover:shadow-lg transition-all duration-300 flex h-full min-h-[740px] flex-col',
         isAdding && 'scale-[0.985] opacity-95',
         isFlying && 'pointer-events-none'
       )}
@@ -194,6 +197,64 @@ export function InlinePartCard({
             </p>
           )}
         </div>
+
+        {/* Slicer Estimates */}
+        {status === 'ready' && slicer && (
+          <div className="rounded-lg bg-[#111] border border-[#222] p-3 space-y-2 text-xs">
+            <div className="flex items-center gap-1.5 font-semibold text-primary/90 uppercase tracking-wider text-[10px]">
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              Slicer Estimates
+            </div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1.5 border-t border-[#222]">
+              <div className="flex items-center gap-1.5 text-gray-400">
+                <Clock className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                <span>Print Time:</span>
+                <span className="text-white font-medium ml-auto font-mono">
+                  {Math.floor(slicer.printTimeSeconds / 3600)}h {Math.floor((slicer.printTimeSeconds % 3600) / 60)}m
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-gray-400">
+                <Scale className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                <span>Mass:</span>
+                <span className="text-white font-medium ml-auto font-mono">{slicer.filamentGrams}g</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-gray-400">
+                <Ruler className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                <span>Filament:</span>
+                <span className="text-white font-medium ml-auto font-mono">{slicer.filamentMeters.toFixed(1)}m</span>
+              </div>
+              <div className="flex items-center gap-1.5 text-gray-400">
+                <Layers className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                <span>Layers:</span>
+                <span className="text-white font-medium ml-auto font-mono">{slicer.layers}</span>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-1 pt-2 border-t border-[#222] text-[10px] text-center text-gray-500">
+              <div>
+                <div className="font-mono text-white text-[11px] font-semibold">{(slicer.infillVolumeMm3 / 1000).toFixed(1)} cm³</div>
+                <div className="mt-0.5">Infill</div>
+              </div>
+              <div>
+                <div className="font-mono text-white text-[11px] font-semibold">{(slicer.shellVolumeMm3 / 1000).toFixed(1)} cm³</div>
+                <div className="mt-0.5">Shell</div>
+              </div>
+              <div>
+                <div className="font-mono text-white text-[11px] font-semibold">{(slicer.supportVolumeMm3 / 1000).toFixed(1)} cm³</div>
+                <div className="mt-0.5">Support</div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {status === 'ready' && !slicer && (
+          <div className="rounded-lg bg-[#111]/40 border border-[#222] p-3 text-xs text-gray-500 flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 text-gray-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-medium text-gray-400">Slicer Estimates Unavailable</p>
+              <p className="text-[10px] text-gray-600 mt-0.5">Only STL files support full slicer estimates and layers breakdown.</p>
+            </div>
+          </div>
+        )}
 
         {/* Configuration */}
         {status === 'ready' && (

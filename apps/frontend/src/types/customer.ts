@@ -13,6 +13,17 @@ export interface UploadedFile {
   rawFile?: File;
 }
 
+export interface SlicerData {
+  printTimeSeconds: number;
+  filamentGrams: number;
+  filamentMeters: number;
+  massGrams: number;
+  layers: number;
+  supportVolumeMm3: number;
+  infillVolumeMm3: number;
+  shellVolumeMm3: number;
+}
+
 export interface AnalyzedFile extends UploadedFile {
   geometryHash: string;
   volumeMm3: number;
@@ -22,6 +33,7 @@ export interface AnalyzedFile extends UploadedFile {
   isManifold: boolean;
   analysisStatus: 'pending' | 'analyzing' | 'ready' | 'error';
   analysisError?: string;
+  slicer?: SlicerData;
 }
 
 // Unit types for dimension display

@@ -49,6 +49,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "cors" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "prisma" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
@@ -61,6 +62,7 @@ dependencies = [
 requires-dist = [
     { name = "cors", specifier = ">=1.0.1" },
     { name = "fastapi", specifier = ">=0.135.3" },
+    { name = "httpx", specifier = ">=0.27.0" },
     { name = "prisma", specifier = ">=0.15.0" },
     { name = "pydantic-settings", specifier = ">=2.13.1" },
     { name = "python-dotenv", specifier = ">=1.2.2" },

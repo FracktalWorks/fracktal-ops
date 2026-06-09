@@ -7,6 +7,27 @@ const apiClient = axios.create({
   baseURL: API_BASE_URL,
 });
 
+export interface SlicerAnalysis {
+  geometry: {
+    volumeMm3: number;
+    surfaceAreaMm2: number;
+    boundingBox: number[];
+    triangleCount: number;
+    isManifold: boolean;
+    geometryHash: string;
+  };
+  slicer: {
+    printTimeSeconds: number;
+    filamentGrams: number;
+    filamentMeters: number;
+    massGrams: number;
+    layers: number;
+    supportVolumeMm3: number;
+    infillVolumeMm3: number;
+    shellVolumeMm3: number;
+  };
+}
+
 export interface UploadResponse {
   message: string;
   files: {
@@ -14,6 +35,7 @@ export interface UploadResponse {
     stored_name: string;
     url: string;
     size: number;
+    analysis: SlicerAnalysis | null;
   }[];
 }
 
