@@ -2,6 +2,9 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
 import type { PrinterOption, ProcessOption } from '@/types/internal';
+import axios from 'axios';
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
 // ===========================================
 // ADMIN STORE - Configuration management
@@ -63,6 +66,9 @@ interface AdminActions {
   
   // Settings
   updateSettings: (updates: Partial<AdminState['settings']>) => void;
+
+  // Sync Configurations
+  fetchConfigurations: () => Promise<void>;
 }
 
 // Default mock data
@@ -132,18 +138,49 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
 
       // Materials
-      addMaterial: (material) =>
-        set((state) => ({ materials: [...state.materials, material] })),
-      updateMaterial: (id, updates) =>
+      addMaterial: async (material) => {
+        try {
+          await axios.post(`${API_BASE_URL}/admin/materials/`, {
+            name: material.name,
+            colors: material.colors,
+            density: material.density,
+            pricePerGram: Math.round(material.pricePerGram),
+            description: material.description,
+            isActive: true,
+          });
+        } catch (err) {
+          console.error("Failed to add material in backend:", err);
+        }
+        set((state) => ({ materials: [...state.materials, material] }));
+      },
+      updateMaterial: async (id, updates) => {
+        try {
+          await axios.patch(`${API_BASE_URL}/admin/materials/${id}`, {
+            name: updates.name,
+            colors: updates.colors,
+            density: updates.density,
+            pricePerGram: updates.pricePerGram !== undefined ? Math.round(updates.pricePerGram) : undefined,
+            description: updates.description,
+          });
+        } catch (err) {
+          console.error("Failed to update material in backend:", err);
+        }
         set((state) => ({
           materials: state.materials.map((m) =>
             m.id === id ? { ...m, ...updates } : m
           ),
-        })),
-      deleteMaterial: (id) =>
+        }));
+      },
+      deleteMaterial: async (id) => {
+        try {
+          await axios.delete(`${API_BASE_URL}/admin/materials/${id}`);
+        } catch (err) {
+          console.error("Failed to delete material in backend:", err);
+        }
         set((state) => ({
           materials: state.materials.filter((m) => m.id !== id),
-        })),
+        }));
+      },
 
       // Infill
       addInfillOption: (option) =>
@@ -174,38 +211,157 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         })),
 
       // Printers
-      addPrinter: (printer) =>
-        set((state) => ({ printers: [...state.printers, printer] })),
-      updatePrinter: (id, updates) =>
+      addPrinter: async (printer) => {
+        try {
+          await axios.post(`${API_BASE_URL}/admin/printers/`, {
+            name: printer.name,
+            model: printer.model,
+            buildVolumeX: printer.buildVolume[0],
+            buildVolumeY: printer.buildVolume[1],
+            buildVolumeZ: printer.buildVolume[2],
+            nozzleSizeMm: printer.nozzleDiameter,
+            costPerHour: printer.costPerHour,
+            isAvailable: printer.isAvailable,
+          });
+        } catch (err) {
+          console.error("Failed to add printer in backend:", err);
+        }
+        set((state) => ({ printers: [...state.printers, printer] }));
+      },
+      updatePrinter: async (id, updates) => {
+        try {
+          await axios.patch(`${API_BASE_URL}/admin/printers/${id}`, {
+            name: updates.name,
+            model: updates.model,
+            buildVolumeX: updates.buildVolume?.[0],
+            buildVolumeY: updates.buildVolume?.[1],
+            buildVolumeZ: updates.buildVolume?.[2],
+            nozzleSizeMm: updates.nozzleDiameter,
+            costPerHour: updates.costPerHour,
+            isAvailable: updates.isAvailable,
+          });
+        } catch (err) {
+          console.error("Failed to update printer in backend:", err);
+        }
         set((state) => ({
           printers: state.printers.map((p) =>
             p.id === id ? { ...p, ...updates } : p
           ),
-        })),
-      deletePrinter: (id) =>
+        }));
+      },
+      deletePrinter: async (id) => {
+        try {
+          await axios.delete(`${API_BASE_URL}/admin/printers/${id}`);
+        } catch (err) {
+          console.error("Failed to delete printer in backend:", err);
+        }
         set((state) => ({
           printers: state.printers.filter((p) => p.id !== id),
-        })),
+        }));
+      },
 
       // Processes
-      addProcess: (process) =>
-        set((state) => ({ processes: [...state.processes, process] })),
-      updateProcess: (id, updates) =>
+      addProcess: async (process) => {
+        try {
+          await axios.post(`${API_BASE_URL}/admin/processes/`, {
+            name: process.name,
+            description: process.description,
+            multiplier: process.baseMultiplier,
+            isActive: true,
+          });
+        } catch (err) {
+          console.error("Failed to add process in backend:", err);
+        }
+        set((state) => ({ processes: [...state.processes, process] }));
+      },
+      updateProcess: async (id, updates) => {
+        try {
+          await axios.patch(`${API_BASE_URL}/admin/processes/${id}`, {
+            name: updates.name,
+            description: updates.description,
+            multiplier: updates.baseMultiplier,
+          });
+        } catch (err) {
+          console.error("Failed to update process in backend:", err);
+        }
         set((state) => ({
           processes: state.processes.map((p) =>
             p.id === id ? { ...p, ...updates } : p
           ),
-        })),
-      deleteProcess: (id) =>
+        }));
+      },
+      deleteProcess: async (id) => {
+        try {
+          await axios.delete(`${API_BASE_URL}/admin/processes/${id}`);
+        } catch (err) {
+          console.error("Failed to delete process in backend:", err);
+        }
         set((state) => ({
           processes: state.processes.filter((p) => p.id !== id),
-        })),
+        }));
+      },
 
       // Settings
       updateSettings: (updates) =>
         set((state) => ({
           settings: { ...state.settings, ...updates },
         })),
+
+      // Sync Configurations
+      fetchConfigurations: async () => {
+        // 1. Fetch Materials
+        try {
+          const res = await axios.get(`${API_BASE_URL}/admin/materials/`);
+          if (res.data && Array.isArray(res.data.materials)) {
+            const mapped = res.data.materials.map((m: any) => ({
+              id: m.id,
+              name: m.name,
+              colors: m.colors || [],
+              pricePerGram: m.pricePerGram,
+              description: m.description || undefined,
+              density: m.density || undefined,
+            }));
+            set({ materials: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch materials from backend:", err);
+        }
+
+        // 2. Fetch Printers
+        try {
+          const res = await axios.get(`${API_BASE_URL}/admin/printers/`);
+          if (res.data && Array.isArray(res.data.printers)) {
+            const mapped = res.data.printers.map((p: any) => ({
+              id: p.id,
+              name: p.name,
+              model: p.model,
+              buildVolume: [p.buildVolumeX || 0, p.buildVolumeY || 0, p.buildVolumeZ || 0] as [number, number, number],
+              nozzleDiameter: p.nozzleSizeMm || 0,
+              costPerHour: p.costPerHour || 0,
+              isAvailable: p.isAvailable ?? true,
+            }));
+            set({ printers: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch printers from backend:", err);
+        }
+
+        // 3. Fetch Processes
+        try {
+          const res = await axios.get(`${API_BASE_URL}/admin/processes/`);
+          if (res.data && Array.isArray(res.data.processes)) {
+            const mapped = res.data.processes.map((pr: any) => ({
+              id: pr.id,
+              name: pr.name,
+              description: pr.description || undefined,
+              baseMultiplier: pr.multiplier || 1.0,
+            }));
+            set({ processes: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch processes from backend:", err);
+        }
+      },
     }),
     {
       name: 'fracktal-admin-store',

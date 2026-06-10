@@ -1,22 +1,305 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
-
 generator client {
   provider = "prisma-client-py"
 }
 
 datasource db {
-  provider = "postgresql"
-  url = env("DATABASE_URL")
-  directUrl= env("DIRECT_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
-// ============================================================
-// ENUMS
-// ============================================================
+model Material {
+  id             String          @id @default(uuid()) @db.Uuid
+  name           String          @unique
+  description    String?
+  pricePerGram   Float
+  colors         String[]
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  density        Float?
+  jobItems       JobItem[]
+  quoteLineItems QuoteLineItem[]
+
+  @@map("materials")
+}
+
+model Process {
+  id             String          @id @default(uuid()) @db.Uuid
+  name           String          @unique
+  description    String?
+  multiplier     Float           @default(1.0)
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  quoteLineItems QuoteLineItem[]
+
+  @@map("processes")
+}
+
+model Printer {
+  id             String          @id @default(uuid()) @db.Uuid
+  name           String
+  model          String
+  buildVolumeX   Float
+  buildVolumeY   Float
+  buildVolumeZ   Float
+  nozzleSizeMm   Float
+  costPerHour    Float
+  isAvailable    Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  quoteLineItems QuoteLineItem[]
+
+  @@map("printers")
+}
+
+model InfillOption {
+  id             String          @id @default(uuid()) @db.Uuid
+  label          String          @unique
+  percent        Int
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  jobItems       JobItem[]
+  quoteLineItems QuoteLineItem[]
+
+  @@map("infill_options")
+}
+
+model PrecisionOption {
+  id             String          @id @default(uuid()) @db.Uuid
+  label          String          @unique
+  layerHeightMm  Float
+  multiplier     Float           @default(1.0)
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  jobItems       JobItem[]
+  quoteLineItems QuoteLineItem[]
+
+  @@map("precision_options")
+}
+
+model SystemSettings {
+  id                String   @id @default(uuid()) @db.Uuid
+  companyName       String
+  companyEmail      String
+  defaultTaxRate    Float    @default(18.0)
+  defaultMargin     Float    @default(35.0)
+  maxFileSizeMb     Int      @default(40)
+  maxFilesPerUpload Int      @default(50)
+  quoteValidityDays Int      @default(30)
+  updatedAt         DateTime @updatedAt
+
+  @@map("system_settings")
+}
+
+model Customer {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  email     String   @unique
+  phone     String
+  company   String?
+  address   String?
+  city      String?
+  state     String?
+  pincode   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  jobs      Job[]
+  orders    Order[]
+  quotes    Quote[]
+
+  @@map("customers")
+}
+
+model UploadedFile {
+  id             String          @id @default(uuid()) @db.Uuid
+  originalName   String
+  fileUrl        String
+  fileSizeBytes  Int
+  fileType       String
+  geometryHash   String
+  volumeMm3      Float?
+  surfaceAreaMm2 Float?
+  boundingBoxX   Float?
+  boundingBoxY   Float?
+  boundingBoxZ   Float?
+  triangleCount  Int?
+  isManifold     Boolean?
+  analysisStatus AnalysisStatus  @default(pending)
+  uploadedAt     DateTime        @default(now())
+  jobItems       JobItem[]
+  quoteLineItems QuoteLineItem[]
+
+  @@map("uploaded_files")
+}
+
+model Job {
+  id         String    @id @default(uuid()) @db.Uuid
+  customerId String    @db.Uuid
+  status     String    @default("active")
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  items      JobItem[]
+  customer   Customer  @relation(fields: [customerId], references: [id])
+
+  @@map("jobs")
+}
+
+model JobItem {
+  id                String          @id @default(uuid()) @db.Uuid
+  jobId             String          @db.Uuid
+  fileId            String          @db.Uuid
+  materialId        String          @db.Uuid
+  color             String
+  infillOptionId    String          @db.Uuid
+  precisionOptionId String          @db.Uuid
+  quantity          Int             @default(1)
+  unitPrice         Float
+  totalPrice        Float
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  cartItems         CartItem[]
+  file              UploadedFile    @relation(fields: [fileId], references: [id])
+  infillOption      InfillOption    @relation(fields: [infillOptionId], references: [id])
+  job               Job             @relation(fields: [jobId], references: [id])
+  material          Material        @relation(fields: [materialId], references: [id])
+  precisionOption   PrecisionOption @relation(fields: [precisionOptionId], references: [id])
+  orderItems        OrderItem[]
+
+  @@map("job_items")
+}
+
+model CartItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  jobItemId  String   @db.Uuid
+  quantity   Int
+  unitPrice  Float
+  totalPrice Float
+  addedAt    DateTime @default(now())
+  jobItem    JobItem  @relation(fields: [jobItemId], references: [id])
+
+  @@map("cart_items")
+}
+
+model Order {
+  id                String         @id @default(uuid()) @db.Uuid
+  orderNumber       String         @unique
+  customerId        String         @db.Uuid
+  status            OrderStatus    @default(placed)
+  deliveryMethod    DeliveryMethod
+  deliveryCost      Float
+  estimatedDays     Int
+  paymentMethod     PaymentMethod
+  subtotal          Float
+  taxAmount         Float
+  totalAmount       Float
+  estimatedDelivery DateTime?
+  trackingNumber    String?
+  placedAt          DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  items             OrderItem[]
+  customer          Customer       @relation(fields: [customerId], references: [id])
+  quotes            Quote[]
+
+  @@map("orders")
+}
+
+model OrderItem {
+  id         String  @id @default(uuid()) @db.Uuid
+  orderId    String  @db.Uuid
+  jobItemId  String  @db.Uuid
+  quantity   Int
+  unitPrice  Float
+  totalPrice Float
+  jobItem    JobItem @relation(fields: [jobItemId], references: [id])
+  order      Order   @relation(fields: [orderId], references: [id])
+
+  @@map("order_items")
+}
+
+model Quote {
+  id             String          @id @default(uuid()) @db.Uuid
+  customerId     String          @db.Uuid
+  orderId        String?         @db.Uuid
+  createdById    String          @db.Uuid
+  status         QuoteStatus     @default(draft)
+  validUntil     DateTime
+  subtotal       Float
+  taxAmount      Float
+  totalAmount    Float
+  discountAmount Float           @default(0)
+  internalNotes  String?
+  customerNotes  String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  lineItems      QuoteLineItem[]
+  createdBy      InternalUser    @relation(fields: [createdById], references: [id])
+  customer       Customer        @relation(fields: [customerId], references: [id])
+  order          Order?          @relation(fields: [orderId], references: [id])
+
+  @@map("quotes")
+}
+
+model QuoteLineItem {
+  id                String           @id @default(uuid()) @db.Uuid
+  quoteId           String           @db.Uuid
+  fileId            String?          @db.Uuid
+  materialId        String?          @db.Uuid
+  processId         String?          @db.Uuid
+  printerId         String?          @db.Uuid
+  infillOptionId    String?          @db.Uuid
+  precisionOptionId String?          @db.Uuid
+  color             String?
+  quantity          Int              @default(1)
+  supportType       SupportType      @default(none)
+  supportDensity    Float?
+  printTimeSeconds  Int?
+  filamentGrams     Float?
+  filamentMeters    Float?
+  layers            Int?
+  supportVolumeMm3  Float?
+  infillVolumeMm3   Float?
+  shellVolumeMm3    Float?
+  materialCost      Float?
+  machineTimeCost   Float?
+  supportCost       Float?
+  laborCost         Float?
+  overheadCost      Float?
+  calculatedPrice   Float
+  overridePrice     Float?
+  finalPrice        Float
+  margin            Float?
+  marginPercent     Float?
+  internalNotes     String?
+  label             String?
+  createdAt         DateTime         @default(now())
+  file              UploadedFile?    @relation(fields: [fileId], references: [id])
+  infillOption      InfillOption?    @relation(fields: [infillOptionId], references: [id])
+  material          Material?        @relation(fields: [materialId], references: [id])
+  precisionOption   PrecisionOption? @relation(fields: [precisionOptionId], references: [id])
+  printer           Printer?         @relation(fields: [printerId], references: [id])
+  process           Process?         @relation(fields: [processId], references: [id])
+  quote             Quote            @relation(fields: [quoteId], references: [id])
+
+  @@map("quote_line_items")
+}
+
+model InternalUser {
+  id           String           @id @default(uuid()) @db.Uuid
+  name         String
+  email        String           @unique
+  passwordHash String
+  role         InternalUserRole @default(sales)
+  isActive     Boolean          @default(true)
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  quotes       Quote[]
+
+  @@map("internal_users")
+}
 
 enum OrderStatus {
   placed
@@ -70,341 +353,3 @@ enum InternalUserRole {
   ops
   admin
 }
-
-// ============================================================
-// ADMIN CONFIG TABLES
-// ============================================================
-
-model Material {
-  id           String   @id @default(uuid()) @db.Uuid
-  name         String   @unique
-  description  String?
-  pricePerGram Float
-  density      Float?   // g/cm³ e.g. 1.24 for PLA
-  colors       String[] // e.g. ["White", "Black", "Gray"]
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  jobItems       JobItem[]
-  quoteLineItems QuoteLineItem[]
-
-  @@map("materials")
-}
-
-model Process {
-  id          String   @id @default(uuid()) @db.Uuid
-  name        String   @unique // e.g. FDM, SLA, SLS
-  description String?
-  multiplier  Float    @default(1.0)
-  isActive    Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  quoteLineItems QuoteLineItem[]
-
-  @@map("processes")
-}
-
-model Printer {
-  id           String   @id @default(uuid()) @db.Uuid
-  name         String
-  model        String
-  buildVolumeX Float    // mm
-  buildVolumeY Float    // mm
-  buildVolumeZ Float    // mm
-  nozzleSizeMm Float
-  costPerHour  Float
-  isAvailable  Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  quoteLineItems QuoteLineItem[]
-
-  @@map("printers")
-}
-
-model InfillOption {
-  id        String   @id @default(uuid()) @db.Uuid
-  label     String   @unique // e.g. "Light", "Standard", "Strong", "Solid"
-  percent   Int      // 10, 20, 50, 100
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  jobItems       JobItem[]
-  quoteLineItems QuoteLineItem[]
-
-  @@map("infill_options")
-}
-
-model PrecisionOption {
-  id            String   @id @default(uuid()) @db.Uuid
-  label         String   @unique // e.g. "Draft", "Standard", "High"
-  layerHeightMm Float    // 0.3, 0.2, 0.1
-  multiplier    Float    @default(1.0)
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  jobItems       JobItem[]
-  quoteLineItems QuoteLineItem[]
-
-  @@map("precision_options")
-}
-
-model SystemSettings {
-  id                String   @id @default(uuid()) @db.Uuid
-  companyName       String
-  companyEmail      String
-  defaultTaxRate    Float    @default(18.0) // percentage
-  defaultMargin     Float    @default(35.0) // percentage
-  maxFileSizeMb     Int      @default(40)
-  maxFilesPerUpload Int      @default(50)
-  quoteValidityDays Int      @default(30)
-  updatedAt         DateTime @updatedAt
-
-  @@map("system_settings")
-}
-
-// ============================================================
-// CUSTOMER TABLES
-// ============================================================
-
-model Customer {
-  id        String   @id @default(uuid()) @db.Uuid
-  name      String
-  email     String   @unique
-  phone     String
-  company   String?
-  address   String?
-  city      String?
-  state     String?
-  pincode   String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  jobs   Job[]
-  orders Order[]
-  quotes Quote[]
-
-  @@map("customers")
-}
-
-model UploadedFile {
-  id             String         @id @default(uuid()) @db.Uuid
-  originalName   String
-  fileUrl        String
-  fileSizeBytes  Int
-  fileType       String         // stl, step, obj, etc.
-  geometryHash   String         // for duplicate detection
-  volumeMm3      Float?
-  surfaceAreaMm2 Float?
-  boundingBoxX   Float?
-  boundingBoxY   Float?
-  boundingBoxZ   Float?
-  triangleCount  Int?
-  isManifold     Boolean?
-  analysisStatus AnalysisStatus @default(pending)
-  uploadedAt     DateTime       @default(now())
-
-  jobItems       JobItem[]
-  quoteLineItems QuoteLineItem[]
-
-  @@map("uploaded_files")
-}
-
-// ============================================================
-// JOB & CART TABLES
-// ============================================================
-
-model Job {
-  id         String   @id @default(uuid()) @db.Uuid
-  customerId String   @db.Uuid
-  status     String   @default("active") // active, checked_out, abandoned
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-
-  customer Customer  @relation(fields: [customerId], references: [id])
-  items    JobItem[]
-
-  @@map("jobs")
-}
-
-model JobItem {
-  id                String   @id @default(uuid()) @db.Uuid
-  jobId             String   @db.Uuid
-  fileId            String   @db.Uuid
-  materialId        String   @db.Uuid
-  color             String
-  infillOptionId    String   @db.Uuid
-  precisionOptionId String   @db.Uuid
-  quantity          Int      @default(1)
-  unitPrice         Float
-  totalPrice        Float
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
-
-  job             Job             @relation(fields: [jobId], references: [id])
-  file            UploadedFile    @relation(fields: [fileId], references: [id])
-  material        Material        @relation(fields: [materialId], references: [id])
-  infillOption    InfillOption    @relation(fields: [infillOptionId], references: [id])
-  precisionOption PrecisionOption @relation(fields: [precisionOptionId], references: [id])
-
-  cartItems  CartItem[]
-  orderItems OrderItem[]
-
-  @@map("job_items")
-}
-
-model CartItem {
-  id         String   @id @default(uuid()) @db.Uuid
-  jobItemId  String   @db.Uuid
-  quantity   Int
-  unitPrice  Float
-  totalPrice Float
-  addedAt    DateTime @default(now())
-
-  jobItem JobItem @relation(fields: [jobItemId], references: [id])
-
-  @@map("cart_items")
-}
-
-// ============================================================
-// ORDER TABLES
-// ============================================================
-
-model Order {
-  id                String         @id @default(uuid()) @db.Uuid
-  orderNumber       String         @unique // Format: FW-<base36-timestamp>
-  customerId        String         @db.Uuid
-  status            OrderStatus    @default(placed)
-  deliveryMethod    DeliveryMethod
-  deliveryCost      Float
-  estimatedDays     Int
-  paymentMethod     PaymentMethod
-  subtotal          Float
-  taxAmount         Float
-  totalAmount       Float
-  estimatedDelivery DateTime?
-  trackingNumber    String?
-  placedAt          DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
-
-  customer Customer    @relation(fields: [customerId], references: [id])
-  items    OrderItem[]
-  quotes   Quote[]
-
-  @@map("orders")
-}
-
-model OrderItem {
-  id         String @id @default(uuid()) @db.Uuid
-  orderId    String @db.Uuid
-  jobItemId  String @db.Uuid
-  quantity   Int
-  unitPrice  Float
-  totalPrice Float
-
-  order   Order   @relation(fields: [orderId], references: [id])
-  jobItem JobItem @relation(fields: [jobItemId], references: [id])
-
-  @@map("order_items")
-}
-
-// ============================================================
-// QUOTE TABLES
-// ============================================================
-
-model Quote {
-  id             String      @id @default(uuid()) @db.Uuid
-  customerId     String      @db.Uuid
-  orderId        String?     @db.Uuid
-  createdById    String      @db.Uuid
-  status         QuoteStatus @default(draft)
-  validUntil     DateTime
-  subtotal       Float
-  taxAmount      Float
-  totalAmount    Float
-  discountAmount Float       @default(0)
-  internalNotes  String?
-  customerNotes  String?
-  createdAt      DateTime    @default(now())
-  updatedAt      DateTime    @updatedAt
-
-  customer  Customer        @relation(fields: [customerId], references: [id])
-  order     Order?          @relation(fields: [orderId], references: [id])
-  createdBy InternalUser    @relation(fields: [createdById], references: [id])
-  lineItems QuoteLineItem[]
-
-  @@map("quotes")
-}
-
-model QuoteLineItem {
-  id                String      @id @default(uuid()) @db.Uuid
-  quoteId           String      @db.Uuid
-  fileId            String?     @db.Uuid // null for custom line items (design fee, assembly, etc.)
-  materialId        String?     @db.Uuid
-  processId         String?     @db.Uuid
-  printerId         String?     @db.Uuid
-  infillOptionId    String?     @db.Uuid
-  precisionOptionId String?     @db.Uuid
-  color             String?
-  quantity          Int         @default(1)
-  supportType       SupportType @default(none)
-  supportDensity    Float?
-
-  // Slicer output
-  printTimeSeconds Int?
-  filamentGrams    Float?
-  filamentMeters   Float?
-  layers           Int?
-  supportVolumeMm3 Float?
-  infillVolumeMm3  Float?
-  shellVolumeMm3   Float?
-
-  // Pricing
-  materialCost    Float?
-  machineTimeCost Float?
-  supportCost     Float?
-  laborCost       Float?
-  overheadCost    Float?
-  calculatedPrice Float
-  overridePrice   Float?
-  finalPrice      Float
-  margin          Float?
-  marginPercent   Float?
-
-  internalNotes String?
-  label         String?  // for custom line items e.g. "Design Fee"
-  createdAt     DateTime @default(now())
-
-  quote           Quote            @relation(fields: [quoteId], references: [id])
-  file            UploadedFile?    @relation(fields: [fileId], references: [id])
-  material        Material?        @relation(fields: [materialId], references: [id])
-  process         Process?         @relation(fields: [processId], references: [id])
-  printer         Printer?         @relation(fields: [printerId], references: [id])
-  infillOption    InfillOption?    @relation(fields: [infillOptionId], references: [id])
-  precisionOption PrecisionOption? @relation(fields: [precisionOptionId], references: [id])
-
-  @@map("quote_line_items")
-}
-
-// ============================================================
-// INTERNAL USER TABLE
-// ============================================================
-
-model InternalUser {
-  id           String           @id @default(uuid()) @db.Uuid
-  name         String
-  email        String           @unique
-  passwordHash String
-  role         InternalUserRole @default(sales)
-  isActive     Boolean          @default(true)
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
-
-  quotes Quote[]
-
-  @@map("internal_users")
-} 

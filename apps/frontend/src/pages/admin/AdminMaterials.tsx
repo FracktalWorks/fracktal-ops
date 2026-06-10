@@ -1,8 +1,67 @@
+import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
-import { Plus, Pencil, Trash2, Database } from 'lucide-react';
+import { Plus, Pencil, Trash2, Database, X } from 'lucide-react';
 
 export default function AdminMaterials() {
-  const { materials } = useAdminStore();
+  const { materials, addMaterial, updateMaterial, deleteMaterial } = useAdminStore();
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
+  const [selectedMaterial, setSelectedMaterial] = useState<any>(null);
+
+  // Form states
+  const [name, setName] = useState('');
+  const [colors, setColors] = useState('');
+  const [density, setDensity] = useState('');
+  const [pricePerGram, setPricePerGram] = useState('');
+  const [description, setDescription] = useState('');
+
+  const openAddModal = () => {
+    setName('');
+    setColors('White, Black, Gray');
+    setDensity('1.24');
+    setPricePerGram('8');
+    setDescription('');
+    setModalMode('add');
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (material: any) => {
+    setSelectedMaterial(material);
+    setName(material.name);
+    setColors(material.colors.join(', '));
+    setDensity(material.density?.toString() || '');
+    setPricePerGram(material.pricePerGram.toString());
+    setDescription(material.description || '');
+    setModalMode('edit');
+    setIsModalOpen(true);
+  };
+
+  const handleSave = () => {
+    const colorList = colors.split(',').map(c => c.trim()).filter(Boolean);
+    const materialData = {
+      name,
+      colors: colorList,
+      density: density ? parseFloat(density) : undefined,
+      pricePerGram: parseFloat(pricePerGram) || 0,
+      description: description || undefined,
+    };
+
+    if (modalMode === 'add') {
+      addMaterial({
+        id: crypto.randomUUID(),
+        ...materialData,
+      });
+    } else {
+      updateMaterial(selectedMaterial.id, materialData);
+    }
+    setIsModalOpen(false);
+  };
+
+  const handleDelete = (id: string) => {
+    if (confirm("Are you sure you want to delete this material?")) {
+      deleteMaterial(id);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -19,7 +78,7 @@ export default function AdminMaterials() {
             </p>
           </div>
         </div>
-        <button className="btn-primary">
+        <button onClick={openAddModal} className="btn-primary">
           <Plus className="h-4 w-4" />
           Add Material
         </button>
@@ -90,10 +149,16 @@ export default function AdminMaterials() {
                 </td>
                 <td className="px-6 py-4 text-right">
                   <div className="flex justify-end gap-2">
-                    <button className="p-2 rounded hover:bg-muted transition-colors">
+                    <button 
+                      onClick={() => openEditModal(material)}
+                      className="p-2 rounded hover:bg-muted transition-colors"
+                    >
                       <Pencil className="h-4 w-4 text-muted-foreground" />
                     </button>
-                    <button className="p-2 rounded hover:bg-destructive/10 transition-colors">
+                    <button 
+                      onClick={() => handleDelete(material.id)}
+                      className="p-2 rounded hover:bg-destructive/10 transition-colors"
+                    >
                       <Trash2 className="h-4 w-4 text-destructive" />
                     </button>
                   </div>
@@ -103,6 +168,93 @@ export default function AdminMaterials() {
           </tbody>
         </table>
       </div>
+
+      {/* Glassmorphic Modal Dialog */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <div className="card-industrial w-full max-w-md p-6 space-y-4 relative bg-background border border-border rounded-xl shadow-2xl">
+            <button 
+              onClick={() => setIsModalOpen(false)}
+              className="absolute top-4 right-4 text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <h2 className="text-xl font-bold text-foreground">
+              {modalMode === 'add' ? 'Add Material' : 'Edit Material'}
+            </h2>
+            <div className="space-y-3">
+              <div>
+                <label className="text-sm font-medium text-foreground">Name</label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="input-field mt-1 w-full"
+                  placeholder="e.g. PLA"
+                />
+              </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Colors (comma separated)</label>
+                <input
+                  type="text"
+                  value={colors}
+                  onChange={(e) => setColors(e.target.value)}
+                  className="input-field mt-1 w-full"
+                  placeholder="e.g. White, Black, Gray"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-sm font-medium text-foreground">Density (g/cm³)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={density}
+                    onChange={(e) => setDensity(e.target.value)}
+                    className="input-field mt-1 w-full"
+                    placeholder="e.g. 1.24"
+                  />
+                </div>
+                <div>
+                  <label className="text-sm font-medium text-foreground">Price per Gram (₹)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    value={pricePerGram}
+                    onChange={(e) => setPricePerGram(e.target.value)}
+                    className="input-field mt-1 w-full"
+                    placeholder="e.g. 8"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Description</label>
+                <textarea
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="input-field mt-1 w-full h-20 resize-none"
+                  placeholder="Optional material description"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button 
+                onClick={() => setIsModalOpen(false)}
+                className="btn-secondary"
+              >
+                Cancel
+              </button>
+              <button 
+                onClick={handleSave}
+                className="btn-primary"
+                disabled={!name || !pricePerGram}
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

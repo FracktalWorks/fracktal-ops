@@ -1,7 +1,7 @@
 import axios from 'axios';
 
-// Ensure the API URL has a fallback to the default localhost 8001 port just in case .env isn't loaded
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
+// Ensure the API URL has a fallback of empty string (relative routes) if .env isn't loaded
+const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
