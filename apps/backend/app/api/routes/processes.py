@@ -79,7 +79,7 @@ async def create_process(body: ProcessCreate):
 @router.patch("/{process_id}")
 async def update_process(process_id: str, body: ProcessUpdate):
     """Partially update an existing process."""
-    update_data = body.model_dump(exclude_unset=True)
+    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
 
     if not update_data:
         raise HTTPException(

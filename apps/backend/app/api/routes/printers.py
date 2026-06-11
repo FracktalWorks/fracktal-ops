@@ -86,7 +86,7 @@ async def create_printer(body: PrinterCreate):
 @router.patch("/{printer_id}")
 async def update_printer(printer_id: str, body: PrinterUpdate):
     """Partially update an existing printer."""
-    update_data = body.model_dump(exclude_unset=True)
+    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
 
     if not update_data:
         raise HTTPException(
