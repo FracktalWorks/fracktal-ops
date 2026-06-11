@@ -57,6 +57,7 @@ model Printer {
 model InfillOption {
   id             String          @id @default(uuid()) @db.Uuid
   label          String          @unique
+  description    String?
   percent        Int
   isActive       Boolean         @default(true)
   createdAt      DateTime        @default(now())

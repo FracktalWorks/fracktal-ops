@@ -1,0 +1,156 @@
+from typing import Optional
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
+from app.api.core.db import db      # shared connected Prisma instance
+
+router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# Pydantic Schemas
+# ──────────────────────────────────────────────
+
+class InfillCreate(BaseModel):
+    label: str                        # human-readable name e.g. "Light (10%)"
+    description: Optional[str] = None # short description e.g. "Good for non-structural parts"
+    percent: int                      # infill percentage e.g. 10, 20, 50, 100
+    isActive: bool = True
+
+
+class InfillUpdate(BaseModel):
+    label: Optional[str] = None
+    description: Optional[str] = None
+    percent: Optional[int] = None
+    isActive: Optional[bool] = None
+
+
+# ──────────────────────────────────────────────
+# GET  /  — List all infill options
+# ──────────────────────────────────────────────
+
+@router.get("/")
+async def get_infill_options():
+    """Return every infill option, ordered by percent ascending."""
+    try:
+        infill_options = await db.infilloption.find_many(
+            order={"percent": "asc"},
+        )
+        return {"infillOptions": infill_options}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch infill options: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# POST  /  — Create a new infill option
+# ──────────────────────────────────────────────
+
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_infill_option(body: InfillCreate):
+    """
+    Create a new infill option.
+
+    Body fields:
+    - **label** (str, required) — unique display name e.g. \"Light (10%)\"
+    - **description** (str, optional) — short description
+    - **percent** (int, required) — infill percentage e.g. 10, 20, 50, 100
+    - **isActive** (bool, default true)
+    """
+    try:
+        infill_option = await db.infilloption.create(
+            data={
+                "label": body.label,
+                "description": body.description,
+                "percent": body.percent,
+                "isActive": body.isActive,
+            }
+        )
+        return {"message": "Infill option created successfully", "infillOption": infill_option}
+    except Exception as e:
+        if "Unique constraint" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"An infill option with the label '{body.label}' already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create infill option: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# PATCH  /{infill_id}  — Partially update an infill option
+# ──────────────────────────────────────────────
+
+@router.patch("/{infill_id}")
+async def update_infill_option(infill_id: str, body: InfillUpdate):
+    """
+    Partially update an existing infill option.
+    Only the fields you include in the request body will be changed —
+    any field you omit is left untouched in the database.
+
+    - **label** — new display name (must remain unique)
+    - **percent** — new percentage value
+    - **isActive** — toggle active state
+    """
+    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
+
+    if not update_data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No fields provided to update.",
+        )
+
+    try:
+        existing = await db.infilloption.find_unique(where={"id": infill_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Infill option with id '{infill_id}' not found.",
+            )
+
+        infill_option = await db.infilloption.update(
+            where={"id": infill_id},
+            data=update_data,
+        )
+        return {"message": "Infill option updated successfully", "infillOption": infill_option}
+    except HTTPException:
+        raise
+    except Exception as e:
+        if "Unique constraint" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An infill option with this label already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update infill option: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# DELETE  /{infill_id}  — Delete an infill option
+# ──────────────────────────────────────────────
+
+@router.delete("/{infill_id}", status_code=status.HTTP_200_OK)
+async def delete_infill_option(infill_id: str):
+    """Delete an infill option by its UUID."""
+    try:
+        existing = await db.infilloption.find_unique(where={"id": infill_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Infill option with id '{infill_id}' not found.",
+            )
+
+        await db.infilloption.delete(where={"id": infill_id})
+        return {"message": f"Infill option '{existing.label}' deleted successfully."}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete infill option: {str(e)}",
+        )

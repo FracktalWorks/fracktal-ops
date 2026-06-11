@@ -101,7 +101,7 @@ async def update_material(material_id: str, body: MaterialUpdate):
     - **colors** accepts a full replacement list e.g. ["White", "Black", "Red"]
     - All other fields are optional
     """
-    update_data = body.model_dump(exclude_unset=True)
+    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
 
     if not update_data:
         raise HTTPException(

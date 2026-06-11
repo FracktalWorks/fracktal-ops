@@ -10,6 +10,7 @@ from app.api.routes import upload
 from app.api.routes import materials
 from app.api.routes import processes
 from app.api.routes import printers
+from app.api.routes import infill
 
 logger = logging.getLogger("uvicorn")
 
@@ -38,6 +39,7 @@ app.include_router(upload.router,     prefix="/api/files",             tags=["fi
 app.include_router(materials.router,  prefix="/api/admin/materials",   tags=["materials"])
 app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["processes"])
 app.include_router(printers.router,   prefix="/api/admin/printers",    tags=["printers"])
+app.include_router(infill.router,     prefix="/api/admin/infill",       tags=["infill"])
 
 def main():
     print("Hello from Backend")
