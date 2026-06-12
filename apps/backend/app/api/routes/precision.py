@@ -1,0 +1,178 @@
+from typing import Optional
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
+from app.api.core.db import db      # shared connected Prisma instance
+
+router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# Pydantic Schemas
+# ──────────────────────────────────────────────
+
+class PrecisionCreate(BaseModel):
+    name: str                          # human-readable label  e.g. "Draft", "Standard", "Fine"
+    sizeInMm: float                    # layer height in mm    e.g. 0.3, 0.2, 0.1
+    description: Optional[str] = None # short description     e.g. "Fast printing, visible layers"
+    multiplier: float = 1.0           # price multiplier      e.g. 1.0, 1.5, 2.0
+    isActive: bool = True
+
+
+class PrecisionUpdate(BaseModel):
+    name: Optional[str] = None
+    sizeInMm: Optional[float] = None
+    description: Optional[str] = None
+    multiplier: Optional[float] = None
+    isActive: Optional[bool] = None
+
+
+# ──────────────────────────────────────────────
+# GET  /  — List all precision levels
+# ──────────────────────────────────────────────
+
+@router.get("/")
+async def get_precision_levels():
+    """Return every precision level, ordered by layer height ascending (coarsest → finest)."""
+    try:
+        precision_levels = await db.precisionoption.find_many(
+            order={"layerHeightMm": "asc"},
+        )
+        return {"precisionLevels": precision_levels}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch precision levels: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# POST  /  — Create a new precision level
+# ──────────────────────────────────────────────
+
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_precision_level(body: PrecisionCreate):
+    """
+    Create a new precision level.
+
+    Body fields:
+    - **name** (str, required) — unique display name e.g. \"Draft\", \"Standard\", \"Fine\"
+    - **sizeInMm** (float, required) — layer height in mm e.g. 0.3, 0.2, 0.1
+    - **description** (str, optional) — short description shown to customers
+    - **multiplier** (float, default 1.0) — price multiplier applied to base cost
+    - **isActive** (bool, default true)
+    """
+    try:
+        precision_level = await db.precisionoption.create(
+            data={
+                "label": body.name,
+                "layerHeightMm": body.sizeInMm,
+                "multiplier": body.multiplier,
+                "isActive": body.isActive,
+            }
+        )
+        return {
+            "message": "Precision level created successfully",
+            "precisionLevel": precision_level,
+        }
+    except Exception as e:
+        if "Unique constraint" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"A precision level with the name '{body.name}' already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create precision level: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# PATCH  /{precision_id}  — Partially update a precision level
+# ──────────────────────────────────────────────
+
+@router.patch("/{precision_id}")
+async def update_precision_level(precision_id: str, body: PrecisionUpdate):
+    """
+    Partially update an existing precision level.
+    Only the fields you include in the request body will be changed —
+    any field you omit is left untouched in the database.
+
+    - **name** — new display name (must remain unique)
+    - **sizeInMm** — new layer height in mm
+    - **description** — updated description
+    - **multiplier** — new price multiplier
+    - **isActive** — toggle active state
+    """
+    raw = body.model_dump(exclude_unset=True, exclude_none=True)
+
+    if not raw:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No fields provided to update.",
+        )
+
+    # Map frontend field names → Prisma model field names
+    update_data: dict = {}
+    if "name" in raw:
+        update_data["label"] = raw["name"]
+    if "sizeInMm" in raw:
+        update_data["layerHeightMm"] = raw["sizeInMm"]
+    if "multiplier" in raw:
+        update_data["multiplier"] = raw["multiplier"]
+    if "isActive" in raw:
+        update_data["isActive"] = raw["isActive"]
+
+    try:
+        existing = await db.precisionoption.find_unique(where={"id": precision_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Precision level with id '{precision_id}' not found.",
+            )
+
+        precision_level = await db.precisionoption.update(
+            where={"id": precision_id},
+            data=update_data,
+        )
+        return {
+            "message": "Precision level updated successfully",
+            "precisionLevel": precision_level,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        if "Unique constraint" in str(e):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A precision level with this name already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update precision level: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# DELETE  /{precision_id}  — Delete a precision level
+# ──────────────────────────────────────────────
+
+@router.delete("/{precision_id}", status_code=status.HTTP_200_OK)
+async def delete_precision_level(precision_id: str):
+    """Delete a precision level by its UUID."""
+    try:
+        existing = await db.precisionoption.find_unique(where={"id": precision_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Precision level with id '{precision_id}' not found.",
+            )
+
+        await db.precisionoption.delete(where={"id": precision_id})
+        return {"message": f"Precision level '{existing.label}' deleted successfully."}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete precision level: {str(e)}",
+        )
