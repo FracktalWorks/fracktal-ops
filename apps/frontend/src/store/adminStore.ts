@@ -99,19 +99,9 @@ const defaultMaterials: MaterialOption[] = [
   { id: '16', name: 'Polypropylene', colors: ['Natural', 'Black'], pricePerGram: 35, density: 0.89, description: 'Polypropylene (PolyPro/Xylene)' },
 ];
 
-const defaultInfillOptions: InfillOption[] = [
-  { id: '1', name: 'Light', percent: 10, description: 'Decorative parts, low stress' },
-  { id: '2', name: 'Standard', percent: 20, description: 'General purpose' },
-  { id: '3', name: 'Medium', percent: 40, description: 'Moderate strength' },
-  { id: '4', name: 'Strong', percent: 60, description: 'High strength parts' },
-  { id: '5', name: 'Solid', percent: 100, description: 'Maximum strength' },
-];
+const defaultInfillOptions: InfillOption[] = [];
 
-const defaultPrecisionOptions: PrecisionOption[] = [
-  { id: '1', name: 'Draft', layerHeight: 0.3, description: 'Fast printing, visible layers' },
-  { id: '2', name: 'Standard', layerHeight: 0.2, description: 'Balanced quality and speed' },
-  { id: '3', name: 'Fine', layerHeight: 0.1, description: 'High detail, smooth finish' },
-];
+const defaultPrecisionOptions: PrecisionOption[] = [];
 
 const defaultPrinters: PrinterOption[] = [
   { id: '1', name: 'Julia Pro', model: 'Fracktal Julia Pro', buildVolume: [200, 200, 200], nozzleDiameter: 0.4, costPerHour: 150, isAvailable: true },
@@ -206,32 +196,104 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         })),
 
       // Infill
-      addInfillOption: (option) =>
-        set((state) => ({ infillOptions: [...state.infillOptions, option] })),
-      updateInfillOption: (id, updates) =>
+      addInfillOption: async (option) => {
+        try {
+          const res = await axios.post(`${API_BASE_URL}/admin/infill/`, {
+            label: option.name,
+            percent: option.percent,
+            description: option.description,
+            isActive: true,
+          });
+          // Use ID returned by backend
+          const created = res.data.infillOption;
+          set((state) => ({
+            infillOptions: [...state.infillOptions, {
+              id: created.id,
+              name: created.label,
+              percent: created.percent,
+              description: created.description || undefined,
+            }],
+          }));
+        } catch (err) {
+          console.error("Failed to add infill option in backend:", err);
+        }
+      },
+      updateInfillOption: async (id, updates) => {
+        try {
+          await axios.patch(`${API_BASE_URL}/admin/infill/${id}`, {
+            label: updates.name,
+            percent: updates.percent,
+            description: updates.description,
+          });
+        } catch (err) {
+          console.error("Failed to update infill option in backend:", err);
+        }
         set((state) => ({
           infillOptions: state.infillOptions.map((o) =>
             o.id === id ? { ...o, ...updates } : o
           ),
-        })),
-      deleteInfillOption: (id) =>
+        }));
+      },
+      deleteInfillOption: async (id) => {
+        try {
+          await axios.delete(`${API_BASE_URL}/admin/infill/${id}`);
+        } catch (err) {
+          console.error("Failed to delete infill option in backend:", err);
+        }
         set((state) => ({
           infillOptions: state.infillOptions.filter((o) => o.id !== id),
-        })),
+        }));
+      },
 
       // Precision
-      addPrecisionOption: (option) =>
-        set((state) => ({ precisionOptions: [...state.precisionOptions, option] })),
-      updatePrecisionOption: (id, updates) =>
+      addPrecisionOption: async (option) => {
+        try {
+          const res = await axios.post(`${API_BASE_URL}/admin/precision/`, {
+            name: option.name,
+            sizeInMm: option.layerHeight,
+            description: option.description,
+            multiplier: 1.0,
+            isActive: true,
+          });
+          const created = res.data.precisionLevel;
+          set((state) => ({
+            precisionOptions: [...state.precisionOptions, {
+              id: created.id,
+              name: created.label,
+              layerHeight: created.layerHeightMm,
+              description: created.description || undefined,
+            }],
+          }));
+        } catch (err) {
+          console.error("Failed to add precision option in backend:", err);
+        }
+      },
+      updatePrecisionOption: async (id, updates) => {
+        try {
+          await axios.patch(`${API_BASE_URL}/admin/precision/${id}`, {
+            name: updates.name,
+            sizeInMm: updates.layerHeight,
+            description: updates.description,
+          });
+        } catch (err) {
+          console.error("Failed to update precision option in backend:", err);
+        }
         set((state) => ({
           precisionOptions: state.precisionOptions.map((o) =>
             o.id === id ? { ...o, ...updates } : o
           ),
-        })),
-      deletePrecisionOption: (id) =>
+        }));
+      },
+      deletePrecisionOption: async (id) => {
+        try {
+          await axios.delete(`${API_BASE_URL}/admin/precision/${id}`);
+        } catch (err) {
+          console.error("Failed to delete precision option in backend:", err);
+        }
         set((state) => ({
           precisionOptions: state.precisionOptions.filter((o) => o.id !== id),
-        })),
+        }));
+      },
 
       // Printers
       addPrinter: async (printer) => {
@@ -383,6 +445,38 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           }
         } catch (err) {
           console.error("Failed to fetch processes from backend:", err);
+        }
+
+        // 4. Fetch Infill Options
+        try {
+          const res = await axios.get(`${API_BASE_URL}/admin/infill/`);
+          if (res.data && Array.isArray(res.data.infillOptions)) {
+            const mapped = res.data.infillOptions.map((o: any) => ({
+              id: o.id,
+              name: o.label,
+              percent: o.percent,
+              description: o.description || undefined,
+            }));
+            set({ infillOptions: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch infill options from backend:", err);
+        }
+
+        // 5. Fetch Precision Levels
+        try {
+          const res = await axios.get(`${API_BASE_URL}/admin/precision/`);
+          if (res.data && Array.isArray(res.data.precisionLevels)) {
+            const mapped = res.data.precisionLevels.map((o: any) => ({
+              id: o.id,
+              name: o.label,
+              layerHeight: o.layerHeightMm,
+              description: o.description || undefined,
+            }));
+            set({ precisionOptions: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch precision levels from backend:", err);
         }
       },
     }),
