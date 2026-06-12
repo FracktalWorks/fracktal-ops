@@ -41,14 +41,36 @@ Output Schema (JSON on stdout):
         "materialCost": float,
         "machineTimeCost": float,
         "supportCost": float,
-        "laborCost": float,
-        "overheadCost": float
+        "surfaceAreaCost": float,
+        "startupCost": float
     },
     "margin": float,
     "marginPercent": float,
     "calculatedPrice": float,
     "minimumApplied": bool
 }
+
+Pricing Variables Reference
+============================
+Each material entry (in MATERIALS below, or injected via resolvedMaterial)
+may carry the following optional pricing-control fields. Defaults are used
+when a field is absent.
+
+  marginPercent       — profit margin applied on top of cost price (%)
+                        Default: 25.0
+  pricePerArea        — cost per mm² of surface area (₹/mm²)
+                        Default: 0.01
+  startupCostBase     — fixed setup cost per job, amortised over quantity (₹)
+                        Default: 50.0
+  printerCostPerHour  — machine operating cost (₹/hour)
+                        Default: 80.0
+
+  Speed factors (used for display / future re-estimation only;
+  actual print time comes from the slicer service):
+  baseSpeedNozzle     — base printing speed (mm/s)
+  wallSpeedFactor     — wall speed = base × factor  (0.7–0.9)
+  infillSpeedFactor   — infill speed = base × factor (1.1–1.5)
+  supportSpeedFactor  — support speed = base × factor (0.9–1.1)
 """
 
 import sys
@@ -57,19 +79,109 @@ import math
 
 
 # ---------------------------------------------------------------------------
-# Material catalogue  (price per gram in INR)
+# Material catalogue — used as FALLBACK for standalone CLI testing only.
+# When invoked from main.py the resolved material comes in via
+# payload["resolvedMaterial"].  All pricing-control variables recommended by
+# the FDM Pricing Variables Guide are included here.
 # ---------------------------------------------------------------------------
 MATERIALS: dict[str, dict] = {
-    "PLA":  {"ratePerGram": 3.5,  "density": 1.24,  "label": "PLA"},
-    "ABS":  {"ratePerGram": 4.0,  "density": 1.04,  "label": "ABS"},
-    "PETG": {"ratePerGram": 5.0,  "density": 1.27,  "label": "PETG"},
-    "TPU":  {"ratePerGram": 8.0,  "density": 1.21,  "label": "TPU"},
-    "Nylon":{"ratePerGram": 10.0, "density": 1.14,  "label": "Nylon"},
-    "Resin":{"ratePerGram": 12.0, "density": 1.10,  "label": "Resin (SLA)"},
+    "PLA": {
+        "ratePerGram":        8.0,        # ₹8/g  ≈ ₹8,000/kg
+        "density":            1.24,
+        "label":              "PLA",
+        # --- pricing control ---
+        "marginPercent":      25.0,
+        "pricePerArea":       0.01,
+        "startupCostBase":    50.0,
+        "printerCostPerHour": 75.0,
+        # --- speed parameters (informational) ---
+        "baseSpeedNozzle":    60,
+        "wallSpeedFactor":    0.8,
+        "infillSpeedFactor":  1.2,
+        "supportSpeedFactor": 1.0,
+    },
+    "ABS": {
+        "ratePerGram":        9.0,        # ₹9/g  ≈ ₹9,000/kg
+        "density":            1.04,
+        "label":              "ABS",
+        "marginPercent":      25.0,
+        "pricePerArea":       0.01,
+        "startupCostBase":    75.0,
+        "printerCostPerHour": 100.0,
+        "baseSpeedNozzle":    50,
+        "wallSpeedFactor":    0.8,
+        "infillSpeedFactor":  1.2,
+        "supportSpeedFactor": 1.0,
+    },
+    "PETG": {
+        "ratePerGram":        2.8,        # ₹2,800/kg
+        "density":            1.23,
+        "label":              "PETG",
+        "marginPercent":      30.0,
+        "pricePerArea":       0.01,
+        "startupCostBase":    75.0,
+        "printerCostPerHour": 100.0,
+        "baseSpeedNozzle":    45,
+        "wallSpeedFactor":    0.8,
+        "infillSpeedFactor":  1.2,
+        "supportSpeedFactor": 1.0,
+    },
+    "TPU": {
+        "ratePerGram":        4.0,        # ₹4,000/kg
+        "density":            1.45,
+        "label":              "TPU",
+        "marginPercent":      50.0,
+        "pricePerArea":       0.02,
+        "startupCostBase":    100.0,
+        "printerCostPerHour": 125.0,
+        "baseSpeedNozzle":    25,
+        "wallSpeedFactor":    0.7,
+        "infillSpeedFactor":  1.1,
+        "supportSpeedFactor": 0.9,
+    },
+    "Nylon": {
+        "ratePerGram":        10.0,
+        "density":            1.14,
+        "label":              "Nylon",
+        "marginPercent":      30.0,
+        "pricePerArea":       0.015,
+        "startupCostBase":    100.0,
+        "printerCostPerHour": 125.0,
+        "baseSpeedNozzle":    40,
+        "wallSpeedFactor":    0.8,
+        "infillSpeedFactor":  1.2,
+        "supportSpeedFactor": 1.0,
+    },
+    "Carbon Fiber PA12": {
+        "ratePerGram":        6.5,        # ₹6,500/kg
+        "density":            1.04,
+        "label":              "Carbon Fiber PA12",
+        "marginPercent":      20.0,
+        "pricePerArea":       0.015,
+        "startupCostBase":    100.0,
+        "printerCostPerHour": 150.0,
+        "baseSpeedNozzle":    40,
+        "wallSpeedFactor":    0.8,
+        "infillSpeedFactor":  1.2,
+        "supportSpeedFactor": 1.0,
+    },
+    "Resin": {
+        "ratePerGram":        12.0,
+        "density":            1.10,
+        "label":              "Resin (SLA)",
+        "marginPercent":      35.0,
+        "pricePerArea":       0.02,
+        "startupCostBase":    100.0,
+        "printerCostPerHour": 150.0,
+        "baseSpeedNozzle":    30,
+        "wallSpeedFactor":    0.8,
+        "infillSpeedFactor":  1.2,
+        "supportSpeedFactor": 1.0,
+    },
 }
 
 # ---------------------------------------------------------------------------
-# Precision (layer height) multipliers
+# Precision (layer height) multipliers — applied to machine + startup cost
 # ---------------------------------------------------------------------------
 PRECISION_FACTORS: dict[str, float] = {
     "draft":    0.85,   # 0.3 mm — faster, cheaper
@@ -78,26 +190,20 @@ PRECISION_FACTORS: dict[str, float] = {
 }
 
 # ---------------------------------------------------------------------------
-# Machine cost rate (INR per hour of print time)
+# Global defaults (used when the material dict does not supply a value)
 # ---------------------------------------------------------------------------
-MACHINE_RATE_PER_HOUR: float = 80.0
+DEFAULT_MARGIN_PERCENT:      float = 25.0
+DEFAULT_PRICE_PER_AREA:      float = 0.01    # ₹/mm²
+DEFAULT_STARTUP_COST_BASE:   float = 50.0    # ₹ per job
+DEFAULT_PRINTER_COST_PER_HR: float = 80.0    # ₹/hour
+SUPPORT_COST_FACTOR:         float = 0.5     # support material is cheaper / wasted
+MINIMUM_UNIT_PRICE:          float = 150.0   # INR floor
 
-# ---------------------------------------------------------------------------
-# Labour & overhead flat rates (INR per print job)
-# ---------------------------------------------------------------------------
-LABOR_FLAT_RATE: float = 50.0        # post-processing per unit
-OVERHEAD_FLAT_RATE: float = 30.0     # electricity, wear, etc.
 
-# ---------------------------------------------------------------------------
-# Support material cost multiplier (fraction of main material rate)
-# ---------------------------------------------------------------------------
-SUPPORT_COST_FACTOR: float = 0.5     # support is cheaper (often wasted)
-
-# ---------------------------------------------------------------------------
-# Default margin & minimum unit price
-# ---------------------------------------------------------------------------
-DEFAULT_MARGIN_PERCENT: float = 35.0
-MINIMUM_UNIT_PRICE: float = 150.0    # INR
+def _get(material: dict, key: str, default: float) -> float:
+    """Return material[key] if present and non-None, else default."""
+    val = material.get(key)
+    return float(val) if val is not None else default
 
 
 def calculate_price(payload: dict) -> dict:
@@ -107,81 +213,115 @@ def calculate_price(payload: dict) -> dict:
     Parameters
     ----------
     payload : dict
-        Must contain keys: geometry, slicer, config
+        Must contain keys: geometry, slicer, config.
+        Optionally contains resolvedMaterial (injected by main.py).
 
     Returns
     -------
     dict   Pricing result with breakdown.
+
+    Pricing Formula
+    ---------------
+    cost_price = material_cost
+               + machine_time_cost      (print_time_hrs × printerCostPerHour × precision_mul)
+               + support_cost           (support_grams × ratePerGram × SUPPORT_COST_FACTOR)
+               + surface_area_cost      (surfaceAreaMm2 × pricePerArea)
+               + startup_cost           (startupCostBase × precision_mul ÷ quantity)
+
+    unit_price  = cost_price × (1 + marginPercent / 100)
+    total_price = unit_price × quantity
     """
     geometry = payload["geometry"]
     slicer   = payload["slicer"]
     config   = payload["config"]
 
-    # ── Resolve lookups ────────────────────────────────────────────────
-    material_id   = config.get("materialId", "PLA")
-    precision_id  = config.get("precisionId", "standard")
-    quantity      = max(int(config.get("quantity", 1)), 1)
+    # ── Resolve lookups ────────────────────────────────────────────────────
+    material_id  = config.get("materialId", "PLA")
+    precision_id = config.get("precisionId", "standard")
+    quantity     = max(int(config.get("quantity", 1)), 1)
 
-    material      = MATERIALS.get(material_id, MATERIALS["PLA"])
+    # Prefer the material resolved from the DB (injected by main.py).
+    # Fall back to the local MATERIALS dict when run as a standalone CLI.
+    resolved = payload.get("resolvedMaterial")
+    if resolved:
+        material = resolved
+    else:
+        material = MATERIALS.get(material_id, MATERIALS["PLA"])
+
     precision_mul = PRECISION_FACTORS.get(precision_id, 1.0)
 
-    # ── 1. Material cost ───────────────────────────────────────────────
+    # ── Pull per-material pricing variables (with safe defaults) ───────────
+    margin_pct         = _get(material, "marginPercent",      DEFAULT_MARGIN_PERCENT)
+    price_per_area     = _get(material, "pricePerArea",       DEFAULT_PRICE_PER_AREA)
+    startup_cost_base  = _get(material, "startupCostBase",    DEFAULT_STARTUP_COST_BASE)
+    printer_cost_per_h = _get(material, "printerCostPerHour", DEFAULT_PRINTER_COST_PER_HR)
+    rate_per_gram      = _get(material, "ratePerGram",        3.5)
+    density            = _get(material, "density",            1.24)
+
+    # ── 1. Material cost ───────────────────────────────────────────────────
     # filamentGrams already accounts for infill %, shells, etc. from slicer
-    filament_grams  = slicer.get("filamentGrams", 0.0)
-    material_cost   = filament_grams * material["ratePerGram"]
+    filament_grams = slicer.get("filamentGrams", 0.0)
+    material_cost  = filament_grams * rate_per_gram
 
-    # ── 2. Machine time cost ───────────────────────────────────────────
-    print_time_hrs  = slicer.get("printTimeSeconds", 0.0) / 3600.0
-    machine_cost    = print_time_hrs * MACHINE_RATE_PER_HOUR
+    # ── 2. Machine time cost ───────────────────────────────────────────────
+    # printTimeSeconds comes from the slicer and reflects actual speeds
+    print_time_hrs = slicer.get("printTimeSeconds", 0.0) / 3600.0
+    machine_cost   = print_time_hrs * printer_cost_per_h * precision_mul
 
-    # ── 3. Support material cost ───────────────────────────────────────
+    # ── 3. Support material cost ───────────────────────────────────────────
     support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)
-    # Convert mm³ → grams  (vol × density g/mm³  — density stored as g/cm³)
-    support_grams   = support_vol_mm3 * (material["density"] / 1000.0)
-    support_cost    = support_grams * material["ratePerGram"] * SUPPORT_COST_FACTOR
+    # Convert mm³ → grams  (density stored as g/cm³, so ÷ 1000 to get g/mm³)
+    support_grams   = support_vol_mm3 * (density / 1000.0)
+    support_cost    = support_grams * rate_per_gram * SUPPORT_COST_FACTOR
 
-    # ── 4. Labour cost ─────────────────────────────────────────────────
-    labor_cost = LABOR_FLAT_RATE
+    # ── 4. Surface area cost ───────────────────────────────────────────────
+    # Captures complexity of the part surface (detail, post-processing effort)
+    surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
+    surface_area_cost = surface_area_mm2 * price_per_area
 
-    # ── 5. Overhead cost ───────────────────────────────────────────────
-    overhead_cost = OVERHEAD_FLAT_RATE
+    # ── 5. Startup / setup cost (amortised over quantity) ──────────────────
+    # Fixed setup cost is distributed across all parts in the batch.
+    # Precision multiplier applies: finer layers → more calibration effort.
+    startup_cost = (startup_cost_base * precision_mul) / quantity
 
-    # ── Apply precision multiplier to time-sensitive components ────────
-    machine_cost  *= precision_mul
-    labor_cost    *= precision_mul
+    # ── Subtotal (cost price) ──────────────────────────────────────────────
+    cost_price = (
+        material_cost
+        + machine_cost
+        + support_cost
+        + surface_area_cost
+        + startup_cost
+    )
 
-    # ── Subtotal (cost price) ──────────────────────────────────────────
-    cost_price = material_cost + machine_cost + support_cost + labor_cost + overhead_cost
-
-    # ── Margin ─────────────────────────────────────────────────────────
-    margin_pct   = DEFAULT_MARGIN_PERCENT
+    # ── Margin ─────────────────────────────────────────────────────────────
+    # margin_pct is sourced from the material record (set by Sales/Finance)
     margin_value = cost_price * (margin_pct / 100.0)
 
-    # ── Calculated unit price ──────────────────────────────────────────
+    # ── Calculated unit price ──────────────────────────────────────────────
     calculated_unit = cost_price + margin_value
 
-    # ── Enforce minimum price ──────────────────────────────────────────
+    # ── Enforce minimum price ──────────────────────────────────────────────
     minimum_applied = calculated_unit < MINIMUM_UNIT_PRICE
     unit_price = max(calculated_unit, MINIMUM_UNIT_PRICE)
 
-    # ── Recalculate margin after minimum floor ─────────────────────────
+    # ── Recalculate margin after minimum floor ─────────────────────────────
     if minimum_applied:
         margin_value = unit_price - cost_price
         margin_pct   = (margin_value / cost_price * 100.0) if cost_price > 0 else 0.0
 
-    # ── Total price (quantity) ─────────────────────────────────────────
+    # ── Total price (quantity) ─────────────────────────────────────────────
     total_price = unit_price * quantity
 
-    # ── Round all monetary values to 2 decimal places ──────────────────
+    # ── Round all monetary values to 2 decimal places ─────────────────────
     return {
-        "unitPrice":       round(unit_price, 2),
-        "totalPrice":      round(total_price, 2),
+        "unitPrice":  round(unit_price, 2),
+        "totalPrice": round(total_price, 2),
         "breakdown": {
             "materialCost":    round(material_cost, 2),
             "machineTimeCost": round(machine_cost, 2),
             "supportCost":     round(support_cost, 2),
-            "laborCost":       round(labor_cost, 2),
-            "overheadCost":    round(overhead_cost, 2),
+            "surfaceAreaCost": round(surface_area_cost, 2),
+            "startupCost":     round(startup_cost, 2),
         },
         "margin":          round(margin_value, 2),
         "marginPercent":   round(margin_pct, 2),
