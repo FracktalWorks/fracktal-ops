@@ -11,8 +11,11 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 // ===========================================
 
 interface AdminState {
-  // Materials
+  // Fracktal Materials (DB-backed)
   materials: MaterialOption[];
+
+  // Generic Materials (manually entered, local store)
+  genericMaterials: MaterialOption[];
   
   // Infill options
   infillOptions: InfillOption[];
@@ -39,10 +42,15 @@ interface AdminState {
 }
 
 interface AdminActions {
-  // Materials
+  // Fracktal Materials
   addMaterial: (material: MaterialOption) => void;
   updateMaterial: (id: string, updates: Partial<MaterialOption>) => void;
   deleteMaterial: (id: string) => void;
+
+  // Generic Materials
+  addGenericMaterial: (material: MaterialOption) => void;
+  updateGenericMaterial: (id: string, updates: Partial<MaterialOption>) => void;
+  deleteGenericMaterial: (id: string) => void;
   
   // Infill
   addInfillOption: (option: InfillOption) => void;
@@ -123,6 +131,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
     (set) => ({
       // Initial state with defaults
       materials: defaultMaterials,
+      genericMaterials: [],
       infillOptions: defaultInfillOptions,
       precisionOptions: defaultPrecisionOptions,
       printers: defaultPrinters,
@@ -181,6 +190,20 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           materials: state.materials.filter((m) => m.id !== id),
         }));
       },
+
+      // Generic Materials
+      addGenericMaterial: (material) =>
+        set((state) => ({ genericMaterials: [...state.genericMaterials, material] })),
+      updateGenericMaterial: (id, updates) =>
+        set((state) => ({
+          genericMaterials: state.genericMaterials.map((m) =>
+            m.id === id ? { ...m, ...updates } : m
+          ),
+        })),
+      deleteGenericMaterial: (id) =>
+        set((state) => ({
+          genericMaterials: state.genericMaterials.filter((m) => m.id !== id),
+        })),
 
       // Infill
       addInfillOption: (option) =>
