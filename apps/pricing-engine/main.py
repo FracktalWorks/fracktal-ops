@@ -19,9 +19,13 @@ import os
 from pathlib import Path
 from typing import Optional
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+
+# Backend API base URL — adjust if running on a different host/port
+BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8001")
 
 
 # ── Pydantic Models ────────────────────────────────────────────────────────
@@ -65,8 +69,8 @@ class PriceBreakdown(BaseModel):
     materialCost: float
     machineTimeCost: float
     supportCost: float
-    laborCost: float
-    overheadCost: float
+    surfaceAreaCost: float
+    startupCost: float
 
 
 class PriceResponse(BaseModel):
@@ -99,6 +103,57 @@ app.add_middleware(
 PRICE_SCRIPT = str(Path(__file__).resolve().parent / "price.py")
 
 
+async def resolve_material(material_id: str) -> dict:
+    """
+    Fetch a material by name from the backend materials API.
+    Matches case-insensitively against the 'name' field.
+    Returns a dict with 'ratePerGram' and 'density' keys.
+    Raises HTTPException 404 if not found.
+    """
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        try:
+            resp = await client.get(f"{BACKEND_URL}/api/admin/materials/")
+            resp.raise_for_status()
+        except httpx.RequestError as e:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not reach backend to resolve material: {e}",
+            )
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Backend returned error while fetching materials: {e.response.status_code}",
+            )
+
+    materials = resp.json().get("materials", [])
+    match = next(
+        (m for m in materials if m["name"].lower() == material_id.lower()),
+        None,
+    )
+    if match is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Material '{material_id}' not found in the database.",
+        )
+
+    return {
+        "ratePerGram":        match["pricePerGram"],
+        "density":            match.get("density") or 1.24,
+        "label":              match["name"],
+        # ── Pricing-control variables (may be None if not set in DB) ──────
+        # price.py will fall back to its own defaults when these are absent.
+        "marginPercent":      match.get("marginPercent"),
+        "pricePerArea":       match.get("pricePerArea"),
+        "startupCostBase":    match.get("startupCostBase"),
+        "printerCostPerHour": match.get("printerCostPerHour"),
+        # ── Speed parameters (forwarded for reference / future use) ───────
+        "baseSpeedNozzle":    match.get("baseSpeedNozzle"),
+        "wallSpeedFactor":    match.get("wallSpeedFactor"),
+        "infillSpeedFactor":  match.get("infillSpeedFactor"),
+        "supportSpeedFactor": match.get("supportSpeedFactor"),
+    }
+
+
 # ── Endpoints ──────────────────────────────────────────────────────────────
 
 @app.get("/health")
@@ -115,10 +170,18 @@ async def calculate_price(request: PriceRequest):
     endpoint, plus a job configuration object (material, infill, precision,
     quantity).
 
+    The material's pricePerGram and density are resolved live from the
+    backend database before the calculation is performed.
+
     The calculation is performed by invoking `price.py` as a subprocess
     for process isolation.
     """
+    # ── Resolve material from DB ───────────────────────────────────────────
+    material = await resolve_material(request.config.materialId)
+
     payload = request.model_dump()
+    # Inject the resolved material data so price.py can use it directly
+    payload["resolvedMaterial"] = material
 
     try:
         result = subprocess.run(
@@ -164,6 +227,6 @@ if __name__ == "__main__":
     uvicorn.run(
         "main:app",
         host="0.0.0.0",
-        port=8003,
+        port=8004,
         reload=True,
     )
