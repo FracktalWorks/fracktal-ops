@@ -53,6 +53,12 @@ export interface JobItemConfig {
   infillPercent: number;
   precisionId: string;
   quantity: number;
+  /** Application category selected by the user (e.g. 'prototype') */
+  applicationCategoryId: string | null;
+  /** Sub-application selected inside the category */
+  subApplicationId: string | null;
+  /** Process keyword resolved from the sub-application (e.g. 'FDM', 'SLS') */
+  selectedProcessKey: string | null;
 }
 
 // Mock pricing result

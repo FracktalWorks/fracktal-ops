@@ -5,6 +5,7 @@ interface QuoteState {
   // Current quote being created
   currentQuote: Partial<Quote> | null;
   uploadedFile: UploadedFile | null;
+  rawFile: File | null;           // actual File object for multipart upload
   
   // Selections
   selectedMaterial: Material | null;
@@ -15,7 +16,7 @@ interface QuoteState {
   quantity: number;
   
   // Actions
-  setUploadedFile: (file: UploadedFile | null) => void;
+  setUploadedFile: (file: UploadedFile | null, raw?: File | null) => void;
   setCurrentQuote: (quote: Partial<Quote> | null) => void;
   setSelectedMaterial: (material: Material | null) => void;
   setSelectedProcess: (process: Process | null) => void;
@@ -29,6 +30,7 @@ interface QuoteState {
 export const useQuoteStore = create<QuoteState>((set) => ({
   currentQuote: null,
   uploadedFile: null,
+  rawFile: null,
   selectedMaterial: null,
   selectedProcess: null,
   selectedInfill: null,
@@ -36,7 +38,7 @@ export const useQuoteStore = create<QuoteState>((set) => ({
   selectedPrinter: null,
   quantity: 1,
   
-  setUploadedFile: (file) => set({ uploadedFile: file }),
+  setUploadedFile: (file, raw = null) => set({ uploadedFile: file, rawFile: raw }),
   setCurrentQuote: (quote) => set({ currentQuote: quote }),
   setSelectedMaterial: (material) => set({ selectedMaterial: material }),
   setSelectedProcess: (process) => set({ selectedProcess: process }),
@@ -47,6 +49,7 @@ export const useQuoteStore = create<QuoteState>((set) => ({
   resetQuote: () => set({
     currentQuote: null,
     uploadedFile: null,
+    rawFile: null,
     selectedMaterial: null,
     selectedProcess: null,
     selectedInfill: null,

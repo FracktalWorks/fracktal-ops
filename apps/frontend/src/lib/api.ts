@@ -1,11 +1,22 @@
 import axios from 'axios';
+import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 
-// Ensure the API URL has a fallback of empty string (relative routes) if .env isn't loaded
-const API_BASE_URL = import.meta.env.VITE_API_URL || '';
+// ── Base URLs ──────────────────────────────────────────────────────────────
+// Backend: use env var or relative /api (proxied by Vite or same origin in prod)
+const BACKEND_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
 
-const apiClient = axios.create({
-  baseURL: API_BASE_URL,
-});
+// Slicer & Pricing: use Vite proxy paths so the browser makes same-origin
+// requests (no CORS). The proxy rewrites /slicer-api → :8003 and
+// /pricing-api → :8004. If an explicit env var is set (e.g. in production),
+// use that instead.
+const SLICER_BASE_URL  = import.meta.env.VITE_SLICER_API  || '/slicer-api';
+const PRICING_BASE_URL = import.meta.env.VITE_PRICING_API || '/pricing-api';
+
+const apiClient     = axios.create({ baseURL: BACKEND_BASE_URL });
+const slicerClient  = axios.create({ baseURL: SLICER_BASE_URL });
+const pricingClient = axios.create({ baseURL: PRICING_BASE_URL });
+
+// ── Legacy upload types (kept for compatibility) ───────────────────────────
 
 export interface SlicerAnalysis {
   geometry: {
@@ -42,29 +53,125 @@ export interface UploadResponse {
 /**
  * Uploads an array of 3D model files to the backend endpoint.
  * Accepts: .stl, .step, .stp, .3mf, .obj, .iges, .igs
- * Max file size: 40MB
- * Max files: 50
- * 
- * @param files - Array of File objects to upload
- * @param onUploadProgress - Optional callback for tracking upload progress
- * @returns UploadResponse
+ * Max file size: 40MB — Max files: 50
  */
 export const uploadFiles = async (
   files: File[],
   onUploadProgress?: (progressEvent: any) => void
 ): Promise<UploadResponse> => {
-  if (files.length === 0) {
-    throw new Error('No files provided for upload.');
-  }
+  if (files.length === 0) throw new Error('No files provided for upload.');
 
   const formData = new FormData();
-  files.forEach((file) => {
-    formData.append('files', file);
-  });
+  files.forEach((file) => formData.append('files', file));
 
   const response = await apiClient.post<UploadResponse>('/files/upload', formData, {
     onUploadProgress,
   });
 
   return response.data;
+};
+
+// ── Slicer Service ─────────────────────────────────────────────────────────
+
+export interface AnalyzeParams {
+  /** STL file to slice */
+  file: File;
+  /** Printer profile (default: 'fdmprinter') */
+  printerId?: string;
+  /** Infill percentage 0-100 (default: 20) */
+  infillPercent?: number;
+  /** Layer height in mm (default: 0.2) */
+  layerHeight?: number;
+  /** Quality preset: 'draft' | 'normal' | 'high' (default: 'normal') */
+  qualityType?: string;
+  /** Override print speed in mm/s */
+  speedPrint?: number;
+  /** Enable support structures (default: false) */
+  supportEnabled?: boolean;
+}
+
+/**
+ * Sends an STL file to the slicer-service /analyze endpoint.
+ * Returns geometry + slicer statistics (print time, filament, etc.)
+ * This response is used directly as part of the /calculate request body.
+ */
+export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysisResult> => {
+  const {
+    file,
+    printerId     = 'julia_basic',
+    infillPercent = 20,
+    layerHeight   = 0.2,
+    qualityType   = 'normal',
+    supportEnabled = false,
+  } = params;
+
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('printerId', printerId);
+  formData.append('infillPercent', String(infillPercent));
+  formData.append('layerHeight', String(layerHeight));
+  formData.append('qualityType', qualityType);
+  formData.append('supportEnabled', String(supportEnabled));
+  if (params.speedPrint !== undefined) {
+    formData.append('speedPrint', String(params.speedPrint));
+  }
+
+  const response = await slicerClient.post<SlicerAnalysisResult>('/analyze', formData);
+  return response.data;
+};
+
+// ── Pricing Engine ─────────────────────────────────────────────────────────
+
+export interface CalculateConfig {
+  /** Material name as stored in the DB (e.g. 'PLA', 'TPU') */
+  materialId: string;
+  /** Infill percentage 0-100 */
+  infillPercent: number;
+  /** Precision preset ID: 'draft' | 'standard' | 'high' */
+  precisionId: string;
+  /** Number of copies to produce */
+  quantity: number;
+}
+
+export interface CalculateRequest {
+  geometry: SlicerAnalysisResult['geometry'];
+  slicer:   SlicerAnalysisResult['slicer'];
+  config:   CalculateConfig;
+}
+
+/**
+ * Sends the merged slicer analysis + user config to the pricing-engine /calculate endpoint.
+ * Returns a full price breakdown for the part.
+ */
+export const calculatePrice = async (request: CalculateRequest): Promise<PricingBreakdown> => {
+  const response = await pricingClient.post<{
+    unitPrice: number;
+    totalPrice: number;
+    breakdown: {
+      materialCost: number;
+      machineTimeCost: number;
+      supportCost: number;
+      surfaceAreaCost: number;
+      startupCost: number;
+    };
+    margin: number;
+    marginPercent: number;
+    calculatedPrice: number;
+    minimumApplied: boolean;
+  }>('/calculate', request);
+
+  const d = response.data;
+  return {
+    materialCost:    d.breakdown.materialCost,
+    machineTimeCost: d.breakdown.machineTimeCost,
+    supportCost:     d.breakdown.supportCost,
+    surfaceAreaCost: d.breakdown.surfaceAreaCost,
+    startupCost:     d.breakdown.startupCost,
+    margin:          d.margin,
+    marginPercent:   d.marginPercent,
+    unitPrice:       d.unitPrice,
+    totalPrice:      d.totalPrice,
+    calculatedPrice: d.calculatedPrice,
+    minimumApplied:  d.minimumApplied,
+  };
 };
