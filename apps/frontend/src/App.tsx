@@ -16,6 +16,8 @@ import CustomerHomePage from "@/pages/customer/CustomerHomePage";
 import CheckoutPage from "@/pages/customer/CheckoutPage";
 import OrderPage from "@/pages/customer/OrderPage";
 import OrdersListPage from "@/pages/customer/OrdersListPage";
+import ProjectsPage from "@/pages/customer/ProjectsPage";
+import ProjectDetailPage from "@/pages/customer/ProjectDetailPage";
 
 // Internal pages
 import InternalDashboard from "@/pages/internal/InternalDashboard";
@@ -49,6 +51,8 @@ const router = createBrowserRouter(
         { path: "/checkout", element: <CheckoutPage /> },
         { path: "/orders", element: <OrdersListPage /> },
         { path: "/order/:id", element: <OrderPage /> },
+        { path: "/projects", element: <ProjectsPage /> },
+        { path: "/projects/:id", element: <ProjectDetailPage /> },
       ],
     },
     // Internal Portal

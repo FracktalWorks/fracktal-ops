@@ -1,0 +1,168 @@
+from typing import Optional, List
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel
+from app.api.core.db import db      # shared connected Prisma instance
+
+router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# Pydantic Schemas
+# ──────────────────────────────────────────────
+
+class ProjectItemCreate(BaseModel):
+    fileName: str
+    fileUrl: Optional[str] = None
+    materialName: Optional[str] = None
+    processName: Optional[str] = None
+    applicationCategory: Optional[str] = None
+    subApplication: Optional[str] = None
+    color: Optional[str] = None
+    infillPercent: Optional[int] = None
+    quantity: int = 1
+    unitPrice: Optional[float] = None
+    totalPrice: Optional[float] = None
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    customerEmail: Optional[str] = None
+    status: Optional[str] = "needs_help"
+    totalPrice: Optional[float] = None
+    notes: Optional[str] = None
+    items: List[ProjectItemCreate] = []
+
+
+class ProjectUpdate(BaseModel):
+    name: Optional[str] = None
+    customerEmail: Optional[str] = None
+    status: Optional[str] = None          # 'needs_help' | 'in_review' | 'quoted' | 'ordered'
+    totalPrice: Optional[float] = None
+    notes: Optional[str] = None
+    items: Optional[List[ProjectItemCreate]] = None
+
+
+# ──────────────────────────────────────────────
+# GET  /  — List all projects (optionally filter by customerEmail)
+# ──────────────────────────────────────────────
+
+@router.get("/")
+async def get_projects(customerEmail: Optional[str] = None):
+    """Return all projects, newest first. Optionally filter by customer email."""
+    try:
+        where = {}
+        if customerEmail:
+            where["customerEmail"] = customerEmail
+
+        projects = await db.project.find_many(
+            where=where if where else None,
+            order={"createdAt": "desc"},
+            include={"items": True}
+        )
+        return {"projects": projects}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch projects: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# POST  /  — Create a new project
+# ──────────────────────────────────────────────
+
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_project(body: ProjectCreate):
+    """Save a new project snapshot (called when user clicks Calculate)."""
+    try:
+        project = await db.project.create(
+            data={
+                "name":                body.name,
+                "customerEmail":       body.customerEmail,
+                "status":              body.status,
+                "totalPrice":          body.totalPrice,
+                "notes":               body.notes,
+                "items": {
+                    "create": [item.model_dump() for item in body.items]
+                }
+            },
+            include={"items": True}
+        )
+        return {"message": "Project created successfully", "project": project}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to create project: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# PATCH  /{project_id}  — Update a project
+# ──────────────────────────────────────────────
+
+@router.patch("/{project_id}")
+async def update_project(project_id: str, body: ProjectUpdate):
+    """Partially update an existing project (name, status, config, price, etc.)."""
+    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
+    items_to_create = update_data.pop("items", None)
+
+    try:
+        existing = await db.project.find_unique(where={"id": project_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project with id '{project_id}' not found.",
+            )
+
+        # If we have items to update, we replace the entire list of items
+        # by deleting old ones and creating new ones.
+        if items_to_create is not None:
+            await db.projectitem.delete_many(where={"projectId": project_id})
+            if len(items_to_create) > 0:
+                update_data["items"] = {
+                    "create": items_to_create
+                }
+
+        if update_data:
+            project = await db.project.update(
+                where={"id": project_id},
+                data=update_data,
+                include={"items": True}
+            )
+        else:
+            project = await db.project.find_unique(where={"id": project_id}, include={"items": True})
+
+        return {"message": "Project updated successfully", "project": project}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update project: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# DELETE  /{project_id}  — Delete a project
+# ──────────────────────────────────────────────
+
+@router.delete("/{project_id}", status_code=status.HTTP_200_OK)
+async def delete_project(project_id: str):
+    """Delete a project by its UUID."""
+    try:
+        existing = await db.project.find_unique(where={"id": project_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project with id '{project_id}' not found.",
+            )
+
+        await db.project.delete(where={"id": project_id})
+        return {"message": f"Project '{existing.name}' deleted successfully."}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete project: {str(e)}",
+        )

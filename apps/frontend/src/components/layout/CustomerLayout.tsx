@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
@@ -11,19 +11,22 @@ import {
   Hexagon,
   FolderOpen,
   Folder,
+  FolderKanban,
   ChevronDown,
   ChevronUp,
   X,
 } from 'lucide-react';
 
 const customerNavItems = [
-  { icon: Upload, label: 'Get Quote', path: '/' },
-  { icon: Package, label: 'My Orders', path: '/orders' },
+  { icon: Upload,         label: 'Get Quote',  path: '/' },
+  { icon: FolderKanban,  label: 'Projects',   path: '/projects' },
+  { icon: Package,       label: 'My Orders',  path: '/orders' },
 ];
 
 export function CustomerLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
+  const navigate = useNavigate();
   const { cart } = useCustomerJobStore();
   const { projects, removeProject } = useProjectStore();
   const [projectsExpanded, setProjectsExpanded] = useState(true);
@@ -129,15 +132,20 @@ export function CustomerLayout() {
                   {projects.map((project) => (
                     <div
                       key={project.id}
+                      onClick={() => navigate('/projects')}
                       className={cn(
-                        'group flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-all cursor-default',
+                        'group flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-all cursor-pointer',
                         collapsed && 'justify-center px-2'
                       )}
                       title={collapsed ? project.name : undefined}
                     >
-                      {/* Folder icon — green if all passed, amber otherwise */}
-                      {project.allPassed ? (
+                      {/* Folder icon — amber for needs_help, blue for in_review, violet for quoted, green for ordered */}
+                      {project.status === 'ordered' ? (
                         <FolderOpen className="h-4 w-4 text-emerald-400 shrink-0" />
+                      ) : project.status === 'quoted' ? (
+                        <FolderOpen className="h-4 w-4 text-violet-400 shrink-0" />
+                      ) : project.status === 'in_review' ? (
+                        <Folder className="h-4 w-4 text-blue-400 shrink-0" />
                       ) : (
                         <Folder className="h-4 w-4 text-amber-400 shrink-0" />
                       )}

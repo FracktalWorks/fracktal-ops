@@ -162,6 +162,9 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
               infillPercent: 20,
               precisionId: '2',
               quantity: 1,
+              applicationCategoryId: null,
+              subApplicationId: null,
+              selectedProcessKey: null,
             },
             viewer: {
               units: 'mm' as UnitType,
@@ -190,6 +193,9 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
               infillPercent: 20,
               precisionId: '2',
               quantity: 1,
+              applicationCategoryId: null,
+              subApplicationId: null,
+              selectedProcessKey: null,
             },
             viewer: {
               units: 'mm' as UnitType,

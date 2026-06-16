@@ -12,6 +12,7 @@ from app.api.routes import processes
 from app.api.routes import printers
 from app.api.routes import infill
 from app.api.routes import precision
+from app.api.routes import projects
 
 logger = logging.getLogger("uvicorn")
 
@@ -42,6 +43,7 @@ app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["pr
 app.include_router(printers.router,   prefix="/api/admin/printers",    tags=["printers"])
 app.include_router(infill.router,     prefix="/api/admin/infill",       tags=["infill"])
 app.include_router(precision.router,  prefix="/api/admin/precision",    tags=["precision"])
+app.include_router(projects.router,   prefix="/api/projects",           tags=["projects"])
 
 def main():
     print("Hello from Backend")
