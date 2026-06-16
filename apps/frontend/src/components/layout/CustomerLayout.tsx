@@ -2,16 +2,18 @@ import { useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
+import { useProjectStore } from '@/store/projectStore';
 import {
-  LayoutDashboard,
   Upload,
   Package,
-  ShoppingCart,
-  FileText,
   ChevronLeft,
   ChevronRight,
   Hexagon,
-  Menu,
+  FolderOpen,
+  Folder,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from 'lucide-react';
 
 const customerNavItems = [
@@ -23,6 +25,8 @@ export function CustomerLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
   const { cart } = useCustomerJobStore();
+  const { projects, removeProject } = useProjectStore();
+  const [projectsExpanded, setProjectsExpanded] = useState(true);
 
   return (
     <div className="flex h-screen bg-background">
@@ -39,10 +43,12 @@ export function CustomerLayout() {
             <div className="flex h-9 w-9 items-center justify-center rounded-lg gradient-primary shadow-glow shrink-0">
               <Hexagon className="h-5 w-5 text-primary-foreground" />
             </div>
-            <div className={cn(
-              'transition-all duration-300 overflow-hidden whitespace-nowrap',
-              collapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'
-            )}>
+            <div
+              className={cn(
+                'transition-all duration-300 overflow-hidden whitespace-nowrap',
+                collapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'
+              )}
+            >
               <p className="font-bold text-foreground">Fracktal</p>
               <p className="text-xs text-muted-foreground font-mono">Customer Portal</p>
             </div>
@@ -60,6 +66,7 @@ export function CustomerLayout() {
 
         {/* Navigation */}
         <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
+          {/* Primary nav */}
           {customerNavItems.map((item) => (
             <NavLink
               key={item.path}
@@ -75,36 +82,113 @@ export function CustomerLayout() {
             >
               <div className="relative">
                 <item.icon className="h-5 w-5 shrink-0" />
-                {item.badge && cart.length > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-primary text-[10px] font-bold text-primary-foreground flex items-center justify-center">
-                    {cart.length}
-                  </span>
-                )}
               </div>
-              <span className={cn(
-                'transition-all duration-300 whitespace-nowrap',
-                collapsed ? 'w-0 opacity-0 ml-0' : 'w-auto opacity-100 ml-3'
-              )}>
+              <span
+                className={cn(
+                  'transition-all duration-300 whitespace-nowrap',
+                  collapsed ? 'w-0 opacity-0 ml-0' : 'w-auto opacity-100 ml-3'
+                )}
+              >
                 {item.label}
               </span>
-              
+
               {/* Tooltip for collapsed state */}
               {collapsed && (
                 <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
                   {item.label}
-                  {item.badge && cart.length > 0 && ` (${cart.length})`}
                 </div>
               )}
             </NavLink>
           ))}
+
+          {/* ── Projects Section ─────────────────────────────── */}
+          {projects.length > 0 && (
+            <div className="mt-3">
+              {/* Section header */}
+              {!collapsed ? (
+                <button
+                  onClick={() => setProjectsExpanded((v) => !v)}
+                  className="w-full flex items-center justify-between px-3 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-widest hover:text-foreground transition-colors rounded-md hover:bg-sidebar-accent/40"
+                >
+                  <span>Projects</span>
+                  {projectsExpanded ? (
+                    <ChevronUp className="h-3 w-3" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3" />
+                  )}
+                </button>
+              ) : (
+                <div className="px-3 py-1.5 flex justify-center">
+                  <FolderOpen className="h-4 w-4 text-muted-foreground" />
+                </div>
+              )}
+
+              {/* Project list */}
+              {(projectsExpanded || collapsed) && (
+                <div className="mt-1 space-y-0.5">
+                  {projects.map((project) => (
+                    <div
+                      key={project.id}
+                      className={cn(
+                        'group flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-all cursor-default',
+                        collapsed && 'justify-center px-2'
+                      )}
+                      title={collapsed ? project.name : undefined}
+                    >
+                      {/* Folder icon — green if all passed, amber otherwise */}
+                      {project.allPassed ? (
+                        <FolderOpen className="h-4 w-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Folder className="h-4 w-4 text-amber-400 shrink-0" />
+                      )}
+
+                      {!collapsed && (
+                        <>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-medium text-foreground truncate leading-tight">
+                              {project.name}
+                            </p>
+                            <p className="text-[10px] text-muted-foreground/70 truncate">
+                              {project.fileName} · {project.materialName}
+                            </p>
+                          </div>
+
+                          {/* Remove button */}
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeProject(project.id);
+                            }}
+                            className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded hover:bg-destructive/20 hover:text-destructive"
+                            title="Remove project"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+
+                      {/* Tooltip when sidebar collapsed */}
+                      {collapsed && (
+                        <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
+                          {project.name}: {project.fileName}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </nav>
 
         {/* Footer */}
         <div className="border-t border-sidebar-border p-4">
-          <div className={cn(
-            'transition-all duration-300 overflow-hidden',
-            collapsed ? 'opacity-0 h-0' : 'opacity-100'
-          )}>
+          <div
+            className={cn(
+              'transition-all duration-300 overflow-hidden',
+              collapsed ? 'opacity-0 h-0' : 'opacity-100'
+            )}
+          >
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <div className="h-2 w-2 rounded-full bg-success animate-pulse" />
               <span>Online</span>

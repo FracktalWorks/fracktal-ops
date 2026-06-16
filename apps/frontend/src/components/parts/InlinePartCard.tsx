@@ -24,7 +24,9 @@ export interface InlinePartCardProps {
   status: 'analyzing' | 'ready' | 'error';
   boundingBox?: [number, number, number];
   volumeMm3?: number;
+  isManifold?: boolean;
   slicer?: SlicerData;
+
 
   // Configuration
   materialId: string;
@@ -40,6 +42,7 @@ export interface InlinePartCardProps {
   unitPrice?: number;
   totalPrice?: number;
 
+
   // Callbacks
   onRemove: () => void;
   onConfigChange: (config: {
@@ -52,11 +55,21 @@ export interface InlinePartCardProps {
   onPriceCalculated?: (unitPrice: number, totalPrice: number) => void;
   /** Called when user clicks Add to Cart — parent handles upload + store update */
   onAddToCart: () => void;
+  /** Called when Calculate is first triggered (used to save the project) */
+  onCalculate?: (passed: boolean) => void;
   getCartTargetRect?: () => DOMRect | null;
   onCartReceipt?: () => void;
   show3D?: boolean;
   onShow3DChange?: (show: boolean) => void;
 }
+
+// ─── Card faces ────────────────────────────────────────────────
+type CardFace = 'front' | 'back';
+
+// Simulated test reveal delay (ms between each test appearing)
+const TEST_REVEAL_MS = 500;
+// Pause after all tests pass before auto-adding to cart
+const AUTO_CART_DELAY_MS = 2500;
 
 export function InlinePartCard({
   id,
@@ -66,6 +79,7 @@ export function InlinePartCard({
   status,
   boundingBox,
   volumeMm3,
+  isManifold,
   slicer,
   materialId,
   materialName,
@@ -81,6 +95,7 @@ export function InlinePartCard({
   onConfigChange,
   onPriceCalculated,
   onAddToCart,
+  onCalculate,
   getCartTargetRect,
   onCartReceipt,
   show3D,
@@ -88,8 +103,18 @@ export function InlinePartCard({
 }: InlinePartCardProps) {
   const [isAdding, setIsAdding] = useState(false);
   const [isFlying, setIsFlying] = useState(false);
-  const [flightTransform, setFlightTransform] = useState('translate3d(0px, 0px, 0) scale(1) rotate(0deg)');
+  const [flightTransform, setFlightTransform] = useState(
+    'translate3d(0px, 0px, 0) scale(1) rotate(0deg)'
+  );
   const cardRef = useRef<HTMLDivElement>(null);
+
+  // ── 3D flip state ────────────────────────────────────────────
+  const [face, setFace] = useState<CardFace>('front');
+  const [isCalculating, setIsCalculating] = useState(false);
+  const [testResults, setTestResults] = useState<TestResult[]>([]);
+  const [revealedCount, setRevealedCount] = useState(0);
+  const [testsDone, setTestsDone] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -168,7 +193,6 @@ export function InlinePartCard({
   // ── Add to cart handler ─────────────────────────────────────────────────
   const handleAddToCart = async () => {
     if (isAdding) return;
-
     setIsAdding(true);
 
     const sourceRect = cardRef.current?.getBoundingClientRect();
@@ -180,29 +204,85 @@ export function InlinePartCard({
 
       setIsFlying(true);
       setFlightTransform('translate3d(0px, 0px, 0) scale(1) rotate(0deg)');
-
       window.requestAnimationFrame(() => {
         setFlightTransform(
           `translate3d(${deltaX.toFixed(2)}px, ${deltaY.toFixed(2)}px, 0) scale(0.2) rotate(-10deg)`
         );
       });
-
       window.setTimeout(() => {
         onAddToCart();
         onCartReceipt?.();
       }, 420);
-
       window.setTimeout(() => {
         setIsFlying(false);
         setFlightTransform('translate3d(0px, 0px, 0) scale(1) rotate(0deg)');
         setIsAdding(false);
       }, 700);
-
       return;
     }
 
     onAddToCart();
     setTimeout(() => setIsAdding(false), 600);
+  };
+
+  // ── Calculate handler ────────────────────────────────────────
+  const handleCalculate = async () => {
+    if (isCalculating) return;
+
+    // Save the project snapshot
+    onCalculate?.(false);
+
+    // Flip to back face
+    setFace('back');
+    setIsCalculating(true);
+    setTestResults([]);
+    setRevealedCount(0);
+    setTestsDone(false);
+    setShowHelp(false);
+
+    // Run all tests
+    const results = runPrintabilityTests({
+      materialId,
+      color,
+      quantity,
+      infillPercent,
+      boundingBox,
+      volumeMm3,
+      isManifold,
+    });
+
+    // Reveal tests one-by-one
+    for (let i = 0; i < results.length; i++) {
+      await new Promise<void>((resolve) =>
+        window.setTimeout(resolve, TEST_REVEAL_MS)
+      );
+      setRevealedCount(i + 1);
+      setTestResults(results.slice(0, i + 1));
+    }
+
+    setIsCalculating(false);
+    setTestsDone(true);
+
+    const passed = allTestsPassed(results);
+    onCalculate?.(passed);
+
+    if (passed) {
+      // Auto-add to cart after brief success pause
+      await new Promise<void>((resolve) =>
+        window.setTimeout(resolve, AUTO_CART_DELAY_MS)
+      );
+      setFace('front');
+      handleAddToCartAnimation();
+    }
+    // If failed, stay on back face — user sees errors + Help button
+  };
+
+  const handleFlipBack = () => {
+    setFace('front');
+    setTestResults([]);
+    setRevealedCount(0);
+    setTestsDone(false);
+    setShowHelp(false);
   };
 
   const isReady = status === 'ready';
@@ -214,11 +294,12 @@ export function InlinePartCard({
     <div
       ref={cardRef}
       className={cn(
-        'bg-[#1a1a1a] rounded-xl border border-[#333] overflow-hidden hover:shadow-lg transition-all duration-300 flex h-full min-h-[740px] flex-col',
+        'relative',
         isAdding && 'scale-[0.985] opacity-95',
         isFlying && 'pointer-events-none'
       )}
       style={{
+        perspective: '1200px',
         transform: flightTransform,
         opacity: isFlying ? 0.25 : undefined,
         filter: isFlying ? 'saturate(0.8) blur(0.2px)' : undefined,
@@ -247,20 +328,23 @@ export function InlinePartCard({
         </div>
       </div>
 
-      {is3DActive && thumbnailUrl && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-md" onClick={() => setIs3DActive(false)} />
-          <div className="relative w-[95vw] md:w-[85vw] max-w-4xl h-[60vh] md:h-[80vh] max-h-[750px] bg-background rounded-xl border border-border shadow-2xl overflow-hidden">
-            <button
-              onClick={() => setIs3DActive(false)}
-              className="absolute top-6 right-6 z-40 p-2 rounded bg-background/80 backdrop-blur hover:bg-muted/70"
-            >
-              <X className="h-5 w-5" />
-            </button>
-            <ModelViewer className="w-full h-full" fileUrl={thumbnailUrl} />
-          </div>
-        </div>
-      )}
+          {is3DActive && thumbnailUrl && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center">
+              <div
+                className="absolute inset-0 bg-black/60 backdrop-blur-md"
+                onClick={() => setIs3DActive(false)}
+              />
+              <div className="relative w-[95vw] md:w-[85vw] max-w-4xl h-[60vh] md:h-[80vh] max-h-[750px] bg-background rounded-xl border border-border shadow-2xl overflow-hidden">
+                <button
+                  onClick={() => setIs3DActive(false)}
+                  className="absolute top-6 right-6 z-40 p-2 rounded bg-background/80 backdrop-blur hover:bg-muted/70"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+                <ModelViewer className="w-full h-full" fileUrl={thumbnailUrl} />
+              </div>
+            </div>
+          )}
 
       {/* Content */}
       <div className="p-4 space-y-4 flex-1">
