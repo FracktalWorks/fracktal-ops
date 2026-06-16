@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useAdminStore } from '@/store/adminStore';
 import { useUIStore } from '@/store/uiStore';
+import { useProjectStore } from '@/store/projectStore';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
 import {
@@ -43,6 +44,7 @@ export default function CustomerHomePage() {
   
   const { materials } = useAdminStore();
   const { addNotification } = useUIStore();
+  const { saveProject } = useProjectStore();
   
   const [files, setFiles] = useState<FileWithStatus[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -288,6 +290,21 @@ export default function CustomerHomePage() {
     });
   };
 
+  const handleCalculate = (itemId: string, allPassed = false) => {
+    const item = currentJob?.items.find((i) => i.id === itemId);
+    if (!item) return;
+    const material = materials.find((m) => m.id === item.config.materialId);
+    saveProject({
+      jobItemId: itemId,
+      fileName: item.file.name.replace(/\.[^/.]+$/, ''),
+      materialName: material?.name ?? 'Unknown',
+      color: item.config.color ?? 'White',
+      quantity: item.config.quantity,
+      infillPercent: item.config.infillPercent,
+      allPassed,
+    });
+  };
+
   const getCartTargetRect = useCallback(() => {
     return cartButtonRef.current?.getBoundingClientRect() ?? null;
   }, []);
@@ -458,6 +475,7 @@ export default function CustomerHomePage() {
                       status={item.file.analysisStatus === 'ready' ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
                       boundingBox={item.file.boundingBox}
                       volumeMm3={item.file.volumeMm3}
+                      isManifold={item.file.isManifold}
                       slicer={item.file.slicer}
                       materialId={item.config.materialId}
                       materials={materials}
@@ -470,6 +488,7 @@ export default function CustomerHomePage() {
                       onRemove={() => handleRemoveFile(item.file.id)}
                       onConfigChange={(config) => handleConfigChange(item.id, config)}
                       onAddToCart={() => handleAddToCart(item.id)}
+                      onCalculate={(passed) => handleCalculate(item.id, passed)}
                       getCartTargetRect={getCartTargetRect}
                       onCartReceipt={triggerCartBounce}
                       show3D={active3DId === item.id}

@@ -72,7 +72,7 @@ const calculateMockPricing = (file: AnalyzedFile, config: JobItemConfig): MockPr
   const density = material?.density ?? 1.24;
   const pricePerGram = material?.pricePerGram ?? 8;
 
-  const safeInfill = Math.min(100, Math.max(10, config.infillPercent || 10));
+  const safeInfill = Math.min(100, Math.max(0, config.infillPercent || 0));
   const infillFactor = 0.2 + (safeInfill / 100) * 0.8;
   const massGrams = volumeCm3 * density * infillFactor;
 
