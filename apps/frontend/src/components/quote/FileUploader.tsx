@@ -41,7 +41,7 @@ export function FileUploader() {
       size: file.size,
       type: extension,
       url: url,
-    });
+    }, file); // pass raw File so NewQuote can send it to the slicer service
   }, [setUploadedFile]);
 
   const handleDrop = useCallback((e: React.DragEvent) => {

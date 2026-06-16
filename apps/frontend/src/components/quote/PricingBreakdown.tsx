@@ -1,15 +1,16 @@
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
-import type { PricingBreakdown as PricingBreakdownType } from '@/types';
-import { ChevronDown, ChevronUp, Package, Clock, Layers, Rocket, Percent, Calculator, Sparkles } from 'lucide-react';
+import type { PricingBreakdown as PricingBreakdownType, SlicerAnalysisResult } from '@/types';
+import { ChevronDown, Package, Clock, Layers, Rocket, Percent, Calculator, Sparkles, SquareAsterisk, AlertCircle } from 'lucide-react';
 
 interface PricingBreakdownProps {
   pricing: PricingBreakdownType | null;
   quantity: number;
   isLoading?: boolean;
+  slicerData?: SlicerAnalysisResult | null;
 }
 
-export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakdownProps) {
+export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: PricingBreakdownProps) {
   const [showDebug, setShowDebug] = useState(false);
 
   if (isLoading) {
@@ -68,11 +69,12 @@ export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakd
   }
 
   const breakdownItems = [
-    { icon: Package, label: 'Material Cost', value: pricing.materialCost, color: 'text-blue-400' },
-    { icon: Clock, label: 'Machine Time', value: pricing.machineTimeCost, color: 'text-amber-400' },
-    { icon: Layers, label: 'Support Cost', value: pricing.supportCost, color: 'text-purple-400' },
-    { icon: Rocket, label: 'Startup Cost', value: pricing.startupCost, color: 'text-emerald-400' },
-    { icon: Percent, label: 'Margin', value: pricing.margin, color: 'text-primary' },
+    { icon: Package,        label: 'Material Cost',   value: pricing.materialCost,    color: 'text-blue-400' },
+    { icon: Clock,          label: 'Machine Time',    value: pricing.machineTimeCost, color: 'text-amber-400' },
+    { icon: Layers,         label: 'Support Cost',    value: pricing.supportCost,     color: 'text-purple-400' },
+    { icon: SquareAsterisk, label: 'Surface Area',    value: pricing.surfaceAreaCost, color: 'text-cyan-400' },
+    { icon: Rocket,         label: 'Startup Cost',    value: pricing.startupCost,     color: 'text-emerald-400' },
+    { icon: Percent,        label: 'Margin',          value: pricing.margin,          color: 'text-primary' },
   ];
 
   return (
@@ -107,10 +109,16 @@ export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakd
         </div>
 
         <div className="pt-5 border-t border-border space-y-3">
+          {pricing.minimumApplied && (
+            <div className="flex items-center gap-2 rounded-lg bg-amber-500/10 border border-amber-500/20 px-3 py-2">
+              <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span className="text-xs text-amber-400">Minimum price floor applied</span>
+            </div>
+          )}
           <div className="flex items-center justify-between">
             <span className="text-sm text-muted-foreground">Unit Price</span>
             <span className="font-mono font-semibold text-foreground">
-              ₹{pricing.unitPrice.toLocaleString()}
+              ₹{pricing.unitPrice.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
             </span>
           </div>
           <div className="flex items-center justify-between">
@@ -119,7 +127,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakd
             </span>
             <div className="relative">
               <span className="font-mono font-bold text-gradient text-2xl">
-                ₹{pricing.totalPrice.toLocaleString()}
+                ₹{pricing.totalPrice.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
               </span>
               <div className="absolute -inset-2 bg-primary/10 blur-xl rounded-full -z-10" />
             </div>
@@ -134,7 +142,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakd
       >
         <span className="flex items-center gap-2">
           <span className="font-mono text-xs">{ }</span>
-          Debug Variables
+          Slicer Debug
         </span>
         <ChevronDown className={cn(
           'h-4 w-4 transition-transform duration-200',
@@ -144,16 +152,26 @@ export function PricingBreakdown({ pricing, quantity, isLoading }: PricingBreakd
       
       <div className={cn(
         'overflow-hidden transition-all duration-300',
-        showDebug ? 'max-h-48 opacity-100' : 'max-h-0 opacity-0'
+        showDebug ? 'max-h-64 opacity-100' : 'max-h-0 opacity-0'
       )}>
         <div className="px-6 pb-4">
           <div className="rounded-lg bg-muted/30 border border-border/50 p-4 font-mono text-xs space-y-2">
-            {[
-              { key: 'print_time_seconds', value: '8340' },
-              { key: 'filament_grams', value: '42.3' },
-              { key: 'support_volume_mm3', value: '15500' },
-              { key: 'layers', value: '243' },
-            ].map((item) => (
+            {slicerData ? [
+              { key: 'print_time_s',       value: slicerData.slicer.printTimeSeconds.toFixed(0) },
+              { key: 'filament_grams',     value: slicerData.slicer.filamentGrams.toFixed(2) },
+              { key: 'filament_meters',    value: slicerData.slicer.filamentMeters.toFixed(2) },
+              { key: 'support_vol_mm3',    value: slicerData.slicer.supportVolumeMm3.toFixed(0) },
+              { key: 'infill_vol_mm3',     value: slicerData.slicer.infillVolumeMm3.toFixed(0) },
+              { key: 'layers',             value: String(slicerData.slicer.layers) },
+              { key: 'volume_mm3',         value: slicerData.geometry.volumeMm3.toFixed(0) },
+              { key: 'surface_area_mm2',   value: slicerData.geometry.surfaceAreaMm2.toFixed(0) },
+              { key: 'triangle_count',     value: String(slicerData.geometry.triangleCount) },
+            ] : [
+              { key: 'print_time_s',    value: '—' },
+              { key: 'filament_grams',  value: '—' },
+              { key: 'support_vol_mm3', value: '—' },
+              { key: 'layers',          value: '—' },
+            ]}.map((item) => (
               <div key={item.key} className="flex justify-between items-center">
                 <span className="text-muted-foreground">{item.key}</span>
                 <span className="text-primary">{item.value}</span>

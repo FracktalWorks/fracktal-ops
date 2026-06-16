@@ -1,11 +1,19 @@
 import os
 import tempfile
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
 from slicer import slice_object
 from geometry import analyze_geometry, parse_print_statistics
 
 app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # Adjust in production
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 @app.get("/health")
 def health_check():
@@ -14,7 +22,7 @@ def health_check():
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
     file: UploadFile = File(...),
-    printerId: str = Form("fdmprinter"),
+    printerId: str = Form("julia_basic"),
     infillPercent: int = Form(20),
     layerHeight: float = Form(0.2),
     qualityType: str = Form("normal"),   # e.g. 'normal', 'fast', 'draft', 'high'
@@ -71,6 +79,6 @@ if __name__ == "__main__":
     uvicorn.run(
         "main:app",
         host="0.0.0.0",
-        port=8002,
+        port=8003,
         reload=True
     )

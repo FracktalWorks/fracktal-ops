@@ -8,6 +8,20 @@ export default defineConfig(({ mode }) => ({
   server: {
     host: "::",
     port: 8080,
+    proxy: {
+      // Proxy /slicer-api → slicer-service on 8003
+      "/slicer-api": {
+        target: "http://localhost:8003",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/slicer-api/, ""),
+      },
+      // Proxy /pricing-api → pricing-engine on 8004
+      "/pricing-api": {
+        target: "http://localhost:8004",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/pricing-api/, ""),
+      },
+    },
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),
   resolve: {

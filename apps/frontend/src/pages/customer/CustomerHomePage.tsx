@@ -70,88 +70,21 @@ export default function CustomerHomePage() {
   };
 
   const analyzeFile = async (fileWithStatus: FileWithStatus): Promise<AnalyzedFile | null> => {
-    // Show initial progress
-    setFiles((prev) =>
-      prev.map((f) =>
-        f.id === fileWithStatus.id ? { ...f, progress: 20 } : f
-      )
-    );
-
     try {
-      // 1. Try uploading to backend to get the real URL & slicer analysis
       setFiles((prev) =>
-        prev.map((f) =>
-          f.id === fileWithStatus.id ? { ...f, progress: 40 } : f
-        )
+        prev.map((f) => f.id === fileWithStatus.id ? { ...f, progress: 30 } : f)
       );
 
-      let fileInfo: any = null;
-      try {
-        const uploadRes = await uploadFiles([fileWithStatus.file]);
-        if (uploadRes && uploadRes.files && uploadRes.files.length > 0) {
-          fileInfo = uploadRes.files[0];
-        }
-      } catch (uploadErr) {
-        console.warn('Backend file upload failed, falling back to local analysis:', uploadErr);
-      }
-
-      setFiles((prev) =>
-        prev.map((f) =>
-          f.id === fileWithStatus.id ? { ...f, progress: 70 } : f
-        )
-      );
-
-      // 2. If backend analysis succeeded, use its analysis (geometry + slicer)
-      if (fileInfo && fileInfo.analysis) {
-        const { geometry, slicer } = fileInfo.analysis;
-
-        // Check for duplicates using geometry hash
-        if (geometryHashes.current.has(geometry.geometryHash)) {
-          setFiles((prev) =>
-            prev.map((f) =>
-              f.id === fileWithStatus.id
-                ? { ...f, status: 'duplicate', error: 'Duplicate geometry detected' }
-                : f
-            )
-          );
-          return null;
-        }
-
-        geometryHashes.current.add(geometry.geometryHash);
-
-        const analyzed: AnalyzedFile = {
-          id: fileWithStatus.id,
-          name: fileWithStatus.file.name,
-          size: fileWithStatus.file.size,
-          type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-          url: fileInfo.url, // Supabase public URL
-          uploadedAt: new Date(),
-          rawFile: fileWithStatus.file,
-          geometryHash: geometry.geometryHash,
-          volumeMm3: geometry.volumeMm3,
-          surfaceAreaMm2: geometry.surfaceAreaMm2,
-          boundingBox: geometry.boundingBox as [number, number, number],
-          triangleCount: geometry.triangleCount,
-          isManifold: geometry.isManifold,
-          analysisStatus: 'ready',
-          slicer: slicer,
-        };
-
-        setFiles((prev) =>
-          prev.map((f) =>
-            f.id === fileWithStatus.id
-              ? { ...f, status: 'ready', analyzed, progress: 100 }
-              : f
-          )
-        );
-
-        return analyzed;
-      }
-
-      // 3. Fallback to client-side STL analysis if backend failed or analysis is null (e.g. non-STL)
+      // ── Client-side geometry analysis only ────────────────────────────────
+      // NO upload to storage here. Files stay local as a blob URL.
+      // Storage upload happens only when the user clicks "Add to Cart".
       const result = await analyzeSTLFile(fileWithStatus.file);
 
-      // Check for duplicates using real geometry hash
+      setFiles((prev) =>
+        prev.map((f) => f.id === fileWithStatus.id ? { ...f, progress: 80 } : f)
+      );
+
+      // Duplicate-detection by geometry hash
       if (geometryHashes.current.has(result.geometryHash)) {
         setFiles((prev) =>
           prev.map((f) =>
@@ -165,32 +98,36 @@ export default function CustomerHomePage() {
 
       geometryHashes.current.add(result.geometryHash);
 
-      const analyzedFallback: AnalyzedFile = {
-        id: fileWithStatus.id,
-        name: fileWithStatus.file.name,
-        size: fileWithStatus.file.size,
-        type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-        url: fileInfo?.url || URL.createObjectURL(fileWithStatus.file),
-        uploadedAt: new Date(),
-        rawFile: fileWithStatus.file,
-        geometryHash: result.geometryHash,
-        volumeMm3: result.volumeMm3,
+      // Always use a local blob URL — the 3D viewer loads the correct file
+      // directly from memory with no network request.
+      const localBlobUrl = URL.createObjectURL(fileWithStatus.file);
+
+      const analyzed: AnalyzedFile = {
+        id:             fileWithStatus.id,
+        name:           fileWithStatus.file.name,
+        size:           fileWithStatus.file.size,
+        type:           '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
+        url:            localBlobUrl,          // blob:// — used by the 3D viewer
+        uploadedAt:     new Date(),
+        rawFile:        fileWithStatus.file,   // held for /analyze + storage on cart
+        geometryHash:   result.geometryHash,
+        volumeMm3:      result.volumeMm3,
         surfaceAreaMm2: result.surfaceAreaMm2,
-        boundingBox: result.boundingBox,
-        triangleCount: result.triangleCount,
-        isManifold: result.isManifold,
+        boundingBox:    result.boundingBox,
+        triangleCount:  result.triangleCount,
+        isManifold:     result.isManifold,
         analysisStatus: 'ready',
       };
 
       setFiles((prev) =>
         prev.map((f) =>
           f.id === fileWithStatus.id
-            ? { ...f, status: 'ready', analyzed: analyzedFallback, progress: 100 }
+            ? { ...f, status: 'ready', analyzed, progress: 100 }
             : f
         )
       );
 
-      return analyzedFallback;
+      return analyzed;
     } catch (err) {
       console.error('File analysis failed:', err);
       setFiles((prev) =>
@@ -203,6 +140,7 @@ export default function CustomerHomePage() {
       return null;
     }
   };
+
 
   const handleFiles = useCallback(async (fileList: FileList | File[]) => {
     const filesArray = Array.from(fileList);
@@ -278,13 +216,52 @@ export default function CustomerHomePage() {
     calculateItemPricing(itemId);
   };
 
-  const handleAddToCart = (itemId: string) => {
+  /** Persist a price that was computed by the real pricing-engine back into the store */
+  const handlePriceCalculated = (itemId: string, unitPrice: number, totalPrice: number) => {
+    useCustomerJobStore.setState((state) => {
+      const job = state.currentJob;
+      if (!job) return {};
+      return {
+        currentJob: {
+          ...job,
+          items: job.items.map((item) =>
+            item.id === itemId
+              ? {
+                  ...item,
+                  pricing: {
+                    ...item.pricing,
+                    unitPrice,
+                    totalPrice,
+                    breakdown: item.pricing?.breakdown ?? { materialCost: 0, printingCost: 0, finishingCost: 0 },
+                    estimatedDays: item.pricing?.estimatedDays ?? 3,
+                  },
+                }
+              : item
+          ),
+          updatedAt: new Date(),
+        },
+      };
+    });
+  };
+
+  /** Upload the raw file to backend storage, then add to cart */
+  const handleAddToCart = async (itemId: string) => {
+    const item = currentJob?.items.find((i) => i.id === itemId);
+    if (!item) return;
+
+    // Fire-and-forget upload to backend storage
+    if (item.file.rawFile) {
+      uploadFiles([item.file.rawFile]).catch((err) =>
+        console.warn('Background upload to storage failed:', err)
+      );
+    }
+
     addToCart([itemId]);
     removeFileFromJob(itemId);
     addNotification({
       type: 'success',
-      title: 'Success',
-      message: 'Added to cart',
+      title: 'Added to cart',
+      message: `${item.file.name.replace(/\.[^/.]+$/, '')} added to cart`,
     });
   };
 
@@ -455,20 +432,24 @@ export default function CustomerHomePage() {
                       id={item.id}
                       name={item.file.name.replace(/\.[^/.]+$/, '')}
                       thumbnailUrl={item.file.url}
+                      rawFile={item.file.rawFile}
                       status={item.file.analysisStatus === 'ready' ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
                       boundingBox={item.file.boundingBox}
                       volumeMm3={item.file.volumeMm3}
                       slicer={item.file.slicer}
                       materialId={item.config.materialId}
+                      materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
                       materials={materials}
                       color={item.config.color}
                       colors={colors}
                       infillPercent={item.config.infillPercent}
+                      precisionId={item.config.precisionId}
                       quantity={item.config.quantity}
                       unitPrice={item.pricing?.unitPrice}
                       totalPrice={item.pricing?.totalPrice}
                       onRemove={() => handleRemoveFile(item.file.id)}
                       onConfigChange={(config) => handleConfigChange(item.id, config)}
+                      onPriceCalculated={(u, t) => handlePriceCalculated(item.id, u, t)}
                       onAddToCart={() => handleAddToCart(item.id)}
                       getCartTargetRect={getCartTargetRect}
                       onCartReceipt={triggerCartBounce}

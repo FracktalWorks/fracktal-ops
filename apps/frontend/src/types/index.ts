@@ -56,10 +56,35 @@ export interface PricingBreakdown {
   materialCost: number;
   machineTimeCost: number;
   supportCost: number;
+  surfaceAreaCost: number;
   startupCost: number;
   margin: number;
+  marginPercent: number;
   unitPrice: number;
   totalPrice: number;
+  calculatedPrice: number;
+  minimumApplied: boolean;
+}
+
+/** Shape returned by the slicer-service /analyze endpoint */
+export interface SlicerAnalysisResult {
+  geometry: {
+    volumeMm3: number;
+    surfaceAreaMm2: number;
+    boundingBox: number[];
+    triangleCount: number;
+    isManifold: boolean;
+  };
+  slicer: {
+    printTimeSeconds: number;
+    filamentGrams: number;
+    filamentMeters: number;
+    massGrams: number;
+    layers: number;
+    supportVolumeMm3: number;
+    infillVolumeMm3: number;
+    shellVolumeMm3: number;
+  };
 }
 
 export interface Quote {
