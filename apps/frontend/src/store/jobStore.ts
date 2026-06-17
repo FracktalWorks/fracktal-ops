@@ -61,10 +61,14 @@ function mockCalculatePrice(item: JobItem): PricingBreakdown {
     materialCost,
     machineTimeCost,
     supportCost,
+    surfaceAreaCost: 0,
     startupCost,
     margin,
+    marginPercent: 25,
     unitPrice,
     totalPrice,
+    calculatedPrice: unitPrice,
+    minimumApplied: false,
   };
 }
 

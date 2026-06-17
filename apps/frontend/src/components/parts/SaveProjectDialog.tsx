@@ -62,7 +62,7 @@ export function SaveProjectDialog({
             <div className="min-w-0">
               <p className="text-sm font-medium text-white">Add to existing project</p>
               <p className="text-xs text-gray-500 truncate mt-0.5">
-                {existingProject.name} · {existingProject.fileName}
+                {existingProject.name} · {existingProject.items[0]?.fileName ?? 'No files'}
               </p>
             </div>
           </button>

@@ -156,7 +156,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
       )}>
         <div className="px-6 pb-4">
           <div className="rounded-lg bg-muted/30 border border-border/50 p-4 font-mono text-xs space-y-2">
-            {slicerData ? [
+            {(slicerData ? [
               { key: 'print_time_s',       value: slicerData.slicer.printTimeSeconds.toFixed(0) },
               { key: 'filament_grams',     value: slicerData.slicer.filamentGrams.toFixed(2) },
               { key: 'filament_meters',    value: slicerData.slicer.filamentMeters.toFixed(2) },
@@ -171,7 +171,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
               { key: 'filament_grams',  value: '—' },
               { key: 'support_vol_mm3', value: '—' },
               { key: 'layers',          value: '—' },
-            ]}.map((item) => (
+            ]).map((item) => (
               <div key={item.key} className="flex justify-between items-center">
                 <span className="text-muted-foreground">{item.key}</span>
                 <span className="text-primary">{item.value}</span>

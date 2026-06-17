@@ -31,6 +31,9 @@ export function JobItemDrawer({ item, isOpen, onClose }: JobItemDrawerProps) {
     infillPercent: 20,
     precisionId: '2',
     quantity: 1,
+    applicationCategoryId: null,
+    subApplicationId: null,
+    selectedProcessKey: null,
   });
   const [isSaving, setIsSaving] = useState(false);
 

@@ -16,6 +16,16 @@ import {
   ChevronUp,
   X,
 } from 'lucide-react';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 
 const customerNavItems = [
   { icon: Upload,         label: 'Get Quote',  path: '/' },
@@ -28,8 +38,9 @@ export function CustomerLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { cart } = useCustomerJobStore();
-  const { projects, removeProject } = useProjectStore();
+  const { projects, removeProject, deleteFromBackend } = useProjectStore();
   const [projectsExpanded, setProjectsExpanded] = useState(true);
+  const [projectToDelete, setProjectToDelete] = useState<string | null>(null);
 
   return (
     <div className="flex h-screen bg-background">
@@ -157,7 +168,7 @@ export function CustomerLayout() {
                               {project.name}
                             </p>
                             <p className="text-[10px] text-muted-foreground/70 truncate">
-                              {project.fileName} · {project.materialName}
+                              {project.name} · {project.items[0]?.fileName ?? ''} {project.items[0]?.materialName ? `· ${project.items[0].materialName}` : ''}
                             </p>
                           </div>
 
@@ -165,7 +176,7 @@ export function CustomerLayout() {
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              removeProject(project.id);
+                              setProjectToDelete(project.id);
                             }}
                             className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded hover:bg-destructive/20 hover:text-destructive"
                             title="Remove project"
@@ -178,7 +189,7 @@ export function CustomerLayout() {
                       {/* Tooltip when sidebar collapsed */}
                       {collapsed && (
                         <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                          {project.name}: {project.fileName}
+                          {project.name}: {project.items[0]?.fileName ?? ''}
                         </div>
                       )}
                     </div>
@@ -214,6 +225,32 @@ export function CustomerLayout() {
           <Outlet />
         </div>
       </main>
+
+      <AlertDialog open={projectToDelete !== null} onOpenChange={(open) => { if (!open) setProjectToDelete(null); }}>
+        <AlertDialogContent className="bg-[#111] border-[#222] text-white">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-white">Are you sure you want to delete this project?</AlertDialogTitle>
+            <AlertDialogDescription className="text-gray-400">
+              This action cannot be undone. This will permanently delete the project and all associated files.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="border-[#333] hover:bg-[#222] text-white bg-transparent">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={async () => {
+                if (projectToDelete) {
+                  await deleteFromBackend(projectToDelete);
+                  removeProject(projectToDelete);
+                  setProjectToDelete(null);
+                }
+              }}
+              className="bg-destructive hover:bg-destructive/90 text-white"
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
