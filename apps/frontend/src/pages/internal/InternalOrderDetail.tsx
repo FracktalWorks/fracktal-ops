@@ -1,0 +1,439 @@
+import { useEffect, useState } from 'react';
+import { useParams, Link, useNavigate } from 'react-router-dom';
+import {
+  Package, ArrowLeft, User, Building2, Mail, Phone,
+  Truck, CreditCard, Clock, CheckCircle, Factory,
+  Loader2, AlertCircle, MapPin,
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+
+interface OrderItem {
+  id: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+  fileName?: string;
+  materialName?: string;
+  color?: string;
+  folderPath?: string;
+  jobItem?: {
+    id: string;
+    color?: string;
+    quantity: number;
+    unitPrice: number;
+    totalPrice: number;
+    material?: { name: string };
+    file?: { originalName: string; url?: string };
+    infillOption?: { percent: number };
+  };
+}
+
+interface Order {
+  id: string;
+  orderNumber: string;
+  status: string;
+  deliveryMethod: string;
+  deliveryCost: number;
+  estimatedDays: number;
+  paymentMethod: string;
+  subtotal: number;
+  taxAmount: number;
+  totalAmount: number;
+  trackingNumber?: string;
+  placedAt: string;
+  updatedAt: string;
+  customer: {
+    id: string;
+    name: string;
+    email: string;
+    phone?: string;
+    company?: string;
+    address?: string;
+    city?: string;
+    state?: string;
+    pincode?: string;
+  } | null;
+  items: OrderItem[];
+}
+
+const statusConfig: Record<string, { label: string; color: string; icon: any }> = {
+  placed:         { label: 'Placed',        color: 'bg-amber-500/10 text-amber-500',      icon: Clock },
+  confirmed:      { label: 'Confirmed',     color: 'bg-blue-500/10 text-blue-500',        icon: CheckCircle },
+  in_production:  { label: 'In Production', color: 'bg-cyan-500/10 text-cyan-500',        icon: Factory },
+  quality_check:  { label: 'Quality Check', color: 'bg-purple-500/10 text-purple-500',    icon: CheckCircle },
+  ready:          { label: 'Ready',         color: 'bg-success/10 text-success',          icon: Package },
+  shipped:        { label: 'Shipped',       color: 'bg-indigo-500/10 text-indigo-500',    icon: Truck },
+  delivered:      { label: 'Delivered',     color: 'bg-success/10 text-success',          icon: CheckCircle },
+};
+
+const ORDER_STATUSES = ['placed', 'confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered'];
+
+export default function InternalOrderDetail() {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+
+  const [order, setOrder]       = useState<Order | null>(null);
+  const [loading, setLoading]   = useState(true);
+  const [error, setError]       = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+
+  const fetchOrder = async () => {
+    if (!id) return;
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setOrder(data);
+    } catch (err: any) {
+      setError(err.message || 'Failed to load order');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { fetchOrder(); }, [id]);
+
+  const handleStatusUpdate = async (newStatus: string) => {
+    if (!id) return;
+    try {
+      setUpdating(true);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: newStatus }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      await fetchOrder();
+    } catch (err: any) {
+      alert(`Failed to update status: ${err.message}`);
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleApprove = () => {
+    if (window.confirm("Are you sure you want to approve this order and create a quote?")) {
+      navigate(`/internal/quote/new?orderId=${order.id}`);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-64 gap-3 text-muted-foreground">
+        <Loader2 className="h-6 w-6 animate-spin" />
+        Loading order…
+      </div>
+    );
+  }
+
+  if (error || !order) {
+    return (
+      <div className="max-w-2xl mx-auto text-center py-16">
+        <div className="mx-auto h-20 w-20 rounded-2xl bg-muted flex items-center justify-center mb-6">
+          <AlertCircle className="h-10 w-10 text-muted-foreground" />
+        </div>
+        <h1 className="text-2xl font-bold text-foreground">Order Not Found</h1>
+        <p className="text-muted-foreground mt-2">{error || 'This order doesn\'t exist'}</p>
+        <button onClick={() => navigate('/internal/orders')} className="btn-primary mt-6">
+          Back to Orders
+        </button>
+      </div>
+    );
+  }
+
+  const sc = statusConfig[order.status] || statusConfig.placed;
+  const StatusIcon = sc.icon;
+  const currentStatusIndex = ORDER_STATUSES.indexOf(order.status);
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex items-center justify-between animate-fade-in">
+        <div>
+          <Link
+            to="/internal/orders"
+            className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-2"
+          >
+            <ArrowLeft className="h-3 w-3" />
+            Back to Orders
+          </Link>
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
+              <Package className="h-5 w-5 text-primary" />
+            </div>
+            <div>
+              <div className="flex items-center gap-3">
+                <h1 className="text-2xl font-bold text-foreground font-mono">
+                  {order.orderNumber}
+                </h1>
+                <span className={cn('px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5', sc.color)}>
+                  <StatusIcon className="h-3 w-3" />
+                  {sc.label}
+                </span>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Placed {new Date(order.placedAt).toLocaleString()}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Status update dropdown */}
+        <div className="flex items-center gap-3">
+          <select
+            value={order.status}
+            onChange={(e) => handleStatusUpdate(e.target.value)}
+            disabled={updating}
+            className="input-field text-sm"
+          >
+            {ORDER_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {statusConfig[s]?.label || s}
+              </option>
+            ))}
+          </select>
+          {updating && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+        </div>
+      </div>
+
+      {/* Progress steps */}
+      <div className="card-industrial p-5">
+        <div className="flex items-center justify-between relative">
+          {/* Progress line */}
+          <div className="absolute top-4 left-0 right-0 h-0.5 bg-border z-0" />
+          <div
+            className="absolute top-4 left-0 h-0.5 bg-primary z-0 transition-all duration-500"
+            style={{ width: `${(currentStatusIndex / (ORDER_STATUSES.length - 1)) * 100}%` }}
+          />
+          {ORDER_STATUSES.map((s, i) => {
+            const isDone    = i <= currentStatusIndex;
+            const isCurrent = i === currentStatusIndex;
+            return (
+              <div key={s} className="flex flex-col items-center gap-2 z-10">
+                <div className={cn(
+                  'h-8 w-8 rounded-full flex items-center justify-center border-2 transition-all',
+                  isDone
+                    ? 'bg-primary border-primary text-primary-foreground'
+                    : 'bg-background border-border text-muted-foreground',
+                  isCurrent && 'ring-4 ring-primary/20'
+                )}>
+                  <span className="text-xs font-mono">{i + 1}</span>
+                </div>
+                <span className={cn(
+                  'text-[10px] font-medium text-center whitespace-nowrap',
+                  isDone ? 'text-primary' : 'text-muted-foreground'
+                )}>
+                  {statusConfig[s]?.label || s}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        {/* Main */}
+        <div className="lg:col-span-2 space-y-6">
+
+          {/* Customer Details */}
+          <div className="card-industrial p-5">
+            <h2 className="font-semibold text-foreground mb-4 flex items-center gap-2">
+              <User className="h-4 w-4 text-primary" />
+              Customer Details
+            </h2>
+            {order.customer ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="flex items-start gap-3">
+                  <User className="h-4 w-4 text-muted-foreground mt-0.5" />
+                  <div>
+                    <p className="text-sm font-medium text-foreground">{order.customer.name}</p>
+                    <p className="text-xs text-muted-foreground">Full Name</p>
+                  </div>
+                </div>
+                {order.customer.company && (
+                  <div className="flex items-start gap-3">
+                    <Building2 className="h-4 w-4 text-muted-foreground mt-0.5" />
+                    <div>
+                      <p className="text-sm font-medium text-foreground">{order.customer.company}</p>
+                      <p className="text-xs text-muted-foreground">Company</p>
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-start gap-3">
+                  <Mail className="h-4 w-4 text-muted-foreground mt-0.5" />
+                  <div>
+                    <p className="text-sm font-medium text-foreground">{order.customer.email}</p>
+                    <p className="text-xs text-muted-foreground">Email</p>
+                  </div>
+                </div>
+                {order.customer.phone && (
+                  <div className="flex items-start gap-3">
+                    <Phone className="h-4 w-4 text-muted-foreground mt-0.5" />
+                    <div>
+                      <p className="text-sm font-medium text-foreground">{order.customer.phone}</p>
+                      <p className="text-xs text-muted-foreground">Phone</p>
+                    </div>
+                  </div>
+                )}
+                {(order.customer.address || order.customer.city) && (
+                  <div className="flex items-start gap-3 sm:col-span-2">
+                    <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
+                    <div>
+                      <p className="text-sm font-medium text-foreground">
+                        {[
+                          order.customer.address,
+                          order.customer.city,
+                          order.customer.state,
+                          order.customer.pincode,
+                        ].filter(Boolean).join(', ')}
+                      </p>
+                      <p className="text-xs text-muted-foreground">Delivery Address</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">No customer data</p>
+            )}
+          </div>
+
+          {/* Items */}
+          <div className="card-industrial overflow-hidden">
+            <div className="p-4 border-b border-border">
+              <h2 className="font-semibold text-foreground flex items-center gap-2">
+                <Package className="h-4 w-4 text-primary" />
+                Items ({order.items.length})
+              </h2>
+            </div>
+            <div className="divide-y divide-border">
+              {order.items.length === 0 ? (
+                <div className="p-8 text-center text-muted-foreground text-sm">
+                  No items found in this order.
+                </div>
+              ) : (
+                order.items.map((item) => {
+                  const fileName = item.fileName || item.jobItem?.file?.originalName || `Item ${item.id.slice(0, 6)}`;
+                  const material = item.materialName || item.jobItem?.material?.name;
+                  const color    = item.color || item.jobItem?.color;
+                  const infill   = item.jobItem?.infillOption?.percent;
+                  const url      = item.folderPath || item.jobItem?.file?.url;
+
+                  return (
+                    <div key={item.id} className="flex items-center gap-4 p-4">
+                      <div className="h-12 w-12 rounded-lg bg-muted flex items-center justify-center shrink-0">
+                        <Package className="h-5 w-5 text-muted-foreground" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        {url ? (
+                          <a href={url} target="_blank" rel="noreferrer" className="font-mono text-sm font-medium text-primary hover:underline truncate inline-block max-w-full">
+                            {fileName}
+                          </a>
+                        ) : (
+                          <p className="font-mono text-sm font-medium text-foreground truncate">
+                            {fileName}
+                          </p>
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          {[material, color, infill != null ? `${infill}% infill` : null]
+                            .filter(Boolean).join(' • ')}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono font-semibold text-foreground">
+                          ₹{(item.totalPrice || 0).toLocaleString()}
+                        </p>
+                        <p className="text-xs text-muted-foreground">Qty: {item.quantity}</p>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            {order.items.length > 0 && order.status === 'placed' && (
+              <div className="p-4 bg-muted/30 border-t border-border flex justify-end">
+                <button onClick={handleApprove} className="btn-primary">
+                  Approve & Create Quote
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Sidebar */}
+        <div className="space-y-4">
+          {/* Order Summary */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Order Summary</h2>
+            <div className="space-y-3 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Subtotal</span>
+                <span className="font-mono">₹{order.subtotal.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">GST (18%)</span>
+                <span className="font-mono">₹{order.taxAmount.toLocaleString()}</span>
+              </div>
+              {order.deliveryCost > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Delivery</span>
+                  <span className="font-mono">₹{order.deliveryCost.toLocaleString()}</span>
+                </div>
+              )}
+              <div className="flex justify-between pt-3 border-t border-border">
+                <span className="font-semibold text-foreground">Total</span>
+                <span className="font-mono font-bold text-xl text-foreground">
+                  ₹{order.totalAmount.toLocaleString()}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Delivery & Payment */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Delivery & Payment</h2>
+            <div className="space-y-3">
+              <div className="flex items-center gap-3">
+                <Truck className="h-4 w-4 text-muted-foreground shrink-0" />
+                <div>
+                  <p className="text-sm font-medium text-foreground capitalize">
+                    {order.deliveryMethod?.replace('_', ' ')}
+                  </p>
+                  <p className="text-xs text-muted-foreground">~{order.estimatedDays} business days</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <CreditCard className="h-4 w-4 text-muted-foreground shrink-0" />
+                <div>
+                  <p className="text-sm font-medium text-foreground capitalize">
+                    {order.paymentMethod?.replace('_', ' ')}
+                  </p>
+                  <p className="text-xs text-muted-foreground">Payment method</p>
+                </div>
+              </div>
+              {order.trackingNumber && !order.trackingNumber.includes('[CART_SNAPSHOT]') && (
+                <div className="flex items-start gap-3">
+                  <Package className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-medium text-foreground font-mono break-all">
+                      {order.trackingNumber.length > 40
+                        ? order.trackingNumber.slice(0, 40) + '…'
+                        : order.trackingNumber}
+                    </p>
+                    <p className="text-xs text-muted-foreground">Tracking / Notes</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -209,14 +209,18 @@ model Order {
 }
 
 model OrderItem {
-  id         String  @id @default(uuid()) @db.Uuid
-  orderId    String  @db.Uuid
-  jobItemId  String  @db.Uuid
-  quantity   Int
-  unitPrice  Float
-  totalPrice Float
-  jobItem    JobItem @relation(fields: [jobItemId], references: [id])
-  order      Order   @relation(fields: [orderId], references: [id])
+  id           String   @id @default(uuid()) @db.Uuid
+  orderId      String   @db.Uuid
+  jobItemId    String?  @db.Uuid
+  quantity     Int
+  unitPrice    Float
+  totalPrice   Float
+  folderPath   String?
+  fileName     String?
+  materialName String?
+  color        String?
+  jobItem      JobItem? @relation(fields: [jobItemId], references: [id])
+  order        Order    @relation(fields: [orderId], references: [id])
 
   @@map("order_items")
 }
@@ -264,6 +268,7 @@ model QuoteLineItem {
   supportVolumeMm3  Float?
   infillVolumeMm3   Float?
   shellVolumeMm3    Float?
+  folderPath        String?
   materialCost      Float?
   machineTimeCost   Float?
   supportCost       Float?

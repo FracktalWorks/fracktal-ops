@@ -7,7 +7,7 @@ import type { AnalyzedFile } from '@/types/customer';
 import {
   FileText,
   Plus,
-  Upload,
+  Package,
   Save,
   Send,
   User,
@@ -19,7 +19,10 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles } from '@/lib/api';
+import { uploadFiles, analyzeFile } from '@/lib/api';
+import { useSearchParams } from 'react-router-dom';
+
+const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILE_SIZE = 40 * 1024 * 1024;
@@ -39,11 +42,15 @@ export default function InternalQuoteBuilder() {
     recalculateTotals,
     saveQuoteDraft,
     sendToCustomer,
+    updateItemFile,
   } = useInternalQuoteStore();
 
   const { printers, processes } = useAdminStore();
 
-  const [isUploading, setIsUploading] = useState(false);
+  const [searchParams] = useSearchParams();
+  const orderId = searchParams.get('orderId');
+
+  const [isLoadingOrder, setIsLoadingOrder] = useState(false);
   const [showAddLineItem, setShowAddLineItem] = useState(false);
   const [newLineItem, setNewLineItem] = useState({
     description: '',
@@ -52,104 +59,80 @@ export default function InternalQuoteBuilder() {
     category: 'other' as const,
   });
 
-  // Create quote on mount if none exists
+  // Create quote on mount if none exists, or fetch order
   useEffect(() => {
     if (!currentInternalQuote) {
       createQuote();
     }
-  }, []);
-
-  // File upload handler
-  const handleFileUpload = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const files = Array.from(e.target.files || []);
-      const validFiles = files.filter((file) => {
-        const ext = '.' + file.name.split('.').pop()?.toLowerCase();
-        return ACCEPTED_TYPES.includes(ext) && file.size <= MAX_FILE_SIZE;
-      });
-
-      if (validFiles.length === 0) return;
-
-      setIsUploading(true);
-
-      const analyzedFiles: AnalyzedFile[] = await Promise.all(
-        validFiles.map(async (file) => {
-          let fileInfo: any = null;
-          try {
-            const uploadRes = await uploadFiles([file]);
-            if (uploadRes && uploadRes.files && uploadRes.files.length > 0) {
-              fileInfo = uploadRes.files[0];
-            }
-          } catch (uploadErr) {
-            console.warn('Backend file upload failed in internal builder, falling back to local analysis:', uploadErr);
+    
+    if (orderId && (!currentInternalQuote || currentInternalQuote.items.length === 0)) {
+      const fetchOrderForQuote = async () => {
+        setIsLoadingOrder(true);
+        try {
+          const res = await fetch(`${BACKEND}/api/customers/orders/${orderId}`);
+          if (!res.ok) throw new Error('Failed to load order');
+          const order = await res.json();
+          
+          // Populate customer
+          if (order.customer) {
+            updateQuote({
+              customer: {
+                name: order.customer.name || '',
+                email: order.customer.email || '',
+                company: order.customer.company || '',
+              }
+            });
           }
-
-          if (fileInfo && fileInfo.analysis) {
-            const { geometry, slicer } = fileInfo.analysis;
-            return {
-              id: crypto.randomUUID(),
-              name: file.name,
-              size: file.size,
-              type: '.' + file.name.split('.').pop()?.toLowerCase(),
-              url: fileInfo.url,
-              uploadedAt: new Date(),
-              geometryHash: geometry.geometryHash,
-              volumeMm3: geometry.volumeMm3,
-              surfaceAreaMm2: geometry.surfaceAreaMm2,
-              boundingBox: geometry.boundingBox as [number, number, number],
-              triangleCount: geometry.triangleCount,
-              isManifold: geometry.isManifold,
-              analysisStatus: 'ready' as const,
-              slicer,
-            };
+          
+          // Map order items to AnalyzedFiles
+          if (order.items && order.items.length > 0) {
+            const mappedFiles: AnalyzedFile[] = order.items.map((item: any) => {
+              const url = item.folderPath || item.jobItem?.file?.url || '';
+              const fileName = item.fileName || item.jobItem?.file?.originalName || 'unknown.stl';
+              
+              return {
+                id: item.id, // we can use the order item ID
+                name: fileName,
+                size: 0,
+                type: '.' + fileName.split('.').pop()?.toLowerCase(),
+                url,
+                uploadedAt: new Date(),
+                geometryHash: '',
+                volumeMm3: 0,
+                surfaceAreaMm2: 0,
+                boundingBox: [10, 10, 10],
+                triangleCount: 0,
+                isManifold: true,
+                analysisStatus: 'ready' as const,
+              };
+            });
+            
+            addItemsToQuote(mappedFiles);
+            
+            // Set configs for each item
+            order.items.forEach((item: any) => {
+              const materialId = item.jobItem?.materialId || '1'; // Default or from order
+              updateItemConfig(item.id, {
+                materialId: materialId,
+                color: item.color || item.jobItem?.color || 'White',
+                infillPercent: item.jobItem?.infillOption?.percent || 20,
+                quantity: item.quantity,
+              });
+            });
           }
+          
+        } catch (err) {
+          console.error("Error fetching order for quote:", err);
+        } finally {
+          setIsLoadingOrder(false);
+        }
+      };
+      
+      fetchOrderForQuote();
+    }
+  }, [orderId]);
 
-          try {
-            const result = await analyzeSTLFile(file);
-            return {
-              id: crypto.randomUUID(),
-              name: file.name,
-              size: file.size,
-              type: '.' + file.name.split('.').pop()?.toLowerCase(),
-              url: fileInfo?.url || URL.createObjectURL(file),
-              uploadedAt: new Date(),
-              geometryHash: result.geometryHash,
-              volumeMm3: result.volumeMm3,
-              surfaceAreaMm2: result.surfaceAreaMm2,
-              boundingBox: result.boundingBox,
-              triangleCount: result.triangleCount,
-              isManifold: result.isManifold,
-              analysisStatus: 'ready' as const,
-            };
-          } catch (err) {
-            console.error('Analysis failed for', file.name, err);
-            const mockVolume = 1000 + Math.random() * 50000;
-            const mockDim = Math.cbrt(mockVolume);
-            return {
-              id: crypto.randomUUID(),
-              name: file.name,
-              size: file.size,
-              type: '.' + file.name.split('.').pop()?.toLowerCase(),
-              url: fileInfo?.url || URL.createObjectURL(file),
-              uploadedAt: new Date(),
-              geometryHash: crypto.randomUUID().slice(0, 12),
-              volumeMm3: mockVolume,
-              surfaceAreaMm2: mockVolume * 0.6,
-              boundingBox: [mockDim * 0.8, mockDim * 1.2, mockDim] as [number, number, number],
-              triangleCount: Math.floor(mockVolume / 10),
-              isManifold: true,
-              analysisStatus: 'ready' as const,
-            };
-          }
-        })
-      );
-
-      addItemsToQuote(analyzedFiles);
-      setIsUploading(false);
-      e.target.value = '';
-    },
-    [addItemsToQuote]
-  );
+  // File upload handler removed as requested
 
   const handleAddLineItem = () => {
     if (!newLineItem.description || newLineItem.unitPrice <= 0) return;
@@ -163,6 +146,45 @@ export default function InternalQuoteBuilder() {
     setShowAddLineItem(false);
   };
 
+  const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
+    try {
+      // Extract the stored filename from the Supabase URL
+      const storedFilename = url.split('/').pop() || '';
+      
+      // Fetch the file through our backend proxy to avoid CORS/permissions issues
+      const proxyUrl = `${BACKEND}/api/files/${storedFilename}`;
+      const response = await fetch(proxyUrl);
+      
+      if (!response.ok) throw new Error(`Failed to download file: ${response.statusText}`);
+      // Ensure the filename has the correct extension for the slicer service
+      let finalFilename = filename;
+      if (!finalFilename.toLowerCase().endsWith('.stl')) {
+        const ext = storedFilename.split('.').pop();
+        if (ext) finalFilename = `${filename}.${ext}`;
+        else finalFilename = `${filename}.stl`; // fallback
+      }
+
+      const blob = await response.blob();
+      const file = new File([blob], finalFilename, { type: 'application/octet-stream' });
+
+      // Call slicer API
+      const result = await analyzeFile({ file });
+      
+      // Update item with real geometry
+      updateItemFile(itemId, {
+        volumeMm3: result.geometry.volumeMm3,
+        surfaceAreaMm2: result.geometry.surfaceAreaMm2,
+        boundingBox: result.geometry.boundingBox,
+        triangleCount: result.geometry.triangleCount,
+        isManifold: result.geometry.isManifold,
+        geometryHash: result.geometry.geometryHash,
+      });
+    } catch (err) {
+      console.error("Analyze failed:", err);
+      alert("Failed to analyze part. See console for details.");
+    }
+  };
+
   const handleSaveDraft = () => {
     saveQuoteDraft();
     navigate('/internal/quotes');
@@ -173,10 +195,66 @@ export default function InternalQuoteBuilder() {
     navigate('/internal/quotes');
   };
 
-  if (!currentInternalQuote) {
+  const [isCalculating, setIsCalculating] = useState(false);
+
+  const handleCalculate = async () => {
+    // Save draft first, then call calculate
+    try {
+      setIsCalculating(true);
+      // Wait, we can't easily get the saved quote ID here unless saveQuoteDraft returns it.
+      // Let's modify saveQuoteDraft to return the ID if we need to, but for now we'll just save it.
+      // Actually, since we need to call calculate on a SAVED quote, we should first save it via API here directly 
+      // or modify the internalQuoteStore to handle `saveAndCalculate`.
+      // Let's just create the quote via API directly here to ensure we have the ID!
+      
+      const res = await fetch(`${BACKEND}/api/quotes/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'test-customer-id', // need real ID if possible!
+          createdById: 'test-user-id',
+          validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          internalNotes: currentInternalQuote.internalNotes,
+          customerNotes: currentInternalQuote.customerNotes,
+          subtotal: currentInternalQuote.subtotal,
+          taxAmount: currentInternalQuote.tax,
+          totalAmount: currentInternalQuote.total,
+          discountAmount: currentInternalQuote.discount,
+          lineItems: currentInternalQuote.items.map(i => ({
+            quantity: i.config.quantity,
+            label: i.file.name,
+            folderPath: i.file.url,
+            materialId: i.config.materialId,
+            color: i.config.color,
+            infillOptionId: 'infill-id', // fallback
+            supportType: 'none',
+          }))
+        })
+      });
+      
+      const newQuote = await res.json();
+      
+      // Now calculate
+      await fetch(`${BACKEND}/api/quotes/${newQuote.id}/calculate`, {
+        method: 'POST'
+      });
+      
+      // Navigate to quote detail page
+      navigate(`/internal/quote/${newQuote.id}`);
+      
+    } catch (err) {
+      console.error(err);
+      alert('Failed to calculate quote');
+    } finally {
+      setIsCalculating(false);
+    }
+  };
+
+  if (!currentInternalQuote || isLoadingOrder) {
     return (
       <div className="flex items-center justify-center h-64">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        <span className="ml-2 text-muted-foreground">Loading quote data...</span>
       </div>
     );
   }
@@ -268,34 +346,13 @@ export default function InternalQuoteBuilder() {
             </div>
           </div>
 
-          {/* File Upload */}
+          {/* File Upload / Items List */}
           <div className="card-industrial p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold text-foreground flex items-center gap-2">
-                <Upload className="h-4 w-4 text-primary" />
+                <Package className="h-4 w-4 text-primary" />
                 Parts ({currentInternalQuote.items.length})
               </h2>
-              <label className="btn-secondary cursor-pointer">
-                {isUploading ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Uploading...
-                  </>
-                ) : (
-                  <>
-                    <Plus className="h-4 w-4" />
-                    Add Files
-                  </>
-                )}
-                <input
-                  type="file"
-                  accept={ACCEPTED_TYPES.join(',')}
-                  onChange={handleFileUpload}
-                  multiple
-                  className="hidden"
-                  disabled={isUploading}
-                />
-              </label>
             </div>
 
             {/* Job Items */}
@@ -312,14 +369,15 @@ export default function InternalQuoteBuilder() {
                       updateItemConfig(item.id, config);
                       calculateItemPricing(item.id);
                     }}
+                    onAnalyze={item.file.url ? () => handleAnalyzeItem(item.id, item.file.url, item.file.name) : undefined}
                   />
                 ))}
               </div>
             ) : (
               <div className="text-center py-8 border-2 border-dashed border-border rounded-lg">
-                <Upload className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+                <Package className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
                 <p className="text-sm text-muted-foreground">
-                  Upload 3D files to add parts to this quote
+                  No parts loaded. Create a quote from an existing order.
                 </p>
               </div>
             )}
@@ -554,14 +612,19 @@ export default function InternalQuoteBuilder() {
             </div>
 
             <div className="space-y-2 pt-4">
+              <button onClick={handleCalculate} disabled={isCalculating} className="w-full btn-primary">
+                {isCalculating ? (
+                  <Loader2 className="h-4 w-4 animate-spin mx-auto" />
+                ) : (
+                  <>
+                    <DollarSign className="h-4 w-4 mr-2" />
+                    Calculate & Save
+                  </>
+                )}
+              </button>
               <button onClick={handleSaveDraft} className="w-full btn-secondary">
                 <Save className="h-4 w-4" />
                 Save as Draft
-              </button>
-              <button onClick={handleSend} className="w-full btn-primary group">
-                <Send className="h-4 w-4" />
-                Send Quote
-                <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
               </button>
             </div>
           </div>

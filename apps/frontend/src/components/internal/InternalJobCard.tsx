@@ -14,6 +14,7 @@ import {
   Ruler,
   Edit3,
   AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 
 interface InternalJobCardProps {
@@ -22,6 +23,7 @@ interface InternalJobCardProps {
   processes: ProcessOption[];
   onRemove: () => void;
   onUpdateConfig: (config: Partial<InternalJobItemConfig>) => void;
+  onAnalyze?: () => Promise<void>;
   isDuplicate?: boolean;
   duplicateOf?: string;
 }
@@ -32,11 +34,13 @@ export function InternalJobCard({
   processes,
   onRemove,
   onUpdateConfig,
+  onAnalyze,
   isDuplicate = false,
   duplicateOf,
 }: InternalJobCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [showPricingDebug, setShowPricingDebug] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
 
   const volumeCm3 = item.file.volumeMm3 / 1000;
   const selectedPrinter = printers.find((p) => p.id === item.config.printerId);
@@ -77,6 +81,26 @@ export function InternalJobCard({
               <span>
                 {item.file.boundingBox.map((d) => d.toFixed(0)).join(' × ')} mm
               </span>
+              {onAnalyze && volumeCm3 === 0 && (
+                <button
+                  onClick={async () => {
+                    setIsAnalyzing(true);
+                    try {
+                      await onAnalyze();
+                    } finally {
+                      setIsAnalyzing(false);
+                    }
+                  }}
+                  disabled={isAnalyzing}
+                  className="ml-2 btn-secondary py-0.5 px-2 text-[10px] h-auto rounded-full bg-primary/10 text-primary hover:bg-primary/20 border-primary/20"
+                >
+                  {isAnalyzing ? (
+                    <span className="flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" /> Analyzing...</span>
+                  ) : (
+                    'Analyze'
+                  )}
+                </button>
+              )}
             </div>
 
             {/* Quick config */}

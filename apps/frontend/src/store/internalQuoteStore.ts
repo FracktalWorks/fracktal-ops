@@ -41,6 +41,7 @@ interface InternalQuoteActions {
   addItemsToQuote: (files: AnalyzedFile[]) => void;
   removeItemFromQuote: (itemId: string) => void;
   updateItemConfig: (itemId: string, config: Partial<InternalJobItemConfig>) => void;
+  updateItemFile: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
   calculateItemPricing: (itemId: string) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
   
@@ -253,6 +254,25 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         
         // Recalculate totals
         get().recalculateTotals();
+      },
+
+      updateItemFile: (itemId, fileUpdate) => {
+        const { currentInternalQuote } = get();
+        if (!currentInternalQuote) return;
+        
+        const updatedItems = currentInternalQuote.items.map((item) => {
+          if (item.id === itemId) {
+            return {
+              ...item,
+              file: { ...item.file, ...fileUpdate }
+            };
+          }
+          return item;
+        });
+        
+        get().updateQuote({ items: updatedItems });
+        // After updating the file (which likely has new geometry), recalculate pricing
+        get().calculateItemPricing(itemId);
       },
 
       removeItemFromQuote: (itemId) => {

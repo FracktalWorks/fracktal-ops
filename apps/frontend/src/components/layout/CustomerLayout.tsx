@@ -15,13 +15,16 @@ import {
   ChevronDown,
   ChevronUp,
   X,
+  FileText,
 } from 'lucide-react';
 
 const customerNavItems = [
-  { icon: Upload,         label: 'Get Quote',  path: '/' },
-  { icon: FolderKanban,  label: 'Projects',   path: '/projects' },
-  { icon: Package,       label: 'My Orders',  path: '/orders' },
+  { icon: Upload,        label: 'Get Quote',  path: '/' },
+  { icon: FolderKanban, label: 'Projects',   path: '/projects' },
+  { icon: FileText,     label: 'My Quotes',  path: '/quotes' },
+  { icon: Package,      label: 'My Orders',  path: '/orders' },
 ];
+
 
 export function CustomerLayout() {
   const [collapsed, setCollapsed] = useState(false);

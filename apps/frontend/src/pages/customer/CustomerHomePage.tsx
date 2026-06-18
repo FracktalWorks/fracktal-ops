@@ -44,6 +44,8 @@ export default function CustomerHomePage() {
     removeFileFromJob,
     updateItemConfig,
     calculateItemPricing,
+    addToCart,
+    updateItemPricing,
   } = useCustomerJobStore();
 
   const { materials, processes } = useAdminStore();
@@ -256,34 +258,34 @@ export default function CustomerHomePage() {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
 
-    // 1. Upload file to Supabase storage in background
+    // 1. Save the real slicer price into the store immediately so
+    //    addToCart (called by Place Order) picks it up.
+    updateItemPricing(itemId, { unitPrice, totalPrice });
+
+    // 2. Upload file to Supabase storage in background
     if (item.file.rawFile) {
       try {
         const res = await uploadFiles([item.file.rawFile]);
         const fileUrl = (res as any)?.[0]?.url ?? undefined;
         if (fileUrl) {
-          updateItemConfig(itemId, { fileUrl } as any); // Not currently strictly typed but keeps it in store
+          updateItemConfig(itemId, { fileUrl } as any);
         }
       } catch (err) {
         console.warn('Background upload failed:', err);
       }
     }
-
-    // 2. Update local job store pricing so Get Help can use it later
-    updateItemPricing(itemId, { unitPrice, totalPrice });
   };
 
   // ── Place Order ──────────────────────────────────────────────
   const handlePlaceOrder = (itemId: string) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
-    addNotification({
-      type: 'success',
-      title: 'Order placed!',
-      message: `${item.file.name.replace(/\.[^/.]+$/, '')} is being processed.`,
-    });
-    // TODO: Navigate to orders page once order creation flow is implemented
-    navigate('/orders');
+
+    // Add the selected item to cart
+    addToCart([itemId]);
+    
+    // Navigate to checkout
+    navigate('/checkout');
   };
 
   // ── Get Help → sync project to backend → go to /projects ────
