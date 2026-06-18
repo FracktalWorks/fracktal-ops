@@ -397,7 +397,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // 1. Fetch Materials
         try {
           const res = await axios.get(`${API_BASE_URL}/admin/materials/`);
-          if (res.data && Array.isArray(res.data.materials)) {
+          if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
             const mapped = res.data.materials.map((m: any) => ({
               id: m.id,
               name: m.name,
@@ -415,7 +415,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // 2. Fetch Printers
         try {
           const res = await axios.get(`${API_BASE_URL}/admin/printers/`);
-          if (res.data && Array.isArray(res.data.printers)) {
+          if (res.data && Array.isArray(res.data.printers) && res.data.printers.length > 0) {
             const mapped = res.data.printers.map((p: any) => ({
               id: p.id,
               name: p.name,
@@ -434,7 +434,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // 3. Fetch Processes
         try {
           const res = await axios.get(`${API_BASE_URL}/admin/processes/`);
-          if (res.data && Array.isArray(res.data.processes)) {
+          if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
             const mapped = res.data.processes.map((pr: any) => ({
               id: pr.id,
               name: pr.name,
@@ -450,7 +450,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // 4. Fetch Infill Options
         try {
           const res = await axios.get(`${API_BASE_URL}/admin/infill/`);
-          if (res.data && Array.isArray(res.data.infillOptions)) {
+          if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
             const mapped = res.data.infillOptions.map((o: any) => ({
               id: o.id,
               name: o.label,
@@ -466,7 +466,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // 5. Fetch Precision Levels
         try {
           const res = await axios.get(`${API_BASE_URL}/admin/precision/`);
-          if (res.data && Array.isArray(res.data.precisionLevels)) {
+          if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
             const mapped = res.data.precisionLevels.map((o: any) => ({
               id: o.id,
               name: o.label,

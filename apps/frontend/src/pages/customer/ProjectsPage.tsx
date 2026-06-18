@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useProjectStore, type SavedProject, type ProjectStatus } from '@/store/projectStore';
+import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useUIStore } from '@/store/uiStore';
 import { cn } from '@/lib/utils';
 import {
@@ -17,30 +18,24 @@ import {
   ChevronRight,
   HelpCircle,
 } from 'lucide-react';
-
-// ── Status badge config ────────────────────────────────────────
-const STATUS_CONFIG: Record<ProjectStatus, { label: string; color: string; bg: string }> = {
-  needs_help:  { label: 'Needs Help',  color: 'text-amber-400',   bg: 'bg-amber-400/15 border-amber-400/20' },
-  in_review:   { label: 'In Review',   color: 'text-blue-400',    bg: 'bg-blue-400/15 border-blue-400/20' },
-  quoted:      { label: 'Quoted',       color: 'text-violet-400',  bg: 'bg-violet-400/15 border-violet-400/20' },
-  ordered:     { label: 'Ordered',      color: 'text-emerald-400', bg: 'bg-emerald-400/15 border-emerald-400/20' },
-};
-
-function StatusBadge({ status }: { status: ProjectStatus }) {
-  const cfg = STATUS_CONFIG[status] ?? STATUS_CONFIG.needs_help;
-  return (
-    <span className={cn('inline-flex items-center text-[10px] font-semibold px-2 py-0.5 rounded-full border', cfg.color, cfg.bg)}>
-      {cfg.label}
-    </span>
-  );
-}
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 
 function ProjectCard({ project }: { project: SavedProject }) {
   const navigate = useNavigate();
-  const { updateProject, removeProject, deleteFromBackend } = useProjectStore();
+  const { updateProject, removeProject, deleteFromBackend, setActiveSessionProject } = useProjectStore();
   const { addNotification } = useUIStore();
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState(project.name);
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
 
   const handleSaveName = () => {
     if (editName.trim()) {
@@ -55,6 +50,12 @@ function ProjectCard({ project }: { project: SavedProject }) {
     addNotification({ type: 'success', title: 'Project removed', message: project.name });
   };
 
+  const handleEditConfig = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setActiveSessionProject(project.id);
+    navigate('/');
+  };
+
   const savedDate = new Date(project.savedAt).toLocaleDateString('en-IN', {
     day: '2-digit', month: 'short', year: 'numeric',
   });
@@ -62,18 +63,9 @@ function ProjectCard({ project }: { project: SavedProject }) {
   return (
     <div 
       onClick={() => navigate(`/projects/${project.id}`)}
-      className="group relative bg-[#111] border border-[#222] rounded-2xl overflow-hidden hover:border-[#333] cursor-pointer transition-all duration-300 hover:shadow-[0_0_30px_rgba(0,0,0,0.4)]"
+      className="group relative bg-[#111] border border-[#222] rounded-2xl overflow-hidden hover:border-[#333] cursor-pointer transition-all duration-300 hover:shadow-[0_0_30px_rgba(0,0,0,0.4)] flex flex-col h-full"
     >
-      {/* Top accent bar — color by status */}
-      <div className={cn(
-        'h-0.5 w-full',
-        project.status === 'needs_help'  && 'bg-gradient-to-r from-amber-500 to-orange-500',
-        project.status === 'in_review'   && 'bg-gradient-to-r from-blue-500 to-cyan-500',
-        project.status === 'quoted'      && 'bg-gradient-to-r from-violet-500 to-purple-500',
-        project.status === 'ordered'     && 'bg-gradient-to-r from-emerald-500 to-teal-500',
-      )} />
-
-      <div className="p-5">
+      <div className="p-5 flex flex-col flex-1">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -109,9 +101,15 @@ function ProjectCard({ project }: { project: SavedProject }) {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <StatusBadge status={project.status} />
             <button
-              onClick={(e) => { e.stopPropagation(); handleDelete(); }}
+              onClick={handleEditConfig}
+              title="Edit in Quote page"
+              className="p-1 rounded hover:bg-primary/15 text-gray-600 hover:text-primary transition-all opacity-0 group-hover:opacity-100"
+            >
+              <Palette className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={(e) => { e.stopPropagation(); setIsDeleteOpen(true); }}
               className="p-1 rounded hover:bg-red-500/15 text-gray-600 hover:text-red-400 transition-all opacity-0 group-hover:opacity-100"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -119,39 +117,56 @@ function ProjectCard({ project }: { project: SavedProject }) {
           </div>
         </div>
 
-        {/* Item Count */}
-        <div className="flex items-center gap-2 mb-3">
+        {/* Item Count & Rate */}
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 mt-auto">
           <div className="flex items-center gap-1.5 px-2 py-1 bg-[#1a1a1a] rounded text-xs text-gray-400">
             <Package className="h-3.5 w-3.5" />
             <span>{project.items?.length || 0} Parts</span>
           </div>
+          {project.totalPrice != null && project.totalPrice > 0 && (
+            <div className="text-sm font-mono font-semibold text-cyan-300">
+              ₹{project.totalPrice.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+            </div>
+          )}
         </div>
 
-        {/* Price + date */}
+        {/* Date footer */}
         <div className="flex items-end justify-between mt-4 pt-3 border-t border-[#1e1e1e]">
-          <div>
-            {project.totalPrice != null ? (
-              <>
-                <p className="text-[10px] text-gray-500 uppercase tracking-wide">Est. Price</p>
-                <p className="text-lg font-mono font-semibold text-cyan-300">
-                  ₹{project.totalPrice.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                </p>
-                {project.quantity > 1 && project.unitPrice != null && (
-                  <p className="text-[10px] text-gray-600">
-                    ₹{project.unitPrice.toFixed(2)} × {project.quantity}
-                  </p>
-                )}
-              </>
-            ) : (
-              <p className="text-xs text-gray-600 italic">Price not calculated</p>
-            )}
-          </div>
           <div className="flex items-center gap-1 text-[10px] text-gray-600">
             <Clock className="h-3 w-3" />
             {savedDate}
           </div>
         </div>
       </div>
+
+      <AlertDialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>
+        <AlertDialogContent className="bg-[#111] border-[#222] text-white" onClick={(e) => e.stopPropagation()}>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-white">Are you sure you want to delete this project?</AlertDialogTitle>
+            <AlertDialogDescription className="text-gray-400">
+              This action cannot be undone. This will permanently delete the project and all associated files.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel 
+              className="border-[#333] hover:bg-[#222] text-white bg-transparent" 
+              onClick={(e) => { e.stopPropagation(); setIsDeleteOpen(false); }}
+            >
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={async (e) => {
+                e.stopPropagation();
+                await handleDelete();
+                setIsDeleteOpen(false);
+              }}
+              className="bg-destructive hover:bg-destructive/90 text-white"
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -159,13 +174,6 @@ function ProjectCard({ project }: { project: SavedProject }) {
 export default function ProjectsPage() {
   const navigate = useNavigate();
   const { projects } = useProjectStore();
-
-  const statusOrder: ProjectStatus[] = ['needs_help', 'in_review', 'quoted', 'ordered'];
-
-  // Group by status
-  const grouped = statusOrder
-    .map((s) => ({ status: s, items: projects.filter((p) => p.status === s) }))
-    .filter((g) => g.items.length > 0);
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] pb-16">
@@ -178,13 +186,6 @@ export default function ProjectsPage() {
               Saved sessions and parts needing review
             </p>
           </div>
-          <button
-            onClick={() => navigate('/')}
-            className="flex items-center gap-2 px-4 py-2 bg-primary/20 hover:bg-primary/30 border border-primary/30 text-primary rounded-lg text-sm font-semibold transition-all"
-          >
-            <Upload className="h-4 w-4" />
-            New Upload
-          </button>
         </div>
       </div>
 
@@ -209,29 +210,11 @@ export default function ProjectsPage() {
             </button>
           </div>
         ) : (
-          /* Grouped sections */
-          <div className="space-y-8">
-            {grouped.map(({ status, items }) => {
-              const cfg = STATUS_CONFIG[status];
-              return (
-                <div key={status}>
-                  <div className="flex items-center gap-2 mb-4">
-                    <span className={cn('text-xs font-semibold uppercase tracking-widest', cfg.color)}>
-                      {cfg.label}
-                    </span>
-                    <span className={cn('text-xs font-bold px-1.5 py-0.5 rounded-full', cfg.color, cfg.bg)}>
-                      {items.length}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-                    {items.map((project) => (
-                      <ProjectCard key={project.id} project={project} />
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
+          /* Single grid of projects */
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {projects.map((project) => (
+              <ProjectCard key={project.id} project={project} />
+            ))}
           </div>
         )}
       </div>

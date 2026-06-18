@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { toast } from '@/hooks/use-toast';
 import { useNavigate } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useAdminStore } from '@/store/adminStore';
@@ -6,7 +7,6 @@ import { useUIStore } from '@/store/uiStore';
 import { useProjectStore } from '@/store/projectStore';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
-import { SaveProjectDialog } from '@/components/parts/SaveProjectDialog';
 import {
   Upload,
   FileText,
@@ -65,7 +65,7 @@ export default function CustomerHomePage() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [enteringCardIds, setEnteringCardIds] = useState<Set<string>>(new Set());
   const [active3DId, setActive3DId] = useState<string | null>(null);
-  const [pendingDialog, setPendingDialog] = useState<PendingDialogState | null>(null);
+  const [submittingHelpId, setSubmittingHelpId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const geometryHashes = useRef<Set<string>>(new Set());
@@ -155,7 +155,7 @@ export default function CustomerHomePage() {
     const filesArray = Array.from(fileList);
 
     if (files.length + filesArray.length > MAX_FILES) {
-      addNotification({ type: 'error', title: 'Upload Error', message: `Maximum ${MAX_FILES} files allowed` });
+      toast({ title: 'Upload Error', description: `Maximum ${MAX_FILES} files allowed`, variant: 'destructive' });
       return;
     }
 
@@ -182,41 +182,11 @@ export default function CustomerHomePage() {
     }
 
     if (analyzedFiles.length > 0) {
-      const storeState = useProjectStore.getState();
-      const currentSessionProjectId = storeState.activeSessionProjectId;
-      const projectExists = storeState.projects.some(p => p.id === currentSessionProjectId);
-
-      if (currentSessionProjectId && !projectExists) {
-        storeState.setActiveSessionProject(null);
-      }
-
-      if (currentSessionProjectId && projectExists) {
-        setPendingDialog({ incomingAnalyzed: analyzedFiles });
-        setIsProcessing(false);
-        return; // Wait for user's choice
-      } else {
-        addFilesToJob(analyzedFiles);
-      }
+      addFilesToJob(analyzedFiles);
     }
 
     setIsProcessing(false);
   }, [files.length, addFilesToJob, addNotification]);
-
-  // ── SaveProjectDialog handlers ───────────────────────────────
-
-  const handleDialogAddToExisting = () => {
-    if (!pendingDialog) return;
-    addFilesToJob(pendingDialog.incomingAnalyzed);
-    setPendingDialog(null);
-  };
-
-  const handleDialogCreateNew = () => {
-    if (!pendingDialog) return;
-    // Clear session project → new files get their own project
-    setActiveSessionProject(null);
-    addFilesToJob(pendingDialog.incomingAnalyzed);
-    setPendingDialog(null);
-  };
 
   // ── Drag / input handlers ────────────────────────────────────
   const handleDrop = useCallback((e: React.DragEvent) => {
@@ -274,78 +244,84 @@ export default function CustomerHomePage() {
         console.warn('Background upload failed:', err);
       }
     }
+
+    // Pricing is managed in InlinePartCard local state (calcResult); no store update needed.
   };
 
   // ── Place Order ──────────────────────────────────────────────
   const handlePlaceOrder = (itemId: string) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
-
-    // Add the selected item to cart
-    addToCart([itemId]);
-    
-    // Navigate to checkout
-    navigate('/checkout');
+    toast({
+      title: 'Order placed!',
+      description: `${item.file.name.replace(/\.[^/.]+$/, '')} is being processed.`,
+    });
+    // TODO: Navigate to orders page once order creation flow is implemented
+    navigate('/orders');
   };
 
-  // ── Get Help → sync project to backend → go to /projects ────
+  // ── Get Help → sync project to backend ────
   const handleGetHelp = async (itemId: string) => {
-    const item = currentJob?.items.find((i) => i.id === itemId);
-    if (!item) return;
+    setSubmittingHelpId(itemId);
+    try {
+      let projectId = useProjectStore.getState().activeSessionProjectId;
+      const projectExists = useProjectStore.getState().projects.some((p) => p.id === projectId);
 
-    const sessionProjectId = useProjectStore.getState().activeSessionProjectId;
-    let projectId = sessionProjectId;
+      if (!projectId || !projectExists) {
+        // Fallback: Create the project dynamically if it doesn't exist yet
+        const jobItems = currentJob?.items || [];
+        let projectTotalPrice = 0;
+        const projectItems = jobItems.map((i) => {
+          const mat = materials.find((m) => m.id === i.config.materialId);
+          const processKey = i.config.selectedProcessKey;
+          const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
+          
+          if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
 
-    if (!projectId) {
-      // Create project first if it doesn't exist
-      const allItems = currentJob?.items || [];
-      let projectTotalPrice = 0;
+          return {
+            id: i.id,
+            fileName: i.file.name.replace(/\.[^/.]+$/, ''),
+            materialName: mat?.name ?? 'Unknown',
+            processName: processLabel,
+            applicationCategory: i.config.applicationCategoryId ?? undefined,
+            subApplication: i.config.subApplicationId ?? undefined,
+            color: i.config.color,
+            infillPercent: i.config.infillPercent,
+            quantity: i.config.quantity,
+            unitPrice: i.pricing?.unitPrice,
+            totalPrice: i.pricing?.totalPrice,
+            fileUrl: i.config.fileUrl || i.file.url,
+          };
+        });
 
-      const projectItems = allItems.map((i) => {
-        const mat = materials.find((m) => m.id === i.config.materialId);
-        const processKey = i.config.selectedProcessKey;
-        const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
-        
-        if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
+        projectId = addProject({
+          status: 'needs_help',
+          items: projectItems,
+          totalPrice: projectTotalPrice,
+        });
+        setActiveSessionProject(projectId);
+      } else {
+        // Ensure status is needs_help
+        updateProject(projectId, { status: 'needs_help' });
+      }
 
-        return {
-          id: i.id,
-          fileName: i.file.name.replace(/\.[^/.]+$/, ''),
-          materialName: mat?.name ?? 'Unknown',
-          processName: processLabel,
-          applicationCategory: i.config.applicationCategoryId ?? undefined,
-          subApplication: i.config.subApplicationId ?? undefined,
-          color: i.config.color,
-          infillPercent: i.config.infillPercent,
-          quantity: i.config.quantity,
-          unitPrice: i.pricing?.unitPrice,
-          totalPrice: i.pricing?.totalPrice,
-        };
+      // Sync to backend
+      await syncToBackend(projectId);
+
+      toast({
+        title: 'Help Request Submitted',
+        description: 'Your request has been submitted to the internal support team. We will get back to you shortly.',
       });
-
-      projectId = addProject({
-        status: 'needs_help',
-        items: projectItems,
-        totalPrice: projectTotalPrice,
+    } catch (err) {
+      console.error('Failed to submit help request:', err);
+      toast({
+        title: 'Submission Failed',
+        description: 'Failed to submit help request. Please try again.',
+        variant: 'destructive',
       });
-      setActiveSessionProject(projectId);
+    } finally {
+      setSubmittingHelpId(null);
     }
-
-    // Sync to backend
-    await syncToBackend(projectId);
-
-    addNotification({
-      type: 'success',
-      title: 'Saved to Projects',
-      message: 'Our team will review and get back to you.',
-    });
-
-    // Clear session so next upload starts fresh
-    setActiveSessionProject(null);
-    removeFileFromJob(itemId);
-    setFiles((prev) => prev.filter((f) => f.id !== itemId));
-
-    navigate('/projects');
   };
 
   // ── Animation helpers ────────────────────────────────────────
@@ -375,31 +351,147 @@ export default function CustomerHomePage() {
     previousItemIdsRef.current = currentIds;
   }, [jobItems]);
 
-  // The currently active session project object (for the dialog)
-  const activeSessionProject = projects.find((p) => p.id === activeSessionProjectId) ?? null;
+  // ── Load active project items into job store on mount ────────
+  useEffect(() => {
+    if (activeSessionProjectId) {
+      const activeProj = projects.find((p) => p.id === activeSessionProjectId);
+      if (activeProj) {
+        const storeCurrentJob = useCustomerJobStore.getState().currentJob;
+        if (!storeCurrentJob || storeCurrentJob.id !== activeSessionProjectId) {
+          const reconstructedItems = activeProj.items.map((item) => {
+            const mat = materials.find((m) => m.name === item.materialName);
+            return {
+              id: item.id || crypto.randomUUID(),
+              file: {
+                id: item.id || crypto.randomUUID(),
+                name: item.fileName + '.stl',
+                size: 0,
+                type: '.stl',
+                url: item.fileUrl || '',
+                uploadedAt: new Date(),
+                volumeMm3: 0,
+                surfaceAreaMm2: 0,
+                boundingBox: [0, 0, 0] as [number, number, number],
+                triangleCount: 0,
+                isManifold: true,
+                geometryHash: '',
+                analysisStatus: 'ready',
+              },
+              config: {
+                materialId: mat?.id || '1',
+                color: item.color || 'White',
+                infillPercent: item.infillPercent ?? 20,
+                precisionId: '2',
+                quantity: item.quantity || 1,
+                applicationCategoryId: item.applicationCategory || null,
+                subApplicationId: item.subApplication || null,
+                selectedProcessKey: item.processName || null,
+                fileUrl: item.fileUrl,
+              },
+              viewer: {
+                units: 'mm' as const,
+                lastOrientation: 'FRONT' as const,
+                isWireframe: false,
+              },
+              revision: 1,
+              existsInLibrary: true,
+              addedAt: new Date(),
+              pricing: item.unitPrice && item.totalPrice ? {
+                unitPrice: item.unitPrice,
+                totalPrice: item.totalPrice,
+                breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 },
+                estimatedDays: 2,
+              } : undefined,
+            };
+          });
+
+          useCustomerJobStore.setState({
+            currentJob: {
+              id: activeSessionProjectId,
+              status: 'draft',
+              items: reconstructedItems,
+              createdAt: new Date(activeProj.savedAt),
+              updatedAt: new Date(),
+            }
+          });
+        }
+      }
+    }
+  }, [activeSessionProjectId, projects, materials]);
+
+  // ── Sync job items with projectStore automatically ───────────
+  useEffect(() => {
+    const jobItems = currentJob?.items || [];
+    const storeState = useProjectStore.getState();
+    const sessionProjectId = storeState.activeSessionProjectId;
+    const projectExists = storeState.projects.some((p) => p.id === sessionProjectId);
+
+    if (jobItems.length === 0) {
+      if (sessionProjectId && projectExists) {
+        removeProject(sessionProjectId);
+        setActiveSessionProject(null);
+      }
+      return;
+    }
+
+    let projectTotalPrice = 0;
+    const projectItems = jobItems.map((i) => {
+      const mat = materials.find((m) => m.id === i.config.materialId);
+      const processKey = i.config.selectedProcessKey;
+      const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
+      
+      if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
+
+      return {
+        id: i.id,
+        fileName: i.file.name.replace(/\.[^/.]+$/, ''),
+        materialName: mat?.name ?? 'Unknown',
+        processName: processLabel,
+        applicationCategory: i.config.applicationCategoryId ?? undefined,
+        subApplication: i.config.subApplicationId ?? undefined,
+        color: i.config.color,
+        infillPercent: i.config.infillPercent,
+        quantity: i.config.quantity,
+        unitPrice: i.pricing?.unitPrice,
+        totalPrice: i.pricing?.totalPrice,
+        fileUrl: i.config.fileUrl || i.file.url,
+      };
+    });
+
+    if (!sessionProjectId || !projectExists) {
+      const newId = addProject({
+        status: 'needs_help',
+        items: projectItems,
+        totalPrice: projectTotalPrice,
+      });
+      setActiveSessionProject(newId);
+    } else {
+      updateProject(sessionProjectId, {
+        items: projectItems,
+        totalPrice: projectTotalPrice,
+      });
+    }
+  }, [currentJob?.items, materials, addProject, updateProject, setActiveSessionProject, removeProject]);
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] pb-32">
 
-      {/* SaveProjectDialog */}
-      {pendingDialog && activeSessionProject && (
-        <SaveProjectDialog
-          existingProject={activeSessionProject}
-          onAddToExisting={handleDialogAddToExisting}
-          onCreateNew={handleDialogCreateNew}
-          onDismiss={() => setPendingDialog(null)}
-        />
-      )}
-
       {/* Header */}
       <div className="bg-[#111] border-b border-[#222] sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 py-4">
+        <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
           <div>
             <h1 className="text-2xl font-bold text-white">Get Instant Quote</h1>
             <p className="text-sm text-gray-400 mt-1">
               Upload your 3D files, configure, and order
             </p>
           </div>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-2 px-4 py-2 bg-primary/20 hover:bg-primary/30 border border-primary/30 text-primary rounded-lg text-sm font-semibold transition-all shrink-0"
+          >
+            <Upload className="h-4 w-4" />
+            Upload Files
+          </button>
         </div>
       </div>
 
@@ -475,7 +567,7 @@ export default function CustomerHomePage() {
                     name={item.file.name.replace(/\.[^/.]+$/, '')}
                     thumbnailUrl={item.file.url}
                     rawFile={item.file.rawFile}
-                    status={item.file.analysisStatus === 'ready' ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
+                    status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
                     boundingBox={item.file.boundingBox}
                     volumeMm3={item.file.volumeMm3}
                     isManifold={item.file.isManifold}
@@ -499,6 +591,7 @@ export default function CustomerHomePage() {
                     onPriceCalculated={(u, t) => handlePriceCalculated(item.id, u, t)}
                     onPlaceOrder={() => handlePlaceOrder(item.id)}
                     onGetHelp={() => handleGetHelp(item.id)}
+                    isHelpLoading={submittingHelpId === item.id}
                     show3D={active3DId === item.id}
                     onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
                   />

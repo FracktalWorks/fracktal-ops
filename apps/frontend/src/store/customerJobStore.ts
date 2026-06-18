@@ -501,13 +501,14 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
     {
       name: 'fracktal-customer-store',
       version: 2,
-      migrate: (persistedState: any) => ({
-        ...persistedState,
+      migrate: (persistedState: unknown) => ({
+        ...(persistedState as object),
         cart: [],
       }),
       partialize: (state) => ({
         // Don't persist currentJob since blob URLs expire
         // currentJob: state.currentJob,
+        cart: state.cart,
         orders: state.orders,
         quotes: state.quotes,
       }),

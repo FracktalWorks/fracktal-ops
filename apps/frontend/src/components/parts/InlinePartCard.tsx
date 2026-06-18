@@ -71,6 +71,7 @@ export interface InlinePartCardProps {
   onPlaceOrder: () => void;
   /** Get Help — save to projects page and notify team */
   onGetHelp: () => void;
+  isHelpLoading?: boolean;
   onCalculate?: (passed: boolean) => void;
   show3D?: boolean;
   onShow3DChange?: (show: boolean) => void;
@@ -108,6 +109,7 @@ export function InlinePartCard({
   onPriceCalculated,
   onPlaceOrder,
   onGetHelp,
+  isHelpLoading,
   onCalculate,
   show3D,
   onShow3DChange,
@@ -271,10 +273,11 @@ export function InlinePartCard({
       });
 
       onPriceCalculated?.(unitPrice, totalPrice);
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
-        err?.response?.data?.detail ??
-        err?.message ??
+        e?.response?.data?.detail ??
+        e?.message ??
         'Calculation failed. Is the slicer service running on port 8003?';
       setCalcError(msg);
     } finally {
@@ -282,37 +285,7 @@ export function InlinePartCard({
     }
   };
 
-  // ── Add to cart handler ────────────────────────────────────────
-  const handleAddToCart = async () => {
-    if (isAdding) return;
-    setIsAdding(true);
 
-    const sourceRect = cardRef.current?.getBoundingClientRect();
-    const targetRect = getCartTargetRect?.();
-
-    if (sourceRect && targetRect) {
-      const deltaX = (targetRect.left + targetRect.width  / 2) - (sourceRect.left + sourceRect.width  / 2);
-      const deltaY = (targetRect.top  + targetRect.height / 2) - (sourceRect.top  + sourceRect.height / 2);
-
-      setIsFlying(true);
-      setFlightTransform('translate3d(0px, 0px, 0) scale(1) rotate(0deg)');
-      window.requestAnimationFrame(() => {
-        setFlightTransform(
-          `translate3d(${deltaX.toFixed(2)}px, ${deltaY.toFixed(2)}px, 0) scale(0.2) rotate(-10deg)`
-        );
-      });
-      window.setTimeout(() => { onAddToCart(); onCartReceipt?.(); }, 420);
-      window.setTimeout(() => {
-        setIsFlying(false);
-        setFlightTransform('translate3d(0px, 0px, 0) scale(1) rotate(0deg)');
-        setIsAdding(false);
-      }, 700);
-      return;
-    }
-
-    onAddToCart();
-    setTimeout(() => setIsAdding(false), 600);
-  };
 
   // ── Application Selection Panels ─────────────────────────────
 
@@ -816,14 +789,25 @@ export function InlinePartCard({
             {/* Get Help */}
             <button
               onClick={onGetHelp}
+              disabled={isHelpLoading}
               className={cn(
                 'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all',
-                'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20',
-                'hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
+                isHelpLoading
+                  ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
+                  : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
               )}
             >
-              <HelpCircle className="h-4 w-4" />
-              Get Help
+              {isHelpLoading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
+                  Submitting...
+                </>
+              ) : (
+                <>
+                  <HelpCircle className="h-4 w-4" />
+                  Get Help
+                </>
+              )}
             </button>
           </div>
 

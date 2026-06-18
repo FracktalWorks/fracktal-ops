@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import axios from 'axios';
+import { useCustomerJobStore } from './customerJobStore';
 
 const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || '';
 
@@ -84,23 +85,9 @@ interface ProjectActions {
   }) => void;
 }
 
-// ─── Adjective + bird name generator for random project names ────
-const ADJECTIVES = ['Swift', 'Kestrel', 'Arctic', 'Cobalt', 'Iron', 'Solar', 'Titan', 'Nova', 'Apex', 'Zen'];
-const NOUNS = ['Falcon', 'Osprey', 'Lynx', 'Condor', 'Raven', 'Viper', 'Eagle', 'Harrier', 'Hornet', 'Phantom'];
-const usedNames = new Set<string>();
-
-function generateProjectName(): string {
-  for (let attempt = 0; attempt < 50; attempt++) {
-    const adj  = ADJECTIVES[Math.floor(Math.random() * ADJECTIVES.length)];
-    const noun = NOUNS[Math.floor(Math.random() * NOUNS.length)];
-    const name = `${adj} ${noun}`;
-    if (!usedNames.has(name)) {
-      usedNames.add(name);
-      return name;
-    }
-  }
-  // Fallback with timestamp suffix
-  return `Project ${Date.now().toString(36).toUpperCase()}`;
+function generateProjectName(existingCount: number): string {
+  const index = existingCount + 1;
+  return `Project ${String(index).padStart(2, '0')}`;
 }
 
 export const useProjectStore = create<ProjectState & ProjectActions>()(
@@ -114,7 +101,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const project: SavedProject = {
           ...input,
           id,
-          name: generateProjectName(),
+          name: generateProjectName(get().projects.length),
           savedAt: new Date().toISOString(),
         };
         set((state) => ({ projects: [...state.projects, project] }));
@@ -132,12 +119,23 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
       },
 
       removeProject: (id) => {
+        const isActive = get().activeSessionProjectId === id;
+        if (isActive) {
+          useCustomerJobStore.getState().clearJob();
+        }
         set((state) => ({
           projects: state.projects.filter((p) => p.id !== id),
+          activeSessionProjectId: state.activeSessionProjectId === id ? null : state.activeSessionProjectId,
         }));
       },
 
-      clearProjects: () => set({ projects: [], activeSessionProjectId: null }),
+      clearProjects: () => {
+        const { activeSessionProjectId } = get();
+        if (activeSessionProjectId) {
+          useCustomerJobStore.getState().clearJob();
+        }
+        set({ projects: [], activeSessionProjectId: null });
+      },
 
       setActiveSessionProject: (id) => set({ activeSessionProjectId: id }),
 

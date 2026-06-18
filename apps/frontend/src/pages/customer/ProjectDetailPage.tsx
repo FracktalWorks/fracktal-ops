@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ChevronLeft, Package, Calendar, Tag, CreditCard, Box } from 'lucide-react';
+import { ChevronLeft, Package, Calendar, Tag, CreditCard, Box, X, Upload } from 'lucide-react';
 import { useProjectStore, type SavedProject } from '@/store/projectStore';
 import { cn } from '@/lib/utils';
+import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
+import { ModelViewer } from '@/components/quote/ModelViewer';
 
 export default function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { projects } = useProjectStore();
+  const { projects, setActiveSessionProject } = useProjectStore();
   const [project, setProject] = useState<SavedProject | null>(null);
+  const [is3DActive, setIs3DActive] = useState(false);
+  const [selectedModelUrl, setSelectedModelUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (id) {
@@ -63,12 +67,6 @@ export default function ProjectDetailPage() {
         <div>
           <div className="flex items-center gap-3 mb-2">
             <h1 className="text-2xl font-bold text-white">{project.name}</h1>
-            <span className={cn(
-              "px-2.5 py-1 rounded-full text-xs font-medium border",
-              statusColors[project.status]
-            )}>
-              {statusLabels[project.status]}
-            </span>
           </div>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-gray-400">
             <div className="flex items-center gap-1.5">
@@ -81,13 +79,16 @@ export default function ProjectDetailPage() {
             </div>
           </div>
         </div>
-
-        {project.totalPrice && (
-          <div className="bg-[#111] border border-[#222] rounded-xl p-4 min-w-[200px]">
-            <div className="text-xs text-gray-500 font-medium uppercase tracking-wider mb-1">Total Estimated Price</div>
-            <div className="text-2xl font-mono text-white">₹{project.totalPrice.toFixed(2)}</div>
-          </div>
-        )}
+        <button
+          onClick={() => {
+            setActiveSessionProject(project.id);
+            navigate('/');
+          }}
+          className="flex items-center gap-2 px-4 py-2 bg-primary/20 hover:bg-primary/30 border border-primary/30 text-primary rounded-lg text-sm font-semibold transition-all shrink-0 self-start md:self-center"
+        >
+          <Upload className="h-4 w-4" />
+          Add Files
+        </button>
       </div>
 
       {/* Items List */}
@@ -102,12 +103,31 @@ export default function ProjectDetailPage() {
         ) : (
           <div className="grid gap-4">
             {project.items?.map((item, index) => (
-              <div key={item.id || index} className="bg-[#111] border border-[#222] rounded-xl p-5 flex flex-col md:flex-row md:items-center gap-6">
+              <div
+                key={item.id || index}
+                onClick={() => {
+                  setActiveSessionProject(project.id);
+                  navigate('/');
+                }}
+                className="bg-[#111] border border-[#222] rounded-xl p-5 flex flex-col md:flex-row md:items-center gap-6 hover:border-[#333] cursor-pointer transition-all duration-300 hover:shadow-[0_0_20px_rgba(0,0,0,0.3)]"
+              >
                 
                 {/* Thumbnail placeholder or actual image */}
-                <div className="w-16 h-16 rounded-lg bg-[#1a1a1a] border border-[#333] flex items-center justify-center shrink-0">
-                  <Box className="h-8 w-8 text-gray-600" />
-                </div>
+                {item.fileUrl ? (
+                  <ModelThumbnail
+                    modelUrl={item.fileUrl}
+                    className="w-16 h-16"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedModelUrl(item.fileUrl || null);
+                      setIs3DActive(true);
+                    }}
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-lg bg-[#1a1a1a] border border-[#333] flex items-center justify-center shrink-0">
+                    <Box className="h-8 w-8 text-gray-600" />
+                  </div>
+                )}
                 
                 {/* Info */}
                 <div className="flex-1 min-w-0">
@@ -132,15 +152,17 @@ export default function ProjectDetailPage() {
                   </div>
                 </div>
 
-                {/* Pricing */}
+                {/* Pricing / Rate */}
                 {(item.unitPrice || item.totalPrice) && (
-                  <div className="flex md:flex-col items-end gap-2 md:gap-1 shrink-0 text-right">
-                    {item.totalPrice && (
-                      <div className="text-lg font-mono text-white">₹{item.totalPrice.toFixed(2)}</div>
+                  <div className="flex md:flex-col items-end gap-1.5 shrink-0 text-right">
+                    {item.totalPrice != null && (
+                      <div className="text-base font-mono font-semibold text-cyan-300">
+                        ₹{item.totalPrice.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                      </div>
                     )}
-                    {item.unitPrice && (
-                      <div className="text-xs text-gray-500">
-                        ₹{item.unitPrice.toFixed(2)} each
+                    {item.unitPrice != null && item.quantity > 1 && (
+                      <div className="text-[10px] text-gray-500">
+                        ₹{item.unitPrice.toFixed(0)} each
                       </div>
                     )}
                   </div>
@@ -150,6 +172,25 @@ export default function ProjectDetailPage() {
           </div>
         )}
       </div>
+
+      {/* 3D Modal */}
+      {is3DActive && selectedModelUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div
+            className="absolute inset-0 bg-black/60 backdrop-blur-md"
+            onClick={() => setIs3DActive(false)}
+          />
+          <div className="relative w-[95vw] md:w-[85vw] max-w-4xl h-[60vh] md:h-[80vh] max-h-[750px] bg-[#0a0a0a] rounded-xl border border-[#222] shadow-2xl overflow-hidden">
+            <button
+              onClick={() => setIs3DActive(false)}
+              className="absolute top-6 right-6 z-40 p-2 rounded bg-black/80 backdrop-blur hover:bg-neutral-800"
+            >
+              <X className="h-5 w-5 text-white" />
+            </button>
+            <ModelViewer className="w-full h-full" fileUrl={selectedModelUrl} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
