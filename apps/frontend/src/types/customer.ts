@@ -59,6 +59,7 @@ export interface JobItemConfig {
   subApplicationId: string | null;
   /** Process keyword resolved from the sub-application (e.g. 'FDM', 'SLS') */
   selectedProcessKey: string | null;
+  fileUrl?: string;
 }
 
 // Mock pricing result

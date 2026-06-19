@@ -72,6 +72,7 @@ interface ProjectActions {
   patchBackend: (id: string, updates: Record<string, unknown>) => Promise<void>;
   /** DELETE on backend */
   deleteFromBackend: (id: string) => Promise<void>;
+  fetchProjectFromBackend: (idOrBackendId: string) => Promise<SavedProject | null>;
 
   // Legacy compat — kept so existing callers still compile (updated for items array)
   saveProject: (input: {
@@ -191,6 +192,60 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           await axios.delete(`${API_BASE_URL}/projects/${backendId}`);
         } catch (err) {
           console.warn('Failed to delete project on backend:', err);
+        }
+      },
+
+      fetchProjectFromBackend: async (idOrBackendId) => {
+        try {
+          const res = await axios.get(`${API_BASE_URL}/projects/${idOrBackendId}`);
+          const projectData = res.data?.project;
+          if (projectData) {
+            const formattedProject: SavedProject = {
+              id: projectData.id,
+              name: projectData.name,
+              customerEmail: projectData.customerEmail || undefined,
+              status: projectData.status as ProjectStatus,
+              totalPrice: projectData.totalPrice || undefined,
+              notes: projectData.notes || undefined,
+              savedAt: projectData.updatedAt || projectData.createdAt || new Date().toISOString(),
+              backendId: projectData.id,
+              items: (projectData.items || []).map((item: any) => ({
+                id: item.id,
+                fileName: item.fileName,
+                fileUrl: item.fileUrl || undefined,
+                materialName: item.materialName || undefined,
+                processName: item.processName || undefined,
+                applicationCategory: item.applicationCategory || undefined,
+                subApplication: item.subApplication || undefined,
+                color: item.color || undefined,
+                infillPercent: item.infillPercent ?? undefined,
+                quantity: item.quantity || 1,
+                unitPrice: item.unitPrice || undefined,
+                totalPrice: item.totalPrice || undefined,
+              })),
+            };
+
+            set((state) => {
+              const existsIndex = state.projects.findIndex(
+                (p) => p.id === idOrBackendId || p.backendId === idOrBackendId || p.id === projectData.id
+              );
+              const newProjects = [...state.projects];
+              if (existsIndex >= 0) {
+                // Preserve the original client ID if it exists
+                formattedProject.id = state.projects[existsIndex].id;
+                newProjects[existsIndex] = formattedProject;
+              } else {
+                newProjects.push(formattedProject);
+              }
+              return { projects: newProjects };
+            });
+
+            return formattedProject;
+          }
+          return null;
+        } catch (err) {
+          console.warn('Failed to fetch project from backend:', err);
+          return null;
         }
       },
 

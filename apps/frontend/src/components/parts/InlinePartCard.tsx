@@ -1,7 +1,18 @@
-import { useRef, useState } from 'react';
-import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle } from 'lucide-react';
+import { useRef, useState, useEffect } from 'react';
+import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check } from 'lucide-react';
 import type { SlicerData } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
@@ -125,9 +136,6 @@ export function InlinePartCard({
   // ── Application selection local state ─────────────────────────
   // Derive the current step from the stored values
   const deriveStep = (): SelectionStep => {
-    if (!applicationCategoryId) return 'category';
-    if (!subApplicationId) return 'subapp';
-    if (!selectedProcessKey) return 'process';
     return 'done';
   };
   const [localStep, setLocalStep] = useState<SelectionStep>(deriveStep);
@@ -135,7 +143,14 @@ export function InlinePartCard({
   // Local temporary selections (before confirming)
   const [tempCategoryId, setTempCategoryId] = useState<string | null>(applicationCategoryId);
   const [tempSubAppId, setTempSubAppId] = useState<string | null>(subApplicationId);
-  const [tempProcessKey, setTempProcessKey] = useState<string | null>(selectedProcessKey);
+  const [tempProcessKey, setTempProcessKey] = useState<string | null>(selectedProcessKey || 'FDM');
+
+  // Sync default process key back to store if it is null
+  useEffect(() => {
+    if (!selectedProcessKey) {
+      onConfigChange({ selectedProcessKey: 'FDM' });
+    }
+  }, [selectedProcessKey, onConfigChange]);
 
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
@@ -158,71 +173,6 @@ export function InlinePartCard({
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive   = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
-
-  // ── Handlers: Application selection steps ───────────────────────
-
-  const handleSelectCategory = (cat: ApplicationCategory) => {
-    setTempCategoryId(cat.id);
-    setTempSubAppId(null);
-    setTempProcessKey(null);
-    setLocalStep('subapp');
-  };
-
-  const handleSelectSubApp = (sub: SubApplication) => {
-    setTempSubAppId(sub.id);
-
-    // If only one process available, auto-select and go to 'done'
-    if (sub.processes.length === 1) {
-      const pk = sub.processes[0];
-      setTempProcessKey(pk);
-      onConfigChange({
-        applicationCategoryId: tempCategoryId,
-        subApplicationId: sub.id,
-        selectedProcessKey: pk,
-      });
-      setLocalStep('done');
-    } else {
-      // Multiple → show process step
-      // Default-select the recommended one but let user pick
-      setTempProcessKey(sub.defaultProcess);
-      setLocalStep('process');
-    }
-  };
-
-  const handleSelectProcess = (pk: ProcessKey) => {
-    setTempProcessKey(pk);
-  };
-
-  const handleConfirmProcess = () => {
-    if (!tempCategoryId || !tempSubAppId || !tempProcessKey) return;
-    onConfigChange({
-      applicationCategoryId: tempCategoryId,
-      subApplicationId: tempSubAppId,
-      selectedProcessKey: tempProcessKey,
-    });
-    setLocalStep('done');
-  };
-
-  const handleBackToCategory = () => {
-    setTempCategoryId(null);
-    setTempSubAppId(null);
-    setTempProcessKey(null);
-    setLocalStep('category');
-    onConfigChange({ applicationCategoryId: null, subApplicationId: null, selectedProcessKey: null });
-    setCalcResult(null);
-  };
-
-  const handleBackToSubApp = () => {
-    setTempSubAppId(null);
-    setTempProcessKey(null);
-    setLocalStep('subapp');
-  };
-
-  const handleBackToProcess = () => {
-    setTempProcessKey(null);
-    setLocalStep('process');
-    onConfigChange({ applicationCategoryId: tempCategoryId, subApplicationId: tempSubAppId, selectedProcessKey: null });
-  };
 
   // ── Calculate handler ─────────────────────────────────────────
   const handleCalculate = async () => {
@@ -287,130 +237,7 @@ export function InlinePartCard({
 
 
 
-  // ── Application Selection Panels ─────────────────────────────
 
-  const AppSelectionPanel = () => (
-    <div className="p-4 space-y-3">
-      {/* Back breadcrumb */}
-      {step !== 'category' && (
-        <button
-          onClick={step === 'subapp' ? handleBackToCategory : step === 'process' ? handleBackToSubApp : handleBackToCategory}
-          className="flex items-center gap-1.5 text-xs text-gray-400 hover:text-white transition-colors mb-1"
-        >
-          <ChevronLeft className="h-3.5 w-3.5" />
-          {step === 'subapp' ? 'All Categories' : step === 'process' ? `${selectedCategory?.label}` : ''}
-        </button>
-      )}
-
-      {step === 'category' && (
-        <>
-          <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold">Select Application</div>
-          <div className="grid grid-cols-3 gap-2">
-            {APPLICATION_CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                onClick={() => handleSelectCategory(cat)}
-                className={cn(
-                  'flex flex-col items-center gap-1.5 p-2.5 rounded-xl border text-center transition-all duration-200',
-                  'bg-[#111] border-[#222] hover:border-primary/60 hover:bg-primary/5 hover:shadow-[0_0_10px_rgba(var(--primary-rgb),0.15)]',
-                  tempCategoryId === cat.id && 'border-primary bg-primary/10'
-                )}
-              >
-                <span className="text-lg leading-none">{cat.icon}</span>
-                <span className="text-[10px] font-medium text-white leading-tight">{cat.label}</span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-
-      {step === 'subapp' && selectedCategory && (
-        <>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="text-lg">{selectedCategory.icon}</span>
-            <div>
-              <div className="text-sm font-semibold text-white">{selectedCategory.label}</div>
-              <div className="text-[10px] text-gray-500">{selectedCategory.description}</div>
-            </div>
-          </div>
-          <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mt-3 mb-1.5">Select Sub-Application</div>
-          <div className="space-y-1.5">
-            {selectedCategory.subApplications.map((sub) => (
-              <button
-                key={sub.id}
-                onClick={() => handleSelectSubApp(sub)}
-                className={cn(
-                  'w-full flex items-center justify-between px-3 py-2.5 rounded-lg border text-left transition-all duration-200',
-                  'bg-[#111] border-[#222] hover:border-primary/50 hover:bg-primary/5',
-                )}
-              >
-                <span className="text-sm text-white">{sub.label}</span>
-                <div className="flex items-center gap-1.5">
-                  {sub.processes.map((pk) => (
-                    <span key={pk} className="text-[9px] bg-[#222] text-gray-400 px-1.5 py-0.5 rounded font-mono">
-                      {PROCESS_LABELS[pk]}
-                    </span>
-                  ))}
-                  <ChevronRight className="h-3.5 w-3.5 text-gray-600" />
-                </div>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-
-      {step === 'process' && selectedSubApp && (
-        <>
-          <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold">Recommended Processes</div>
-          <div className="text-xs text-gray-400 mb-2">Based on your application: <span className="text-white">{selectedSubApp.label}</span></div>
-          <div className="space-y-2">
-            {selectedSubApp.processes.map((pk, idx) => {
-              const isRecommended = idx === 0 || pk === selectedSubApp.defaultProcess;
-              const isSelected = tempProcessKey === pk;
-              return (
-                <button
-                  key={pk}
-                  onClick={() => handleSelectProcess(pk)}
-                  className={cn(
-                    'w-full flex items-center justify-between px-3 py-2.5 rounded-lg border transition-all duration-200',
-                    isSelected
-                      ? 'bg-primary/15 border-primary/60 shadow-[0_0_10px_rgba(var(--primary-rgb),0.15)]'
-                      : 'bg-[#111] border-[#222] hover:border-primary/40 hover:bg-primary/5'
-                  )}
-                >
-                  <div className="flex items-center gap-2">
-                    <div className={cn(
-                      'w-3.5 h-3.5 rounded-full border-2 transition-all',
-                      isSelected ? 'border-primary bg-primary' : 'border-[#444]'
-                    )} />
-                    <span className="text-sm font-medium text-white">{PROCESS_LABELS[pk]}</span>
-                    {isRecommended && pk === selectedSubApp.defaultProcess && (
-                      <span className="text-[9px] bg-emerald-500/20 text-emerald-400 px-1.5 py-0.5 rounded font-semibold">
-                        Recommended
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-          <button
-            onClick={handleConfirmProcess}
-            disabled={!tempProcessKey}
-            className={cn(
-              'w-full mt-3 flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all duration-200',
-              tempProcessKey
-                ? 'bg-primary/20 hover:bg-primary/30 border border-primary/40 text-primary hover:shadow-[0_0_12px_rgba(var(--primary-rgb),0.3)]'
-                : 'bg-[#222] border border-[#333] text-gray-500 cursor-not-allowed'
-            )}
-          >
-            Continue to Configure
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </>
-      )}
-    </div>
-  );
 
   // ── Main render ─────────────────────────────────────────────────
   return (
@@ -442,45 +269,37 @@ export function InlinePartCard({
                 {boundingBox[0].toFixed(1)} × {boundingBox[1].toFixed(1)} × {boundingBox[2].toFixed(1)} mm
               </p>
             )}
-            {/* Selected application breadcrumb */}
-            {step === 'done' && tempCategoryId && (
-              <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                <span className="text-[10px] bg-[#222] text-gray-400 px-1.5 py-0.5 rounded">
-                  {APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId)?.icon}{' '}
-                  {APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId)?.label}
-                </span>
-                {tempSubAppId && (
-                  <span className="text-[10px] text-gray-600">›</span>
-                )}
-                {tempSubAppId && (
-                  <span className="text-[10px] bg-[#222] text-gray-400 px-1.5 py-0.5 rounded">
-                    {selectedSubApp?.label}
-                  </span>
-                )}
-                {tempProcessKey && (
-                  <>
-                    <span className="text-[10px] text-gray-600">›</span>
-                    <span className="text-[10px] bg-primary/20 text-primary px-1.5 py-0.5 rounded font-semibold">
-                      {PROCESS_LABELS[tempProcessKey as ProcessKey] ?? tempProcessKey}
-                    </span>
-                  </>
-                )}
-                <button
-                  onClick={handleBackToCategory}
-                  className="text-[10px] text-gray-600 hover:text-gray-300 transition-colors underline ml-1"
-                >
-                  Change
-                </button>
-              </div>
-            )}
+
           </div>
           {/* Remove button */}
-          <button
-            onClick={onRemove}
-            className="p-1.5 rounded-lg hover:bg-[#222] text-gray-500 hover:text-red-400 transition-colors shrink-0"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <button
+                className="p-1.5 rounded-lg hover:bg-[#222] text-gray-500 hover:text-red-400 transition-colors shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </AlertDialogTrigger>
+            <AlertDialogContent className="bg-[#111] border-[#222] text-white">
+              <AlertDialogHeader>
+                <AlertDialogTitle className="text-white">Remove part?</AlertDialogTitle>
+                <AlertDialogDescription className="text-gray-400">
+                  Are you sure you want to remove <strong className="text-gray-300">"{name}"</strong>? This will permanently delete the part and all configured settings.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel className="border-[#333] hover:bg-[#222] text-white bg-transparent">
+                  Cancel
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={onRemove}
+                  className="bg-destructive hover:bg-destructive/90 text-white"
+                >
+                  Remove
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </div>
       </div>
 
@@ -505,10 +324,7 @@ export function InlinePartCard({
 
       {/* Body */}
       <div className="flex-1 flex flex-col">
-        {/* Application Selection Panel (shown when step !== 'done') */}
-        {step !== 'done' && (
-          <AppSelectionPanel />
-        )}
+
 
         {/* Configuration Panel (shown when step === 'done') */}
         {step === 'done' && isReady && (
@@ -580,13 +396,15 @@ export function InlinePartCard({
 
             {/* Configuration controls */}
             <div className="space-y-3">
+
+
               {/* Material */}
               <div>
                 <label className="block text-xs font-medium text-gray-300 mb-1.5">Material</label>
                 <select
                   value={materialId}
                   onChange={(e) => { onConfigChange({ materialId: e.target.value }); setCalcResult(null); }}
-                  className="w-full px-3 py-2 bg-[#111] border border-[#333] rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
+                  className="w-full px-3 py-2 bg-[#111] border border-[#333] rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary"
                 >
                   {materials.map((mat) => (
                     <option key={mat.id} value={mat.id}>{mat.name}</option>
@@ -771,7 +589,7 @@ export function InlinePartCard({
 
           {/* Action buttons */}
           <div className="grid grid-cols-2 border-t border-[#333]">
-            {/* Place Order */}
+            {/* Confirm */}
             <button
               onClick={onPlaceOrder}
               disabled={!calcResult}
@@ -782,8 +600,8 @@ export function InlinePartCard({
                   : 'bg-[#1a1a1a] text-gray-600 cursor-not-allowed'
               )}
             >
-              <ShoppingCart className="h-4 w-4" />
-              Place Order
+              <Check className="h-4 w-4" />
+              Confirm
             </button>
 
             {/* Get Help */}

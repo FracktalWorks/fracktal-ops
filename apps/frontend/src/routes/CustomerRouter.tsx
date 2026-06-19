@@ -9,8 +9,6 @@ import CheckoutPage from '@/pages/customer/CheckoutPage';
 import OrderPage from '@/pages/customer/OrderPage';
 import QuoteDetailPage from '@/pages/customer/QuoteDetailPage';
 import QuotesListPage from '@/pages/customer/QuotesListPage';
-import ProjectsPage from '@/pages/customer/ProjectsPage';
-import ProjectDetailPage from '@/pages/customer/ProjectDetailPage';
 import OrdersListPage from '@/pages/customer/OrdersListPage';
 
 export function CustomerRouter() {
@@ -26,8 +24,6 @@ export function CustomerRouter() {
         <Route path="orders" element={<OrdersListPage />} />
         <Route path="quote/:id" element={<QuoteDetailPage />} />
         <Route path="quotes" element={<QuotesListPage />} />
-        <Route path="projects" element={<ProjectsPage />} />
-        <Route path="projects/:id" element={<ProjectDetailPage />} />
       </Route>
     </Routes>
   );
