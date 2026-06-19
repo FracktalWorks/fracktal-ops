@@ -69,6 +69,7 @@ class QuoteCreate(BaseModel):
     customerId: str
     createdById: str
     validUntil: str  # ISO date string
+    status: Optional[str] = "draft"
     internalNotes: Optional[str] = None
     customerNotes: Optional[str] = None
     discountAmount: float = 0.0
@@ -239,11 +240,24 @@ async def create_quote(body: QuoteCreate):
                 item_data["precisionOption"] = {"connect": {"id": li.precisionOptionId}}
             line_items_data.append(item_data)
 
+        # Handle fallback IDs
+        customer_id = body.customerId
+        if not customer_id or customer_id == 'fallback-customer-id' or customer_id == 'test-customer-id':
+            first_cust = await db.customer.find_first()
+            if first_cust:
+                customer_id = first_cust.id
+
+        user_id = body.createdById
+        if not user_id or user_id == 'fallback-user-id' or user_id == 'test-user-id':
+            first_user = await db.internaluser.find_first()
+            if first_user:
+                user_id = first_user.id
+
         quote = await db.quote.create(
             data={
-                "customer": {"connect": {"id": body.customerId}},
-                "createdBy": {"connect": {"id": body.createdById}},
-                "status": "draft",
+                "customer": {"connect": {"id": customer_id}},
+                "createdBy": {"connect": {"id": user_id}},
+                "status": body.status or "draft",
                 "validUntil": valid_until,
                 "subtotal": body.subtotal,
                 "taxAmount": body.taxAmount,

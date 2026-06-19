@@ -158,6 +158,10 @@ export default function InternalOrdersList() {
                   <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Order</th>
                   <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Customer</th>
                   <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Status</th>
+                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Process</th>
+                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Material</th>
+                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Color</th>
+                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Qty</th>
                   <th className="text-right p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Total</th>
                   <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Placed</th>
                   <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Delivery</th>
@@ -167,7 +171,7 @@ export default function InternalOrdersList() {
               <tbody className="divide-y divide-border">
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-muted-foreground text-sm">
+                    <td colSpan={11} className="p-8 text-center text-muted-foreground text-sm">
                       {search ? 'No orders match your search' : 'No orders yet'}
                     </td>
                   </tr>
@@ -207,6 +211,32 @@ export default function InternalOrdersList() {
                             <StatusIcon className="h-3 w-3" />
                             {sc.label}
                           </span>
+                        </td>
+                        <td className="p-4">
+                          <p className="text-sm text-foreground">
+                            {order.items && order.items.length > 0
+                              ? Array.from(new Set(order.items.map((i: any) => i.processName || i.jobItem?.process?.name || 'FDM'))).join(', ')
+                              : 'FDM'}
+                          </p>
+                        </td>
+                        <td className="p-4">
+                          <p className="text-sm text-foreground">
+                            {order.items && order.items.length > 0
+                              ? Array.from(new Set(order.items.map((i: any) => i.materialName || i.jobItem?.material?.name || '—'))).join(', ')
+                              : '—'}
+                          </p>
+                        </td>
+                        <td className="p-4">
+                          <p className="text-sm text-foreground">
+                            {order.items && order.items.length > 0
+                              ? Array.from(new Set(order.items.map((i: any) => i.color || i.jobItem?.color || '—'))).join(', ')
+                              : '—'}
+                          </p>
+                        </td>
+                        <td className="p-4">
+                          <p className="text-sm text-foreground">
+                            {order.items?.reduce((sum: number, i: any) => sum + (i.quantity || 1), 0) || 0}
+                          </p>
                         </td>
                         <td className="p-4 text-right">
                           <p className="font-mono font-semibold text-foreground">

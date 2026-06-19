@@ -187,6 +187,7 @@ async def place_order(body: CheckoutRequest):
                 "fileName": item.fileName,
                 "materialName": item.materialName,
                 "color": item.color,
+                "processName": "FDM",
                 "folderPath": item.folderPath,
             })
 

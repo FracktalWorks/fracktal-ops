@@ -226,7 +226,40 @@ export function InlinePartCard({
 
   // ── Calculate handler ─────────────────────────────────────────
   const handleCalculate = async () => {
-    if (!rawFile) {
+    let fileToAnalyze = rawFile;
+
+    if (!fileToAnalyze && thumbnailUrl) {
+      setIsCalculating(true);
+      try {
+        let response;
+        if (thumbnailUrl.startsWith('blob:')) {
+          response = await fetch(thumbnailUrl);
+        } else {
+          const storedFilename = thumbnailUrl.split('/').pop() || '';
+          const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+          const proxyUrl = `${BACKEND}/api/files/${storedFilename}`;
+          response = await fetch(proxyUrl);
+        }
+        
+        if (!response.ok) throw new Error('Failed to download file');
+        
+        let finalFilename = name;
+        if (!finalFilename.toLowerCase().endsWith('.stl') && !finalFilename.toLowerCase().endsWith('.step') && !finalFilename.toLowerCase().endsWith('.stp')) {
+          const ext = storedFilename.split('.').pop();
+          if (ext) finalFilename = `${name}.${ext}`;
+          else finalFilename = `${name}.stl`;
+        }
+
+        const blob = await response.blob();
+        fileToAnalyze = new File([blob], finalFilename, { type: 'application/octet-stream' });
+      } catch (err) {
+        setCalcError('Failed to fetch original file for analysis.');
+        setIsCalculating(false);
+        return;
+      }
+    }
+
+    if (!fileToAnalyze) {
       setCalcError('Original file not available for analysis. Please re-upload.');
       return;
     }
@@ -238,7 +271,7 @@ export function InlinePartCard({
 
     try {
       const analysis = await slicerAnalyze({
-        file:          rawFile,
+        file:          fileToAnalyze,
         infillPercent,
         layerHeight:   precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2,
         qualityType:   precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal',
@@ -671,10 +704,10 @@ export function InlinePartCard({
               <button
                 id={`btn-calculate-${id}`}
                 onClick={handleCalculate}
-                disabled={isCalculating || !rawFile}
+                disabled={isCalculating || (!rawFile && !thumbnailUrl)}
                 className={cn(
                   'w-full flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all duration-200',
-                  rawFile && !isCalculating
+                  (rawFile || thumbnailUrl) && !isCalculating
                     ? 'bg-primary/20 hover:bg-primary/30 border border-primary/40 text-primary hover:shadow-[0_0_12px_rgba(var(--primary-rgb),0.3)]'
                     : 'bg-[#222] border border-[#333] text-gray-500 cursor-not-allowed'
                 )}

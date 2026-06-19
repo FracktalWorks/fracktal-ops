@@ -322,6 +322,7 @@ export default function InternalOrderDetail() {
                   const fileName = item.fileName || item.jobItem?.file?.originalName || `Item ${item.id.slice(0, 6)}`;
                   const material = item.materialName || item.jobItem?.material?.name;
                   const color    = item.color || item.jobItem?.color;
+                  const process  = item.processName || item.jobItem?.process?.name || 'FDM';
                   const infill   = item.jobItem?.infillOption?.percent;
                   const url      = item.folderPath || item.jobItem?.file?.url;
 
@@ -341,7 +342,7 @@ export default function InternalOrderDetail() {
                           </p>
                         )}
                         <p className="text-xs text-muted-foreground">
-                          {[material, color, infill != null ? `${infill}% infill` : null]
+                          {[process, material, color, infill != null ? `${infill}% infill` : null]
                             .filter(Boolean).join(' • ')}
                         </p>
                       </div>

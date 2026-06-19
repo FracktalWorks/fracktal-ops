@@ -81,26 +81,6 @@ export function InternalJobCard({
               <span>
                 {item.file.boundingBox.map((d) => d.toFixed(0)).join(' × ')} mm
               </span>
-              {onAnalyze && volumeCm3 === 0 && (
-                <button
-                  onClick={async () => {
-                    setIsAnalyzing(true);
-                    try {
-                      await onAnalyze();
-                    } finally {
-                      setIsAnalyzing(false);
-                    }
-                  }}
-                  disabled={isAnalyzing}
-                  className="ml-2 btn-secondary py-0.5 px-2 text-[10px] h-auto rounded-full bg-primary/10 text-primary hover:bg-primary/20 border-primary/20"
-                >
-                  {isAnalyzing ? (
-                    <span className="flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" /> Analyzing...</span>
-                  ) : (
-                    'Analyze'
-                  )}
-                </button>
-              )}
             </div>
 
             {/* Quick config */}
@@ -122,19 +102,44 @@ export function InternalJobCard({
             </div>
           </div>
 
-          {/* Price */}
+          {/* Price or Analyze Button */}
           <div className="text-right">
-            <p className="font-mono font-bold text-lg text-foreground">
-              ₹{item.pricing.finalPrice.toLocaleString()}
-            </p>
-            {item.pricing.overridePrice && (
-              <p className="text-xs text-muted-foreground line-through">
-                ₹{item.pricing.calculatedPrice.toLocaleString()}
-              </p>
+            {volumeCm3 === 0 ? (
+              onAnalyze && (
+                <button
+                  onClick={async () => {
+                    setIsAnalyzing(true);
+                    try {
+                      await onAnalyze();
+                    } finally {
+                      setIsAnalyzing(false);
+                    }
+                  }}
+                  disabled={isAnalyzing}
+                  className="btn-primary py-1 px-3 text-xs rounded-lg"
+                >
+                  {isAnalyzing ? (
+                    <span className="flex items-center gap-2"><Loader2 className="h-3 w-3 animate-spin" /> Analyzing</span>
+                  ) : (
+                    'Analyze Part'
+                  )}
+                </button>
+              )
+            ) : (
+              <>
+                <p className="font-mono font-bold text-lg text-foreground">
+                  ₹{item.pricing.finalPrice.toLocaleString()}
+                </p>
+                {item.pricing.overridePrice && (
+                  <p className="text-xs text-muted-foreground line-through">
+                    ₹{item.pricing.calculatedPrice.toLocaleString()}
+                  </p>
+                )}
+                <p className="text-xs text-success">
+                  +₹{item.pricing.margin.toLocaleString()} margin
+                </p>
+              </>
             )}
-            <p className="text-xs text-success">
-              +₹{item.pricing.margin.toLocaleString()} margin
-            </p>
           </div>
         </div>
 
@@ -208,21 +213,7 @@ export function InternalJobCard({
                 <option value="organic">Organic</option>
               </select>
             </div>
-            <div>
-              <label className="text-xs font-medium text-foreground">
-                Support Density (%)
-              </label>
-              <input
-                type="number"
-                value={item.config.supportDensity || 15}
-                onChange={(e) =>
-                  onUpdateConfig({ supportDensity: parseInt(e.target.value) || 15 })
-                }
-                className="input-field mt-1 text-sm"
-                min={5}
-                max={50}
-              />
-            </div>
+            {/* Support Density removed, we use the Slicer API's supportVolumeMm3 */}
           </div>
 
           {/* Internal notes */}

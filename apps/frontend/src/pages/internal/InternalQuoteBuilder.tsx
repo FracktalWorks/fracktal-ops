@@ -14,13 +14,14 @@ import {
   DollarSign,
   Percent,
   MessageSquare,
-  ArrowRight,
   Loader2,
+  AlertCircle,
+  ArrowRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles, analyzeFile } from '@/lib/api';
-import { useSearchParams } from 'react-router-dom';
+import { uploadFiles, analyzeFile, calculatePrice } from '@/lib/api';
+import { useSearchParams} from 'react-router-dom';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -37,6 +38,7 @@ export default function InternalQuoteBuilder() {
     removeItemFromQuote,
     updateItemConfig,
     calculateItemPricing,
+    updateItemPricing,
     addCustomLineItem,
     setDiscount,
     recalculateTotals,
@@ -77,6 +79,7 @@ export default function InternalQuoteBuilder() {
           if (order.customer) {
             updateQuote({
               customer: {
+                id: order.customerId || order.customer.id || '',
                 name: order.customer.name || '',
                 email: order.customer.email || '',
                 company: order.customer.company || '',
@@ -109,9 +112,10 @@ export default function InternalQuoteBuilder() {
             
             addItemsToQuote(mappedFiles);
             
-            // Set configs for each item
             order.items.forEach((item: any) => {
-              const materialId = item.jobItem?.materialId || '1'; // Default or from order
+              const materials = useAdminStore.getState().materials;
+              const defaultMaterialId = materials.length > 0 ? materials[0].id : '1';
+              const materialId = item.jobItem?.materialId || defaultMaterialId;
               updateItemConfig(item.id, {
                 materialId: materialId,
                 color: item.color || item.jobItem?.color || 'White',
@@ -185,66 +189,143 @@ export default function InternalQuoteBuilder() {
     }
   };
 
-  const handleSaveDraft = () => {
-    saveQuoteDraft();
-    navigate('/internal/quotes');
+  const saveQuoteToBackend = async (status: string) => {
+    if (!currentInternalQuote) return null;
+    
+    // In dev/demo without auth, default to a valid customer and user if missing
+    let customerId = currentInternalQuote.customer?.id;
+    let createdById = '';
+    
+    try {
+      if (!customerId) {
+        const custRes = await fetch(`${BACKEND}/api/customers/?limit=1`);
+        if (custRes.ok) {
+          const custData = await custRes.json();
+          if (custData.customers && custData.customers.length > 0) {
+            customerId = custData.customers[0].id;
+          }
+        }
+      }
+      
+      const userRes = await fetch(`${BACKEND}/api/users/?limit=1`).catch(() => null);
+      if (userRes && userRes.ok) {
+        const userData = await userRes.json();
+        if (userData.users && userData.users.length > 0) {
+          createdById = userData.users[0].id;
+        }
+      }
+    } catch (e) {
+      console.warn("Could not fetch fallback IDs", e);
+    }
+    
+    // If still missing, we just pass what we have and let the backend handle or fail
+    if (!customerId) customerId = 'fallback-customer-id';
+    if (!createdById) createdById = 'fallback-user-id';
+    
+    const res = await fetch(`${BACKEND}/api/quotes/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerId: customerId,
+        createdById: createdById,
+        status: status,
+        validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        internalNotes: currentInternalQuote.internalNotes,
+        customerNotes: currentInternalQuote.customerNotes,
+        subtotal: currentInternalQuote.subtotal,
+        taxAmount: currentInternalQuote.tax,
+        totalAmount: currentInternalQuote.total,
+        discountAmount: currentInternalQuote.discount,
+        lineItems: currentInternalQuote.items.map(i => ({
+          quantity: i.config.quantity,
+          label: i.file.name,
+          folderPath: i.file.url,
+          materialId: i.config.materialId,
+          color: i.config.color,
+          infillOptionId: 'infill-id', // fallback
+          supportType: i.config.supportType || 'none',
+          calculatedPrice: i.pricing.calculatedPrice,
+          finalPrice: i.pricing.finalPrice,
+          supportVolumeMm3: i.slicerOutput?.supportVolumeMm3,
+          printTimeSeconds: i.slicerOutput?.printTimeSeconds,
+          filamentGrams: i.slicerOutput?.filamentGrams,
+        }))
+      })
+    });
+    
+    if (!res.ok) {
+      throw new Error(`Failed to save quote. Backend returned ${res.status}`);
+    }
+    
+    return await res.json();
   };
 
-  const handleSend = () => {
-    sendToCustomer();
-    navigate('/internal/quotes');
+  const handleSaveDraft = async () => {
+    try {
+      setIsCalculating(true);
+      await saveQuoteToBackend('draft');
+      navigate('/internal/quotes');
+    } catch (err: any) {
+      alert(`Error saving draft: ${err.message}`);
+    } finally {
+      setIsCalculating(false);
+    }
+  };
+
+  const handleSend = async () => {
+    try {
+      setIsCalculating(true);
+      await saveQuoteToBackend('sent');
+      navigate('/internal/quotes');
+    } catch (err: any) {
+      alert(`Error sending quote: ${err.message}`);
+    } finally {
+      setIsCalculating(false);
+    }
   };
 
   const [isCalculating, setIsCalculating] = useState(false);
 
   const handleCalculate = async () => {
-    // Save draft first, then call calculate
+    if (!currentInternalQuote) return;
+    
     try {
       setIsCalculating(true);
-      // Wait, we can't easily get the saved quote ID here unless saveQuoteDraft returns it.
-      // Let's modify saveQuoteDraft to return the ID if we need to, but for now we'll just save it.
-      // Actually, since we need to call calculate on a SAVED quote, we should first save it via API here directly 
-      // or modify the internalQuoteStore to handle `saveAndCalculate`.
-      // Let's just create the quote via API directly here to ensure we have the ID!
       
-      const res = await fetch(`${BACKEND}/api/quotes/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerId: 'test-customer-id', // need real ID if possible!
-          createdById: 'test-user-id',
-          validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-          internalNotes: currentInternalQuote.internalNotes,
-          customerNotes: currentInternalQuote.customerNotes,
-          subtotal: currentInternalQuote.subtotal,
-          taxAmount: currentInternalQuote.tax,
-          totalAmount: currentInternalQuote.total,
-          discountAmount: currentInternalQuote.discount,
-          lineItems: currentInternalQuote.items.map(i => ({
-            quantity: i.config.quantity,
-            label: i.file.name,
-            folderPath: i.file.url,
-            materialId: i.config.materialId,
-            color: i.config.color,
-            infillOptionId: 'infill-id', // fallback
-            supportType: 'none',
-          }))
-        })
-      });
-      
-      const newQuote = await res.json();
-      
-      // Now calculate
-      await fetch(`${BACKEND}/api/quotes/${newQuote.id}/calculate`, {
-        method: 'POST'
-      });
-      
-      // Navigate to quote detail page
-      navigate(`/internal/quote/${newQuote.id}`);
+      // Calculate real pricing for each item using the pricing engine API
+      for (const item of currentInternalQuote.items) {
+        if (!item.slicerOutput || item.file.volumeMm3 === 0) continue;
+        
+        const priceData = await calculatePrice({
+          geometry: {
+            volumeMm3: item.file.volumeMm3,
+            surfaceAreaMm2: item.file.surfaceAreaMm2,
+            boundingBox: item.file.boundingBox,
+            triangleCount: item.file.triangleCount,
+            isManifold: item.file.isManifold,
+            geometryHash: item.file.geometryHash || '',
+          },
+          slicer: item.slicerOutput,
+          config: {
+            materialId: item.config.materialId,
+            infillPercent: item.config.infillPercent,
+            precisionId: item.config.precisionId,
+            quantity: item.config.quantity,
+          }
+        });
+        
+        updateItemPricing(item.id, {
+          calculatedPrice: priceData.unitPrice * item.config.quantity,
+          finalPrice: priceData.totalPrice,
+          breakdown: priceData.breakdown,
+          margin: priceData.margin,
+          marginPercent: priceData.marginPercent,
+        });
+      }
       
     } catch (err) {
       console.error(err);
-      alert('Failed to calculate quote');
+      alert('Failed to calculate exact quote prices. Please try again.');
     } finally {
       setIsCalculating(false);
     }
@@ -520,110 +601,133 @@ export default function InternalQuoteBuilder() {
           <div className="card-industrial p-5 space-y-4 sticky top-6">
             <h2 className="font-semibold text-foreground">Quote Summary</h2>
 
-            {/* Items breakdown */}
-            <div className="space-y-2 text-sm">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">
-                  Parts ({currentInternalQuote.items.length})
-                </span>
-                <span className="font-mono">
-                  ₹{currentInternalQuote.items
-                    .reduce((sum, item) => sum + item.pricing.finalPrice, 0)
-                    .toLocaleString()}
-                </span>
+            {/* Check if parts need analysis */}
+            {currentInternalQuote.items.some(i => i.file.volumeMm3 === 0) ? (
+              <div className="p-4 text-center text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
+                <AlertCircle className="h-6 w-6 mb-2" />
+                <p>Some parts require analysis.</p>
+                <p className="text-xs opacity-80 mt-1">Please analyze all parts to view the complete pricing summary.</p>
               </div>
-              {currentInternalQuote.customLineItems.length > 0 && (
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Additional Services</span>
-                  <span className="font-mono">
-                    ₹{currentInternalQuote.customLineItems
-                      .reduce((sum, item) => sum + item.totalPrice, 0)
-                      .toLocaleString()}
-                  </span>
+            ) : (
+              <>
+                {/* Items breakdown */}
+                <div className="space-y-2 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">
+                      Parts ({currentInternalQuote.items.length})
+                    </span>
+                    <span className="font-mono">
+                      ₹{currentInternalQuote.items
+                        .reduce((sum, item) => sum + item.pricing.finalPrice, 0)
+                        .toLocaleString()}
+                    </span>
+                  </div>
+                  {currentInternalQuote.customLineItems.length > 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Additional Services</span>
+                      <span className="font-mono">
+                        ₹{currentInternalQuote.customLineItems
+                          .reduce((sum, item) => sum + item.totalPrice, 0)
+                          .toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between pt-2 border-t border-border">
+                    <span className="text-muted-foreground">Subtotal</span>
+                    <span className="font-mono font-medium">
+                      ₹{currentInternalQuote.subtotal.toLocaleString()}
+                    </span>
+                  </div>
                 </div>
-              )}
-              <div className="flex justify-between pt-2 border-t border-border">
-                <span className="text-muted-foreground">Subtotal</span>
-                <span className="font-mono font-medium">
-                  ₹{currentInternalQuote.subtotal.toLocaleString()}
-                </span>
-              </div>
-            </div>
 
-            {/* Discount */}
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-foreground flex items-center gap-2">
-                <Percent className="h-3 w-3" />
-                Discount
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  value={currentInternalQuote.discountPercent || ''}
-                  onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
-                  className="input-field w-20"
-                  placeholder="0"
-                  min={0}
-                  max={100}
-                />
-                <span className="flex items-center text-muted-foreground">%</span>
-              </div>
-              {currentInternalQuote.discountPercent > 0 && (
-                <input
-                  type="text"
-                  value={currentInternalQuote.discountReason || ''}
-                  onChange={(e) => updateQuote({ discountReason: e.target.value })}
-                  className="input-field text-xs"
-                  placeholder="Reason for discount..."
-                />
-              )}
-            </div>
-
-            {/* Totals */}
-            <div className="space-y-2 text-sm pt-4 border-t border-border">
-              {currentInternalQuote.discount > 0 && (
-                <div className="flex justify-between text-success">
-                  <span>Discount ({currentInternalQuote.discountPercent}%)</span>
-                  <span className="font-mono">
-                    -₹{currentInternalQuote.discount.toLocaleString()}
-                  </span>
+                {/* Discount */}
+                <div className="space-y-2">
+                  <label className="text-sm font-medium text-foreground flex items-center gap-2">
+                    <Percent className="h-3 w-3" />
+                    Discount
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      value={currentInternalQuote.discountPercent || ''}
+                      onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
+                      className="input-field w-20"
+                      placeholder="0"
+                      min={0}
+                      max={100}
+                    />
+                    <span className="flex items-center text-muted-foreground">%</span>
+                  </div>
+                  {currentInternalQuote.discountPercent > 0 && (
+                    <input
+                      type="text"
+                      value={currentInternalQuote.discountReason || ''}
+                      onChange={(e) => updateQuote({ discountReason: e.target.value })}
+                      className="input-field text-xs"
+                      placeholder="Reason for discount..."
+                    />
+                  )}
                 </div>
-              )}
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">GST (18%)</span>
-                <span className="font-mono">₹{currentInternalQuote.tax.toLocaleString()}</span>
-              </div>
-              <div className="flex justify-between text-success">
-                <span>Margin</span>
-                <span className="font-mono">
-                  ₹{currentInternalQuote.margin.toLocaleString()} (
-                  {currentInternalQuote.marginPercent.toFixed(0)}%)
-                </span>
-              </div>
-            </div>
 
-            <div className="pt-4 border-t border-border">
-              <div className="flex justify-between items-center">
-                <span className="font-semibold text-foreground">Total</span>
-                <span className="font-mono font-bold text-2xl text-foreground">
-                  ₹{currentInternalQuote.total.toLocaleString()}
-                </span>
-              </div>
-            </div>
+                {/* Totals */}
+                <div className="space-y-2 text-sm pt-4 border-t border-border">
+                  {currentInternalQuote.discount > 0 && (
+                    <div className="flex justify-between text-success">
+                      <span>Discount ({currentInternalQuote.discountPercent}%)</span>
+                      <span className="font-mono">
+                        -₹{currentInternalQuote.discount.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">GST (18%)</span>
+                    <span className="font-mono">₹{currentInternalQuote.tax.toLocaleString()}</span>
+                  </div>
+                  <div className="flex justify-between text-success">
+                    <span>Margin</span>
+                    <span className="font-mono">
+                      ₹{currentInternalQuote.margin.toLocaleString()} (
+                      {currentInternalQuote.marginPercent.toFixed(0)}%)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-border">
+                  <div className="flex justify-between items-center">
+                    <span className="font-semibold text-foreground">Total</span>
+                    <span className="font-mono font-bold text-2xl text-foreground">
+                      ₹{currentInternalQuote.total.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="space-y-2 pt-4">
-              <button onClick={handleCalculate} disabled={isCalculating} className="w-full btn-primary">
+              <button 
+                onClick={handleCalculate} 
+                disabled={isCalculating || currentInternalQuote.items.some(i => i.file.volumeMm3 === 0)} 
+                className="w-full btn-primary bg-primary/10 text-primary hover:bg-primary/20"
+              >
                 {isCalculating ? (
                   <Loader2 className="h-4 w-4 animate-spin mx-auto" />
                 ) : (
                   <>
                     <DollarSign className="h-4 w-4 mr-2" />
-                    Calculate & Save
+                    Calculate
                   </>
                 )}
               </button>
+              <button 
+                onClick={handleSend} 
+                disabled={currentInternalQuote.items.some(i => i.file.volumeMm3 === 0)}
+                className="w-full btn-primary"
+              >
+                <Send className="h-4 w-4 mr-2" />
+                Save & Send to Customer
+              </button>
               <button onClick={handleSaveDraft} className="w-full btn-secondary">
-                <Save className="h-4 w-4" />
+                <Save className="h-4 w-4 mr-2" />
                 Save as Draft
               </button>
             </div>
