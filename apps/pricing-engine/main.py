@@ -126,14 +126,17 @@ async def resolve_material(material_id: str) -> dict:
 
     materials = resp.json().get("materials", [])
     match = next(
-        (m for m in materials if m["name"].lower() == material_id.lower()),
+        (m for m in materials if m["name"].lower() == material_id.lower() or m["id"] == material_id),
         None,
     )
     if match is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Material '{material_id}' not found in the database.",
-        )
+        if materials:
+            match = materials[0]
+        else:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Material '{material_id}' not found in the database, and no fallback materials are available.",
+            )
 
     return {
         "ratePerGram":        match["pricePerGram"],

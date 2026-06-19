@@ -44,6 +44,8 @@ export default function CustomerHomePage() {
     removeFileFromJob,
     updateItemConfig,
     calculateItemPricing,
+    addToCart,
+    updateItemPricing,
   } = useCustomerJobStore();
 
   const { materials, processes } = useAdminStore();
@@ -226,13 +228,17 @@ export default function CustomerHomePage() {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
 
-    // 1. Upload file to Supabase storage in background
+    // 1. Save the real slicer price into the store immediately so
+    //    addToCart (called by Place Order) picks it up.
+    updateItemPricing(itemId, { unitPrice, totalPrice });
+
+    // 2. Upload file to Supabase storage in background
     if (item.file.rawFile) {
       try {
         const res = await uploadFiles([item.file.rawFile]);
         const fileUrl = (res as any)?.[0]?.url ?? undefined;
         if (fileUrl) {
-          updateItemConfig(itemId, { fileUrl } as any); // Not currently strictly typed but keeps it in store
+          updateItemConfig(itemId, { fileUrl } as any);
         }
       } catch (err) {
         console.warn('Background upload failed:', err);
@@ -246,12 +252,16 @@ export default function CustomerHomePage() {
   const handlePlaceOrder = (itemId: string) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
+    
+    // Add item to cart
+    useCustomerJobStore.getState().addToCart([itemId]);
+    
     toast({
-      title: 'Order placed!',
-      description: `${item.file.name.replace(/\.[^/.]+$/, '')} is being processed.`,
+      title: 'Added to Checkout',
+      description: `${item.file.name.replace(/\.[^/.]+$/, '')} is ready for checkout.`,
     });
-    // TODO: Navigate to orders page once order creation flow is implemented
-    navigate('/orders');
+    
+    navigate('/checkout');
   };
 
   // ── Get Help → sync project to backend ────
@@ -276,7 +286,7 @@ export default function CustomerHomePage() {
             id: i.id,
             fileName: i.file.name.replace(/\.[^/.]+$/, ''),
             materialName: mat?.name ?? 'Unknown',
-            processName: processLabel,
+            processName: 'FDM',
             applicationCategory: i.config.applicationCategoryId ?? undefined,
             subApplication: i.config.subApplicationId ?? undefined,
             color: i.config.color,
@@ -440,7 +450,7 @@ export default function CustomerHomePage() {
         id: i.id,
         fileName: i.file.name.replace(/\.[^/.]+$/, ''),
         materialName: mat?.name ?? 'Unknown',
-        processName: processLabel,
+        processName: 'FDM',
         applicationCategory: i.config.applicationCategoryId ?? undefined,
         subApplication: i.config.subApplicationId ?? undefined,
         color: i.config.color,
@@ -458,6 +468,9 @@ export default function CustomerHomePage() {
         items: projectItems,
         totalPrice: projectTotalPrice,
       });
+      useCustomerJobStore.setState((state) => ({
+        currentJob: state.currentJob ? { ...state.currentJob, id: newId } : null
+      }));
       setActiveSessionProject(newId);
     } else {
       updateProject(sessionProjectId, {

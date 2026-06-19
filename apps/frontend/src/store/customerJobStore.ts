@@ -46,6 +46,8 @@ interface CustomerJobActions {
   updateItemViewer: (itemId: string, viewer: Partial<ViewerState>) => void;
   updateItemComments: (itemId: string, comments: string) => void;
   calculateItemPricing: (itemId: string) => void;
+  /** Save the real slicer-calculated price into the item so addToCart uses it */
+  updateItemPricing: (itemId: string, pricing: { unitPrice: number; totalPrice: number }) => void;
   clearJob: () => void;
   
   // Cart actions
@@ -296,6 +298,31 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             ...currentJob,
             items: currentJob.items.map((i) =>
               i.id === itemId ? { ...i, pricing } : i
+            ),
+            updatedAt: new Date(),
+          },
+        });
+      },
+
+      updateItemPricing: (itemId, { unitPrice, totalPrice }) => {
+        const { currentJob } = get();
+        if (!currentJob) return;
+
+        set({
+          currentJob: {
+            ...currentJob,
+            items: currentJob.items.map((i) =>
+              i.id === itemId
+                ? {
+                    ...i,
+                    pricing: {
+                      // keep any existing breakdown fields; only overwrite unit/total
+                      ...(i.pricing ?? { breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 }, estimatedDays: 3 }),
+                      unitPrice,
+                      totalPrice,
+                    },
+                  }
+                : i
             ),
             updatedAt: new Date(),
           },
