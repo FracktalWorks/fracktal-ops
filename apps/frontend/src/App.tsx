@@ -16,6 +16,7 @@ import CustomerHomePage from "@/pages/customer/CustomerHomePage";
 import CheckoutPage from "@/pages/customer/CheckoutPage";
 import OrderPage from "@/pages/customer/OrderPage";
 import OrdersListPage from "@/pages/customer/OrdersListPage";
+import CustomerQuotesPage from "@/pages/customer/CustomerQuotesPage";
 
 // Internal pages
 import InternalDashboard from "@/pages/internal/InternalDashboard";
@@ -23,6 +24,7 @@ import InternalQuoteBuilder from "@/pages/internal/InternalQuoteBuilder";
 import InternalQuoteDetail from "@/pages/internal/InternalQuoteDetail";
 import InternalQuotesList from "@/pages/internal/InternalQuotesList";
 import InternalOrdersList from "@/pages/internal/InternalOrdersList";
+import InternalOrderDetail from "@/pages/internal/InternalOrderDetail";
 
 // Admin pages
 import AdminDashboard from "@/pages/admin/AdminDashboard";
@@ -49,6 +51,7 @@ const router = createBrowserRouter(
         { path: "/checkout", element: <CheckoutPage /> },
         { path: "/orders", element: <OrdersListPage /> },
         { path: "/order/:id", element: <OrderPage /> },
+        { path: "/quotes", element: <CustomerQuotesPage /> },
       ],
     },
     // Internal Portal
@@ -61,6 +64,7 @@ const router = createBrowserRouter(
         { path: "quote/:id", element: <InternalQuoteDetail /> },
         { path: "quotes", element: <InternalQuotesList /> },
         { path: "orders", element: <InternalOrdersList /> },
+        { path: "orders/:id", element: <InternalOrderDetail /> },
       ],
     },
     // Admin Portal

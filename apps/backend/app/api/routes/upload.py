@@ -96,3 +96,30 @@ async def upload_files(files: List[UploadFile] = File(...)):
         "message": "Files uploaded successfully",
         "files": uploaded_files_info
     }
+
+@router.get("/{filename}")
+async def get_file(filename: str):
+    """Fetch a file from Supabase storage."""
+    if not supabase:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Supabase client not initialized."
+        )
+    
+    try:
+        # Download directly using the Supabase client to bypass public url / CORS issues
+        res = supabase.storage.from_("models").download(filename)
+        if not res:
+            raise HTTPException(status_code=404, detail="File not found in storage")
+            
+        from fastapi.responses import StreamingResponse
+        import io
+        
+        return StreamingResponse(io.BytesIO(res), media_type="application/octet-stream", headers={"Content-Disposition": f"attachment; filename={filename}"})
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch file: {str(e)}"
+        )

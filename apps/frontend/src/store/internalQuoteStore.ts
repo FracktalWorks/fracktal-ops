@@ -41,7 +41,9 @@ interface InternalQuoteActions {
   addItemsToQuote: (files: AnalyzedFile[]) => void;
   removeItemFromQuote: (itemId: string) => void;
   updateItemConfig: (itemId: string, config: Partial<InternalJobItemConfig>) => void;
+  updateItemFile: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
   calculateItemPricing: (itemId: string) => void;
+  updateItemPricing: (itemId: string, pricing: InternalPricing) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
   
   // Custom line items
@@ -81,17 +83,17 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   const volumeCm3 = file.volumeMm3 / 1000;
   const infillVolume = volumeCm3 * (config.infillPercent / 100) * 0.8;
   const shellVolume = volumeCm3 * 0.15;
-  const supportVolume = config.supportType !== 'none' ? volumeCm3 * 0.1 : 0;
+  const supportVolume = file.slicer?.supportVolumeMm3 ? (file.slicer.supportVolumeMm3 / 1000) : (config.supportType !== 'none' ? volumeCm3 * 0.1 : 0);
   
   const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
   const density = material?.density ?? 1.24;
 
   return {
-    printTimeSeconds: Math.round(volumeCm3 * 180 + 1800),
-    filamentGrams: Math.round((infillVolume + shellVolume + supportVolume) * density),
-    filamentMeters: Math.round((infillVolume + shellVolume + supportVolume) * 0.4),
-    layers: Math.round(file.boundingBox[2] / (config.precisionId === '1' ? 0.3 : config.precisionId === '2' ? 0.2 : 0.1)),
-    supportVolumeMm3: Math.round(supportVolume * 1000),
+    printTimeSeconds: file.slicer?.printTimeSeconds || Math.round(volumeCm3 * 180 + 1800),
+    filamentGrams: file.slicer?.filamentGrams || Math.round((infillVolume + shellVolume + supportVolume) * density),
+    filamentMeters: file.slicer?.filamentMeters || Math.round((infillVolume + shellVolume + supportVolume) * 0.4),
+    layers: file.slicer?.layers || Math.round(file.boundingBox[2] / (config.precisionId === '1' ? 0.3 : config.precisionId === '2' ? 0.2 : 0.1)),
+    supportVolumeMm3: file.slicer?.supportVolumeMm3 || Math.round(supportVolume * 1000),
     infillVolumeMm3: Math.round(infillVolume * 1000),
     shellVolumeMm3: Math.round(shellVolume * 1000),
   };
@@ -146,9 +148,12 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           id: crypto.randomUUID(),
           quoteNumber: generateQuoteNumber(),
           status: 'draft',
-          customer: customer || {
-            name: '',
-            email: '',
+          customer: {
+            existingCustomerId: customer?.existingCustomerId ?? '',
+            name: customer?.name ?? '',
+            email: customer?.email ?? '',
+            company: customer?.company ?? '',
+            phone: customer?.phone ?? '',
           },
           items: [],
           customLineItems: [],
@@ -255,6 +260,25 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         get().recalculateTotals();
       },
 
+      updateItemFile: (itemId, fileUpdate) => {
+        const { currentInternalQuote } = get();
+        if (!currentInternalQuote) return;
+        
+        const updatedItems = currentInternalQuote.items.map((item) => {
+          if (item.id === itemId) {
+            return {
+              ...item,
+              file: { ...item.file, ...fileUpdate }
+            };
+          }
+          return item;
+        });
+        
+        get().updateQuote({ items: updatedItems });
+        // After updating the file (which likely has new geometry), recalculate pricing
+        get().calculateItemPricing(itemId);
+      },
+
       removeItemFromQuote: (itemId) => {
         const { currentInternalQuote } = get();
         if (!currentInternalQuote) return;
@@ -311,6 +335,28 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           ...currentInternalQuote,
           items: currentInternalQuote.items.map((i) =>
             i.id === itemId ? { ...i, slicerOutput, pricing } : i
+          ),
+          updatedAt: new Date(),
+        };
+        
+        set((state) => ({
+          currentInternalQuote: updatedQuote,
+          internalQuotes: state.internalQuotes.map((q) =>
+            q.id === updatedQuote.id ? updatedQuote : q
+          ),
+        }));
+        
+        get().recalculateTotals();
+      },
+
+      updateItemPricing: (itemId, pricing) => {
+        const { currentInternalQuote } = get();
+        if (!currentInternalQuote) return;
+        
+        const updatedQuote = {
+          ...currentInternalQuote,
+          items: currentInternalQuote.items.map((i) =>
+            i.id === itemId ? { ...i, pricing } : i
           ),
           updatedAt: new Date(),
         };

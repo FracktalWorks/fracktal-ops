@@ -209,14 +209,19 @@ model Order {
 }
 
 model OrderItem {
-  id         String  @id @default(uuid()) @db.Uuid
-  orderId    String  @db.Uuid
-  jobItemId  String  @db.Uuid
-  quantity   Int
-  unitPrice  Float
-  totalPrice Float
-  jobItem    JobItem @relation(fields: [jobItemId], references: [id])
-  order      Order   @relation(fields: [orderId], references: [id])
+  id           String   @id @default(uuid()) @db.Uuid
+  orderId      String   @db.Uuid
+  jobItemId    String?  @db.Uuid
+  quantity     Int
+  unitPrice    Float
+  totalPrice   Float
+  folderPath   String?
+  fileName     String?
+  materialName String?
+  color        String?
+  processName  String?
+  jobItem      JobItem? @relation(fields: [jobItemId], references: [id])
+  order        Order    @relation(fields: [orderId], references: [id])
 
   @@map("order_items")
 }
@@ -225,7 +230,7 @@ model Quote {
   id             String          @id @default(uuid()) @db.Uuid
   customerId     String          @db.Uuid
   orderId        String?         @db.Uuid
-  createdById    String          @db.Uuid
+  createdById    String
   status         QuoteStatus     @default(draft)
   validUntil     DateTime
   subtotal       Float
@@ -237,7 +242,6 @@ model Quote {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   lineItems      QuoteLineItem[]
-  createdBy      InternalUser    @relation(fields: [createdById], references: [id])
   customer       Customer        @relation(fields: [customerId], references: [id])
   order          Order?          @relation(fields: [orderId], references: [id])
 
@@ -264,6 +268,7 @@ model QuoteLineItem {
   supportVolumeMm3  Float?
   infillVolumeMm3   Float?
   shellVolumeMm3    Float?
+  folderPath        String?
   materialCost      Float?
   machineTimeCost   Float?
   supportCost       Float?
@@ -289,7 +294,7 @@ model QuoteLineItem {
 }
 
 model InternalUser {
-  id           String           @id @default(uuid()) @db.Uuid
+  id           String           @id @default(uuid())
   name         String
   email        String           @unique
   passwordHash String
@@ -297,7 +302,6 @@ model InternalUser {
   isActive     Boolean          @default(true)
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
-  quotes       Quote[]
 
   @@map("internal_users")
 }

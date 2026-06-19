@@ -1,0 +1,394 @@
+"""
+customer.py — Customer & Order endpoints
+=========================================
+Called from the frontend CheckoutPage when the user clicks "Place Order".
+
+Flow
+----
+1. POST /api/customers/checkout
+   - Upsert the Customer row (match on email; update name/phone/company if changed).
+   - Create the Order row (with delivery + payment info).
+   - Create OrderItem rows (one per cart item).
+   - Return the saved order with an order number the frontend can show.
+
+Additional CRUD:
+   GET  /api/customers/           — list all customers (admin use)
+   GET  /api/customers/{id}       — get one customer with their orders
+   GET  /api/customers/orders     — list all orders (admin use)
+   GET  /api/customers/orders/{id} — get a single order with its items
+"""
+
+from typing import List, Optional
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, EmailStr
+from app.api.core.db import db
+
+router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# Pydantic Schemas
+# ──────────────────────────────────────────────
+
+class AddressInfo(BaseModel):
+    line1: str = ""
+    line2: Optional[str] = None
+    city: str = ""
+    state: str = ""
+    postalCode: str = ""
+    country: str = "India"
+
+
+class CustomerInfo(BaseModel):
+    fullName: str
+    email: str
+    phone: str
+    company: Optional[str] = None
+
+
+class DeliveryInfo(BaseModel):
+    method: str = "pickup"          # "pickup" | "courier"
+    address: Optional[AddressInfo] = None
+
+
+class PaymentInfo(BaseModel):
+    method: str = "bank_transfer"   # "bank_transfer" | "upi" | "pay_later"
+
+
+class CartItemPayload(BaseModel):
+    """Mirrors the frontend CartItem shape."""
+    jobItemId: Optional[str] = None
+    quantity: int
+    unitPrice: float
+    totalPrice: float
+    fileName: str
+    materialId: Optional[str] = None
+    materialName: Optional[str] = None
+    color: Optional[str] = None
+    folderPath: Optional[str] = None
+
+
+class CheckoutRequest(BaseModel):
+    customer: CustomerInfo
+    delivery: DeliveryInfo
+    payment: PaymentInfo
+    notes: Optional[str] = None
+    cart: List[CartItemPayload]
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Helper: map frontend delivery method → Prisma enum value
+# ──────────────────────────────────────────────────────────────────────────────
+
+DELIVERY_MAP = {
+    "pickup":  "pickup",
+    "courier": "standard",
+    "express": "express",
+}
+
+PAYMENT_MAP = {
+    "bank_transfer": "bank_transfer",
+    "upi":           "upi",
+    "pay_later":     "pay_later",
+    "card":          "card",
+}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/checkout  — the main "Place Order" endpoint
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/checkout", status_code=status.HTTP_201_CREATED)
+async def place_order(body: CheckoutRequest):
+    """
+    Upsert customer → create order → attach order items.
+    Returns the newly created order (with order number).
+    """
+    if not body.cart:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cart is empty. Add at least one item before placing an order.",
+        )
+
+    try:
+        # ── 1. Upsert Customer ────────────────────────────────────────────────
+        #    Match on email; create if new, update contact info if existing.
+        existing_customer = await db.customer.find_unique(
+            where={"email": body.customer.email}
+        )
+
+        if existing_customer:
+            customer = await db.customer.update(
+                where={"email": body.customer.email},
+                data={
+                    "name":    body.customer.fullName,
+                    "phone":   body.customer.phone,
+                    "company": body.customer.company,
+                    # Delivery address fields (flattened into Customer)
+                    "address":  body.delivery.address.line1  if body.delivery.address else None,
+                    "city":     body.delivery.address.city   if body.delivery.address else None,
+                    "state":    body.delivery.address.state  if body.delivery.address else None,
+                    "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
+                },
+            )
+        else:
+            customer = await db.customer.create(
+                data={
+                    "name":    body.customer.fullName,
+                    "email":   body.customer.email,
+                    "phone":   body.customer.phone,
+                    "company": body.customer.company,
+                    "address":  body.delivery.address.line1  if body.delivery.address else None,
+                    "city":     body.delivery.address.city   if body.delivery.address else None,
+                    "state":    body.delivery.address.state  if body.delivery.address else None,
+                    "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
+                }
+            )
+
+        # ── 2. Compute totals ─────────────────────────────────────────────────
+        subtotal       = sum(item.totalPrice for item in body.cart)
+        tax_amount     = round(subtotal * 0.18, 2)
+        delivery_cost  = 150.0 if body.delivery.method == "courier" else 0.0
+        total_amount   = round(subtotal + tax_amount + delivery_cost, 2)
+        estimated_days = 7 if body.delivery.method == "courier" else 3
+
+        # ── 3. Generate order number ──────────────────────────────────────────
+        import time, math
+        order_number = f"FW-{int(time.time() * 1000):X}"
+
+        # ── 4. Map enums ──────────────────────────────────────────────────────
+        delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
+        payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
+
+        # ── 5. Create Order ───────────────────────────────────────────────────
+        order = await db.order.create(
+            data={
+                "orderNumber":       order_number,
+                "customerId":        customer.id,
+                "status":            "placed",
+                "deliveryMethod":    delivery_method_enum,
+                "deliveryCost":      delivery_cost,
+                "estimatedDays":     estimated_days,
+                "paymentMethod":     payment_method_enum,
+                "subtotal":          subtotal,
+                "taxAmount":         tax_amount,
+                "totalAmount":       total_amount,
+            },
+            include={"customer": True},
+        )
+
+        # ── 6. Create OrderItems ──────────────────────────────────────────────
+        order_items_data = []
+        for item in body.cart:
+            order_items_data.append({
+                "quantity": item.quantity,
+                "unitPrice": item.unitPrice,
+                "totalPrice": item.totalPrice,
+                "fileName": item.fileName,
+                "materialName": item.materialName,
+                "color": item.color,
+                "processName": "FDM",
+                "folderPath": item.folderPath,
+            })
+
+        order = await db.order.update(
+            where={"id": order.id},
+            data={
+                "trackingNumber": body.notes[:500] if body.notes else None,
+                "items": {
+                    "create": order_items_data
+                }
+            },
+            include={"customer": True, "items": True}
+        )
+
+        return {
+            "message":     "Order placed successfully",
+            "orderId":     order.id,
+            "orderNumber": order.orderNumber,
+            "customerId":  customer.id,
+            "subtotal":    subtotal,
+            "tax":         tax_amount,
+            "shipping":    delivery_cost,
+            "total":       total_amount,
+            "customer": {
+                "id":      customer.id,
+                "name":    customer.name,
+                "email":   customer.email,
+                "phone":   customer.phone,
+                "company": customer.company,
+            },
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to place order: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/  — list all customers
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/")
+async def list_customers(
+    email: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+):
+    """Return a paginated list of customers. Optionally filter by email."""
+    try:
+        where = {}
+        if email:
+            where["email"] = {"contains": email, "mode": "insensitive"}
+
+        customers = await db.customer.find_many(
+            where=where if where else None,
+            order={"createdAt": "desc"},
+            take=limit,
+            skip=offset,
+            include={"orders": True},
+        )
+        total = await db.customer.count(where=where if where else None)
+        return {"customers": customers, "total": total}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch customers: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/{customer_id}  — single customer + their orders
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/{customer_id}")
+async def get_customer(customer_id: str):
+    """Fetch one customer by UUID, including their full order history."""
+    try:
+        customer = await db.customer.find_unique(
+            where={"id": customer_id},
+            include={
+                "orders": {
+                    "order_by": {"placedAt": "desc"},
+                    "include":  {"items": True},
+                }
+            },
+        )
+        if not customer:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Customer '{customer_id}' not found.",
+            )
+        return customer
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch customer: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/orders/all  — list all orders (admin)
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/orders/all")
+async def list_orders(
+    status_filter: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+):
+    """Return all orders, newest first. Optionally filter by status."""
+    try:
+        where = {}
+        if status_filter:
+            where["status"] = status_filter
+
+        orders = await db.order.find_many(
+            where=where if where else None,
+            order={"placedAt": "desc"},
+            take=limit,
+            skip=offset,
+            include={"customer": True, "items": True},
+        )
+        total = await db.order.count(where=where if where else None)
+        return {"orders": orders, "total": total}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch orders: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/orders/{order_id}  — single order detail
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/orders/{order_id}")
+async def get_order(order_id: str):
+    """Fetch one order by UUID including customer info and line items."""
+    try:
+        order = await db.order.find_unique(
+            where={"id": order_id},
+            include={"customer": True, "items": True},
+        )
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{order_id}' not found.",
+            )
+        return order
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch order: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PATCH /api/customers/orders/{order_id}/status  — update order status
+# ──────────────────────────────────────────────────────────────────────────────
+
+class OrderStatusUpdate(BaseModel):
+    status: str   # placed | confirmed | in_production | quality_check | ready | shipped | delivered
+
+
+@router.patch("/orders/{order_id}/status")
+async def update_order_status(order_id: str, body: OrderStatusUpdate):
+    """Update the status of an order (called by internal ops team)."""
+    valid_statuses = {"placed", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"}
+    if body.status not in valid_statuses:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid status '{body.status}'. Must be one of: {', '.join(valid_statuses)}",
+        )
+    try:
+        existing = await db.order.find_unique(where={"id": order_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{order_id}' not found.",
+            )
+
+        order = await db.order.update(
+            where={"id": order_id},
+            data={"status": body.status},
+            include={"customer": True},
+        )
+        return {"message": f"Order status updated to '{body.status}'", "order": order}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to update order status: {str(e)}",
+        )

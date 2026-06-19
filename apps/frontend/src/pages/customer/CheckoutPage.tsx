@@ -3,8 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useUIStore } from '@/store/uiStore';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
-import {
-  CreditCard,
+import { CreditCard,
   ArrowRight,
   ArrowLeft,
   Truck,
@@ -17,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { uploadFiles } from '@/lib/api';
+import axios from 'axios';
 import { cn } from '@/lib/utils';
 
 const inputShellClass =
@@ -206,11 +206,49 @@ export default function CheckoutPage() {
       console.log("Files collected to upload (only local blobs):", filesToUpload);
 
       // 2. Upload if there are any
+      const uploadedFileUrls: Record<string, string> = {};
       if (filesToUpload.length > 0) {
-        await uploadFiles(filesToUpload);
+        const uploadRes = await uploadFiles(filesToUpload);
+        uploadRes.files.forEach(f => {
+          uploadedFileUrls[f.original_name] = f.url;
+        });
       }
 
-      // 3. Place order
+      // 3. POST customer details + cart to backend
+      const BACKEND_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
+      const checkoutPayload = {
+        customer,
+        delivery,
+        payment,
+        notes,
+        cart: cart.map((item) => {
+          const originalName = item.jobItem.file.name;
+          const fileNameWithoutExt = originalName.replace(/\.[^/.]+$/, '');
+          // If the file was just uploaded, we have a URL from the response.
+          // If it was already uploaded, it might be in item.jobItem.file.url
+          const folderPath = uploadedFileUrls[originalName] || (item.jobItem.file.url.startsWith('http') ? item.jobItem.file.url : undefined);
+          
+          return {
+            jobItemId:  item.jobItemId,
+            quantity:   item.quantity,
+            unitPrice:  item.unitPrice,
+            totalPrice: item.totalPrice,
+            fileName:   fileNameWithoutExt,
+            materialId: item.jobItem.config.materialId,
+            materialName: item.jobItem.config.materialId, // we don't have the exact name, ID usually maps to it or adminStore has it
+            color:      item.jobItem.config.color,
+            folderPath: folderPath,
+          };
+        }),
+      };
+
+      const { data: apiOrder } = await axios.post(
+        `${BACKEND_URL}/customers/checkout`,
+        checkoutPayload,
+      );
+      console.log('Order saved to backend:', apiOrder);
+
+      // 4. Place order in local store (for UI / order detail page)
       const order = placeOrderWithCheckout({
         customer,
         delivery,
@@ -222,7 +260,7 @@ export default function CheckoutPage() {
         addNotification({
           type: 'success',
           title: 'Order Placed!',
-          message: `Your order ${order.orderNumber} has been placed successfully`,
+          message: `Your order ${apiOrder.orderNumber || order.orderNumber} has been placed successfully`,
         });
         navigate(`/order/${order.id}`);
         return;
@@ -234,12 +272,13 @@ export default function CheckoutPage() {
         message: 'Something went wrong while placing the order.',
       });
       setIsSubmitting(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Order placement failed:", err);
+      const backendError = err.response?.data?.detail || err.message;
       addNotification({
         type: 'error',
         title: 'Error',
-        message: err instanceof Error ? err.message : 'Something went wrong while placing the order.',
+        message: backendError || 'Something went wrong while placing the order.',
       });
       setIsSubmitting(false);
     }

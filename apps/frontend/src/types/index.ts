@@ -74,6 +74,7 @@ export interface SlicerAnalysisResult {
     boundingBox: number[];
     triangleCount: number;
     isManifold: boolean;
+    geometryHash?: string;
   };
   slicer: {
     printTimeSeconds: number;
