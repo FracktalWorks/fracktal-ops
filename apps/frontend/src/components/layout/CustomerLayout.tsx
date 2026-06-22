@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
+import { useAuthStore } from '@/store/authStore';
 import {
   Upload,
   Package,
@@ -16,6 +17,9 @@ import {
   ChevronUp,
   X,
   FileText,
+  User,
+  LogOut,
+  LogIn,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -44,6 +48,8 @@ export function CustomerLayout() {
   const { projects, removeProject, deleteFromBackend } = useProjectStore();
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [projectToDelete, setProjectToDelete] = useState<string | null>(null);
+
+  const { isAuthenticated, user, logout } = useAuthStore();
 
   return (
     <div className="flex h-screen bg-background">
@@ -207,10 +213,46 @@ export function CustomerLayout() {
         <div className="border-t border-sidebar-border p-4">
           <div
             className={cn(
-              'transition-all duration-300 overflow-hidden',
+              'transition-all duration-300 overflow-hidden space-y-4',
               collapsed ? 'opacity-0 h-0' : 'opacity-100'
             )}
           >
+            {/* Auth Section */}
+            {isAuthenticated && user ? (
+              <div className="flex items-center justify-between border-b border-border/50 pb-4">
+                <div className="flex items-center gap-2 overflow-hidden">
+                  <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center shrink-0">
+                    <User className="h-4 w-4 text-primary" />
+                  </div>
+                  <div className="flex flex-col overflow-hidden">
+                    <span className="text-sm font-medium text-foreground truncate">
+                      {user.name}
+                    </span>
+                    <span className="text-[10px] text-muted-foreground truncate">
+                      {user.email}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  onClick={() => logout()}
+                  className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
+                  title="Logout"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="border-b border-border/50 pb-4">
+                <button
+                  onClick={() => navigate('/login')}
+                  className="w-full flex items-center justify-center gap-2 bg-primary/10 hover:bg-primary/20 text-primary py-2 rounded-lg text-sm font-medium transition-colors"
+                >
+                  <LogIn className="h-4 w-4" />
+                  Log in / Sign up
+                </button>
+              </div>
+            )}
+
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <div className="h-2 w-2 rounded-full bg-success animate-pulse" />
               <span>Online</span>

@@ -96,11 +96,29 @@ model SystemSettings {
   @@map("system_settings")
 }
 
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  name         String
+  email        String    @unique
+  company      String?
+  passwordHash String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  customers    Customer[]
+  jobs         Job[]
+  orders       Order[]
+  quotes       Quote[]
+  projects     Project[]
+
+  @@map("users")
+}
+
 model Customer {
   id        String   @id @default(uuid()) @db.Uuid
+  userId    String?  @db.Uuid
   name      String
   email     String   @unique
-  phone     String
+  phone     String?
   company   String?
   address   String?
   city      String?
@@ -111,6 +129,7 @@ model Customer {
   jobs      Job[]
   orders    Order[]
   quotes    Quote[]
+  user      User?    @relation(fields: [userId], references: [id])
 
   @@map("customers")
 }
@@ -139,12 +158,14 @@ model UploadedFile {
 
 model Job {
   id         String    @id @default(uuid()) @db.Uuid
-  customerId String    @db.Uuid
+  customerId String?   @db.Uuid
+  userId     String?   @db.Uuid
   status     String    @default("active")
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   items      JobItem[]
-  customer   Customer  @relation(fields: [customerId], references: [id])
+  customer   Customer? @relation(fields: [customerId], references: [id])
+  user       User?     @relation(fields: [userId], references: [id])
 
   @@map("jobs")
 }
@@ -188,7 +209,8 @@ model CartItem {
 model Order {
   id                String         @id @default(uuid()) @db.Uuid
   orderNumber       String         @unique
-  customerId        String         @db.Uuid
+  customerId        String?        @db.Uuid
+  userId            String?        @db.Uuid
   status            OrderStatus    @default(placed)
   deliveryMethod    DeliveryMethod
   deliveryCost      Float
@@ -202,7 +224,8 @@ model Order {
   placedAt          DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
   items             OrderItem[]
-  customer          Customer       @relation(fields: [customerId], references: [id])
+  customer          Customer?       @relation(fields: [customerId], references: [id])
+  user              User?           @relation(fields: [userId], references: [id])
   quotes            Quote[]
 
   @@map("orders")
@@ -228,9 +251,10 @@ model OrderItem {
 
 model Quote {
   id             String          @id @default(uuid()) @db.Uuid
-  customerId     String          @db.Uuid
+  customerId     String?         @db.Uuid
+  userId         String?         @db.Uuid
   orderId        String?         @db.Uuid
-  createdById    String
+  createdById    String          @db.Uuid
   status         QuoteStatus     @default(draft)
   validUntil     DateTime
   subtotal       Float
@@ -242,7 +266,9 @@ model Quote {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   lineItems      QuoteLineItem[]
-  customer       Customer        @relation(fields: [customerId], references: [id])
+  createdBy      InternalUser    @relation(fields: [createdById], references: [id])
+  customer       Customer?       @relation(fields: [customerId], references: [id])
+  user           User?           @relation(fields: [userId], references: [id])
   order          Order?          @relation(fields: [orderId], references: [id])
 
   @@map("quotes")
@@ -294,7 +320,7 @@ model QuoteLineItem {
 }
 
 model InternalUser {
-  id           String           @id @default(uuid())
+  id           String           @id @default(uuid()) @db.Uuid
   name         String
   email        String           @unique
   passwordHash String
@@ -302,6 +328,7 @@ model InternalUser {
   isActive     Boolean          @default(true)
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
+  quotes       Quote[]
 
   @@map("internal_users")
 }
@@ -361,6 +388,7 @@ enum InternalUserRole {
 
 model Project {
   id                  String        @id @default(uuid()) @db.Uuid
+  userId              String?       @db.Uuid
   name                String
   customerEmail       String?
   status              ProjectStatus @default(needs_help)
@@ -369,6 +397,7 @@ model Project {
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
   items               ProjectItem[]
+  user                User?         @relation(fields: [userId], references: [id])
 
   @@map("projects")
 }

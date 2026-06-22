@@ -39,6 +39,8 @@ import AdminSettings from "@/pages/admin/AdminSettings";
 
 // Other
 import NotFound from "@/pages/NotFound";
+import LoginPage from "@/pages/auth/LoginPage";
+import RegisterPage from "@/pages/auth/RegisterPage";
 
 const queryClient = new QueryClient();
 
@@ -56,6 +58,8 @@ const router = createBrowserRouter(
         { path: "/quotes", element: <CustomerQuotesPage /> },
         { path: "/projects", element: <ProjectsPage /> },
         { path: "/projects/:id", element: <ProjectDetailPage /> },
+        { path: "/login", element: <LoginPage /> },
+        { path: "/register", element: <RegisterPage /> },
       ],
     },
     // Internal Portal

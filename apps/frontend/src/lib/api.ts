@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { useAuthStore } from '@/store/authStore';
 import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 
 // ── Base URLs ──────────────────────────────────────────────────────────────
@@ -15,6 +16,26 @@ const PRICING_BASE_URL = import.meta.env.VITE_PRICING_API || '/pricing-api';
 const apiClient     = axios.create({ baseURL: BACKEND_BASE_URL });
 const slicerClient  = axios.create({ baseURL: SLICER_BASE_URL });
 const pricingClient = axios.create({ baseURL: PRICING_BASE_URL });
+
+// ── Interceptors ───────────────────────────────────────────────────────────
+apiClient.interceptors.request.use((config) => {
+  const token = useAuthStore.getState().token;
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+// ── Auth API ───────────────────────────────────────────────────────────────
+export const registerUser = async (data: any) => {
+  const response = await apiClient.post('/auth/register', data);
+  return response.data;
+};
+
+export const loginUser = async (data: any) => {
+  const response = await apiClient.post('/auth/login', data);
+  return response.data;
+};
 
 // ── Legacy upload types (kept for compatibility) ───────────────────────────
 
