@@ -38,6 +38,8 @@ import AdminSettings from "@/pages/admin/AdminSettings";
 
 // Other
 import NotFound from "@/pages/NotFound";
+import LoginPage from "@/pages/auth/LoginPage";
+import RegisterPage from "@/pages/auth/RegisterPage";
 
 const queryClient = new QueryClient();
 
@@ -53,6 +55,8 @@ const router = createBrowserRouter(
         { path: "/orders", element: <OrdersListPage /> },
         { path: "/order/:id", element: <OrderPage /> },
         { path: "/quotes", element: <CustomerQuotesPage /> },
+        { path: "/login", element: <LoginPage /> },
+        { path: "/register", element: <RegisterPage /> },
         { path: "/quote/:id", element: <QuoteDetailPage /> },
       ],
     },

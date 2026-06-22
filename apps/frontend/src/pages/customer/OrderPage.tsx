@@ -1,5 +1,5 @@
+import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { useCustomerJobStore } from '@/store/customerJobStore';
 import type { OrderStatus } from '@/types/customer';
 import {
   CheckCircle,
@@ -15,8 +15,11 @@ import {
   FileText,
   CreditCard,
   Factory,
+  Loader2,
+  FolderOpen
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import axios from 'axios';
 
 const statusSteps: Array<{
   key: OrderStatus;
@@ -33,11 +36,38 @@ const statusSteps: Array<{
 export default function OrderPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { orders } = useCustomerJobStore();
+  
+  const [order, setOrder] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const order = orders.find((o) => o.id === id);
+  useEffect(() => {
+    const fetchOrder = async () => {
+      if (!id) return;
+      try {
+        setLoading(true);
+        const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+        const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`);
+        setOrder(res.data);
+      } catch (err: any) {
+        setError(err.response?.data?.detail || err.message);
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchOrder();
+  }, [id]);
 
-  if (!order) {
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center py-16 text-muted-foreground">
+        <Loader2 className="h-6 w-6 animate-spin mr-2" />
+        Loading order...
+      </div>
+    );
+  }
+
+  if (error || !order) {
     return (
       <div className="max-w-2xl mx-auto text-center py-16">
         <div className="mx-auto h-20 w-20 rounded-2xl bg-muted flex items-center justify-center mb-6">
@@ -45,9 +75,9 @@ export default function OrderPage() {
         </div>
         <h1 className="text-2xl font-bold text-foreground">Order Not Found</h1>
         <p className="text-muted-foreground mt-2">
-          This order doesn't exist or has been removed
+          {error || "This order doesn't exist or has been removed"}
         </p>
-        <button onClick={() => navigate('/upload')} className="btn-primary mt-6">
+        <button onClick={() => navigate('/')} className="btn-primary mt-6">
           Start New Order
         </button>
       </div>
@@ -143,27 +173,22 @@ export default function OrderPage() {
           })}
         </div>
 
-        {/* Status history */}
-        {order.statusHistory.length > 0 && (
+        {/* Status history mock */}
+        {order.placedAt && (
           <div className="mt-6 pt-6 border-t border-border">
             <h3 className="text-sm font-medium text-foreground mb-3">
               Status History
             </h3>
             <div className="space-y-2">
-              {order.statusHistory.map((event, index) => (
-                <div
-                  key={index}
-                  className="flex items-center gap-3 text-sm"
-                >
-                  <div className="h-2 w-2 rounded-full bg-primary" />
-                  <span className="text-foreground capitalize">
-                    {event.status.replace('_', ' ')}
-                  </span>
-                  <span className="text-muted-foreground">
-                    {new Date(event.timestamp).toLocaleString()}
-                  </span>
-                </div>
-              ))}
+              <div className="flex items-center gap-3 text-sm">
+                <div className="h-2 w-2 rounded-full bg-primary" />
+                <span className="text-foreground capitalize">
+                  Placed
+                </span>
+                <span className="text-muted-foreground">
+                  {new Date(order.placedAt).toLocaleString()}
+                </span>
+              </div>
             </div>
           </div>
         )}
@@ -177,9 +202,9 @@ export default function OrderPage() {
           </h2>
 
           <div className="space-y-3">
-            {order.items.map((item) => (
+            {order.items.map((item: any) => (
               <div
-                key={item.jobItemId}
+                key={item.id}
                 className="flex items-center gap-3 p-3 rounded-lg bg-muted/30"
               >
                 <div className="h-12 w-12 rounded-lg bg-muted flex items-center justify-center shrink-0">
@@ -187,15 +212,27 @@ export default function OrderPage() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="font-mono text-sm font-medium truncate">
-                    {item.jobItem.file.name}
+                    {item.fileName}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    Qty: {item.quantity}
+                    Qty: {item.quantity} {item.materialName && `· ${item.materialName}`}
                   </p>
                 </div>
-                <p className="font-mono font-semibold">
-                  ₹{item.totalPrice.toLocaleString()}
-                </p>
+                <div className="text-right">
+                  <p className="font-mono font-semibold">
+                    ₹{item.totalPrice.toLocaleString()}
+                  </p>
+                  {item.folderPath && (
+                    <a
+                      href={item.folderPath}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center mt-1 text-[10px] uppercase font-bold text-primary hover:text-primary/80 gap-1"
+                    >
+                      <FolderOpen className="h-3 w-3" /> Project Folder
+                    </a>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -214,12 +251,12 @@ export default function OrderPage() {
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">GST</span>
-              <span className="font-mono">₹{order.tax.toLocaleString()}</span>
+              <span className="font-mono">₹{order.taxAmount.toLocaleString()}</span>
             </div>
             <div className="flex justify-between pt-2 border-t border-border">
               <span className="font-semibold">Total</span>
               <span className="font-mono font-bold text-lg">
-                ₹{order.total.toLocaleString()}
+                ₹{order.totalAmount.toLocaleString()}
               </span>
             </div>
           </div>
@@ -231,69 +268,70 @@ export default function OrderPage() {
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Delivery Details</h2>
 
-            <div className="space-y-3">
-              <div className="flex items-start gap-3">
-                <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
-                <div className="text-sm">
-                  <p className="font-medium text-foreground">
-                    {order.customer.fullName}
-                  </p>
-                  {order.customer.company && (
-                    <p className="text-muted-foreground">{order.customer.company}</p>
-                  )}
-                  {order.delivery.method === 'courier' && order.delivery.address && (
-                    <>
-                      <p className="text-muted-foreground">
-                        {order.delivery.address.line1}
-                      </p>
-                      {order.delivery.address.line2 && (
+            {order.customer && (
+              <div className="space-y-3">
+                <div className="flex items-start gap-3">
+                  <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
+                  <div className="text-sm">
+                    <p className="font-medium text-foreground">
+                      {order.customer.name}
+                    </p>
+                    {order.customer.company && (
+                      <p className="text-muted-foreground">{order.customer.company}</p>
+                    )}
+                    {order.deliveryMethod === 'courier' && order.customer.address && (
+                      <>
                         <p className="text-muted-foreground">
-                          {order.delivery.address.line2}
+                          {order.customer.address}
                         </p>
-                      )}
-                      <p className="text-muted-foreground">
-                        {order.delivery.address.city}, {order.delivery.address.state}{' '}
-                        {order.delivery.address.postalCode}
-                      </p>
-                    </>
-                  )}
-                  {order.delivery.method === 'pickup' && (
-                    <p className="text-muted-foreground">Factory Pickup</p>
-                  )}
+                        <p className="text-muted-foreground">
+                          {order.customer.city}, {order.customer.state}{' '}
+                          {order.customer.pincode}
+                        </p>
+                      </>
+                    )}
+                    {order.deliveryMethod === 'pickup' && (
+                      <p className="text-muted-foreground">Factory Pickup</p>
+                    )}
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex items-center gap-3">
-                <Truck className="h-4 w-4 text-muted-foreground" />
-                <div className="text-sm">
-                  <p className="font-medium text-foreground capitalize">
-                    {order.delivery.method === 'pickup'
-                      ? 'Factory Pickup'
-                      : 'Courier Delivery'}
-                  </p>
+                <div className="flex items-center gap-3">
+                  <Truck className="h-4 w-4 text-muted-foreground" />
+                  <div className="text-sm">
+                    <p className="font-medium text-foreground capitalize">
+                      {order.deliveryMethod === 'pickup'
+                        ? 'Factory Pickup'
+                        : 'Courier Delivery'}
+                    </p>
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Contact */}
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Contact Information</h2>
 
-            <div className="space-y-3">
-              <div className="flex items-center gap-3">
-                <Mail className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm text-foreground">
-                  {order.customer.email}
-                </span>
+            {order.customer && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <Mail className="h-4 w-4 text-muted-foreground" />
+                  <span className="text-sm text-foreground">
+                    {order.customer.email}
+                  </span>
+                </div>
+                {order.customer.phone && (
+                  <div className="flex items-center gap-3">
+                    <Phone className="h-4 w-4 text-muted-foreground" />
+                    <span className="text-sm text-foreground">
+                      {order.customer.phone}
+                    </span>
+                  </div>
+                )}
               </div>
-              <div className="flex items-center gap-3">
-                <Phone className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm text-foreground">
-                  {order.customer.phone}
-                </span>
-              </div>
-            </div>
+            )}
           </div>
 
           {/* Actions */}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useUIStore } from '@/store/uiStore';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
@@ -61,8 +61,13 @@ interface FormErrors {
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const orderId = searchParams.get('orderId');
   const { cart, getCartTotal, placeOrderWithCheckout, removeFromCart, clearCart } = useCustomerJobStore();
   const { addNotification } = useUIStore();
+
+  const [fetchedOrder, setFetchedOrder] = useState<any>(null);
+  const [isFetchingOrder, setIsFetchingOrder] = useState(false);
 
   const [customer, setCustomer] = useState<CustomerInfo>({
     fullName: '',
@@ -92,16 +97,88 @@ export default function CheckoutPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    if (cart.length === 0 && !isSubmitting) {
+    // Only redirect home if no orderId AND cart is empty
+    if (!orderId && cart.length === 0 && !isSubmitting) {
       navigate('/');
     }
-  }, [cart.length, isSubmitting, navigate]);
+  }, [cart.length, isSubmitting, navigate, orderId]);
 
-  if (cart.length === 0) {
+  useEffect(() => {
+    if (orderId) {
+      const fetchOrder = async () => {
+        try {
+          setIsFetchingOrder(true);
+          const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+          const res = await axios.get(`${BACKEND}/api/customers/orders/${orderId}`);
+          setFetchedOrder(res.data);
+          
+          if (res.data.customer) {
+            setCustomer({
+              fullName: res.data.customer.name || '',
+              company: res.data.customer.company || '',
+              email: res.data.customer.email || '',
+              phone: res.data.customer.phone || '',
+            });
+            if (res.data.customer.address) {
+              setDelivery(prev => ({
+                ...prev,
+                address: {
+                  ...prev.address,
+                  line1: res.data.customer.address || '',
+                  city: res.data.customer.city || '',
+                  state: res.data.customer.state || '',
+                  postalCode: res.data.customer.pincode || '',
+                }
+              }));
+            }
+          }
+        } catch (err) {
+          console.error('Failed to fetch order', err);
+          addNotification({
+            type: 'error',
+            title: 'Error',
+            message: 'Failed to load order details.',
+          });
+        } finally {
+          setIsFetchingOrder(false);
+        }
+      };
+      fetchOrder();
+    }
+  }, [orderId, addNotification]);
+
+  if (!orderId && cart.length === 0) {
     return null;
   }
 
-  const subtotal = getCartTotal();
+  interface CheckoutDisplayItem {
+    id: string;
+    name: string;
+    quantity: number;
+    material: string;
+    color: string;
+    totalPrice: number;
+  }
+
+  const displayItems: CheckoutDisplayItem[] = orderId && fetchedOrder
+    ? fetchedOrder.items.map((i: any) => ({
+        id: i.id,
+        name: i.fileName,
+        quantity: i.quantity,
+        material: i.materialName || 'Unknown',
+        color: i.color || 'White',
+        totalPrice: i.totalPrice,
+      }))
+    : cart.map(i => ({
+        id: i.jobItemId,
+        name: i.jobItem.file.name.replace(/\.[^/.]+$/, ''),
+        quantity: i.quantity,
+        material: i.jobItem.config.materialId || 'Unknown',
+        color: i.jobItem.config.color || 'White',
+        totalPrice: i.totalPrice,
+      }));
+
+  const subtotal = orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
   const selectedDelivery = deliveryOptions.find((d) => d.method === delivery.method)!;
   const tax = subtotal * 0.18;
   const total = subtotal + selectedDelivery.cost + tax;
@@ -216,12 +293,13 @@ export default function CheckoutPage() {
 
       // 3. POST customer details + cart to backend
       const BACKEND_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
-      const checkoutPayload = {
-        customer,
-        delivery,
-        payment,
-        notes,
-        cart: cart.map((item) => {
+        const checkoutPayload = {
+          orderId: orderId || undefined,
+          customer,
+          delivery,
+          payment,
+          notes,
+          cart: orderId ? [] : cart.map((item) => {
           const originalName = item.jobItem.file.name;
           const fileNameWithoutExt = originalName.replace(/\.[^/.]+$/, '');
           // If the file was just uploaded, we have a URL from the response.
@@ -256,13 +334,14 @@ export default function CheckoutPage() {
         notes,
       });
 
-      if (order) {
+      if (order || orderId) {
         addNotification({
           type: 'success',
           title: 'Order Placed!',
-          message: `Your order ${apiOrder.orderNumber || order.orderNumber} has been placed successfully`,
+          message: `Your order ${apiOrder.orderNumber || (order && order.orderNumber) || ''} has been placed successfully`,
         });
-        navigate(`/order/${order.id}`);
+        if (orderId) clearCart();
+        navigate('/orders');
         return;
       }
 
@@ -316,14 +395,14 @@ export default function CheckoutPage() {
               <h2 className="mt-1 text-lg font-semibold text-foreground">Review your parts</h2>
             </div>
             <span className="rounded-full border border-border bg-background/70 px-3 py-1 text-sm text-muted-foreground font-mono">
-              {cart.length} items
+              {displayItems.length} items
             </span>
           </div>
 
           <div className="space-y-3">
-            {cart.map((item, index) => (
+            {displayItems.map((item, index) => (
               <div
-                key={item.jobItemId}
+                key={item.id}
                 className="relative grid grid-cols-[88px_minmax(0,1fr)] items-center gap-4 rounded-2xl border border-border/70 bg-background/40 px-4 py-4 pr-24 shadow-sm transition-transform duration-200 hover:-translate-y-0.5 hover:border-primary/30"
                 style={{ animationDelay: `${index * 50}ms` }}
               >
@@ -334,7 +413,7 @@ export default function CheckoutPage() {
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <p className="truncate text-base font-semibold text-foreground">
-                      {item.jobItem.file.name.replace(/\.[^/.]+$/, '')}
+                      {item.name}
                     </p>
                     <span className="inline-flex shrink-0 items-center rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-primary">
                       x{item.quantity}
@@ -342,10 +421,10 @@ export default function CheckoutPage() {
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
-                      {item.jobItem.config.materialId}
+                      {item.material}
                     </span>
                     <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
-                      {item.jobItem.config.color}
+                      {item.color}
                     </span>
                     <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
                       Qty {item.quantity}
@@ -353,24 +432,23 @@ export default function CheckoutPage() {
                   </div>
                 </div>
 
-                <div className="absolute right-4 top-1/2 flex -translate-y-1/2 items-center gap-2">
-                  <div className="text-right">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
-                      Total
-                    </p>
-                    <p className="mt-1 text-lg font-bold text-emerald-400">
-                      ₹{item.totalPrice.toLocaleString()}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveItem(item.jobItemId, item.jobItem.file.name.replace(/\.[^/.]+$/, ''))}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-destructive/30 bg-destructive/10 text-destructive transition-colors hover:bg-destructive/20"
-                    aria-label={`Remove ${item.jobItem.file.name}`}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                <div className="absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-end gap-2">
+                  <p className="font-mono text-base font-semibold text-foreground">
+                    ₹{item.totalPrice.toLocaleString('en-IN', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                  </p>
+                  {!orderId && (
+                    <button
+                      onClick={() => handleRemoveItem(item.id, item.name)}
+                      className="group/btn flex h-7 items-center justify-center gap-1.5 rounded-lg border border-border/50 bg-background/50 px-2 text-xs font-medium text-muted-foreground transition-all hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
+                      title="Remove item"
+                    >
+                      <Trash2 className="h-3.5 w-3.5 transition-transform group-hover/btn:scale-110" />
+                      <span>Remove</span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

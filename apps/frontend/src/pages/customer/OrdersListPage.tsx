@@ -1,28 +1,31 @@
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useCustomerJobStore } from '@/store/customerJobStore';
-import { Package, Clock, CheckCircle, Truck, XCircle } from 'lucide-react';
+import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useAuthStore } from '@/store/authStore';
 
-const statusConfig = {
+const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+
+const statusConfig: Record<string, { label: string; icon: any; color: string }> = {
   placed: {
     label: 'Placed',
     icon: Clock,
     color: 'bg-slate-100 text-slate-800',
   },
-  pending: {
-    label: 'Pending',
-    icon: Clock,
-    color: 'bg-yellow-100 text-yellow-800',
-  },
-  confirmed: {
-    label: 'Confirmed',
-    icon: CheckCircle,
-    color: 'bg-blue-100 text-blue-800',
-  },
   in_production: {
     label: 'In Production',
     icon: Package,
     color: 'bg-purple-100 text-purple-800',
+  },
+  quality_check: {
+    label: 'Quality Check',
+    icon: CheckCircle,
+    color: 'bg-yellow-100 text-yellow-800',
+  },
+  ready: {
+    label: 'Ready',
+    icon: Package,
+    color: 'bg-blue-100 text-blue-800',
   },
   shipped: {
     label: 'Shipped',
@@ -34,16 +37,87 @@ const statusConfig = {
     icon: CheckCircle,
     color: 'bg-green-100 text-green-800',
   },
-  cancelled: {
-    label: 'Cancelled',
-    icon: XCircle,
-    color: 'bg-red-100 text-red-800',
-  },
 };
+
+interface OrderItem {
+  id: string;
+  fileName: string;
+  quantity: number;
+}
+
+interface Order {
+  id: string;
+  orderNumber: string;
+  status: string;
+  totalAmount: number;
+  placedAt: string;
+  items: OrderItem[];
+}
 
 export default function OrdersListPage() {
   const navigate = useNavigate();
-  const { orders } = useCustomerJobStore();
+  const { user } = useAuthStore();
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchOrders = async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      // We want to fetch all orders EXCEPT 'confirmed' (which are basically draft quotes)
+      // Since the backend doesn't support 'not_status' filtering easily, we'll fetch all and filter in JS.
+      // Alternatively, we could fetch by the user ID.
+      // For now, let's fetch all and filter out 'confirmed'.
+      
+      const res = await fetch(`${BACKEND}/api/customers/orders/all?limit=200`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      
+      // Filter out 'confirmed' and 'draft' orders, and only show orders belonging to the current user if authenticated
+      const validOrders = (data.orders || []).filter((o: any) => {
+        if (o.status === 'confirmed' || o.status === 'draft') return false;
+        // If user is logged in, only show their orders. If not, show all (for testing/demo)
+        // Ideally the backend should filter this based on auth token.
+        if (user && o.userId && o.userId !== user.id) return false;
+        return true;
+      });
+      
+      setOrders(validOrders);
+    } catch (err: any) {
+      setError(err.message || 'Failed to load orders');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchOrders();
+  }, [user]);
+
+  if (loading) {
+    return (
+      <div className="max-w-4xl mx-auto flex flex-col items-center justify-center py-24 text-muted-foreground">
+        <Loader2 className="h-8 w-8 animate-spin mb-4" />
+        <p>Loading your orders...</p>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="max-w-4xl mx-auto">
+        <div className="card-industrial p-6 flex flex-col items-center text-center text-destructive">
+          <AlertCircle className="h-10 w-10 mb-2 shrink-0" />
+          <p className="font-medium text-lg">Failed to load orders</p>
+          <p className="text-sm mt-1 text-destructive/70">{error}</p>
+          <button onClick={fetchOrders} className="btn-secondary mt-4">
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (orders.length === 0) {
     return (
@@ -67,21 +141,32 @@ export default function OrdersListPage() {
 
   return (
     <div className="max-w-4xl mx-auto">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-white">My Orders</h1>
-        <p className="text-sm text-gray-400 mt-1">
-          Track your orders and view details
-        </p>
+      <div className="flex items-center justify-between mb-6">
+        <div>
+          <h1 className="text-2xl font-bold text-white">My Orders</h1>
+          <p className="text-sm text-gray-400 mt-1">
+            Track your orders and view details
+          </p>
+        </div>
+        <button
+          onClick={fetchOrders}
+          disabled={loading}
+          className="btn-secondary text-sm"
+        >
+          <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
+          Refresh
+        </button>
       </div>
 
       <div className="space-y-4">
         {orders.map((order) => {
           const status = statusConfig[order.status] ?? {
-            label: 'Unknown',
+            label: order.status.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
             icon: Clock,
             color: 'bg-slate-100 text-slate-800',
           };
           const StatusIcon = status.icon;
+          const itemCount = order.items?.length || 0;
 
           return (
             <div
@@ -115,10 +200,10 @@ export default function OrdersListPage() {
 
               <div className="flex items-center justify-between pt-3 border-t border-[#333]">
                 <div className="text-sm text-gray-400">
-                  {order.items.length} {order.items.length === 1 ? 'item' : 'items'}
+                  {itemCount} {itemCount === 1 ? 'item' : 'items'}
                 </div>
                 <div className="text-lg font-bold text-white">
-                  ₹{order.total.toLocaleString('en-IN')}
+                  ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
                 </div>
               </div>
             </div>
