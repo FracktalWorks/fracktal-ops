@@ -39,7 +39,7 @@ function getOrCreateRenderer(): THREE.WebGLRenderer {
     const canvas = document.createElement('canvas');
     canvas.width = 128;
     canvas.height = 128;
-    sharedRenderer = new THREE.WebGLRenderer({ 
+    sharedRenderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true, // Enable for super smooth curves and edges
       alpha: false,
@@ -82,7 +82,7 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
       setHasError(false);
 
       const loader = new STLLoader();
-      
+
       loader.load(
         modelUrl,
         (geometry) => {
@@ -96,12 +96,12 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
             const scene = new THREE.Scene();
             scene.background = new THREE.Color(0x1e1e1e);
             const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
-            
+
             // Center and scale geometry
             geometry.center();
             geometry.computeVertexNormals();
             geometry.computeBoundingBox();
-            
+
             const bbox = geometry.boundingBox;
             if (bbox) {
               const size = new THREE.Vector3();
@@ -126,11 +126,11 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
             // Lighting
             const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
             scene.add(ambientLight);
-            
+
             const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
             directionalLight.position.set(5, 5, 5);
             scene.add(directionalLight);
-            
+
             const fillLight = new THREE.DirectionalLight(0x60a5fa, 0.45);
             fillLight.position.set(-5, 3, -5);
             scene.add(fillLight);
@@ -145,10 +145,10 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
 
             // Get image data
             const dataUrl = r.domElement.toDataURL('image/png');
-            
+
             // Cache it
             thumbnailCache.set(modelUrl, dataUrl);
-            
+
             if (mountedRef.current) {
               setThumbnailUrl(dataUrl);
               setIsLoading(false);
@@ -192,15 +192,15 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
       ) : (
         <>
           {thumbnailUrl && !hasError ? (
-            <img 
-              src={thumbnailUrl} 
+            <img
+              src={thumbnailUrl}
               alt="Model preview"
               className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
             />
           ) : (
             <Box className="h-12 w-12 text-gray-500 group-hover:text-primary/70 transition-colors" />
           )}
-          
+
           {/* 3D View Mini Badge Overlay */}
           {modelUrl && (
             <div className="absolute bottom-0 left-0 right-0 bg-black/75 backdrop-blur-xs py-0.5 sm:py-1 flex items-center justify-center gap-1 border-t border-white/10 transition-all duration-300 group-hover:bg-emerald-950/80 group-hover:border-emerald-500/20">

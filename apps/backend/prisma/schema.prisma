@@ -271,6 +271,7 @@ model Quote {
   customer       Customer?       @relation(fields: [customerId], references: [id])
   user           User?           @relation(fields: [userId], references: [id])
   order          Order?          @relation(fields: [orderId], references: [id])
+  createdBy      InternalUser    @relation(fields: [createdById], references: [id])
 
   @@map("quotes")
 }

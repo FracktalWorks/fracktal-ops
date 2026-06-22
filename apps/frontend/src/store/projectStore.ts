@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import axios from 'axios';
 import { useCustomerJobStore } from './customerJobStore';
 
-const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || '';
+const BACKEND_BASE_URL = (import.meta as any).env?.VITE_API_URL || '';
 
 // =============================================================
 // PROJECT STORE
@@ -144,7 +144,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const project = get().projects.find((p) => p.id === id);
         if (!project) return;
         try {
-          const res = await axios.post(`${API_BASE_URL}/projects/`, {
+          const res = await axios.post(`${BACKEND_BASE_URL}/projects/`, {
             name:                project.name,
             customerEmail:       project.customerEmail,
             status:              project.status,
@@ -178,7 +178,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const backendId = project?.backendId;
         if (!backendId) return;
         try {
-          await axios.patch(`${API_BASE_URL}/projects/${backendId}`, updates);
+          await axios.patch(`${BACKEND_BASE_URL}/projects/${backendId}`, updates);
         } catch (err) {
           console.warn('Failed to patch project on backend:', err);
         }
@@ -189,7 +189,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const backendId = project?.backendId;
         if (!backendId) return;
         try {
-          await axios.delete(`${API_BASE_URL}/projects/${backendId}`);
+          await axios.delete(`${BACKEND_BASE_URL}/projects/${backendId}`);
         } catch (err) {
           console.warn('Failed to delete project on backend:', err);
         }
@@ -197,7 +197,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
 
       fetchProjectFromBackend: async (idOrBackendId) => {
         try {
-          const res = await axios.get(`${API_BASE_URL}/projects/${idOrBackendId}`);
+          const res = await axios.get(`${BACKEND_BASE_URL}/projects/${idOrBackendId}`);
           const projectData = res.data?.project;
           if (projectData) {
             const formattedProject: SavedProject = {
