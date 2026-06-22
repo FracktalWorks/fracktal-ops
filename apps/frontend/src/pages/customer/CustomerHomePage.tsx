@@ -306,19 +306,19 @@ export default function CustomerHomePage() {
       const blobUrl = URL.createObjectURL(fileWithStatus.file);
 
       const analyzed: AnalyzedFile = {
-        id:             fileWithStatus.id,
-        name:           fileWithStatus.file.name,
-        size:           fileWithStatus.file.size,
-        type:           '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-        url:            blobUrl,
-        uploadedAt:     new Date(),
-        rawFile:        fileWithStatus.file,
-        geometryHash:   result.geometryHash,
-        volumeMm3:      result.volumeMm3,
+        id: fileWithStatus.id,
+        name: fileWithStatus.file.name,
+        size: fileWithStatus.file.size,
+        type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
+        url: blobUrl,
+        uploadedAt: new Date(),
+        rawFile: fileWithStatus.file,
+        geometryHash: result.geometryHash,
+        volumeMm3: result.volumeMm3,
         surfaceAreaMm2: result.surfaceAreaMm2,
-        boundingBox:    result.boundingBox,
-        triangleCount:  result.triangleCount,
-        isManifold:     result.isManifold,
+        boundingBox: result.boundingBox,
+        triangleCount: result.triangleCount,
+        isManifold: result.isManifold,
         analysisStatus: 'ready',
       };
 
@@ -556,7 +556,7 @@ export default function CustomerHomePage() {
           const mat = materials.find((m) => m.id === i.config.materialId);
           const processKey = i.config.selectedProcessKey;
           const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
-          
+
           if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
 
           return {
@@ -761,7 +761,7 @@ export default function CustomerHomePage() {
       const mat = materials.find((m) => m.id === i.config.materialId);
       const processKey = i.config.selectedProcessKey;
       const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
-      
+
       if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
 
       return {

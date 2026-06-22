@@ -1,4 +1,4 @@
-FROM ubuntu:24.04
+FROM --platform=linux/amd64 ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -18,8 +18,7 @@ WORKDIR /app
 # This places the executable at /app/bin/CuraEngine
 ADD bin/cura-env.tar.gz /app/bin/
 
-# Unpack additional shared libraries (libArcus, libSavitar, libQt6, etc.) from cura-usr tarball
-ADD bin/cura-usr.tar.gz /app/bin/
+COPY bin/squashfs-root/*.so* /app/bin
 
 RUN patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine
 
