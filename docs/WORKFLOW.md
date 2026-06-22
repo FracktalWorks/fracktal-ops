@@ -28,7 +28,7 @@ The Fracktal Quotes Platform is a 3D printing quote management system with three
 │ • Quotes List       │                     │ • Settings                      │
 │ • Quote Detail      │                     │                                 │
 └─────────────────────┴─────────────────────┴─────────────────────────────────┘
-```
+``` 
 
 ---
 
