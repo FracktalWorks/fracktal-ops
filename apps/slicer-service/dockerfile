@@ -14,19 +14,17 @@ ENV PATH="/root/.local/bin:$PATH"
 
 WORKDIR /app
 
-# ── THE FIX ──
-# Unpack the complete tarball directly into /app/bin/
-# This places the executable perfectly at /app/bin/CuraEngine
+# Unpack CuraEngine + bundled libs from cura-env tarball
+# This places the executable at /app/bin/CuraEngine
 ADD bin/cura-env.tar.gz /app/bin/
 
-# Copy all the missing shared libraries (like libArcus.so, libSavitar.so, libQt6Core.so.6, etc.)
-COPY bin/squashfs-root/*.so* /app/bin/
+# Unpack additional shared libraries (libArcus, libSavitar, libQt6, etc.) from cura-usr tarball
+ADD bin/cura-usr.tar.gz /app/bin/
 
 RUN patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine
 
-# Point the system to the libraries sitting alongside it
-# ── FIX: Point directly to the nested x86_64 directory ──
-ENV LD_LIBRARY_PATH="/app/bin:/app/bin/usr/lib:/app/bin/usr/lib/x86_64-linux-gnu"
+# Point the dynamic linker at all locations where .so files were extracted
+ENV LD_LIBRARY_PATH="/app/bin:/app/bin/usr/lib:/app/bin/usr/lib/x86_64-linux-gnu:/app/bin/lib:/app/bin/lib/x86_64-linux-gnu"
 
 # Set the search paths for Fracktal configurations
 ENV CURA_ENGINE_SEARCH_PATH="/app/profiles/definitions:/app/profiles/extruders"

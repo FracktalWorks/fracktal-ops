@@ -1,0 +1,13 @@
+[project]
+name = "dfm-service"
+version = "0.1.0"
+description = "DFM (Design for Manufacturing) Intelligence Service"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.136.1",
+    "httpx>=0.28.1",
+    "python-multipart>=0.0.29",
+    "uvicorn>=0.47.0",
+    "pydantic>=2.0",
+]
