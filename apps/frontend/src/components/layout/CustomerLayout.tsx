@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
@@ -61,6 +61,31 @@ export function CustomerLayout() {
   const [projectToDelete, setProjectToDelete] = useState<string | null>(null);
   const [getQuoteExpanded, setGetQuoteExpanded] = useState(true);
   const [partToDelete, setPartToDelete] = useState<{ projectId: string; itemId: string; itemName: string } | null>(null);
+
+  const [quotes, setQuotes] = useState<any[]>([]);
+
+  const fetchQuotesCount = async () => {
+    try {
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+      const res = await fetch(`${BACKEND}/api/quotes/?status_filter=sent&limit=200`);
+      if (res.ok) {
+        const data = await res.json();
+        setQuotes(data.quotes || []);
+      }
+    } catch (err) {
+      console.warn('Failed to fetch quotes count for sidebar badge:', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchQuotesCount();
+    const interval = setInterval(fetchQuotesCount, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    fetchQuotesCount();
+  }, [location.pathname]);
 
   const toggleProjectExpand = (projectId: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -423,7 +448,55 @@ export function CustomerLayout() {
             )}
           </div>
 
-          {/* 2. My Orders NavLink */}
+          {/* 2. My Quotes NavLink */}
+          <div className="pt-2">
+            <NavLink
+              to="/quotes"
+              className={({ isActive }) =>
+                cn(
+                  'nav-item group relative flex items-center justify-between',
+                  isActive && 'nav-item-active',
+                  collapsed && 'justify-center px-2'
+                )
+              }
+            >
+              <div className="flex items-center">
+                <div className="relative">
+                  <FileText className="h-5 w-5 shrink-0" />
+                  {quotes.length > 0 && (
+                    <span className="absolute -top-1 -right-1 flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-primary"></span>
+                    </span>
+                  )}
+                </div>
+                {!collapsed && (
+                  <span
+                    className={cn(
+                      'transition-all duration-300 whitespace-nowrap ml-3'
+                    )}
+                  >
+                    My Quotes
+                  </span>
+                )}
+              </div>
+
+              {!collapsed && quotes.length > 0 && (
+                <span className="bg-primary text-primary-foreground font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 shadow-glow animate-fade-in mr-2">
+                  {quotes.length}
+                </span>
+              )}
+
+              {/* Tooltip for collapsed state */}
+              {collapsed && (
+                <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
+                  My Quotes ({quotes.length})
+                </div>
+              )}
+            </NavLink>
+          </div>
+
+          {/* 3. My Orders NavLink */}
           <div className="pt-2">
             <NavLink
               to="/orders"

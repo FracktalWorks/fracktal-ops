@@ -444,20 +444,95 @@ export default function CustomerHomePage() {
     // Pricing is managed in InlinePartCard local state (calcResult); no store update needed.
   };
 
-  // ── Place Order ──────────────────────────────────────────────
-  const handlePlaceOrder = (itemId: string) => {
+  // ── Place Order / Confirm Quote ──────────────────────────────
+  const handlePlaceOrder = async (itemId: string) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
-    
-    // Add item to cart
-    useCustomerJobStore.getState().addToCart([itemId]);
-    
-    toast({
-      title: 'Added to Checkout',
-      description: `${item.file.name.replace(/\.[^/.]+$/, '')} is ready for checkout.`,
-    });
-    
-    navigate('/checkout');
+
+    try {
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+
+      // Find database UUIDs for relations
+      const selectedMat = materials.find((m) => m.id === item.config.materialId || m.name === item.config.materialId);
+      const materialDbId = selectedMat?.id;
+
+      const selectedProc = processes.find((p) => p.name === 'FDM' || p.id === item.config.selectedProcessKey);
+      const processDbId = selectedProc?.id;
+
+      const { infillOptions, precisionOptions } = useAdminStore.getState();
+      const selectedInfill = infillOptions.find((io) => io.percent === item.config.infillPercent);
+      const selectedPrecision = precisionOptions.find((po) => po.name.toLowerCase() === (item.config.precisionId === '1' ? 'draft' : item.config.precisionId === '3' ? 'high' : 'standard'));
+
+      // Calculate totals
+      const subtotal = item.pricing?.totalPrice || 0;
+      const taxAmount = Math.round(subtotal * 0.18 * 100) / 100;
+      const totalAmount = Math.round((subtotal + taxAmount) * 100) / 100;
+
+      const lineItemData = {
+        quantity: item.config.quantity,
+        label: item.file.name,
+        folderPath: item.config.fileUrl || item.file.url || '',
+        materialId: materialDbId,
+        processId: processDbId,
+        infillOptionId: selectedInfill?.id,
+        precisionOptionId: selectedPrecision?.id,
+        color: item.config.color || 'White',
+        supportType: 'none',
+        calculatedPrice: item.pricing?.unitPrice || 0,
+        finalPrice: item.pricing?.totalPrice || 0,
+        volumeMm3: item.file.volumeMm3 || 0,
+        surfaceAreaMm2: item.file.surfaceAreaMm2 || 0,
+        printTimeSeconds: item.file.slicer?.printTimeSeconds || 0,
+        filamentGrams: item.file.slicer?.filamentGrams || 0,
+        filamentMeters: item.file.slicer?.filamentMeters || 0,
+        layers: item.file.slicer?.layers || 0,
+        supportVolumeMm3: item.file.slicer?.supportVolumeMm3 || 0,
+      };
+
+      const payload = {
+        customerId: 'fallback-customer-id',
+        createdById: 'fallback-user-id',
+        status: 'sent',
+        validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        internalNotes: 'Auto-generated quote from customer configurator',
+        customerNotes: 'Please review and confirm your quote details.',
+        subtotal: subtotal,
+        taxAmount: taxAmount,
+        totalAmount: totalAmount,
+        discountAmount: 0.0,
+        lineItems: [lineItemData],
+      };
+
+      const res = await fetch(`${BACKEND}/api/quotes/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        throw new Error(`Server returned HTTP ${res.status}`);
+      }
+
+      const createdQuote = await res.json();
+      const quoteLabel = `Q-${createdQuote.id.slice(0, 8).toUpperCase()}`;
+
+      toast({
+        title: 'Quote Sent Successfully',
+        description: `New quote ${quoteLabel} has been generated and sent to "My Quotes" with notification badge.`,
+      });
+
+      // Clear the current configured file since it's confirmed
+      handleRemoveFile(item.file.id);
+
+      navigate('/quotes');
+    } catch (err: any) {
+      console.error('Failed to confirm quote:', err);
+      toast({
+        title: 'Confirmation Failed',
+        description: err.message || 'Could not generate quote on the server. Please try again.',
+        variant: 'destructive',
+      });
+    }
   };
 
   // ── Get Help → sync project to backend ────
