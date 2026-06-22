@@ -211,7 +211,7 @@ model Order {
   orderNumber       String         @unique
   customerId        String?        @db.Uuid
   userId            String?        @db.Uuid
-  status            OrderStatus    @default(placed)
+  status            OrderStatus    @default(confirmed)
   deliveryMethod    DeliveryMethod
   deliveryCost      Float
   estimatedDays     Int

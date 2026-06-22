@@ -18,6 +18,7 @@ interface OrderItem {
   materialName?: string;
   color?: string;
   folderPath?: string;
+  processName?: string;
   jobItem?: {
     id: string;
     color?: string;
@@ -27,6 +28,7 @@ interface OrderItem {
     material?: { name: string };
     file?: { originalName: string; url?: string };
     infillOption?: { percent: number };
+    processName?: string;
   };
 }
 
@@ -322,7 +324,7 @@ export default function InternalOrderDetail() {
                   const fileName = item.fileName || item.jobItem?.file?.originalName || `Item ${item.id.slice(0, 6)}`;
                   const material = item.materialName || item.jobItem?.material?.name;
                   const color    = item.color || item.jobItem?.color;
-                  const process  = item.processName || item.jobItem?.process?.name || 'FDM';
+                  const process  = item.processName || item.jobItem?.processName || 'FDM';
                   const infill   = item.jobItem?.infillOption?.percent;
                   const url      = item.folderPath || item.jobItem?.file?.url;
 

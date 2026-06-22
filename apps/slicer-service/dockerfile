@@ -33,7 +33,7 @@ ENV CURA_ENGINE_SEARCH_PATH="/app/profiles/definitions:/app/profiles/extruders"
 
 COPY profiles/ /app/profiles/
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen
+RUN uv sync --frozen   
 
 COPY main.py models.py slicer.py geometry.py ./
 

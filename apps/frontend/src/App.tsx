@@ -16,9 +16,8 @@ import CustomerHomePage from "@/pages/customer/CustomerHomePage";
 import CheckoutPage from "@/pages/customer/CheckoutPage";
 import OrderPage from "@/pages/customer/OrderPage";
 import OrdersListPage from "@/pages/customer/OrdersListPage";
-import ProjectsPage from "@/pages/customer/ProjectsPage";
-import ProjectDetailPage from "@/pages/customer/ProjectDetailPage";
 import CustomerQuotesPage from "@/pages/customer/CustomerQuotesPage";
+import QuoteDetailPage from "@/pages/customer/QuoteDetailPage";
 
 // Internal pages
 import InternalDashboard from "@/pages/internal/InternalDashboard";
@@ -56,10 +55,9 @@ const router = createBrowserRouter(
         { path: "/orders", element: <OrdersListPage /> },
         { path: "/order/:id", element: <OrderPage /> },
         { path: "/quotes", element: <CustomerQuotesPage /> },
-        { path: "/projects", element: <ProjectsPage /> },
-        { path: "/projects/:id", element: <ProjectDetailPage /> },
         { path: "/login", element: <LoginPage /> },
         { path: "/register", element: <RegisterPage /> },
+        { path: "/quote/:id", element: <QuoteDetailPage /> },
       ],
     },
     // Internal Portal

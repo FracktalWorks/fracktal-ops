@@ -143,6 +143,33 @@ async def update_project(project_id: str, body: ProjectUpdate):
 
 
 # ──────────────────────────────────────────────
+# GET  /{project_id}  — Get a project by ID
+# ──────────────────────────────────────────────
+
+@router.get("/{project_id}")
+async def get_project(project_id: str):
+    """Return a single project by its ID, including its items."""
+    try:
+        project = await db.project.find_unique(
+            where={"id": project_id},
+            include={"items": True}
+        )
+        if not project:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Project with id '{project_id}' not found.",
+            )
+        return {"project": project}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch project: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
 # DELETE  /{project_id}  — Delete a project
 # ──────────────────────────────────────────────
 

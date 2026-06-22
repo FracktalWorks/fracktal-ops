@@ -68,7 +68,26 @@ class CartItemPayload(BaseModel):
     folderPath: Optional[str] = None
 
 
+class ConfirmOrderItemPayload(BaseModel):
+    """Single part the customer just configured."""
+    fileName: str
+    quantity: int = 1
+    unitPrice: float = 0.0
+    totalPrice: float = 0.0
+    materialName: Optional[str] = None
+    color: Optional[str] = None
+    processName: str = "FDM"
+    folderPath: Optional[str] = None
+
+
+class ConfirmOrderRequest(BaseModel):
+    """Payload when a customer clicks 'Confirm Order' on the configurator."""
+    userId: Optional[str] = None
+    items: List[ConfirmOrderItemPayload]
+
+
 class CheckoutRequest(BaseModel):
+    orderId: Optional[str] = None   # If updating an existing confirmed order
     customer: CustomerInfo
     delivery: DeliveryInfo
     payment: PaymentInfo
@@ -95,24 +114,112 @@ PAYMENT_MAP = {
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/confirm-order  — customer confirms their configured part
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+@router.post("/confirm-order", status_code=status.HTTP_201_CREATED)
+async def confirm_order(body: ConfirmOrderRequest):
+    """
+    Create an Order with status='confirmed' and attach OrderItems.
+    This is called when the customer clicks "Confirm Order" on the configurator.
+    The order stays in 'confirmed' status until the customer completes checkout.
+    """
+    if not body.items:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No items provided. Configure at least one part before confirming.",
+        )
+
+    try:
+        import time
+        order_number = f"FW-{int(time.time() * 1000):X}"
+
+        # Compute approximate totals
+        subtotal = sum(item.totalPrice for item in body.items)
+        tax_amount = round(subtotal * 0.18, 2)
+        total_amount = round(subtotal + tax_amount, 2)
+
+        # Build order data
+        order_data = {
+            "orderNumber":    order_number,
+            "status":         "confirmed",
+            "deliveryMethod":  "pickup",
+            "deliveryCost":    0.0,
+            "estimatedDays":   3,
+            "paymentMethod":   "bank_transfer",
+            "subtotal":        subtotal,
+            "taxAmount":       tax_amount,
+            "totalAmount":     total_amount,
+        }
+
+        # Link to logged-in user if provided
+        if body.userId:
+            order_data["userId"] = body.userId
+
+        order = await db.order.create(
+            data=order_data,
+        )
+
+        # Create OrderItems
+        order_items_data = []
+        for item in body.items:
+            order_items_data.append({
+                "quantity":     item.quantity,
+                "unitPrice":    item.unitPrice,
+                "totalPrice":   item.totalPrice,
+                "fileName":     item.fileName,
+                "materialName": item.materialName,
+                "color":        item.color,
+                "processName":  item.processName,
+                "folderPath":   item.folderPath,
+            })
+
+        order = await db.order.update(
+            where={"id": order.id},
+            data={
+                "items": {
+                    "create": order_items_data
+                }
+            },
+            include={"items": True, "user": True}
+        )
+
+        return {
+            "message":     "Order confirmed",
+            "orderId":     order.id,
+            "orderNumber": order.orderNumber,
+            "status":      "confirmed",
+            "subtotal":    subtotal,
+            "taxAmount":   tax_amount,
+            "totalAmount":  total_amount,
+            "items":       [{"id": i.id, "fileName": i.fileName, "quantity": i.quantity, "totalPrice": i.totalPrice} for i in order.items],
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to confirm order: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # POST /api/customers/checkout  — the main "Place Order" endpoint
 # ──────────────────────────────────────────────────────────────────────────────
+
 
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(body: CheckoutRequest):
     """
-    Upsert customer → create order → attach order items.
-    Returns the newly created order (with order number).
+    If orderId is provided, updates the existing confirmed order to order_placed.
+    Otherwise creates a new order (legacy flow).
     """
-    if not body.cart:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cart is empty. Add at least one item before placing an order.",
-        )
-
     try:
         # ── 1. Upsert Customer ────────────────────────────────────────────────
-        #    Match on email; create if new, update contact info if existing.
         existing_customer = await db.customer.find_unique(
             where={"email": body.customer.email}
         )
@@ -124,7 +231,6 @@ async def place_order(body: CheckoutRequest):
                     "name":    body.customer.fullName,
                     "phone":   body.customer.phone,
                     "company": body.customer.company,
-                    # Delivery address fields (flattened into Customer)
                     "address":  body.delivery.address.line1  if body.delivery.address else None,
                     "city":     body.delivery.address.city   if body.delivery.address else None,
                     "state":    body.delivery.address.state  if body.delivery.address else None,
@@ -146,61 +252,88 @@ async def place_order(body: CheckoutRequest):
             )
 
         # ── 2. Compute totals ─────────────────────────────────────────────────
-        subtotal       = sum(item.totalPrice for item in body.cart)
+        if body.orderId:
+            existing_order = await db.order.find_unique(where={"id": body.orderId})
+            if not existing_order:
+                raise HTTPException(status_code=404, detail="Order not found")
+            subtotal = existing_order.subtotal
+        else:
+            subtotal = sum(item.totalPrice for item in body.cart) if body.cart else 0
+            
         tax_amount     = round(subtotal * 0.18, 2)
         delivery_cost  = 150.0 if body.delivery.method == "courier" else 0.0
         total_amount   = round(subtotal + tax_amount + delivery_cost, 2)
         estimated_days = 7 if body.delivery.method == "courier" else 3
 
-        # ── 3. Generate order number ──────────────────────────────────────────
-        import time, math
-        order_number = f"FW-{int(time.time() * 1000):X}"
-
-        # ── 4. Map enums ──────────────────────────────────────────────────────
+        # ── 3. Map enums ──────────────────────────────────────────────────────
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
 
-        # ── 5. Create Order ───────────────────────────────────────────────────
-        order = await db.order.create(
-            data={
-                "orderNumber":       order_number,
-                "customerId":        customer.id,
+        # ── 4. Update existing confirmed order or create new ──────────────────
+        if body.orderId:
+            # Update confirmed order → order_placed
+            order = await db.order.update(
+                where={"id": body.orderId},
+                data={
+                    "status":         "placed",
+                    "customerId":     customer.id,
+                    "deliveryMethod": delivery_method_enum,
+                    "deliveryCost":   delivery_cost,
+                    "estimatedDays":  estimated_days,
+                    "paymentMethod":  payment_method_enum,
+                    "subtotal":       subtotal,
+                    "taxAmount":      tax_amount,
+                    "totalAmount":    total_amount,
+                    "trackingNumber": body.notes[:500] if body.notes else None,
+                },
+                include={"customer": True, "items": True}
+            )
+        else:
+            # Legacy flow: create a new order directly
+            import time
+            order_number = f"FW-{int(time.time() * 1000):X}"
+
+            order = await db.order.create(
+                data={
+                    "orderNumber":       order_number,
+                    "customerId":        customer.id,
                 "status":            "placed",
-                "deliveryMethod":    delivery_method_enum,
-                "deliveryCost":      delivery_cost,
-                "estimatedDays":     estimated_days,
-                "paymentMethod":     payment_method_enum,
-                "subtotal":          subtotal,
-                "taxAmount":         tax_amount,
-                "totalAmount":       total_amount,
-            },
-            include={"customer": True},
-        )
+                    "deliveryMethod":    delivery_method_enum,
+                    "deliveryCost":      delivery_cost,
+                    "estimatedDays":     estimated_days,
+                    "paymentMethod":     payment_method_enum,
+                    "subtotal":          subtotal,
+                    "taxAmount":         tax_amount,
+                    "totalAmount":       total_amount,
+                },
+                include={"customer": True},
+            )
 
-        # ── 6. Create OrderItems ──────────────────────────────────────────────
-        order_items_data = []
-        for item in body.cart:
-            order_items_data.append({
-                "quantity": item.quantity,
-                "unitPrice": item.unitPrice,
-                "totalPrice": item.totalPrice,
-                "fileName": item.fileName,
-                "materialName": item.materialName,
-                "color": item.color,
-                "processName": "FDM",
-                "folderPath": item.folderPath,
-            })
+            # Create OrderItems for legacy flow
+            if body.cart:
+                order_items_data = []
+                for item in body.cart:
+                    order_items_data.append({
+                        "quantity": item.quantity,
+                        "unitPrice": item.unitPrice,
+                        "totalPrice": item.totalPrice,
+                        "fileName": item.fileName,
+                        "materialName": item.materialName,
+                        "color": item.color,
+                        "processName": "FDM",
+                        "folderPath": item.folderPath,
+                    })
 
-        order = await db.order.update(
-            where={"id": order.id},
-            data={
-                "trackingNumber": body.notes[:500] if body.notes else None,
-                "items": {
-                    "create": order_items_data
-                }
-            },
-            include={"customer": True, "items": True}
-        )
+                order = await db.order.update(
+                    where={"id": order.id},
+                    data={
+                        "trackingNumber": body.notes[:500] if body.notes else None,
+                        "items": {
+                            "create": order_items_data
+                        }
+                    },
+                    include={"customer": True, "items": True}
+                )
 
         return {
             "message":     "Order placed successfully",

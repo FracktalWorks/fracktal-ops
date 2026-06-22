@@ -149,9 +149,11 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           quoteNumber: generateQuoteNumber(),
           status: 'draft',
           customer: {
-            id: customer?.id ?? '',
+            existingCustomerId: customer?.existingCustomerId ?? '',
             name: customer?.name ?? '',
             email: customer?.email ?? '',
+            company: customer?.company ?? '',
+            phone: customer?.phone ?? '',
           },
           items: [],
           customLineItems: [],

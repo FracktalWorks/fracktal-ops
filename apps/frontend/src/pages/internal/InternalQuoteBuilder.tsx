@@ -79,7 +79,7 @@ export default function InternalQuoteBuilder() {
           if (order.customer) {
             updateQuote({
               customer: {
-                id: order.customerId || order.customer.id || '',
+                existingCustomerId: order.customerId || order.customer.id || '',
                 name: order.customer.name || '',
                 email: order.customer.email || '',
                 company: order.customer.company || '',
@@ -178,10 +178,10 @@ export default function InternalQuoteBuilder() {
       updateItemFile(itemId, {
         volumeMm3: result.geometry.volumeMm3,
         surfaceAreaMm2: result.geometry.surfaceAreaMm2,
-        boundingBox: result.geometry.boundingBox,
+        boundingBox: result.geometry.boundingBox as [number, number, number],
         triangleCount: result.geometry.triangleCount,
         isManifold: result.geometry.isManifold,
-        geometryHash: result.geometry.geometryHash,
+        geometryHash: result.geometry.geometryHash || '',
       });
     } catch (err) {
       console.error("Analyze failed:", err);
@@ -193,7 +193,7 @@ export default function InternalQuoteBuilder() {
     if (!currentInternalQuote) return null;
     
     // In dev/demo without auth, default to a valid customer and user if missing
-    let customerId = currentInternalQuote.customer?.id;
+    let customerId = currentInternalQuote.customer?.existingCustomerId;
     let createdById = '';
     
     try {
@@ -305,7 +305,16 @@ export default function InternalQuoteBuilder() {
             isManifold: item.file.isManifold,
             geometryHash: item.file.geometryHash || '',
           },
-          slicer: item.slicerOutput,
+          slicer: {
+            printTimeSeconds: item.slicerOutput.printTimeSeconds,
+            filamentGrams: item.slicerOutput.filamentGrams,
+            filamentMeters: item.slicerOutput.filamentMeters,
+            massGrams: item.slicerOutput.filamentGrams, // fallback
+            layers: item.slicerOutput.layers,
+            supportVolumeMm3: item.slicerOutput.supportVolumeMm3,
+            infillVolumeMm3: item.slicerOutput.infillVolumeMm3,
+            shellVolumeMm3: item.slicerOutput.shellVolumeMm3,
+          },
           config: {
             materialId: item.config.materialId,
             infillPercent: item.config.infillPercent,
@@ -317,7 +326,13 @@ export default function InternalQuoteBuilder() {
         updateItemPricing(item.id, {
           calculatedPrice: priceData.unitPrice * item.config.quantity,
           finalPrice: priceData.totalPrice,
-          breakdown: priceData.breakdown,
+          breakdown: {
+            materialCost: priceData.materialCost,
+            machineTimeCost: priceData.machineTimeCost,
+            supportCost: priceData.supportCost,
+            laborCost: 0,
+            overheadCost: 0,
+          },
           margin: priceData.margin,
           marginPercent: priceData.marginPercent,
         });
