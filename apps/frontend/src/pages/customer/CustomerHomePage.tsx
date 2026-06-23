@@ -774,14 +774,6 @@ export default function CustomerHomePage() {
                           <Package className="h-3.5 w-3.5" />
                           {activeProj.items?.length || 0} Parts
                         </div>
-                        {activeProj.totalPrice != null && activeProj.totalPrice > 0 && (
-                          <>
-                            <div className="w-1.5 h-1.5 rounded-full bg-neutral-700" />
-                            <div className="text-cyan-400 font-mono font-semibold">
-                              ₹{activeProj.totalPrice.toLocaleString('en-IN')} Total
-                            </div>
-                          </>
-                        )}
                       </div>
                     </div>
                   </div>
