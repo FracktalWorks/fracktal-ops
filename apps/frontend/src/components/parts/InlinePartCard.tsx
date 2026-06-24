@@ -150,6 +150,9 @@ export function InlinePartCard({
   const [calcError, setCalcError] = useState<string | null>(null);
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
+  const [calcError, setCalcError] = useState<string | null>(null);
+  const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
+  const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
 
   // ── Application selection local state ─────────────────────────
   // Derive the current step from the stored values
@@ -188,14 +191,16 @@ export function InlinePartCard({
   const isFDM = FDM_KEYS.some((k) => tempProcessKey?.toLowerCase().includes(k.toLowerCase()));
 
   // Displayed prices
-  const displayUnit = calcResult?.unit_price ?? propUnitPrice ?? 0;
-  const displayTotal = calcResult?.total_price ?? propTotalPrice ?? 0;
+  const displayUnit = calcResult?.unitPrice ?? propUnitPrice ?? 0;
+  const displayTotal = calcResult?.totalPrice ?? propTotalPrice ?? 0;
 
   const animatedTotal = useAnimatedNumber(displayTotal, { durationMs: 500, decimals: 2 });
+  const animatedUnit = useAnimatedNumber(displayUnit, { durationMs: 500, decimals: 2 });
   const animatedUnit = useAnimatedNumber(displayUnit, { durationMs: 500, decimals: 2 });
 
   const isReady = status === 'ready';
   const [localShow3D, setLocalShow3D] = useState(false);
+  const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
 
@@ -232,7 +237,9 @@ export function InlinePartCard({
           const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
           response = await fetch(`${BACKEND}/api/files/${storedFilename}`);
         }
+
         if (!response.ok) throw new Error('Failed to download file');
+
 
         let finalFilename = name;
         if (storedFilename) {
@@ -288,9 +295,10 @@ export function InlinePartCard({
 
       const analysis = await slicerAnalyze({
         file: fileToAnalyze,
+        file: fileToAnalyze,
         infillPercent,
-        layerHeight: resolvedLayerHeight,
-        qualityType: resolvedQualityType,
+        layerHeight: precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2,
+        qualityType: precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal',
         supportEnabled: true,
       });
       setSlicerResult(analysis);
@@ -303,7 +311,9 @@ export function InlinePartCard({
 
       const materialCost = massGrams * pricePerGram;
       const supportCost = (supportVol * 0.00124) * pricePerGram;
+      const supportCost = (supportVol * 0.00124) * pricePerGram;
 
+      const unitPrice = materialCost + supportCost;
       const unitPrice = materialCost + supportCost;
       const totalPrice = unitPrice * quantity;
 

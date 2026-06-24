@@ -36,9 +36,9 @@ export interface SavedProject {
   /** Optional — set when user provides email */
   customerEmail?: string;
   status: ProjectStatus;
-  
+
   items: SavedProjectItem[];
-  
+
   totalPrice?: number;
   notes?: string;
   /** ISO timestamp of last save */
@@ -182,12 +182,12 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         if (!project) return;
         try {
           const res = await axios.post(`${BACKEND_BASE_URL}/projects/`, {
-            name:                project.name,
-            customerEmail:       project.customerEmail,
-            status:              project.status,
-            totalPrice:          project.totalPrice,
-            notes:               project.notes,
-            items:               project.items.map(item => ({
+            name: project.name,
+            customerEmail: project.customerEmail,
+            status: project.status,
+            totalPrice: project.totalPrice,
+            notes: project.notes,
+            items: project.items.map(item => ({
               fileName: item.fileName,
               fileUrl: item.fileUrl,
               materialName: item.materialName,
@@ -233,8 +233,23 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
       },
 
       fetchProjectFromBackend: async (idOrBackendId) => {
+        const state = get();
+        const localProject = state.projects.find(
+          (p) => p.id === idOrBackendId || p.backendId === idOrBackendId
+        );
+
+        if (localProject && !localProject.backendId) {
+          return null;
+        }
+
+        if (!localProject && idOrBackendId === state.activeSessionProjectId) {
+          return null;
+        }
+
+        const fetchId = localProject?.backendId || idOrBackendId;
+
         try {
-          const res = await axios.get(`${BACKEND_BASE_URL}/projects/${idOrBackendId}`);
+          const res = await axios.get(`${BACKEND_BASE_URL}/projects/${fetchId}`);
           const projectData = res.data?.project;
           if (projectData) {
             const formattedProject: SavedProject = {
@@ -280,8 +295,10 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
             return formattedProject;
           }
           return null;
-        } catch (err) {
-          console.warn('Failed to fetch project from backend:', err);
+        } catch (err: any) {
+          if (err?.response?.status !== 404) {
+            console.warn('Failed to fetch project from backend:', err);
+          }
           return null;
         }
       },
@@ -290,12 +307,12 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
       saveProject: (input) => {
         const { projects, activeSessionProjectId } = get();
         const existing = projects.find((p) => p.id === activeSessionProjectId);
-        
+
         const newItem: SavedProjectItem = {
-          fileName:     input.fileName,
+          fileName: input.fileName,
           materialName: input.materialName,
-          color:        input.color,
-          quantity:     input.quantity,
+          color: input.color,
+          quantity: input.quantity,
           infillPercent: input.infillPercent,
         };
 
