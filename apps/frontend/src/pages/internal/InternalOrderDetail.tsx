@@ -6,7 +6,7 @@ import {
   Loader2, AlertCircle, MapPin,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-
+import { getAuthHeaders } from '@/lib/api';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 interface OrderItem {
@@ -86,7 +86,9 @@ export default function InternalOrderDetail() {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch(`${BACKEND}/api/customers/orders/${id}`);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}`, {
+        headers: getAuthHeaders(),
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setOrder(data);
@@ -105,7 +107,7 @@ export default function InternalOrderDetail() {
       setUpdating(true);
       const res = await fetch(`${BACKEND}/api/customers/orders/${id}/status`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ status: newStatus }),
       });
       if (!res.ok) {

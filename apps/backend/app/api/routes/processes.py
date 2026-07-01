@@ -1,7 +1,8 @@
 from typing import Optional
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
+from app.api.routes.auth import require_role
 
 router = APIRouter()
 
@@ -47,7 +48,7 @@ async def get_processes():
 # POST  /  — Create a new process
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED)
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
 async def create_process(body: ProcessCreate):
     """Create a new process record."""
     try:
@@ -76,7 +77,7 @@ async def create_process(body: ProcessCreate):
 # PATCH  /{process_id}  — Update a process
 # ──────────────────────────────────────────────
 
-@router.patch("/{process_id}")
+@router.patch("/{process_id}", dependencies=[Depends(require_role(["admin"]))])
 async def update_process(process_id: str, body: ProcessUpdate):
     """Partially update an existing process."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
@@ -118,7 +119,7 @@ async def update_process(process_id: str, body: ProcessUpdate):
 # DELETE  /{process_id}  — Delete a process
 # ──────────────────────────────────────────────
 
-@router.delete("/{process_id}", status_code=status.HTTP_200_OK)
+@router.delete("/{process_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
 async def delete_process(process_id: str):
     """Delete a process by its UUID."""
     try:

@@ -65,22 +65,22 @@ class PriceRequest(BaseModel):
     config: JobConfig
 
 
-class PriceBreakdown(BaseModel):
-    materialCost: float
-    machineTimeCost: float
-    supportCost: float
-    surfaceAreaCost: float
-    startupCost: float
+class BreakDown(BaseModel):
+    material_cost:    float
+    machineTime_price: float
+    support_cost:     float
+    labor_cost:       float
 
 
 class PriceResponse(BaseModel):
-    unitPrice: float
-    totalPrice: float
-    breakdown: PriceBreakdown
-    margin: float
-    marginPercent: float
+    total_price:    float
+    unit_price:     float
+    shipping_price: float
+    break_down:     BreakDown
+    margin_price:   float
+    marginPercent:  float
     calculatedPrice: float
-    minimumApplied: bool
+    minimumApplied:  bool
 
 
 # ── App setup ──────────────────────────────────────────────────────────────
@@ -102,27 +102,24 @@ app.add_middleware(
 PRICE_SCRIPT = str(Path(__file__).resolve().parent / "price.py")
 
 
-async def resolve_material(material_id: str) -> dict:
+async def resolve_material(material_id: str) -> Optional[dict]:
     """
     Fetch a material by name from the backend materials API.
     Matches case-insensitively against the 'name' field.
     Returns a dict with 'ratePerGram' and 'density' keys.
-    Raises HTTPException 404 if not found.
+    Returns None if backend is unreachable or material is not found,
+    allowing fallback to standalone defaults.
     """
     async with httpx.AsyncClient(timeout=5.0) as client:
         try:
             resp = await client.get(f"{BACKEND_URL}/api/admin/materials/")
             resp.raise_for_status()
         except httpx.RequestError as e:
-            raise HTTPException(
-                status_code=503,
-                detail=f"Could not reach backend to resolve material: {e}",
-            )
+            print(f"Warning: Could not reach backend: {e}")
+            return None
         except httpx.HTTPStatusError as e:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Backend returned error while fetching materials: {e.response.status_code}",
-            )
+            print(f"Warning: Backend returned error: {e.response.status_code}")
+            return None
 
     materials = resp.json().get("materials", [])
     match = next(
@@ -133,10 +130,7 @@ async def resolve_material(material_id: str) -> dict:
         if materials:
             match = materials[0]
         else:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Material '{material_id}' not found in the database, and no fallback materials are available.",
-            )
+            return None
 
     return {
         "ratePerGram":        match["pricePerGram"],
@@ -183,7 +177,8 @@ async def calculate_price(request: PriceRequest):
 
     payload = request.model_dump()
     # Inject the resolved material data so price.py can use it directly
-    payload["resolvedMaterial"] = material
+    if material is not None:
+        payload["resolvedMaterial"] = material
 
     try:
         result = subprocess.run(

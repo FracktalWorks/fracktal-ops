@@ -63,7 +63,7 @@ export default function CustomerHomePage() {
 
   const jobItems = currentJob?.items || [];
 
-  const { materials, processes } = useAdminStore();
+  const { materials, processes, infillOptions, precisionOptions, fetchConfigurations } = useAdminStore();
   const { addNotification } = useUIStore();
   const {
     projects,
@@ -75,6 +75,11 @@ export default function CustomerHomePage() {
     setActiveSessionProject,
     fetchProjectFromBackend,
   } = useProjectStore();
+
+  // Fetch infill and precision options from DB on mount
+  useEffect(() => {
+    fetchConfigurations();
+  }, []);
 
   const [searchParams] = useSearchParams();
   const selectedItemId = searchParams.get('selectedItemId');
@@ -151,7 +156,9 @@ export default function CustomerHomePage() {
           materialId: mat?.id || '1',
           color: item.color || 'White',
           infillPercent: item.infillPercent ?? 20,
+          infillOptionId: null,
           precisionId: '2',
+          precisionOptionId: null,
           quantity: item.quantity || 1,
           applicationCategoryId: item.applicationCategory || null,
           subApplicationId: item.subApplication || null,
@@ -182,7 +189,9 @@ export default function CustomerHomePage() {
         materialId: '1',
         color: 'White',
         infillPercent: 20,
+        infillOptionId: null as string | null,
         precisionId: '2',
+        precisionOptionId: null as string | null,
         quantity: 1,
         applicationCategoryId: null,
         subApplicationId: null,
@@ -227,7 +236,9 @@ export default function CustomerHomePage() {
         materialId: '1',
         color: 'White',
         infillPercent: 20,
+        infillOptionId: null as string | null,
         precisionId: '2',
+        precisionOptionId: null as string | null,
         quantity: 1,
         applicationCategoryId: null,
         subApplicationId: null,
@@ -299,14 +310,27 @@ export default function CustomerHomePage() {
       // }
 
       geometryHashes.current.add(result.geometryHash);
-      const localBlobUrl = URL.createObjectURL(fileWithStatus.file);
+      let finalUrl = URL.createObjectURL(fileWithStatus.file);
+
+      // Upload file to Supabase immediately so we have a persistent URL
+      try {
+        setFiles((prev) =>
+          prev.map((f) => f.id === fileWithStatus.id ? { ...f, progress: 85 } : f)
+        );
+        const uploadRes = await uploadFiles([fileWithStatus.file]);
+        if (uploadRes.files?.[0]?.url) {
+          finalUrl = uploadRes.files[0].url;
+        }
+      } catch (uploadErr) {
+        console.error('Initial upload failed', uploadErr);
+      }
 
       const analyzed: AnalyzedFile = {
         id:             fileWithStatus.id,
         name:           fileWithStatus.file.name,
         size:           fileWithStatus.file.size,
         type:           '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-        url:            localBlobUrl,
+        url:            finalUrl,
         uploadedAt:     new Date(),
         rawFile:        fileWithStatus.file,
         geometryHash:   result.geometryHash,
@@ -428,19 +452,6 @@ export default function CustomerHomePage() {
     //    addToCart (called by Place Order) picks it up.
     updateItemPricing(itemId, { unitPrice, totalPrice });
 
-    // 2. Upload file to Supabase storage in background
-    if (item.file.rawFile) {
-      try {
-        const res = await uploadFiles([item.file.rawFile]);
-        const fileUrl = (res as any)?.[0]?.url ?? undefined;
-        if (fileUrl) {
-          updateItemConfig(itemId, { fileUrl } as any);
-        }
-      } catch (err) {
-        console.warn('Background upload failed:', err);
-      }
-    }
-
     // Pricing is managed in InlinePartCard local state (calcResult); no store update needed.
   };
 
@@ -457,6 +468,12 @@ export default function CustomerHomePage() {
       const userId = useAuthStore.getState().user?.id || undefined;
 
       const selectedMat = materials.find((m) => m.id === item.config.materialId || m.name === item.config.materialId);
+      const selectedInfill = item.config.infillOptionId
+        ? infillOptions.find((o) => o.id === item.config.infillOptionId)
+        : null;
+      const selectedPrecision = item.config.precisionOptionId
+        ? precisionOptions.find((o) => o.id === item.config.precisionOptionId)
+        : null;
 
       const payload = {
         userId,
@@ -469,6 +486,14 @@ export default function CustomerHomePage() {
           color: item.config.color || 'White',
           processName: 'FDM',
           folderPath: item.config.fileUrl || item.file.url || '',
+          infillOptionId: item.config.infillOptionId || null,
+          precisionOptionId: item.config.precisionOptionId || null,
+          infillLabel: selectedInfill
+            ? `${selectedInfill.name} (${selectedInfill.percent}%)`
+            : item.config.infillPercent != null ? `Custom (${item.config.infillPercent}%)` : null,
+          precisionLabel: selectedPrecision
+            ? selectedPrecision.name
+            : null,
         }],
       };
 
@@ -632,7 +657,9 @@ export default function CustomerHomePage() {
                 materialId: mat?.id || '1',
                 color: item.color || 'White',
                 infillPercent: item.infillPercent ?? 20,
+                infillOptionId: null,
                 precisionId: '2',
+                precisionOptionId: null,
                 quantity: item.quantity || 1,
                 applicationCategoryId: item.applicationCategory || null,
                 subApplicationId: item.subApplication || null,
@@ -891,7 +918,11 @@ export default function CustomerHomePage() {
                       color={item.config.color}
                       colors={colors}
                       infillPercent={item.config.infillPercent}
+                      infillOptionId={item.config.infillOptionId ?? null}
+                      infillOptions={infillOptions}
                       precisionId={item.config.precisionId}
+                      precisionOptionId={item.config.precisionOptionId ?? null}
+                      precisionOptions={precisionOptions}
                       quantity={item.config.quantity}
                       processes={processes}
                       applicationCategoryId={item.config.applicationCategoryId ?? null}

@@ -58,17 +58,17 @@ function mockCalculatePrice(item: JobItem): PricingBreakdown {
   const unitPrice = totalPrice / item.config.quantity;
 
   return {
-    materialCost,
-    machineTimeCost,
-    supportCost,
-    surfaceAreaCost: 0,
-    startupCost,
-    margin,
-    marginPercent: 25,
-    unitPrice,
-    totalPrice,
-    calculatedPrice: unitPrice,
-    minimumApplied: false,
+    material_cost:    materialCost,
+    machineTime_price: machineTimeCost,
+    support_cost:     supportCost,
+    labor_cost:       startupCost,
+    margin_price:     margin,
+    marginPercent:    25,
+    unit_price:       unitPrice,
+    total_price:      totalPrice,
+    shipping_price:   0,
+    calculatedPrice:  unitPrice,
+    minimumApplied:   false,
   };
 }
 

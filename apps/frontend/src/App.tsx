@@ -11,6 +11,9 @@ import { CustomerLayout } from "@/components/layout/CustomerLayout";
 import { InternalLayout } from "@/components/layout/InternalLayout";
 import { AdminLayout } from "@/components/layout/AdminLayout";
 
+// Auth
+import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+
 // Customer pages
 import CustomerHomePage from "@/pages/customer/CustomerHomePage";
 import CheckoutPage from "@/pages/customer/CheckoutPage";
@@ -36,17 +39,21 @@ import AdminInfill from "@/pages/admin/AdminInfill";
 import AdminPricing from "@/pages/admin/AdminPricing";
 import AdminSettings from "@/pages/admin/AdminSettings";
 
-// Other
+// Auth pages
 import NotFound from "@/pages/NotFound";
 import LoginPage from "@/pages/auth/LoginPage";
 import RegisterPage from "@/pages/auth/RegisterPage";
+import InternalRegister from "@/pages/internal/InternalRegister";
+import InternalLoginPage from "@/pages/internal/InternalLoginPage";
+import AdminLoginPage from "@/pages/admin/AdminLoginPage";
+import AdminRegisterPage from "@/pages/admin/AdminRegisterPage";
 
 const queryClient = new QueryClient();
 
 // Create router with future flags to suppress warnings
 const router = createBrowserRouter(
   [
-    // Customer Portal
+    // Customer Portal (open to all)
     {
       element: <CustomerLayout />,
       children: [
@@ -60,10 +67,17 @@ const router = createBrowserRouter(
         { path: "/quote/:id", element: <QuoteDetailPage /> },
       ],
     },
-    // Internal Portal
+    // Internal auth pages (no layout, standalone)
+    { path: "/internal/login", element: <InternalLoginPage /> },
+    { path: "/internal/register", element: <InternalRegister /> },
+    // Internal Portal (protected: internal + admin)
     {
       path: "/internal",
-      element: <InternalLayout />,
+      element: (
+        <ProtectedRoute allowedRoles={["internal", "admin"]}>
+          <InternalLayout />
+        </ProtectedRoute>
+      ),
       children: [
         { index: true, element: <InternalDashboard /> },
         { path: "quote/new", element: <InternalQuoteBuilder /> },
@@ -73,10 +87,17 @@ const router = createBrowserRouter(
         { path: "orders/:id", element: <InternalOrderDetail /> },
       ],
     },
-    // Admin Portal
+    // Admin auth pages (no layout, standalone)
+    { path: "/admin/login", element: <AdminLoginPage /> },
+    { path: "/admin/register", element: <AdminRegisterPage /> },
+    // Admin Portal (protected: admin only)
     {
       path: "/admin",
-      element: <AdminLayout />,
+      element: (
+        <ProtectedRoute allowedRoles={["admin"]}>
+          <AdminLayout />
+        </ProtectedRoute>
+      ),
       children: [
         { index: true, element: <AdminDashboard /> },
         { path: "materials", element: <AdminMaterials /> },

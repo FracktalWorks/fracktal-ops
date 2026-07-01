@@ -1,7 +1,8 @@
 from typing import Optional, List
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
+from app.api.routes.auth import require_role
 
 router = APIRouter()
 
@@ -51,7 +52,7 @@ async def get_materials():
 # POST  /  — Create a new material
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED)
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
 async def create_material(body: MaterialCreate):
     """
     Create a new material.
@@ -92,7 +93,7 @@ async def create_material(body: MaterialCreate):
 # PATCH  /{material_id}  — Edit a material
 # ──────────────────────────────────────────────
 
-@router.patch("/{material_id}")
+@router.patch("/{material_id}", dependencies=[Depends(require_role(["admin"]))])
 async def update_material(material_id: str, body: MaterialUpdate):
     """
     Partially update an existing material.
@@ -140,7 +141,7 @@ async def update_material(material_id: str, body: MaterialUpdate):
 # DELETE  /{material_id}  — Delete a material
 # ──────────────────────────────────────────────
 
-@router.delete("/{material_id}", status_code=status.HTTP_200_OK)
+@router.delete("/{material_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
 async def delete_material(material_id: str):
     """Delete a material by its UUID."""
     try:

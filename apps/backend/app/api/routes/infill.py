@@ -1,9 +1,33 @@
 from typing import Optional
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
+from app.api.routes.auth import require_role
 
 router = APIRouter()
+
+# Public router — no auth required (customer-facing)
+public_router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# GET  /  — Public list of active infill options
+# ──────────────────────────────────────────────
+
+@public_router.get("/")
+async def get_infill_options_public():
+    """Return all active infill options ordered by percent ascending (public, no auth)."""
+    try:
+        infill_options = await db.infilloption.find_many(
+            where={"isActive": True},
+            order={"percent": "asc"},
+        )
+        return {"infillOptions": infill_options}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch infill options: {str(e)}",
+        )
 
 
 # ──────────────────────────────────────────────
@@ -47,7 +71,7 @@ async def get_infill_options():
 # POST  /  — Create a new infill option
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED)
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
 async def create_infill_option(body: InfillCreate):
     """
     Create a new infill option.
@@ -84,7 +108,7 @@ async def create_infill_option(body: InfillCreate):
 # PATCH  /{infill_id}  — Partially update an infill option
 # ──────────────────────────────────────────────
 
-@router.patch("/{infill_id}")
+@router.patch("/{infill_id}", dependencies=[Depends(require_role(["admin"]))])
 async def update_infill_option(infill_id: str, body: InfillUpdate):
     """
     Partially update an existing infill option.
@@ -134,7 +158,7 @@ async def update_infill_option(infill_id: str, body: InfillUpdate):
 # DELETE  /{infill_id}  — Delete an infill option
 # ──────────────────────────────────────────────
 
-@router.delete("/{infill_id}", status_code=status.HTTP_200_OK)
+@router.delete("/{infill_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
 async def delete_infill_option(infill_id: str):
     """Delete an infill option by its UUID."""
     try:

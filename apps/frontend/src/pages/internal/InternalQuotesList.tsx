@@ -14,35 +14,24 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getAuthHeaders } from '@/lib/api';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
-interface Quote {
+interface QuoteItem {
   id: string;
-  status: string;
   customer: { name: string; company?: string; email: string } | null;
-  subtotal: number;
-  totalAmount: number;
-  discountAmount: number;
+  order: { orderNumber: string } | null;
+  calculatedPrice: number;
   taxAmount: number;
+  shippingPrice: number;
   createdAt: string;
-  validUntil: string;
-  createdBy: { name: string } | null;
-  lineItems: any[];
+  material: { name: string } | null;
+  quantity: number;
 }
 
-const statusConfig: Record<string, { label: string; color: string; icon: any }> = {
-  draft:          { label: 'Draft',          color: 'bg-muted text-muted-foreground',         icon: FileText },
-  pending_review: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-500',         icon: Clock },
-  approved:       { label: 'Approved',       color: 'bg-blue-500/10 text-blue-500',           icon: CheckCircle },
-  sent:           { label: 'Sent',           color: 'bg-purple-500/10 text-purple-500',        icon: Send },
-  accepted:       { label: 'Accepted',       color: 'bg-success/10 text-success',             icon: CheckCircle },
-  rejected:       { label: 'Rejected',       color: 'bg-destructive/10 text-destructive',     icon: XCircle },
-  expired:        { label: 'Expired',        color: 'bg-muted text-muted-foreground',         icon: Clock },
-};
-
 export default function InternalQuotesList() {
-  const [quotes, setQuotes]       = useState<Quote[]>([]);
+  const [quotes, setQuotes]       = useState<QuoteItem[]>([]);
   const [loading, setLoading]     = useState(true);
   const [error, setError]         = useState<string | null>(null);
   const [search, setSearch]       = useState('');
@@ -51,12 +40,14 @@ export default function InternalQuotesList() {
     const fetchQuotes = async () => {
       try {
         setLoading(true);
-        const res = await fetch(`${BACKEND}/api/quotes/?limit=200`);
+        const res = await fetch(`${BACKEND}/api/quotes/?limit=200`, {
+          headers: getAuthHeaders(),
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         setQuotes(data.quotes || []);
       } catch (err: any) {
-        setError(err.message || 'Failed to load quotes');
+        setError(err.message || 'Failed to load quote items');
       } finally {
         setLoading(false);
       }
@@ -70,21 +61,13 @@ export default function InternalQuotesList() {
     return (
       q.id.toLowerCase().includes(s) ||
       q.customer?.name?.toLowerCase().includes(s) ||
-      q.customer?.company?.toLowerCase().includes(s) ||
-      q.status.toLowerCase().includes(s)
+      q.customer?.company?.toLowerCase().includes(s)
     );
   });
 
   // Derive a human-readable quote number from the id (first 8 chars)
-  const quoteNumber = (q: Quote) =>
-    `Q-${q.id.slice(0, 8).toUpperCase()}`;
-
-  const marginPercent = (q: Quote) => {
-    const lineMargin = (q.lineItems || []).reduce(
-      (sum: number, li: any) => sum + (li.margin || 0), 0
-    );
-    return q.totalAmount > 0 ? Math.round((lineMargin / q.totalAmount) * 100) : 35;
-  };
+  const quoteNumber = (q: QuoteItem) =>
+    `QI-${q.id.slice(0, 8).toUpperCase()}`;
 
   return (
     <div className="space-y-6">
@@ -125,28 +108,12 @@ export default function InternalQuotesList() {
       </div>
 
       {/* Stats */}
-      <div className="grid gap-4 sm:grid-cols-4">
-        <div className="card-industrial p-4">
-          <p className="text-2xl font-bold text-foreground">{quotes.length}</p>
-          <p className="text-sm text-muted-foreground">Total Quotes</p>
-        </div>
-        <div className="card-industrial p-4">
-          <p className="text-2xl font-bold text-amber-500">
-            {quotes.filter((q) => q.status === 'pending_review').length}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="card-industrial p-4 flex flex-col justify-center">
+          <p className="text-2xl font-bold font-mono text-foreground">
+            {quotes.length}
           </p>
-          <p className="text-sm text-muted-foreground">Pending Review</p>
-        </div>
-        <div className="card-industrial p-4">
-          <p className="text-2xl font-bold text-purple-500">
-            {quotes.filter((q) => q.status === 'sent').length}
-          </p>
-          <p className="text-sm text-muted-foreground">Sent</p>
-        </div>
-        <div className="card-industrial p-4">
-          <p className="text-2xl font-bold text-success">
-            {quotes.filter((q) => q.status === 'accepted').length}
-          </p>
-          <p className="text-sm text-muted-foreground">Accepted</p>
+          <p className="text-sm text-muted-foreground">Total Quote Items</p>
         </div>
       </div>
 
@@ -172,11 +139,10 @@ export default function InternalQuotesList() {
             <table className="w-full">
               <thead>
                 <tr className="border-b border-border bg-muted/30">
-                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Quote</th>
+                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Item ID</th>
                   <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Customer</th>
-                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Status</th>
-                  <th className="text-right p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Total</th>
-                  <th className="text-right p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Margin</th>
+                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Material</th>
+                  <th className="text-right p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Total Price</th>
                   <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Created</th>
                   <th className="p-4"></th>
                 </tr>
@@ -217,18 +183,14 @@ export default function InternalQuotesList() {
                           </div>
                         </td>
                         <td className="p-4">
-                          <span className={cn('inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium', sc.color)}>
-                            <StatusIcon className="h-3 w-3" />
-                            {sc.label}
+                          <span className="text-sm font-medium">
+                            {quote.material?.name || '—'} (x{quote.quantity})
                           </span>
                         </td>
                         <td className="p-4 text-right">
                           <p className="font-mono font-semibold text-foreground">
-                            ₹{(quote.totalAmount || 0).toLocaleString()}
+                            ₹{(quote.calculatedPrice || 0).toLocaleString()}
                           </p>
-                        </td>
-                        <td className="p-4 text-right">
-                          <p className="text-sm text-success">{marginPercent(quote)}%</p>
                         </td>
                         <td className="p-4">
                           <p className="text-sm text-muted-foreground">

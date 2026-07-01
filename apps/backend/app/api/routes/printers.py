@@ -1,7 +1,8 @@
 from typing import Optional
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
+from app.api.routes.auth import require_role
 
 router = APIRouter()
 
@@ -55,7 +56,7 @@ async def get_printers():
 # POST  /  — Create a new printer
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED)
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
 async def create_printer(body: PrinterCreate):
     """Create a new printer record."""
     try:
@@ -83,7 +84,7 @@ async def create_printer(body: PrinterCreate):
 # PATCH  /{printer_id}  — Update a printer
 # ──────────────────────────────────────────────
 
-@router.patch("/{printer_id}")
+@router.patch("/{printer_id}", dependencies=[Depends(require_role(["admin"]))])
 async def update_printer(printer_id: str, body: PrinterUpdate):
     """Partially update an existing printer."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
@@ -120,7 +121,7 @@ async def update_printer(printer_id: str, body: PrinterUpdate):
 # DELETE  /{printer_id}  — Delete a printer
 # ──────────────────────────────────────────────
 
-@router.delete("/{printer_id}", status_code=status.HTTP_200_OK)
+@router.delete("/{printer_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
 async def delete_printer(printer_id: str):
     """Delete a printer by its UUID."""
     try:

@@ -51,7 +51,9 @@ export interface JobItemConfig {
   materialId: string;
   color: string;
   infillPercent: number;
+  infillOptionId: string | null;   // UUID from infill_options (null = custom)
   precisionId: string;
+  precisionOptionId: string | null; // UUID from precision_options
   quantity: number;
   /** Application category selected by the user (e.g. 'prototype') */
   applicationCategoryId: string | null;

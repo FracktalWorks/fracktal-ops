@@ -63,7 +63,7 @@ model InfillOption {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   jobItems       JobItem[]
-  quoteLineItems QuoteLineItem[]
+  orderItems     OrderItem[]
 
   @@map("infill_options")
 }
@@ -77,7 +77,7 @@ model PrecisionOption {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   jobItems       JobItem[]
-  quoteLineItems QuoteLineItem[]
+  orderItems     OrderItem[]
 
   @@map("precision_options")
 }
@@ -100,37 +100,36 @@ model User {
   id           String    @id @default(uuid()) @db.Uuid
   name         String
   email        String    @unique
+  phone        String?
   company      String?
-  passwordHash String
+  role         UserRole  @default(user)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
-  customers    Customer[]
-  jobs         Job[]
+  customer     Customer?
+  jobItems     JobItem[]
   orders       Order[]
-  quotes       Quote[]
   projects     Project[]
-
+  jobs         Job[]
   @@map("users")
 }
-#To import prisma modification
 
 model Customer {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String?  @db.Uuid
-  name      String
-  email     String   @unique
-  phone     String?
-  company   String?
-  address   String?
-  city      String?
-  state     String?
-  pincode   String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  jobs      Job[]
-  orders    Order[]
-  quotes    Quote[]
-  user      User?    @relation(fields: [userId], references: [id])
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String?         @db.Uuid @unique
+  name           String
+  email          String          @unique
+  phone          String?
+  company        String?
+  address        String?
+  city           String?
+  state          String?
+  pincode        String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  jobs           Job[]
+  orders         Order[]
+  user           User?           @relation(fields: [userId], references: [id])
+  quoteLineItems QuoteLineItem[]
 
   @@map("customers")
 }
@@ -152,7 +151,6 @@ model UploadedFile {
   analysisStatus AnalysisStatus  @default(pending)
   uploadedAt     DateTime        @default(now())
   jobItems       JobItem[]
-  quoteLineItems QuoteLineItem[]
 
   @@map("uploaded_files")
 }
@@ -191,6 +189,8 @@ model JobItem {
   material          Material        @relation(fields: [materialId], references: [id])
   precisionOption   PrecisionOption @relation(fields: [precisionOptionId], references: [id])
   orderItems        OrderItem[]
+  user              User?           @relation(fields: [userId], references: [id])
+  userId            String?         @db.Uuid
 
   @@map("job_items")
 }
@@ -210,7 +210,7 @@ model CartItem {
 model Order {
   id                String         @id @default(uuid()) @db.Uuid
   orderNumber       String         @unique
-  customerId        String?        @db.Uuid
+  customerId        String         @db.Uuid
   userId            String?        @db.Uuid
   status            OrderStatus    @default(confirmed)
   deliveryMethod    DeliveryMethod
@@ -222,116 +222,80 @@ model Order {
   totalAmount       Float
   estimatedDelivery DateTime?
   trackingNumber    String?
-  placedAt          DateTime       @default(now())
+  notes             String?
+  createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
+  customer          Customer       @relation(fields: [customerId], references: [id])
+  user              User?          @relation(fields: [userId], references: [id])
   items             OrderItem[]
-  customer          Customer?       @relation(fields: [customerId], references: [id])
-  user              User?           @relation(fields: [userId], references: [id])
-  quotes            Quote[]
+  quoteLineItems    QuoteLineItem[]
 
   @@map("orders")
 }
 
 model OrderItem {
-  id           String   @id @default(uuid()) @db.Uuid
-  orderId      String   @db.Uuid
-  jobItemId    String?  @db.Uuid
-  quantity     Int
-  unitPrice    Float
-  totalPrice   Float
-  folderPath   String?
-  fileName     String?
-  materialName String?
-  color        String?
-  processName  String?
-  jobItem      JobItem? @relation(fields: [jobItemId], references: [id])
-  order        Order    @relation(fields: [orderId], references: [id])
+  id                String           @id @default(uuid()) @db.Uuid
+  orderId           String           @db.Uuid
+  jobItemId         String?          @db.Uuid
+  quantity          Int
+  unitPrice         Float
+  totalPrice        Float
+  folderPath        String?
+  fileName          String?
+  materialName      String?
+  color             String?
+  processName       String?
+  infillOptionId    String?          @db.Uuid
+  precisionOptionId String?          @db.Uuid
+  infillLabel       String?
+  precisionLabel    String?
+  jobItem           JobItem?         @relation(fields: [jobItemId], references: [id])
+  order             Order            @relation(fields: [orderId], references: [id])
+  infillOption      InfillOption?    @relation(fields: [infillOptionId], references: [id])
+  precisionOption   PrecisionOption? @relation(fields: [precisionOptionId], references: [id])
 
   @@map("order_items")
 }
 
-model Quote {
-  id             String          @id @default(uuid()) @db.Uuid
-  customerId     String?         @db.Uuid
-  userId         String?         @db.Uuid
-  orderId        String?         @db.Uuid
-  createdById    String          @db.Uuid
-  status         QuoteStatus     @default(draft)
-  validUntil     DateTime
-  subtotal       Float
-  taxAmount      Float
-  totalAmount    Float
-  discountAmount Float           @default(0)
-  internalNotes  String?
-  customerNotes  String?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  lineItems      QuoteLineItem[]
-  createdBy      InternalUser    @relation(fields: [createdById], references: [id])
-  customer       Customer?       @relation(fields: [customerId], references: [id])
-  user           User?           @relation(fields: [userId], references: [id])
-  order          Order?          @relation(fields: [orderId], references: [id])
-
-  @@map("quotes")
-}
-
 model QuoteLineItem {
-  id                String           @id @default(uuid()) @db.Uuid
-  quoteId           String           @db.Uuid
-  fileId            String?          @db.Uuid
-  materialId        String?          @db.Uuid
-  processId         String?          @db.Uuid
-  printerId         String?          @db.Uuid
-  infillOptionId    String?          @db.Uuid
-  precisionOptionId String?          @db.Uuid
-  color             String?
-  quantity          Int              @default(1)
-  supportType       SupportType      @default(none)
-  supportDensity    Float?
-  printTimeSeconds  Int?
-  filamentGrams     Float?
-  filamentMeters    Float?
-  layers            Int?
-  supportVolumeMm3  Float?
-  infillVolumeMm3   Float?
-  shellVolumeMm3    Float?
-  folderPath        String?
-  materialCost      Float?
-  machineTimeCost   Float?
-  supportCost       Float?
-  laborCost         Float?
-  overheadCost      Float?
-  calculatedPrice   Float
-  overridePrice     Float?
-  finalPrice        Float
-  margin            Float?
-  marginPercent     Float?
-  internalNotes     String?
-  label             String?
-  createdAt         DateTime         @default(now())
-  file              UploadedFile?    @relation(fields: [fileId], references: [id])
-  infillOption      InfillOption?    @relation(fields: [infillOptionId], references: [id])
-  material          Material?        @relation(fields: [materialId], references: [id])
-  precisionOption   PrecisionOption? @relation(fields: [precisionOptionId], references: [id])
-  printer           Printer?         @relation(fields: [printerId], references: [id])
-  process           Process?         @relation(fields: [processId], references: [id])
-  quote             Quote            @relation(fields: [quoteId], references: [id])
+  id               String       @id @default(uuid()) @db.Uuid
+  customerId       String?      @db.Uuid
+  orderId          String?      @db.Uuid
+  materialId       String?      @db.Uuid
+  processId        String?      @db.Uuid
+  printerId        String?      @db.Uuid
+  color            String?
+  quantity         Int          @default(1)
+  supportType      SupportType  @default(none)
+  supportDensity   Float?
+  printTimeSeconds Int?
+  filamentGrams    Float?
+  layers           Int?
+  supportVolumeMm3 Float?
+  infillVolumeMm3  Float?
+  shellVolumeMm3   Float?
+  folderPath       String?
+  materialCost     Float?
+  machineTimeCost  Float?
+  supportCost      Float?
+  laborCost        Float?
+  calculatedPrice  Float
+  taxAmount        Float        @default(0)
+  shippingPrice    Float        @default(150)
+  internalNotes    String?
+  createdAt        DateTime     @default(now())
+  customer         Customer?    @relation(fields: [customerId], references: [id])
+  material         Material?    @relation(fields: [materialId], references: [id])
+  order            Order?       @relation(fields: [orderId], references: [id])
+  printer          Printer?     @relation(fields: [printerId], references: [id])
+  process          Process?     @relation(fields: [processId], references: [id])
 
   @@map("quote_line_items")
 }
 
-model InternalUser {
-  id           String           @id @default(uuid()) @db.Uuid
-  name         String
-  email        String           @unique
-  passwordHash String
-  role         InternalUserRole @default(sales)
-  isActive     Boolean          @default(true)
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
-  quotes       Quote[]
-
-  @@map("internal_users")
+enum UserRole {
+  admin
+  user
 }
 
 enum OrderStatus {
@@ -342,16 +306,6 @@ enum OrderStatus {
   ready
   shipped
   delivered
-}
-
-enum QuoteStatus {
-  draft
-  pending_review
-  approved
-  sent
-  accepted
-  rejected
-  expired
 }
 
 enum DeliveryMethod {
@@ -381,11 +335,7 @@ enum AnalysisStatus {
   error
 }
 
-enum InternalUserRole {
-  sales
-  ops
-  admin
-}
+
 
 model Project {
   id                  String        @id @default(uuid()) @db.Uuid

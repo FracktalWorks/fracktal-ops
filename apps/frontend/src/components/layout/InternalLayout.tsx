@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
+import { useAuthStore } from '@/store/authStore';
 import {
   LayoutDashboard,
   FileText,
@@ -11,6 +12,8 @@ import {
   Hexagon,
   Users,
   ClipboardList,
+  User,
+  LogOut,
 } from 'lucide-react';
 
 const internalNavItems = [
@@ -23,6 +26,8 @@ const internalNavItems = [
 export function InternalLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const location = useLocation();
+  const navigate = useNavigate();
+  const { isAuthenticated, user, logout } = useAuthStore();
 
   return (
     <div className="flex h-screen bg-background">
@@ -126,9 +131,38 @@ export function InternalLayout() {
         {/* Footer */}
         <div className="border-t border-sidebar-border p-4">
           <div className={cn(
-            'transition-all duration-300 overflow-hidden',
+            'transition-all duration-300 overflow-hidden space-y-4',
             collapsed ? 'opacity-0 h-0' : 'opacity-100'
           )}>
+            {/* User info + logout */}
+            {isAuthenticated && user ? (
+              <div className="flex items-center justify-between border-b border-border/50 pb-4">
+                <div className="flex items-center gap-2 overflow-hidden">
+                  <div className="h-8 w-8 rounded-full bg-amber-500/20 flex items-center justify-center shrink-0">
+                    <User className="h-4 w-4 text-amber-500" />
+                  </div>
+                  <div className="flex flex-col overflow-hidden">
+                    <span className="text-sm font-medium text-foreground truncate">
+                      {user.name}
+                    </span>
+                    <span className="text-[10px] text-muted-foreground truncate">
+                      {user.email}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    logout();
+                    navigate('/internal/login');
+                  }}
+                  className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
+                  title="Logout"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              </div>
+            ) : null}
+
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <div className="h-2 w-2 rounded-full bg-amber-500 animate-pulse" />
               <span>Internal Mode</span>

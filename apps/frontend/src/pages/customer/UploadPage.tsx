@@ -92,12 +92,27 @@ export default function UploadPage() {
 
       geometryHashes.current.add(result.geometryHash);
 
+      // Upload file to Supabase immediately so we have a persistent URL
+      let finalUrl = URL.createObjectURL(fileWithStatus.file);
+      try {
+        setFiles((prev) =>
+          prev.map((f) => f.id === fileWithStatus.id ? { ...f, progress: 85 } : f)
+        );
+        const { uploadFiles } = await import('@/lib/api');
+        const uploadRes = await uploadFiles([fileWithStatus.file]);
+        if (uploadRes.files?.[0]?.url) {
+          finalUrl = uploadRes.files[0].url;
+        }
+      } catch (uploadErr) {
+        console.error('Initial upload failed', uploadErr);
+      }
+
       const analyzed: AnalyzedFile = {
         id: fileWithStatus.id,
         name: fileWithStatus.file.name,
         size: fileWithStatus.file.size,
         type: '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-        url: URL.createObjectURL(fileWithStatus.file),
+        url: finalUrl,
         uploadedAt: new Date(),
         rawFile: fileWithStatus.file,
         geometryHash: result.geometryHash,

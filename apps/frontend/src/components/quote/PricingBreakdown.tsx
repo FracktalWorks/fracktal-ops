@@ -69,12 +69,11 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
   }
 
   const breakdownItems = [
-    { icon: Package,        label: 'Material Cost',   value: pricing.materialCost,    color: 'text-blue-400' },
-    { icon: Clock,          label: 'Machine Time',    value: pricing.machineTimeCost, color: 'text-amber-400' },
-    { icon: Layers,         label: 'Support Cost',    value: pricing.supportCost,     color: 'text-purple-400' },
-    { icon: SquareAsterisk, label: 'Surface Area',    value: pricing.surfaceAreaCost, color: 'text-cyan-400' },
-    { icon: Rocket,         label: 'Startup Cost',    value: pricing.startupCost,     color: 'text-emerald-400' },
-    { icon: Percent,        label: 'Margin',          value: pricing.margin,          color: 'text-primary' },
+    { icon: Package,        label: 'Material Cost',   value: pricing.material_cost,    color: 'text-blue-400' },
+    { icon: Clock,          label: 'Machine Time',    value: pricing.machineTime_price, color: 'text-amber-400' },
+    { icon: Layers,         label: 'Support Cost',    value: pricing.support_cost,      color: 'text-purple-400' },
+    { icon: Rocket,         label: 'Labor Cost',      value: pricing.labor_cost,        color: 'text-emerald-400' },
+    { icon: Percent,        label: 'Margin',          value: pricing.margin_price,      color: 'text-primary' },
   ];
 
   return (
@@ -118,7 +117,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
           <div className="flex items-center justify-between">
             <span className="text-sm text-muted-foreground">Unit Price</span>
             <span className="font-mono font-semibold text-foreground">
-              ₹{pricing.unitPrice.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+              ₹{pricing.unit_price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
             </span>
           </div>
           <div className="flex items-center justify-between">
@@ -127,7 +126,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
             </span>
             <div className="relative">
               <span className="font-mono font-bold text-gradient text-2xl">
-                ₹{pricing.totalPrice.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                ₹{pricing.total_price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
               </span>
               <div className="absolute -inset-2 bg-primary/10 blur-xl rounded-full -z-10" />
             </div>

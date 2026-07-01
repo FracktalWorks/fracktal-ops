@@ -119,7 +119,18 @@ async def get_file(filename: str):
     except HTTPException:
         raise
     except Exception as e:
+        import traceback
+        traceback.print_exc()
+        
+        # Check if it's a Supabase Storage API error indicating file not found
+        error_msg = str(e)
+        if "StorageApiError" in type(e).__name__ or "not_found" in error_msg or "not found" in error_msg.lower():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="File not found in storage"
+            )
+            
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch file: {str(e)}"
+            detail=f"Failed to fetch file: {type(e).__name__} - {str(e)}"
         )
