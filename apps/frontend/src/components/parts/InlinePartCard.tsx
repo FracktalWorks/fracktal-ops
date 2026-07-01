@@ -138,9 +138,11 @@ export function InlinePartCard({
 }: InlinePartCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
 
-  // ── Custom infill toggle state ───────────────────────────────
-  // If infillOptionId is null it means custom mode is active
-  const [isCustomInfill, setIsCustomInfill] = useState<boolean>(infillOptionId === null);
+  // Derive material density, volume, and mass for display below product
+  const selectedMat = materials.find((m) => m.id === materialId);
+  const density = selectedMat?.density ?? 1.24;
+  const volumeCm3 = typeof volumeMm3 === 'number' ? volumeMm3 / 1000 : null;
+  const massGrams = typeof volumeCm3 === 'number' ? volumeCm3 * density : null;
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -307,29 +309,9 @@ export function InlinePartCard({
       )}
     >
       {/* Header with thumbnail */}
-      <div className="relative bg-[#111] p-4">
-        <div className="flex items-center justify-between gap-3">
-          {/* Thumbnail */}
-          <div className="flex items-center justify-center h-16 w-16 shrink-0">
-            {status === 'analyzing' ? (
-              <Loader2 className="h-6 w-6 text-primary animate-spin" />
-            ) : status === 'error' ? (
-              <AlertCircle className="h-6 w-6 text-red-400" />
-            ) : (
-              <ModelThumbnail modelUrl={thumbnailUrl} className="w-14 h-14" onClick={() => setIs3DActive(true)} />
-            )}
-          </div>
-          {/* File name + bounding box */}
-          <div className="min-w-0 flex-1">
-            <h3 className="font-semibold text-white text-sm truncate" title={name}>{name}</h3>
-            {boundingBox && (
-              <p className="text-[10px] text-gray-500 mt-0.5">
-                {boundingBox[0].toFixed(1)} × {boundingBox[1].toFixed(1)} × {boundingBox[2].toFixed(1)} mm
-              </p>
-            )}
-
-          </div>
-          {/* Remove button */}
+      <div className="relative bg-[#111] p-6 flex flex-col items-center justify-center min-h-[140px]">
+        {/* Remove button */}
+        <div className="absolute top-3 right-3 z-10">
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <button
@@ -358,6 +340,52 @@ export function InlinePartCard({
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
+        </div>
+
+        {/* Thumbnail/Preview */}
+        <div className="flex items-center justify-center">
+          {status === 'analyzing' ? (
+            <div className="flex flex-col items-center justify-center gap-2">
+              <Loader2 className="h-8 w-8 text-primary animate-spin" />
+              <span className="text-xs text-gray-500 font-medium">Analyzing model...</span>
+            </div>
+          ) : status === 'error' ? (
+            <div className="flex flex-col items-center justify-center gap-2">
+              <AlertCircle className="h-8 w-8 text-red-400" />
+              <span className="text-xs text-red-400 font-medium">Error analyzing model</span>
+            </div>
+          ) : (
+            <ModelThumbnail 
+              modelUrl={thumbnailUrl} 
+              className="w-24 h-24 rounded-xl" 
+              onClick={() => setIs3DActive(true)} 
+            />
+          )}
+        </div>
+
+        {/* Stats Row: Volume, Density, Mass */}
+        <div className="grid grid-cols-3 gap-2.5 mt-5 w-full">
+          <div className="rounded-lg bg-[#161616] border border-[#222] px-3 py-2 flex flex-col justify-between min-h-[58px] text-left">
+            <span className="text-[9px] font-semibold text-gray-500 uppercase tracking-wider">Volume</span>
+            <span className="text-xs font-mono text-white font-semibold mt-0.5">
+              {typeof volumeCm3 === 'number' ? `${volumeCm3.toFixed(2)}` : '—'}{' '}
+              <span className="text-[10px] text-gray-400 font-normal">cm³</span>
+            </span>
+          </div>
+          <div className="rounded-lg bg-[#161616] border border-[#222] px-3 py-2 flex flex-col justify-between min-h-[58px] text-left">
+            <span className="text-[9px] font-semibold text-gray-500 uppercase tracking-wider">Density</span>
+            <span className="text-xs font-mono text-white font-semibold mt-0.5">
+              {density.toFixed(2)}{' '}
+              <span className="text-[10px] text-gray-400 font-normal">g/cm³</span>
+            </span>
+          </div>
+          <div className="rounded-lg bg-[#161616] border border-[#222] px-3 py-2 flex flex-col justify-between min-h-[58px] text-left">
+            <span className="text-[9px] font-semibold text-gray-500 uppercase tracking-wider">Mass</span>
+            <span className="text-xs font-mono text-white font-semibold mt-0.5">
+              {typeof massGrams === 'number' ? `${massGrams.toFixed(2)}` : '—'}{' '}
+              <span className="text-[10px] text-gray-400 font-normal">g</span>
+            </span>
+          </div>
         </div>
       </div>
 
@@ -753,24 +781,26 @@ export function InlinePartCard({
         <div className="mt-auto border-t border-[#333] bg-[#171717]">
 
           {/* Price row */}
-          <div
-            className={cn(
-              'px-4 py-2.5 transition-all duration-300',
-              isCalculating
-                ? 'bg-cyan-500/10 shadow-[inset_0_0_0_1px_rgba(34,211,238,0.2),0_0_16px_rgba(34,211,238,0.28)]'
-                : 'bg-[#181818]'
-            )}
-          >
-            <span className="text-[10px] uppercase tracking-wide text-gray-400">Instant Price</span>
-            <div className="flex items-end gap-3 mt-0.5">
-              <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-cyan-300">
-                ₹{animatedTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-              </span>
-              <span className="text-[11px] text-emerald-300/90 pb-1">
-                ₹{animatedUnit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / part
-              </span>
+          {calcResult && calcResult.totalPrice > 0 && (
+            <div
+              className={cn(
+                'px-4 py-2.5 transition-all duration-300',
+                isCalculating
+                  ? 'bg-cyan-500/10 shadow-[inset_0_0_0_1px_rgba(34,211,238,0.2),0_0_16px_rgba(34,211,238,0.28)]'
+                  : 'bg-[#181818]'
+              )}
+            >
+              <span className="text-[10px] uppercase tracking-wide text-gray-400">Instant Price</span>
+              <div className="flex items-end gap-3 mt-0.5">
+                <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-cyan-300">
+                  ₹{animatedTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                </span>
+                <span className="text-[11px] text-emerald-300/90 pb-1">
+                  ₹{animatedUnit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / part
+                </span>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Action buttons */}
           <div className="grid grid-cols-2 border-t border-[#333]">
