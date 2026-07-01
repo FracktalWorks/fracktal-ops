@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
 import { useAdminStore } from '@/store/adminStore';
+import { useAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import type { AnalyzedFile } from '@/types/customer';
 import {
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles, analyzeFile, calculatePrice } from '@/lib/api';
+import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/api';
 import { useSearchParams} from 'react-router-dom';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -71,7 +72,9 @@ export default function InternalQuoteBuilder() {
       const fetchOrderForQuote = async () => {
         setIsLoadingOrder(true);
         try {
-          const res = await fetch(`${BACKEND}/api/customers/orders/${orderId}`);
+          const res = await fetch(`${BACKEND}/api/customers/orders/${orderId}`, {
+            headers: getAuthHeaders(),
+          });
           if (!res.ok) throw new Error('Failed to load order');
           const order = await res.json();
           
@@ -122,6 +125,17 @@ export default function InternalQuoteBuilder() {
                 infillPercent: item.jobItem?.infillOption?.percent || 20,
                 quantity: item.quantity,
               });
+              calculateItemPricing(item.id);
+            });
+          }
+          
+          if (order.deliveryMethod === 'standard') {
+            addCustomLineItem({
+              description: 'Standard Shipping',
+              quantity: 1,
+              unitPrice: 150,
+              totalPrice: 150,
+              category: 'shipping'
             });
           }
           
@@ -157,7 +171,9 @@ export default function InternalQuoteBuilder() {
       
       // Fetch the file through our backend proxy to avoid CORS/permissions issues
       const proxyUrl = `${BACKEND}/api/files/${storedFilename}`;
-      const response = await fetch(proxyUrl);
+      const response = await fetch(proxyUrl, {
+        headers: getAuthHeaders(),
+      });
       
       if (!response.ok) throw new Error(`Failed to download file: ${response.statusText}`);
       // Ensure the filename has the correct extension for the slicer service
@@ -192,13 +208,35 @@ export default function InternalQuoteBuilder() {
   const saveQuoteToBackend = async (status: string) => {
     if (!currentInternalQuote) return null;
     
-    // In dev/demo without auth, default to a valid customer and user if missing
+    // Use the logged-in user's ID from authStore as the createdById
+    const authUser = useAuthStore.getState().user;
+    let createdById = authUser?.id || '';
+
+    // Fallback: fetch first internal user if not authenticated
+    if (!createdById) {
+      try {
+        const userRes = await fetch(`${BACKEND}/api/users/?limit=1`, {
+          headers: getAuthHeaders(),
+        }).catch(() => null);
+        if (userRes && userRes.ok) {
+          const userData = await userRes.json();
+          if (userData.users && userData.users.length > 0) {
+            createdById = userData.users[0].id;
+          }
+        }
+      } catch (e) {
+        console.warn("Could not fetch fallback user ID", e);
+      }
+    }
+
+    // In dev/demo without auth, default to a valid customer if missing
     let customerId = currentInternalQuote.customer?.existingCustomerId;
-    let createdById = '';
     
     try {
       if (!customerId) {
-        const custRes = await fetch(`${BACKEND}/api/customers/?limit=1`);
+        const custRes = await fetch(`${BACKEND}/api/customers/?limit=1`, {
+          headers: getAuthHeaders(),
+        });
         if (custRes.ok) {
           const custData = await custRes.json();
           if (custData.customers && custData.customers.length > 0) {
@@ -206,58 +244,56 @@ export default function InternalQuoteBuilder() {
           }
         }
       }
-      
-      const userRes = await fetch(`${BACKEND}/api/users/?limit=1`).catch(() => null);
-      if (userRes && userRes.ok) {
-        const userData = await userRes.json();
-        if (userData.users && userData.users.length > 0) {
-          createdById = userData.users[0].id;
-        }
-      }
     } catch (e) {
-      console.warn("Could not fetch fallback IDs", e);
+      console.warn("Could not fetch fallback customer ID", e);
     }
     
-    // If still missing, we just pass what we have and let the backend handle or fail
+    // If still missing, pass fallback strings and let the backend handle
     if (!customerId) customerId = 'fallback-customer-id';
-    if (!createdById) createdById = 'fallback-user-id';
     
+    // Map current items to the new QuoteLineItem schema
+    const payload = currentInternalQuote.items.map(i => ({
+      customerId: customerId,
+      orderId: orderId || undefined,
+      quantity: i.config.quantity,
+      folderPath: i.file.url,
+      materialId: i.config.materialId,
+      processId: i.config.processId,
+      printerId: i.config.printerId,
+      color: i.config.color,
+      supportType: i.config.supportType || 'none',
+      supportDensity: i.config.supportDensity,
+      internalNotes: i.config.internalNotes,
+      
+      calculatedPrice: i.pricing.calculatedPrice || i.pricing.finalPrice,
+      taxAmount: currentInternalQuote.tax > 0 ? (currentInternalQuote.tax / currentInternalQuote.items.length) : 0,
+      shippingPrice: 150.0,
+      materialCost: i.pricing.breakdown?.material_cost,
+      machineTimeCost: i.pricing.breakdown?.machineTime_price,
+      supportCost: i.pricing.breakdown?.support_cost,
+      laborCost: i.pricing.breakdown?.labor_cost,
+      
+      supportVolumeMm3: i.slicerOutput?.supportVolumeMm3,
+      infillVolumeMm3: i.slicerOutput?.infillVolumeMm3,
+      shellVolumeMm3: i.slicerOutput?.shellVolumeMm3,
+      printTimeSeconds: i.slicerOutput?.printTimeSeconds,
+      filamentGrams: i.slicerOutput?.filamentGrams,
+      layers: i.slicerOutput?.layers,
+    }));
+
     const res = await fetch(`${BACKEND}/api/quotes/`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customerId: customerId,
-        createdById: createdById,
-        status: status,
-        validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-        internalNotes: currentInternalQuote.internalNotes,
-        customerNotes: currentInternalQuote.customerNotes,
-        subtotal: currentInternalQuote.subtotal,
-        taxAmount: currentInternalQuote.tax,
-        totalAmount: currentInternalQuote.total,
-        discountAmount: currentInternalQuote.discount,
-        lineItems: currentInternalQuote.items.map(i => ({
-          quantity: i.config.quantity,
-          label: i.file.name,
-          folderPath: i.file.url,
-          materialId: i.config.materialId,
-          color: i.config.color,
-          infillOptionId: 'infill-id', // fallback
-          supportType: i.config.supportType || 'none',
-          calculatedPrice: i.pricing.calculatedPrice,
-          finalPrice: i.pricing.finalPrice,
-          supportVolumeMm3: i.slicerOutput?.supportVolumeMm3,
-          printTimeSeconds: i.slicerOutput?.printTimeSeconds,
-          filamentGrams: i.slicerOutput?.filamentGrams,
-        }))
-      })
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payload),
     });
+
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
     
-    if (!res.ok) {
-      throw new Error(`Failed to save quote. Backend returned ${res.status}`);
-    }
-    
-    return await res.json();
+    // We saved quote line items successfully.
+    // Clean up current quote and go back to list
+    clearCurrentQuote();
+    navigate('/admin/quotes');
   };
 
   const handleSaveDraft = async () => {
@@ -285,6 +321,16 @@ export default function InternalQuoteBuilder() {
   };
 
   const [isCalculating, setIsCalculating] = useState(false);
+  const [hasCalculated, setHasCalculated] = useState(() => {
+    return currentInternalQuote?.items.some(i => i.pricing.finalPrice > 0) || false;
+  });
+
+  // Re-check hasCalculated when currentInternalQuote is loaded
+  useEffect(() => {
+    if (currentInternalQuote?.items.some(i => i.pricing.finalPrice > 0)) {
+      setHasCalculated(true);
+    }
+  }, [currentInternalQuote?.id]);
 
   const handleCalculate = async () => {
     if (!currentInternalQuote) return;
@@ -324,19 +370,20 @@ export default function InternalQuoteBuilder() {
         });
         
         updateItemPricing(item.id, {
-          calculatedPrice: priceData.unitPrice * item.config.quantity,
-          finalPrice: priceData.totalPrice,
+          calculatedPrice: priceData.unit_price * item.config.quantity,
+          finalPrice: priceData.total_price,
           breakdown: {
-            materialCost: priceData.materialCost,
-            machineTimeCost: priceData.machineTimeCost,
-            supportCost: priceData.supportCost,
-            laborCost: 0,
-            overheadCost: 0,
+            material_cost: priceData.material_cost,
+            machineTime_price: priceData.machineTime_price,
+            support_cost: priceData.support_cost,
+            labor_cost: priceData.labor_cost,
           },
-          margin: priceData.margin,
+          margin_price: priceData.margin_price,
           marginPercent: priceData.marginPercent,
         });
       }
+      
+      setHasCalculated(true);
       
     } catch (err) {
       console.error(err);
@@ -344,6 +391,49 @@ export default function InternalQuoteBuilder() {
     } finally {
       setIsCalculating(false);
     }
+  };
+
+  const aggregateBreakdown = currentInternalQuote?.items.reduce((acc, item) => {
+    const qty = item.config.quantity || 1;
+    return {
+      material_cost:    acc.material_cost    + (item.pricing?.breakdown?.material_cost    || 0) * qty,
+      machineTime_price: acc.machineTime_price + (item.pricing?.breakdown?.machineTime_price || 0) * qty,
+      support_cost:     acc.support_cost     + (item.pricing?.breakdown?.support_cost     || 0) * qty,
+      labor_cost:       acc.labor_cost       + (item.pricing?.breakdown?.labor_cost       || 0) * qty,
+    };
+  }, { material_cost: 0, machineTime_price: 0, support_cost: 0, labor_cost: 0 });
+
+  const handleUpdateBreakdown = (key: keyof InternalPricing['breakdown'], valStr: string) => {
+    const newTotalValue = parseFloat(valStr);
+    if (isNaN(newTotalValue) || !currentInternalQuote || currentInternalQuote.items.length === 0) return;
+    
+    const currentTotal = aggregateBreakdown?.[key] || 0;
+    const diff = newTotalValue - currentTotal;
+    if (diff === 0) return;
+    
+    const firstItem = currentInternalQuote.items[0];
+    const qty = firstItem.config.quantity || 1;
+    const diffPerUnit = diff / qty;
+    
+    const newBreakdown = {
+      ...firstItem.pricing.breakdown,
+      [key]: (firstItem.pricing.breakdown?.[key] || 0) + diffPerUnit
+    };
+    
+    const marginMultiplier = 1 + (firstItem.pricing.marginPercent / 100);
+    const diffFinalPerUnit = diffPerUnit * marginMultiplier;
+    
+    updateItemPricing(firstItem.id, {
+      ...firstItem.pricing,
+      breakdown: newBreakdown as any,
+      calculatedPrice: Math.max(0, firstItem.pricing.calculatedPrice + (diffFinalPerUnit * qty)),
+      finalPrice: Math.max(0, firstItem.pricing.finalPrice + (diffFinalPerUnit * qty)),
+      margin: Math.max(0, firstItem.pricing.margin + (diffPerUnit * (firstItem.pricing.marginPercent / 100) * qty))
+    });
+    
+    setTimeout(() => {
+      recalculateTotals();
+    }, 50);
   };
 
   if (!currentInternalQuote || isLoadingOrder) {
@@ -623,8 +713,39 @@ export default function InternalQuoteBuilder() {
                 <p>Some parts require analysis.</p>
                 <p className="text-xs opacity-80 mt-1">Please analyze all parts to view the complete pricing summary.</p>
               </div>
+            ) : !hasCalculated ? (
+              <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
+                <DollarSign className="h-6 w-6 mb-2 opacity-50" />
+                <p>Ready to quote.</p>
+                <p className="text-xs opacity-80 mt-1">Click Calculate to generate pricing breakdown.</p>
+              </div>
             ) : (
               <>
+                {/* Cost Breakdown */}
+                <div className="space-y-3 pb-3 border-b border-border">
+                  <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Cost Breakdown</h3>
+                  {[
+                    { label: 'Material Cost',   key: 'material_cost'    as const },
+                    { label: 'Machine Time',    key: 'machineTime_price' as const },
+                    { label: 'Support Cost',    key: 'support_cost'     as const },
+                    { label: 'Labor Cost',      key: 'labor_cost'       as const },
+                  ].map(({ label, key }) => (
+                    <div key={key} className="flex justify-between items-center text-sm">
+                      <span className="text-muted-foreground">{label}</span>
+                      <div className="flex items-center gap-1">
+                        <span className="text-muted-foreground">₹</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          className="input-field w-20 py-1 px-2 h-7 text-right font-mono"
+                          defaultValue={aggregateBreakdown?.[key]?.toFixed(2) || '0.00'}
+                          onBlur={(e) => handleUpdateBreakdown(key, e.target.value)}
+                          key={`${key}-${aggregateBreakdown?.[key]}`} // Re-render when value changes
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
                 {/* Items breakdown */}
                 <div className="space-y-2 text-sm">
                   <div className="flex justify-between">
@@ -722,7 +843,7 @@ export default function InternalQuoteBuilder() {
               <button 
                 onClick={handleCalculate} 
                 disabled={isCalculating || currentInternalQuote.items.some(i => i.file.volumeMm3 === 0)} 
-                className="w-full btn-primary bg-primary/10 text-primary hover:bg-primary/20"
+                className="w-full btn-primary"
               >
                 {isCalculating ? (
                   <Loader2 className="h-4 w-4 animate-spin mx-auto" />

@@ -1,9 +1,33 @@
 from typing import Optional
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
+from app.api.routes.auth import require_role
 
 router = APIRouter()
+
+# Public router — no auth required (customer-facing)
+public_router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# GET  /  — Public list of active precision levels
+# ──────────────────────────────────────────────
+
+@public_router.get("/")
+async def get_precision_options_public():
+    """Return all active precision levels ordered by layerHeightMm ascending (public, no auth)."""
+    try:
+        precision_levels = await db.precisionoption.find_many(
+            where={"isActive": True},
+            order={"layerHeightMm": "asc"},
+        )
+        return {"precisionLevels": precision_levels}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch precision levels: {str(e)}",
+        )
 
 
 # ──────────────────────────────────────────────
@@ -49,7 +73,7 @@ async def get_precision_levels():
 # POST  /  — Create a new precision level
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED)
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
 async def create_precision_level(body: PrecisionCreate):
     """
     Create a new precision level.
@@ -90,7 +114,7 @@ async def create_precision_level(body: PrecisionCreate):
 # PATCH  /{precision_id}  — Partially update a precision level
 # ──────────────────────────────────────────────
 
-@router.patch("/{precision_id}")
+@router.patch("/{precision_id}", dependencies=[Depends(require_role(["admin"]))])
 async def update_precision_level(precision_id: str, body: PrecisionUpdate):
     """
     Partially update an existing precision level.
@@ -156,7 +180,7 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate):
 # DELETE  /{precision_id}  — Delete a precision level
 # ──────────────────────────────────────────────
 
-@router.delete("/{precision_id}", status_code=status.HTTP_200_OK)
+@router.delete("/{precision_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
 async def delete_precision_level(precision_id: str):
     """Delete a precision level by its UUID."""
     try:

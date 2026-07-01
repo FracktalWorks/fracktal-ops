@@ -78,6 +78,10 @@ class ConfirmOrderItemPayload(BaseModel):
     color: Optional[str] = None
     processName: str = "FDM"
     folderPath: Optional[str] = None
+    infillOptionId: Optional[str] = None    # UUID from infill_options table
+    precisionOptionId: Optional[str] = None # UUID from precision_options table
+    infillLabel: Optional[str] = None       # denormalized label e.g. "Light (20%)"
+    precisionLabel: Optional[str] = None    # denormalized label e.g. "Standard"
 
 
 class ConfirmOrderRequest(BaseModel):
@@ -155,7 +159,13 @@ async def confirm_order(body: ConfirmOrderRequest):
 
         # Link to logged-in user if provided
         if body.userId:
-            order_data["userId"] = body.userId
+            user_exists = await db.user.find_unique(where={"id": body.userId})
+            if user_exists:
+                order_data["userId"] = body.userId
+                # Also link to their Customer profile if it exists
+                customer = await db.customer.find_first(where={"userId": body.userId})
+                if customer:
+                    order_data["customerId"] = customer.id
 
         order = await db.order.create(
             data=order_data,
@@ -164,7 +174,7 @@ async def confirm_order(body: ConfirmOrderRequest):
         # Create OrderItems
         order_items_data = []
         for item in body.items:
-            order_items_data.append({
+            item_data = {
                 "quantity":     item.quantity,
                 "unitPrice":    item.unitPrice,
                 "totalPrice":   item.totalPrice,
@@ -173,7 +183,21 @@ async def confirm_order(body: ConfirmOrderRequest):
                 "color":        item.color,
                 "processName":  item.processName,
                 "folderPath":   item.folderPath,
-            })
+                "infillLabel":  item.infillLabel,
+                "precisionLabel": item.precisionLabel,
+            }
+            # Link FK to infill_options if a valid UUID is provided
+            if item.infillOptionId:
+                infill_exists = await db.infilloption.find_unique(where={"id": item.infillOptionId})
+                if infill_exists:
+                    item_data["infillOptionId"] = item.infillOptionId
+            # Link FK to precision_options if a valid UUID is provided
+            if item.precisionOptionId:
+                precision_exists = await db.precisionoption.find_unique(where={"id": item.precisionOptionId})
+                if precision_exists:
+                    item_data["precisionOptionId"] = item.precisionOptionId
+            order_items_data.append(item_data)
+
 
         order = await db.order.update(
             where={"id": order.id},

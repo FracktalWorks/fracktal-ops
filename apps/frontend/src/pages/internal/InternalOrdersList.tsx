@@ -5,6 +5,7 @@ import {
   Search, Filter, Loader2, AlertCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getAuthHeaders } from '@/lib/api';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -50,7 +51,9 @@ export default function InternalOrdersList() {
     const fetchOrders = async () => {
       try {
         setLoading(true);
-        const res = await fetch(`${BACKEND}/api/customers/orders/all?limit=200`);
+        const res = await fetch(`${BACKEND}/api/customers/orders/all?limit=200`, {
+          headers: getAuthHeaders(),
+        });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         setOrders(data.orders || []);

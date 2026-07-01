@@ -37,13 +37,12 @@ export interface InternalPricing {
   overridePrice?: number;
   finalPrice: number;
   breakdown: {
-    materialCost: number;
-    machineTimeCost: number;
-    supportCost: number;
-    laborCost: number;
-    overheadCost: number;
+    material_cost: number;
+    machineTime_price: number;
+    support_cost: number;
+    labor_cost: number;
   };
-  margin: number;
+  margin_price: number;
   marginPercent: number;
 }
 

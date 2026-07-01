@@ -53,15 +53,15 @@ export interface SlicerOutput {
 }
 
 export interface PricingBreakdown {
-  materialCost: number;
-  machineTimeCost: number;
-  supportCost: number;
-  surfaceAreaCost: number;
-  startupCost: number;
-  margin: number;
+  material_cost: number;
+  machineTime_price: number;
+  support_cost: number;
+  labor_cost: number;
+  margin_price: number;
   marginPercent: number;
-  unitPrice: number;
-  totalPrice: number;
+  unit_price: number;
+  total_price: number;
+  shipping_price: number;
   calculatedPrice: number;
   minimumApplied: boolean;
 }

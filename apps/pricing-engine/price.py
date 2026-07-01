@@ -35,21 +35,22 @@ Input Schema (JSON on stdin):
 
 Output Schema (JSON on stdout):
 {
-    "unitPrice": float,
-    "totalPrice": float,
-    "breakdown": {
-        "materialCost": float,
-        "machineTimeCost": float,
-        "supportCost": float,
-        "surfaceAreaCost": float,
-        "startupCost": float
+    "total_price": float,          # unit_price × quantity
+    "unit_price": float,           # cost_price + margin  (≥ minimum floor)
+    "shipping_price": float,       # shipping cost for the whole order
+    "break_down": {
+        "material_cost": float,    # filament weight × rate_per_gram
+        "machineTime_price": float,# print_time_hrs × printer_cost × precision_mul
+        "support_cost": float,     # support material cost
+        "labor_cost": float        # setup + surface finishing labour
     },
-    "margin": float,
-    "marginPercent": float,
-    "calculatedPrice": float,
-    "minimumApplied": bool
-}
+    "margin_price": float,         # absolute margin applied (₹)
+    "marginPercent": float,        # effective margin percentage (%)
+    "calculatedPrice": float,      # pre-floor unit price (internal)
+    "minimumApplied": bool         # true when minimum floor was used
+}"""
 
+"""
 Pricing Variables Reference
 ============================
 Each material entry (in MATERIALS below, or injected via resolvedMaterial)
@@ -194,10 +195,21 @@ PRECISION_FACTORS: dict[str, float] = {
 # ---------------------------------------------------------------------------
 DEFAULT_MARGIN_PERCENT:      float = 25.0
 DEFAULT_PRICE_PER_AREA:      float = 0.01    # ₹/mm²
-DEFAULT_STARTUP_COST_BASE:   float = 50.0    # ₹ per job
-DEFAULT_PRINTER_COST_PER_HR: float = 80.0    # ₹/hour
+DEFAULT_STARTUP_COST_BASE:   float = 100.0   # ₹ per job
+DEFAULT_PRINTER_COST_PER_HR: float = 100.0   # ₹/hour
 SUPPORT_COST_FACTOR:         float = 0.5     # support material is cheaper / wasted
 MINIMUM_UNIT_PRICE:          float = 150.0   # INR floor
+
+# Shipping constants
+# Estimated part weight = filament_grams × SHIPPING_WEIGHT_BUFFER (packaging overhead)
+# Shipping rate is charged per kg of gross weight with a minimum flat charge.
+SHIPPING_WEIGHT_BUFFER:      float = 1.20    # 20% packaging overhead
+SHIPPING_RATE_PER_KG:        float = 80.0    # ₹/kg
+SHIPPING_MINIMUM:            float = 40.0    # ₹ minimum per order
+
+# Labor is calculated as the sum of the surface-area finishing cost and the
+# amortised startup / setup cost — both represent manual operator effort.
+LABOR_COST_FACTOR:           float = 1.0     # multiplier reserved for future scaling
 
 
 def _get(material: dict, key: str, default: float) -> float:
@@ -274,23 +286,22 @@ def calculate_price(payload: dict) -> dict:
     support_grams   = support_vol_mm3 * (density / 1000.0)
     support_cost    = support_grams * rate_per_gram * SUPPORT_COST_FACTOR
 
-    # ── 4. Surface area cost ───────────────────────────────────────────────
-    # Captures complexity of the part surface (detail, post-processing effort)
+    # ── 4. Labor cost (setup + surface finishing) ──────────────────────────
+    # Labor encompasses two manual-effort components:
+    #   a) Surface area finishing cost — proportional to part complexity
+    #   b) Startup / setup cost       — amortised fixed effort over quantity
+    # Both are scaled by LABOR_COST_FACTOR for future calibration.
     surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
     surface_area_cost = surface_area_mm2 * price_per_area
-
-    # ── 5. Startup / setup cost (amortised over quantity) ──────────────────
-    # Fixed setup cost is distributed across all parts in the batch.
-    # Precision multiplier applies: finer layers → more calibration effort.
-    startup_cost = (startup_cost_base * precision_mul) / quantity
+    startup_cost      = (startup_cost_base * precision_mul) / quantity
+    labor_cost        = (surface_area_cost + startup_cost) * LABOR_COST_FACTOR
 
     # ── Subtotal (cost price) ──────────────────────────────────────────────
     cost_price = (
         material_cost
         + machine_cost
         + support_cost
-        + surface_area_cost
-        + startup_cost
+        + labor_cost
     )
 
     # ── Margin ─────────────────────────────────────────────────────────────
@@ -312,18 +323,24 @@ def calculate_price(payload: dict) -> dict:
     # ── Total price (quantity) ─────────────────────────────────────────────
     total_price = unit_price * quantity
 
+    # ── 5. Shipping price ──────────────────────────────────────────────────
+    # Gross weight = filament used × packaging overhead buffer, scaled by qty.
+    # Charged at ₹/kg with a minimum floor per order.
+    gross_weight_kg  = (filament_grams * SHIPPING_WEIGHT_BUFFER * quantity) / 1000.0
+    shipping_price   = max(gross_weight_kg * SHIPPING_RATE_PER_KG, SHIPPING_MINIMUM)
+
     # ── Round all monetary values to 2 decimal places ─────────────────────
     return {
-        "unitPrice":  round(unit_price, 2),
-        "totalPrice": round(total_price, 2),
-        "breakdown": {
-            "materialCost":    round(material_cost, 2),
-            "machineTimeCost": round(machine_cost, 2),
-            "supportCost":     round(support_cost, 2),
-            "surfaceAreaCost": round(surface_area_cost, 2),
-            "startupCost":     round(startup_cost, 2),
+        "total_price":    round(total_price, 2),
+        "unit_price":     round(unit_price, 2),
+        "shipping_price": round(shipping_price, 2),
+        "break_down": {
+            "material_cost":    round(material_cost, 2),
+            "machineTime_price": round(machine_cost, 2),
+            "support_cost":     round(support_cost, 2),
+            "labor_cost":       round(labor_cost, 2),
         },
-        "margin":          round(margin_value, 2),
+        "margin_price":    round(margin_value, 2),
         "marginPercent":   round(margin_pct, 2),
         "calculatedPrice": round(calculated_unit, 2),
         "minimumApplied":  minimum_applied,

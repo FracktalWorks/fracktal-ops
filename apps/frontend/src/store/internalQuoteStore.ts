@@ -123,13 +123,12 @@ const calculateInternalPricing = (
     calculatedPrice: Math.round(calculatedPrice),
     finalPrice: Math.round(calculatedPrice),
     breakdown: {
-      materialCost: Math.round(materialCost),
-      machineTimeCost: Math.round(machineTimeCost),
-      supportCost: Math.round(supportCost),
-      laborCost: Math.round(laborCost),
-      overheadCost: Math.round(overheadCost),
+      material_cost:    Math.round(materialCost),
+      machineTime_price: Math.round(machineTimeCost),
+      support_cost:     Math.round(supportCost),
+      labor_cost:       Math.round(laborCost + overheadCost),
     },
-    margin: Math.round(margin * config.quantity),
+    margin_price: Math.round(margin * config.quantity),
     marginPercent: 35,
   };
 };
@@ -234,7 +233,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           const pricing = calculateInternalPricing(file, config, slicerOutput);
           
           return {
-            id: crypto.randomUUID(),
+            id: file.id || crypto.randomUUID(),
             file,
             config,
             pricing,

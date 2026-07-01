@@ -29,7 +29,15 @@ export default function LoginPage() {
         type: 'success',
       });
       
-      navigate('/');
+      // Redirect based on user role
+      const role = data.user.role || 'customer';
+      if (role === 'admin') {
+        navigate('/admin');
+      } else if (role === 'internal') {
+        navigate('/internal');
+      } else {
+        navigate('/');
+      }
     } catch (err: any) {
       addNotification({
         title: 'Login Failed',

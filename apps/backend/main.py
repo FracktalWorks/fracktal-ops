@@ -12,6 +12,8 @@ from app.api.routes import processes
 from app.api.routes import printers
 from app.api.routes import infill
 from app.api.routes import precision
+from app.api.routes.infill import public_router as infill_public_router
+from app.api.routes.precision import public_router as precision_public_router
 from app.api.routes import projects
 from app.api.routes import customer
 from app.api.routes import quotes
@@ -44,12 +46,14 @@ app.include_router(upload.router,     prefix="/api/files",             tags=["fi
 app.include_router(materials.router,  prefix="/api/admin/materials",   tags=["materials"])
 app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["processes"])
 app.include_router(printers.router,   prefix="/api/admin/printers",    tags=["printers"])
-app.include_router(infill.router,     prefix="/api/admin/infill",       tags=["infill"])
-app.include_router(precision.router,  prefix="/api/admin/precision",    tags=["precision"])
-app.include_router(projects.router,   prefix="/api/projects",           tags=["projects"])
-app.include_router(customer.router,   prefix="/api/customers",          tags=["customers"])
-app.include_router(quotes.router,     prefix="/api/quotes",              tags=["quotes"])
-app.include_router(auth.router,       prefix="/api/auth",                tags=["auth"])
+app.include_router(infill.router,           prefix="/api/admin/infill",   tags=["infill"])
+app.include_router(precision.router,        prefix="/api/admin/precision", tags=["precision"])
+app.include_router(infill_public_router,    prefix="/api/infill",          tags=["infill-public"])
+app.include_router(precision_public_router, prefix="/api/precision",       tags=["precision-public"])
+app.include_router(projects.router,         prefix="/api/projects",        tags=["projects"])
+app.include_router(customer.router,         prefix="/api/customers",       tags=["customers"])
+app.include_router(quotes.router,           prefix="/api/quotes",          tags=["quotes"])
+app.include_router(auth.router,             prefix="/api/auth",            tags=["auth"])
 
 def main():
     print("Hello from Backend")

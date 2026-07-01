@@ -28,7 +28,7 @@ import {
   getRecommendedProcesses,
 } from '@/lib/applicationMapping';
 
-/** Maps precision name → pricing-engine precisionId */
+/** Maps precision name → pricing-engine precisionId (legacy fallback) */
 const PRECISION_ID_MAP: Record<string, string> = {
   '1': 'draft',
   '2': 'standard',
@@ -53,7 +53,11 @@ export interface InlinePartCardProps {
   color: string;
   colors: string[];
   infillPercent: number;
+  infillOptionId: string | null;
+  infillOptions: Array<{ id: string; name: string; percent: number; description?: string }>;
   precisionId: string;
+  precisionOptionId: string | null;
+  precisionOptions: Array<{ id: string; name: string; layerHeight: number; description?: string }>;
   quantity: number;
 
   // Process / application (from store)
@@ -72,6 +76,9 @@ export interface InlinePartCardProps {
     materialId?: string;
     color?: string;
     infillPercent?: number;
+    infillOptionId?: string | null;
+    precisionId?: string;
+    precisionOptionId?: string | null;
     quantity?: number;
     applicationCategoryId?: string | null;
     subApplicationId?: string | null;
@@ -107,7 +114,11 @@ export function InlinePartCard({
   color,
   colors,
   infillPercent,
+  infillOptionId,
+  infillOptions,
   precisionId,
+  precisionOptionId,
+  precisionOptions,
   quantity,
   processes,
   applicationCategoryId,
@@ -226,12 +237,21 @@ export function InlinePartCard({
     setCalcResult(null);
     setSlicerResult(null);
 
+    // Resolve layer height from the selected precision option or fall back to legacy mapping
+    const selectedPrecision = precisionOptions.find((p) => p.id === precisionOptionId);
+    const layerHeight = selectedPrecision
+      ? selectedPrecision.layerHeight
+      : precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2;
+    const qualityType = selectedPrecision
+      ? (selectedPrecision.layerHeight >= 0.25 ? 'draft' : selectedPrecision.layerHeight <= 0.15 ? 'high' : 'normal')
+      : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
+
     try {
       const analysis = await slicerAnalyze({
         file:          fileToAnalyze,
         infillPercent,
-        layerHeight:   precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2,
-        qualityType:   precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal',
+        layerHeight,
+        qualityType,
         supportEnabled: true,
       });
       setSlicerResult(analysis);
@@ -499,25 +519,152 @@ export function InlinePartCard({
 
               {/* Infill — only for FDM */}
               {isFDM && (
-                <div>
-                  <label className="block text-xs font-medium text-gray-300 mb-1.5">
-                    Infill: {infillPercent}%
-                  </label>
-                  <input
-                    type="range"
-                    min="10"
-                    max="100"
-                    step="5"
-                    value={infillPercent}
-                    onChange={(e) => { onConfigChange({ infillPercent: parseInt(e.target.value) }); setCalcResult(null); }}
-                    className="w-full h-2 bg-[#111] rounded-lg appearance-none cursor-pointer accent-primary"
-                  />
-                  <div className="flex justify-between text-xs text-gray-400 mt-1">
-                    <span>Light</span>
-                    <span>Solid</span>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-medium text-gray-300">
+                      Infill
+                    </label>
+                    {infillOptions.length > 0 && (
+                      <button
+                        onClick={() => {
+                          const next = !isCustomInfill;
+                          setIsCustomInfill(next);
+                          if (!next) {
+                            // switching back to preset: pick the closest option
+                            const closest = infillOptions.reduce((prev, curr) =>
+                              Math.abs(curr.percent - infillPercent) < Math.abs(prev.percent - infillPercent) ? curr : prev
+                            );
+                            onConfigChange({
+                              infillOptionId: closest.id,
+                              infillPercent: closest.percent,
+                            });
+                            setCalcResult(null);
+                          } else {
+                            // switching to custom: clear the FK
+                            onConfigChange({ infillOptionId: null });
+                          }
+                        }}
+                        className={cn(
+                          'text-[10px] px-2 py-0.5 rounded-full border transition-colors',
+                          isCustomInfill
+                            ? 'border-primary/60 bg-primary/10 text-primary'
+                            : 'border-[#444] bg-[#1a1a1a] text-gray-400 hover:border-[#555] hover:text-gray-300'
+                        )}
+                      >
+                        {isCustomInfill ? '✦ Custom' : 'Custom'}
+                      </button>
+                    )}
                   </div>
+
+                  {/* DB Dropdown — shown when not in custom mode and options exist */}
+                  {!isCustomInfill && infillOptions.length > 0 ? (
+                    <select
+                      value={infillOptionId ?? ''}
+                      onChange={(e) => {
+                        const selected = infillOptions.find((o) => o.id === e.target.value);
+                        if (selected) {
+                          onConfigChange({
+                            infillOptionId: selected.id,
+                            infillPercent: selected.percent,
+                          });
+                          setCalcResult(null);
+                        }
+                      }}
+                      className="w-full px-3 py-2 bg-[#111] border border-[#333] rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary"
+                    >
+                      {infillOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.name} ({opt.percent}%)
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    /* Custom slider — shown when custom mode or no DB options */
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-xs text-gray-400">Light</span>
+                        <span className="text-xs font-semibold text-white font-mono">{infillPercent}%</span>
+                        <span className="text-xs text-gray-400">Solid</span>
+                      </div>
+                      <input
+                        type="range"
+                        min="5"
+                        max="100"
+                        step="5"
+                        value={infillPercent}
+                        onChange={(e) => {
+                          onConfigChange({
+                            infillPercent: parseInt(e.target.value),
+                            infillOptionId: null, // custom
+                          });
+                          setCalcResult(null);
+                        }}
+                        className="w-full h-2 bg-[#111] rounded-lg appearance-none cursor-pointer accent-primary"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
+
+              {/* Precision — button-group from DB */}
+              <div>
+                <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                  Precision
+                </label>
+                {precisionOptions.length > 0 ? (
+                  <div className="flex gap-2 flex-wrap">
+                    {precisionOptions.map((opt) => {
+                      const isSelected = precisionOptionId === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          onClick={() => {
+                            onConfigChange({
+                              precisionOptionId: opt.id,
+                              precisionId: opt.id,
+                            });
+                            setCalcResult(null);
+                          }}
+                          title={opt.description || `${opt.layerHeight}mm layer height`}
+                          className={cn(
+                            'flex-1 min-w-[60px] flex flex-col items-center justify-center gap-0.5 rounded-lg border py-2 px-1.5 text-center transition-all duration-150',
+                            isSelected
+                              ? 'border-primary bg-primary/15 text-primary shadow-[0_0_8px_rgba(var(--primary-rgb),0.25)]'
+                              : 'border-[#333] bg-[#111] text-gray-400 hover:border-[#444] hover:text-gray-300'
+                          )}
+                        >
+                          <span className="text-[11px] font-semibold leading-tight">{opt.name}</span>
+                          <span className="text-[9px] opacity-70 font-mono">{opt.layerHeight}mm</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  /* Fallback: legacy 3-button group */
+                  <div className="flex gap-2">
+                    {(['1', '2', '3'] as const).map((pid) => {
+                      const labels = { '1': 'Draft', '2': 'Standard', '3': 'Fine' };
+                      const heights = { '1': '0.3mm', '2': '0.2mm', '3': '0.1mm' };
+                      const isSelected = precisionId === pid;
+                      return (
+                        <button
+                          key={pid}
+                          onClick={() => { onConfigChange({ precisionId: pid, precisionOptionId: null }); setCalcResult(null); }}
+                          className={cn(
+                            'flex-1 flex flex-col items-center gap-0.5 rounded-lg border py-2 px-1 text-center transition-all duration-150',
+                            isSelected
+                              ? 'border-primary bg-primary/15 text-primary'
+                              : 'border-[#333] bg-[#111] text-gray-400 hover:border-[#444] hover:text-gray-300'
+                          )}
+                        >
+                          <span className="text-[11px] font-semibold">{labels[pid]}</span>
+                          <span className="text-[9px] opacity-70 font-mono">{heights[pid]}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               {/* Quantity */}
               <div>

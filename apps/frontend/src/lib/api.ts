@@ -26,14 +26,44 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
+// ── Auth Headers helper (for raw fetch() calls) ───────────────────────────
+export const getAuthHeaders = (): Record<string, string> => {
+  const token = useAuthStore.getState().token;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+};
+
 // ── Auth API ───────────────────────────────────────────────────────────────
 export const registerUser = async (data: any) => {
   const response = await apiClient.post('/auth/register', data);
   return response.data;
 };
 
+export const registerInternalUser = async (data: any) => {
+  const response = await apiClient.post('/auth/internal/register', data);
+  return response.data;
+};
+
 export const loginUser = async (data: any) => {
   const response = await apiClient.post('/auth/login', data);
+  return response.data;
+};
+
+export const loginInternalUser = async (data: any) => {
+  const response = await apiClient.post('/auth/internal/login', data);
+  return response.data;
+};
+
+export const loginAdminUser = async (data: any) => {
+  const response = await apiClient.post('/auth/admin/login', data);
+  return response.data;
+};
+
+export const registerAdminUser = async (data: any) => {
+  const response = await apiClient.post('/auth/admin/register', data);
   return response.data;
 };
 
@@ -166,16 +196,16 @@ export interface CalculateRequest {
  */
 export const calculatePrice = async (request: CalculateRequest): Promise<PricingBreakdown> => {
   const response = await pricingClient.post<{
-    unitPrice: number;
-    totalPrice: number;
-    breakdown: {
-      materialCost: number;
-      machineTimeCost: number;
-      supportCost: number;
-      surfaceAreaCost: number;
-      startupCost: number;
+    total_price: number;
+    unit_price: number;
+    shipping_price: number;
+    break_down: {
+      material_cost: number;
+      machineTime_price: number;
+      support_cost: number;
+      labor_cost: number;
     };
-    margin: number;
+    margin_price: number;
     marginPercent: number;
     calculatedPrice: number;
     minimumApplied: boolean;
@@ -183,16 +213,16 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
 
   const d = response.data;
   return {
-    materialCost:    d.breakdown.materialCost,
-    machineTimeCost: d.breakdown.machineTimeCost,
-    supportCost:     d.breakdown.supportCost,
-    surfaceAreaCost: d.breakdown.surfaceAreaCost,
-    startupCost:     d.breakdown.startupCost,
-    margin:          d.margin,
-    marginPercent:   d.marginPercent,
-    unitPrice:       d.unitPrice,
-    totalPrice:      d.totalPrice,
-    calculatedPrice: d.calculatedPrice,
-    minimumApplied:  d.minimumApplied,
+    material_cost:    d.break_down.material_cost,
+    machineTime_price: d.break_down.machineTime_price,
+    support_cost:     d.break_down.support_cost,
+    labor_cost:       d.break_down.labor_cost,
+    margin_price:     d.margin_price,
+    marginPercent:    d.marginPercent,
+    unit_price:       d.unit_price,
+    total_price:      d.total_price,
+    shipping_price:   d.shipping_price,
+    calculatedPrice:  d.calculatedPrice,
+    minimumApplied:   d.minimumApplied,
   };
 };

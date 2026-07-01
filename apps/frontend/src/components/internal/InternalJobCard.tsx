@@ -104,41 +104,25 @@ export function InternalJobCard({
 
           {/* Price or Analyze Button */}
           <div className="text-right">
-            {volumeCm3 === 0 ? (
-              onAnalyze && (
-                <button
-                  onClick={async () => {
-                    setIsAnalyzing(true);
-                    try {
-                      await onAnalyze();
-                    } finally {
-                      setIsAnalyzing(false);
-                    }
-                  }}
-                  disabled={isAnalyzing}
-                  className="btn-primary py-1 px-3 text-xs rounded-lg"
-                >
-                  {isAnalyzing ? (
-                    <span className="flex items-center gap-2"><Loader2 className="h-3 w-3 animate-spin" /> Analyzing</span>
-                  ) : (
-                    'Analyze Part'
-                  )}
-                </button>
-              )
-            ) : (
-              <>
-                <p className="font-mono font-bold text-lg text-foreground">
-                  ₹{item.pricing.finalPrice.toLocaleString()}
-                </p>
-                {item.pricing.overridePrice && (
-                  <p className="text-xs text-muted-foreground line-through">
-                    ₹{item.pricing.calculatedPrice.toLocaleString()}
-                  </p>
+            {volumeCm3 === 0 && onAnalyze && (
+              <button
+                onClick={async () => {
+                  setIsAnalyzing(true);
+                  try {
+                    await onAnalyze();
+                  } finally {
+                    setIsAnalyzing(false);
+                  }
+                }}
+                disabled={isAnalyzing}
+                className="btn-primary py-1 px-3 text-xs rounded-lg"
+              >
+                {isAnalyzing ? (
+                  <span className="flex items-center gap-2"><Loader2 className="h-3 w-3 animate-spin" /> Analyzing</span>
+                ) : (
+                  'Analyze Part'
                 )}
-                <p className="text-xs text-success">
-                  +₹{item.pricing.margin.toLocaleString()} margin
-                </p>
-              </>
+              </button>
             )}
           </div>
         </div>
@@ -272,37 +256,31 @@ export function InternalJobCard({
                 <div className="flex justify-between">
                   <span className="text-slate-500">material</span>
                   <span className="text-emerald-400">
-                    ₹{item.pricing.breakdown.materialCost}
+                    ₹{item.pricing.breakdown.material_cost}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">machine_time</span>
                   <span className="text-emerald-400">
-                    ₹{item.pricing.breakdown.machineTimeCost}
+                    ₹{item.pricing.breakdown.machineTime_price}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">support</span>
                   <span className="text-emerald-400">
-                    ₹{item.pricing.breakdown.supportCost}
+                    ₹{item.pricing.breakdown.support_cost}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">labor</span>
                   <span className="text-emerald-400">
-                    ₹{item.pricing.breakdown.laborCost}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">overhead</span>
-                  <span className="text-emerald-400">
-                    ₹{item.pricing.breakdown.overheadCost}
+                    ₹{item.pricing.breakdown.labor_cost}
                   </span>
                 </div>
                 <div className="flex justify-between pt-1 border-t border-slate-700">
                   <span className="text-slate-400">margin</span>
                   <span className="text-yellow-400">
-                    ₹{item.pricing.margin} ({item.pricing.marginPercent}%)
+                    ₹{item.pricing.margin_price} ({item.pricing.marginPercent}%)
                   </span>
                 </div>
               </div>

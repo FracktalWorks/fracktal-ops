@@ -3,8 +3,19 @@ import { persist } from 'zustand/middleware';
 import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
 import type { PrinterOption, ProcessOption } from '@/types/internal';
 import axios from 'axios';
+import { useAuthStore } from '@/store/authStore';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
+
+// Create an axios instance that attaches auth headers
+const adminApi = axios.create({ baseURL: API_BASE_URL });
+adminApi.interceptors.request.use((config) => {
+  const token = useAuthStore.getState().token;
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
 
 // ===========================================
 // ADMIN STORE - Configuration management
@@ -139,7 +150,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Materials
       addMaterial: async (material) => {
         try {
-          await axios.post(`${API_BASE_URL}/admin/materials/`, {
+          await adminApi.post(`${API_BASE_URL}/admin/materials/`, {
             name: material.name,
             colors: material.colors,
             density: material.density,
@@ -154,7 +165,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateMaterial: async (id, updates) => {
         try {
-          await axios.patch(`${API_BASE_URL}/admin/materials/${id}`, {
+          await adminApi.patch(`${API_BASE_URL}/admin/materials/${id}`, {
             name: updates.name,
             colors: updates.colors,
             density: updates.density,
@@ -172,7 +183,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteMaterial: async (id) => {
         try {
-          await axios.delete(`${API_BASE_URL}/admin/materials/${id}`);
+          await adminApi.delete(`${API_BASE_URL}/admin/materials/${id}`);
         } catch (err) {
           console.error("Failed to delete material in backend:", err);
         }
@@ -198,7 +209,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Infill
       addInfillOption: async (option) => {
         try {
-          const res = await axios.post(`${API_BASE_URL}/admin/infill/`, {
+          const res = await adminApi.post(`${API_BASE_URL}/admin/infill/`, {
             label: option.name,
             percent: option.percent,
             description: option.description,
@@ -220,7 +231,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateInfillOption: async (id, updates) => {
         try {
-          await axios.patch(`${API_BASE_URL}/admin/infill/${id}`, {
+          await adminApi.patch(`${API_BASE_URL}/admin/infill/${id}`, {
             label: updates.name,
             percent: updates.percent,
             description: updates.description,
@@ -236,7 +247,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteInfillOption: async (id) => {
         try {
-          await axios.delete(`${API_BASE_URL}/admin/infill/${id}`);
+          await adminApi.delete(`${API_BASE_URL}/admin/infill/${id}`);
         } catch (err) {
           console.error("Failed to delete infill option in backend:", err);
         }
@@ -248,7 +259,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Precision
       addPrecisionOption: async (option) => {
         try {
-          const res = await axios.post(`${API_BASE_URL}/admin/precision/`, {
+          const res = await adminApi.post(`${API_BASE_URL}/admin/precision/`, {
             name: option.name,
             sizeInMm: option.layerHeight,
             description: option.description,
@@ -270,7 +281,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updatePrecisionOption: async (id, updates) => {
         try {
-          await axios.patch(`${API_BASE_URL}/admin/precision/${id}`, {
+          await adminApi.patch(`${API_BASE_URL}/admin/precision/${id}`, {
             name: updates.name,
             sizeInMm: updates.layerHeight,
             description: updates.description,
@@ -286,7 +297,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deletePrecisionOption: async (id) => {
         try {
-          await axios.delete(`${API_BASE_URL}/admin/precision/${id}`);
+          await adminApi.delete(`${API_BASE_URL}/admin/precision/${id}`);
         } catch (err) {
           console.error("Failed to delete precision option in backend:", err);
         }
@@ -298,7 +309,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Printers
       addPrinter: async (printer) => {
         try {
-          await axios.post(`${API_BASE_URL}/admin/printers/`, {
+          await adminApi.post(`${API_BASE_URL}/admin/printers/`, {
             name: printer.name,
             model: printer.model,
             buildVolumeX: printer.buildVolume[0],
@@ -315,7 +326,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updatePrinter: async (id, updates) => {
         try {
-          await axios.patch(`${API_BASE_URL}/admin/printers/${id}`, {
+          await adminApi.patch(`${API_BASE_URL}/admin/printers/${id}`, {
             name: updates.name,
             model: updates.model,
             buildVolumeX: updates.buildVolume?.[0],
@@ -336,7 +347,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deletePrinter: async (id) => {
         try {
-          await axios.delete(`${API_BASE_URL}/admin/printers/${id}`);
+          await adminApi.delete(`${API_BASE_URL}/admin/printers/${id}`);
         } catch (err) {
           console.error("Failed to delete printer in backend:", err);
         }
@@ -348,7 +359,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Processes
       addProcess: async (process) => {
         try {
-          await axios.post(`${API_BASE_URL}/admin/processes/`, {
+          await adminApi.post(`${API_BASE_URL}/admin/processes/`, {
             name: process.name,
             description: process.description,
             multiplier: process.baseMultiplier,
@@ -361,7 +372,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateProcess: async (id, updates) => {
         try {
-          await axios.patch(`${API_BASE_URL}/admin/processes/${id}`, {
+          await adminApi.patch(`${API_BASE_URL}/admin/processes/${id}`, {
             name: updates.name,
             description: updates.description,
             multiplier: updates.baseMultiplier,
@@ -377,7 +388,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteProcess: async (id) => {
         try {
-          await axios.delete(`${API_BASE_URL}/admin/processes/${id}`);
+          await adminApi.delete(`${API_BASE_URL}/admin/processes/${id}`);
         } catch (err) {
           console.error("Failed to delete process in backend:", err);
         }
@@ -396,7 +407,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       fetchConfigurations: async () => {
         // 1. Fetch Materials
         try {
-          const res = await axios.get(`${API_BASE_URL}/admin/materials/`);
+          const res = await adminApi.get(`${API_BASE_URL}/admin/materials/`);
           if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
             const mapped = res.data.materials.map((m: any) => ({
               id: m.id,
@@ -414,7 +425,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
         // 2. Fetch Printers
         try {
-          const res = await axios.get(`${API_BASE_URL}/admin/printers/`);
+          const res = await adminApi.get(`${API_BASE_URL}/admin/printers/`);
           if (res.data && Array.isArray(res.data.printers) && res.data.printers.length > 0) {
             const mapped = res.data.printers.map((p: any) => ({
               id: p.id,
@@ -433,7 +444,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
         // 3. Fetch Processes
         try {
-          const res = await axios.get(`${API_BASE_URL}/admin/processes/`);
+          const res = await adminApi.get(`${API_BASE_URL}/admin/processes/`);
           if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
             const mapped = res.data.processes.map((pr: any) => ({
               id: pr.id,
@@ -447,9 +458,9 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           console.error("Failed to fetch processes from backend:", err);
         }
 
-        // 4. Fetch Infill Options
+        // 4. Fetch Infill Options (public endpoint — no auth needed)
         try {
-          const res = await axios.get(`${API_BASE_URL}/admin/infill/`);
+          const res = await adminApi.get(`${API_BASE_URL}/infill/`);
           if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
             const mapped = res.data.infillOptions.map((o: any) => ({
               id: o.id,
@@ -463,9 +474,9 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           console.error("Failed to fetch infill options from backend:", err);
         }
 
-        // 5. Fetch Precision Levels
+        // 5. Fetch Precision Levels (public endpoint — no auth needed)
         try {
-          const res = await axios.get(`${API_BASE_URL}/admin/precision/`);
+          const res = await adminApi.get(`${API_BASE_URL}/precision/`);
           if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
             const mapped = res.data.precisionLevels.map((o: any) => ({
               id: o.id,
