@@ -432,7 +432,7 @@ async def get_customer(customer_id: str):
             where={"id": customer_id},
             include={
                 "orders": {
-                    "order_by": {"placedAt": "desc"},
+                    "order": {"createdAt": "desc"},
                     "include":  {"items": True},
                 }
             },
@@ -442,7 +442,11 @@ async def get_customer(customer_id: str):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Customer '{customer_id}' not found.",
             )
-        return customer
+        c_dict = customer.model_dump() if hasattr(customer, "model_dump") else customer.dict()
+        if "orders" in c_dict and c_dict["orders"]:
+            for o in c_dict["orders"]:
+                o["placedAt"] = o.get("createdAt")
+        return c_dict
     except HTTPException:
         raise
     except Exception as e:
@@ -470,13 +474,18 @@ async def list_orders(
 
         orders = await db.order.find_many(
             where=where if where else None,
-            order={"placedAt": "desc"},
+            order={"createdAt": "desc"},
             take=limit,
             skip=offset,
             include={"customer": True, "items": True},
         )
         total = await db.order.count(where=where if where else None)
-        return {"orders": orders, "total": total}
+        orders_dicts = []
+        for o in orders:
+            o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
+            o_dict["placedAt"] = o_dict.get("createdAt")
+            orders_dicts.append(o_dict)
+        return {"orders": orders_dicts, "total": total}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -501,7 +510,9 @@ async def get_order(order_id: str):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Order '{order_id}' not found.",
             )
-        return order
+        o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
+        o_dict["placedAt"] = o_dict.get("createdAt")
+        return o_dict
     except HTTPException:
         raise
     except Exception as e:
