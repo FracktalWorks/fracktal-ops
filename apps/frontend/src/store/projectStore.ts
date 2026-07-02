@@ -185,7 +185,6 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
             name:                project.name,
             customerEmail:       project.customerEmail,
             status:              project.status,
-            totalPrice:          project.totalPrice,
             notes:               project.notes,
             items:               project.items.map(item => ({
               fileName: item.fileName,
@@ -197,8 +196,6 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               color: item.color,
               infillPercent: item.infillPercent,
               quantity: item.quantity,
-              unitPrice: item.unitPrice,
-              totalPrice: item.totalPrice,
             })),
           });
           const backendId = res.data?.project?.id;

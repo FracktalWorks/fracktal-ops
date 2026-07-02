@@ -216,6 +216,12 @@ export function InlinePartCard({
       // No raw file in memory — try to fetch from the stored URL
       const sourceUrl = thumbnailUrl;
       if (!sourceUrl) {
+        console.error('Calculate Price failed: No raw file and no source URL.', {
+          rawFile,
+          thumbnailUrl,
+          itemId: id,
+          itemName: name,
+        });
         setCalcError('Original file not available for analysis. Please re-upload.');
         setIsCalculating(false);
         return;
@@ -230,9 +236,13 @@ export function InlinePartCard({
           const urlWithoutQuery = sourceUrl.split('?')[0];
           storedFilename = urlWithoutQuery.split('/').pop() || '';
           const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+          console.log(`Calculate Price: Fetching from backend proxy: ${BACKEND}/api/files/${storedFilename}`);
           response = await fetch(`${BACKEND}/api/files/${storedFilename}`);
         }
-        if (!response.ok) throw new Error('Failed to download file');
+        if (!response.ok) {
+          console.error(`Calculate Price: Fetch failed with status ${response.status}`, response.statusText);
+          throw new Error('Failed to download file');
+        }
 
         let finalFilename = name;
         if (storedFilename) {
@@ -247,6 +257,7 @@ export function InlinePartCard({
         const blob = await response.blob();
         fileToAnalyze = new File([blob], finalFilename, { type: 'application/octet-stream' });
       } catch (err) {
+        console.error('Calculate Price: Failed to fetch original file for analysis:', err, { sourceUrl });
         setCalcError('Failed to fetch original file for analysis.');
         setIsCalculating(false);
         return;
@@ -669,41 +680,53 @@ export function InlinePartCard({
               </div>
 
               {/* Calculate button */}
-              <button
-                id={`btn-calculate-${id}`}
-                onClick={handleCalculate}
-                disabled={isCalculating}
-                className={cn(
-                  'w-full flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all duration-200',
-                  !isCalculating
-                    ? 'bg-primary/20 hover:bg-primary/30 border border-primary/40 text-primary hover:shadow-[0_0_12px_rgba(var(--primary-rgb),0.3)]'
-                    : 'bg-[#222] border border-[#333] text-gray-500 cursor-not-allowed'
-                )}
-              >
-                {isCalculating ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Analyzing &amp; Calculating…
-                  </>
-                ) : calcResult ? (
-                  <>
-                    <RefreshCw className="h-4 w-4" />
-                    Recalculate
-                  </>
-                ) : (
-                  <>
-                    <Calculator className="h-4 w-4" />
-                    Calculate Price
-                  </>
-                )}
-              </button>
-
-              {/* Error */}
-              {calcError && (
-                <div className="flex items-start gap-2 rounded-lg bg-red-500/10 border border-red-500/20 p-2.5 text-xs">
-                  <AlertCircle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
-                  <p className="text-red-400 leading-relaxed">{calcError}</p>
+              {(!rawFile && !thumbnailUrl) ? (
+                <div className="w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-red-500/10 border border-red-500/20 text-xs">
+                  <AlertCircle className="h-4 w-4 text-red-400" />
+                  <p className="text-red-400 text-center leading-relaxed">
+                    This file's data was lost before the update. <br/>
+                    Please click the trash icon and upload a fresh file.
+                  </p>
                 </div>
+              ) : (
+                <>
+                  <button
+                    id={`btn-calculate-${id}`}
+                    onClick={handleCalculate}
+                    disabled={isCalculating}
+                    className={cn(
+                      'w-full flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all duration-200',
+                      !isCalculating
+                        ? 'bg-primary/20 hover:bg-primary/30 border border-primary/40 text-primary hover:shadow-[0_0_12px_rgba(var(--primary-rgb),0.3)]'
+                        : 'bg-[#222] border border-[#333] text-gray-500 cursor-not-allowed'
+                    )}
+                  >
+                    {isCalculating ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Analyzing &amp; Calculating…
+                      </>
+                    ) : calcResult ? (
+                      <>
+                        <RefreshCw className="h-4 w-4" />
+                        Recalculate
+                      </>
+                    ) : (
+                      <>
+                        <Calculator className="h-4 w-4" />
+                        Calculate Price
+                      </>
+                    )}
+                  </button>
+
+                  {/* Error */}
+                  {calcError && (
+                    <div className="flex items-start gap-2 rounded-lg bg-red-500/10 border border-red-500/20 p-2.5 text-xs">
+                      <AlertCircle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                      <p className="text-red-400 leading-relaxed">{calcError}</p>
+                    </div>
+                  )}
+                </>
               )}
 
               {/* Price breakdown mini-panel */}
