@@ -27,7 +27,7 @@ class ProjectItemCreate(BaseModel):
 class ProjectCreate(BaseModel):
     name: str
     customerEmail: Optional[str] = None
-    status: Optional[str] = "needs_help"
+    status: Optional[str] = "configuring"
     totalPrice: Optional[float] = None
     notes: Optional[str] = None
     items: List[ProjectItemCreate] = []

@@ -381,6 +381,7 @@ model ProjectItem {
 }
 
 enum ProjectStatus {
+  configuring
   needs_help
   in_review
   quoted

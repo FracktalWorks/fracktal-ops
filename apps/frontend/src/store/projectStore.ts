@@ -91,6 +91,9 @@ function generateProjectName(existingCount: number): string {
   return `Project ${String(index).padStart(2, '0')}`;
 }
 
+// Debounce timers for auto-patching backend on updateProject
+const _patchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+
 export const useProjectStore = create<ProjectState & ProjectActions>()(
   persist(
     (set, get) => ({
@@ -106,6 +109,8 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           savedAt: new Date().toISOString(),
         };
         set((state) => ({ projects: [...state.projects, project] }));
+        // Auto-sync to backend (fire-and-forget)
+        setTimeout(() => get().syncToBackend(id), 0);
         return id;
       },
 
@@ -117,6 +122,38 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               : p
           ),
         }));
+        // Auto-patch backend with debounce (1s) — skip if only setting backendId to avoid loop
+        if (updates.backendId && Object.keys(updates).length === 1) return;
+        clearTimeout(_patchTimers[id]);
+        _patchTimers[id] = setTimeout(() => {
+          const project = get().projects.find((p) => p.id === id);
+          if (!project?.backendId) return;
+          // Send full current items + relevant fields
+          const patchPayload: Record<string, unknown> = {};
+          if (updates.items !== undefined) {
+            patchPayload.items = project.items.map((item) => ({
+              fileName: item.fileName,
+              fileUrl: item.fileUrl,
+              materialName: item.materialName,
+              processName: item.processName,
+              applicationCategory: item.applicationCategory,
+              subApplication: item.subApplication,
+              color: item.color,
+              infillPercent: item.infillPercent,
+              quantity: item.quantity,
+              unitPrice: item.unitPrice,
+              totalPrice: item.totalPrice,
+            }));
+          }
+          if (updates.totalPrice !== undefined) patchPayload.totalPrice = project.totalPrice;
+          if (updates.status !== undefined) patchPayload.status = project.status;
+          if (updates.name !== undefined) patchPayload.name = project.name;
+          if (updates.notes !== undefined) patchPayload.notes = project.notes;
+          if (updates.customerEmail !== undefined) patchPayload.customerEmail = project.customerEmail;
+          if (Object.keys(patchPayload).length > 0) {
+            get().patchBackend(id, patchPayload);
+          }
+        }, 1000);
       },
 
       removeProject: (id) => {
