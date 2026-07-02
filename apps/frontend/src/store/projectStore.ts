@@ -12,7 +12,7 @@ const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || '';
 // internal team via "Get Help" or placed as an order.
 // =============================================================
 
-export type ProjectStatus = 'needs_help' | 'in_review' | 'quoted' | 'ordered';
+export type ProjectStatus = 'configuring' | 'needs_help' | 'in_review' | 'quoted' | 'ordered';
 
 export interface SavedProjectItem {
   id?: string;
@@ -275,7 +275,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         } else {
           const newId = get().addProject({
             customerEmail: undefined,
-            status: 'needs_help',
+            status: 'configuring',
             items: [newItem],
           });
           set({ activeSessionProjectId: newId });

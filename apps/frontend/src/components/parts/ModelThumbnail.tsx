@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { Box, Eye } from 'lucide-react';
+import { Box } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -199,14 +199,6 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
             />
           ) : (
             <Box className="h-12 w-12 text-gray-500 group-hover:text-primary/70 transition-colors" />
-          )}
-          
-          {/* 3D View Mini Badge Overlay */}
-          {modelUrl && (
-            <div className="absolute bottom-0 left-0 right-0 bg-black/75 backdrop-blur-xs py-0.5 sm:py-1 flex items-center justify-center gap-1 border-t border-white/10 transition-all duration-300 group-hover:bg-emerald-950/80 group-hover:border-emerald-500/20">
-              <Eye className="h-2.5 w-2.5 text-emerald-400 group-hover:scale-110 transition-transform" />
-              <span className="text-[9px] font-mono font-medium tracking-wider text-emerald-400 uppercase group-hover:text-emerald-300">3D View</span>
-            </div>
           )}
         </>
       )}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useUIStore } from '@/store/uiStore';
+import { useAdminStore } from '@/store/adminStore';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
 import { CreditCard,
   ArrowRight,
@@ -65,6 +66,7 @@ export default function CheckoutPage() {
   const orderId = searchParams.get('orderId');
   const { cart, getCartTotal, placeOrderWithCheckout, removeFromCart, clearCart } = useCustomerJobStore();
   const { addNotification } = useUIStore();
+  const { infillOptions, precisionOptions } = useAdminStore();
 
   const [fetchedOrder, setFetchedOrder] = useState<any>(null);
   const [isFetchingOrder, setIsFetchingOrder] = useState(false);
@@ -306,6 +308,13 @@ export default function CheckoutPage() {
           // If it was already uploaded, it might be in item.jobItem.file.url
           const folderPath = uploadedFileUrls[originalName] || (item.jobItem.file.url.startsWith('http') ? item.jobItem.file.url : undefined);
           
+          const selectedInfill = item.jobItem.config.infillOptionId
+            ? infillOptions.find((o) => o.id === item.jobItem.config.infillOptionId)
+            : null;
+          const selectedPrecision = item.jobItem.config.precisionOptionId
+            ? precisionOptions.find((o) => o.id === item.jobItem.config.precisionOptionId)
+            : null;
+
           return {
             jobItemId:  item.jobItemId,
             quantity:   item.quantity,
@@ -313,9 +322,17 @@ export default function CheckoutPage() {
             totalPrice: item.totalPrice,
             fileName:   fileNameWithoutExt,
             materialId: item.jobItem.config.materialId,
-            materialName: item.jobItem.config.materialId, // we don't have the exact name, ID usually maps to it or adminStore has it
+            materialName: item.jobItem.config.materialId, 
             color:      item.jobItem.config.color,
             folderPath: folderPath,
+            infillOptionId: item.jobItem.config.infillOptionId || null,
+            precisionOptionId: item.jobItem.config.precisionOptionId || null,
+            infillLabel: selectedInfill
+              ? `${selectedInfill.name} (${selectedInfill.percent}%)`
+              : item.jobItem.config.infillPercent != null ? `Custom (${item.jobItem.config.infillPercent}%)` : null,
+            precisionLabel: selectedPrecision
+              ? selectedPrecision.name
+              : null,
           };
         }),
       };

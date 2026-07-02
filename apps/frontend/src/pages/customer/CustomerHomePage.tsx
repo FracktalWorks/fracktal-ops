@@ -59,6 +59,7 @@ export default function CustomerHomePage() {
     calculateItemPricing,
     addToCart,
     updateItemPricing,
+    updateFileInJob,
   } = useCustomerJobStore();
 
   const jobItems = currentJob?.items || [];
@@ -74,7 +75,11 @@ export default function CustomerHomePage() {
     activeSessionProjectId,
     setActiveSessionProject,
     fetchProjectFromBackend,
+    patchBackend,
   } = useProjectStore();
+
+  const activeProj = activeSessionProjectId ? projects.find((p) => p.id === activeSessionProjectId) : null;
+  const projectStatus = activeProj?.status;
 
   // Fetch infill and precision options from DB on mount
   useEffect(() => {
@@ -86,6 +91,7 @@ export default function CustomerHomePage() {
 
   const [pendingFiles, setPendingFiles] = useState<AnalyzedFile[]>([]);
   const [isUploadPromptOpen, setIsUploadPromptOpen] = useState(false);
+  const [isLoadingProject, setIsLoadingProject] = useState(false);
   const [selectedPromptOption, setSelectedPromptOption] = useState<'existing' | 'new'>('existing');
   const [targetProjectId, setTargetProjectId] = useState<string>('');
 
@@ -288,49 +294,23 @@ export default function CustomerHomePage() {
   const analyzeFile = async (fileWithStatus: FileWithStatus): Promise<AnalyzedFile | null> => {
     try {
       setFiles((prev) =>
-        prev.map((f) => f.id === fileWithStatus.id ? { ...f, progress: 30 } : f)
+        prev.map((f) => f.id === fileWithStatus.id ? { ...f, progress: 50 } : f)
       );
 
+      // 1. Run local geometry analysis (fast — milliseconds)
       const result = await analyzeSTLFile(fileWithStatus.file);
 
-      setFiles((prev) =>
-        prev.map((f) => f.id === fileWithStatus.id ? { ...f, progress: 80 } : f)
-      );
-
-      // TODO: re-enable duplicate detection after testing
-      // if (geometryHashes.current.has(result.geometryHash)) {
-      //   setFiles((prev) =>
-      //     prev.map((f) =>
-      //       f.id === fileWithStatus.id
-      //         ? { ...f, status: 'duplicate', error: 'Duplicate geometry detected' }
-      //         : f
-      //     )
-      //   );
-      //   return null;
-      // }
-
       geometryHashes.current.add(result.geometryHash);
-      let finalUrl = URL.createObjectURL(fileWithStatus.file);
 
-      // Upload file to Supabase immediately so we have a persistent URL
-      try {
-        setFiles((prev) =>
-          prev.map((f) => f.id === fileWithStatus.id ? { ...f, progress: 85 } : f)
-        );
-        const uploadRes = await uploadFiles([fileWithStatus.file]);
-        if (uploadRes.files?.[0]?.url) {
-          finalUrl = uploadRes.files[0].url;
-        }
-      } catch (uploadErr) {
-        console.error('Initial upload failed', uploadErr);
-      }
+      // 2. Use a local blob URL immediately so the card can display right away
+      const blobUrl = URL.createObjectURL(fileWithStatus.file);
 
       const analyzed: AnalyzedFile = {
         id:             fileWithStatus.id,
         name:           fileWithStatus.file.name,
         size:           fileWithStatus.file.size,
         type:           '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-        url:            finalUrl,
+        url:            blobUrl,
         uploadedAt:     new Date(),
         rawFile:        fileWithStatus.file,
         geometryHash:   result.geometryHash,
@@ -349,6 +329,19 @@ export default function CustomerHomePage() {
             : f
         )
       );
+
+      // 3. Upload to Supabase silently in the background
+      uploadFiles([fileWithStatus.file])
+        .then((uploadRes) => {
+          const persistentUrl = uploadRes.files?.[0]?.url;
+          if (persistentUrl) {
+            // Silently update the job item's URL to the persistent cloud URL
+            useCustomerJobStore.getState().updateFileInJob(fileWithStatus.id, { url: persistentUrl });
+          }
+        })
+        .catch((uploadErr) => {
+          console.warn('Background upload failed, blob URL will be used:', uploadErr);
+        });
 
       return analyzed;
     } catch (err) {
@@ -395,6 +388,7 @@ export default function CustomerHomePage() {
       if (analyzed) analyzedFiles.push(analyzed);
     }
 
+    // Add all analyzed cards to the job immediately (blob URLs, cards show instantly)
     if (analyzedFiles.length > 0) {
       if (projects.length === 0) {
         addFilesToJob(analyzedFiles);
@@ -482,7 +476,7 @@ export default function CustomerHomePage() {
           quantity: item.config.quantity,
           unitPrice: item.pricing?.unitPrice || 0,
           totalPrice: item.pricing?.totalPrice || 0,
-          materialName: selectedMat?.name || 'Unknown',
+          materialName: selectedMat?.name || 'PLA',
           color: item.config.color || 'White',
           processName: 'FDM',
           folderPath: item.config.fileUrl || item.file.url || '',
@@ -549,7 +543,7 @@ export default function CustomerHomePage() {
           return {
             id: i.id,
             fileName: i.file.name.replace(/\.[^/.]+$/, ''),
-            materialName: mat?.name ?? 'Unknown',
+            materialName: mat?.name ?? 'PLA',
             processName: 'FDM',
             applicationCategory: i.config.applicationCategoryId ?? undefined,
             subApplication: i.config.subApplicationId ?? undefined,
@@ -571,10 +565,13 @@ export default function CustomerHomePage() {
       } else {
         // Ensure status is needs_help
         updateProject(projectId, { status: 'needs_help' });
+        const proj = projects.find((p) => p.id === projectId);
+        if (proj?.backendId) {
+          await patchBackend(projectId, { status: 'needs_help' });
+        } else {
+          await syncToBackend(projectId);
+        }
       }
-
-      // Sync to backend
-      await syncToBackend(projectId);
 
       toast({
         title: 'Help Request Submitted',
@@ -623,81 +620,100 @@ export default function CustomerHomePage() {
     const loadProjectData = async () => {
       if (!activeSessionProjectId) return;
 
-      // 1. Fetch latest project data from backend database
-      let activeProj = await fetchProjectFromBackend(activeSessionProjectId);
+      const { projects, fetchProjectFromBackend } = useProjectStore.getState();
+      const localProj = projects.find((p) => p.id === activeSessionProjectId || p.backendId === activeSessionProjectId);
 
-      // Fallback to local project state if backend call failed or was not found
-      if (!activeProj) {
-        activeProj = projects.find((p) => p.id === activeSessionProjectId || p.backendId === activeSessionProjectId);
+      // Helper to reconstruct items and update job store
+      const applyProjectToJobStore = (projData: any) => {
+        const reconstructedItems = projData.items.map((item: any) => {
+          const mat = materials.find((m) => m.name === item.materialName);
+          return {
+            id: item.id || crypto.randomUUID(),
+            file: {
+              id: item.id || crypto.randomUUID(),
+              name: item.fileName + '.stl',
+              size: 0,
+              type: '.stl',
+              url: item.fileUrl || '',
+              uploadedAt: new Date(projData?.savedAt || new Date()),
+              volumeMm3: 0,
+              surfaceAreaMm2: 0,
+              boundingBox: [0, 0, 0] as [number, number, number],
+              triangleCount: 0,
+              isManifold: true,
+              geometryHash: '',
+              analysisStatus: 'ready' as const,
+            },
+            config: {
+              materialId: mat?.id || (materials[0]?.id || '1'),
+              color: item.color || 'White',
+              infillPercent: item.infillPercent ?? 20,
+              infillOptionId: null,
+              precisionId: '2',
+              precisionOptionId: null,
+              quantity: item.quantity || 1,
+              applicationCategoryId: item.applicationCategory || null,
+              subApplicationId: item.subApplication || null,
+              selectedProcessKey: item.processName || null,
+              fileUrl: item.fileUrl,
+            },
+            viewer: {
+              units: 'mm' as const,
+              lastOrientation: 'FRONT' as const,
+              isWireframe: false,
+            },
+            revision: 1,
+            existsInLibrary: true,
+            addedAt: new Date(projData?.savedAt || new Date()),
+            pricing: item.unitPrice && item.totalPrice ? {
+              unitPrice: item.unitPrice,
+              totalPrice: item.totalPrice,
+              breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 },
+              estimatedDays: 2,
+            } : undefined,
+          };
+        });
+
+        // Set the state in job store
+        useCustomerJobStore.setState({
+          currentJob: {
+            id: activeSessionProjectId,
+            status: projData.status || 'configuring',
+            items: reconstructedItems,
+            createdAt: new Date(projData.savedAt || new Date()),
+            updatedAt: new Date(),
+          }
+        });
+      };
+
+      // 1. If we have the project locally in memory, load it instantly!
+      if (localProj) {
+        applyProjectToJobStore(localProj);
+      } else {
+        // Show blocking loader only if we don't have local data
+        setIsLoadingProject(true);
       }
 
-      if (activeProj) {
-        const storeCurrentJob = useCustomerJobStore.getState().currentJob;
-        if (!storeCurrentJob || storeCurrentJob.id !== activeSessionProjectId) {
-          const reconstructedItems = activeProj.items.map((item) => {
-            const mat = materials.find((m) => m.name === item.materialName);
-            return {
-              id: item.id || crypto.randomUUID(),
-              file: {
-                id: item.id || crypto.randomUUID(),
-                name: item.fileName + '.stl',
-                size: 0,
-                type: '.stl',
-                url: item.fileUrl || '',
-                uploadedAt: new Date(activeProj?.savedAt || new Date()),
-                volumeMm3: 0,
-                surfaceAreaMm2: 0,
-                boundingBox: [0, 0, 0] as [number, number, number],
-                triangleCount: 0,
-                isManifold: true,
-                geometryHash: '',
-                analysisStatus: 'ready' as const,
-              },
-              config: {
-                materialId: mat?.id || '1',
-                color: item.color || 'White',
-                infillPercent: item.infillPercent ?? 20,
-                infillOptionId: null,
-                precisionId: '2',
-                precisionOptionId: null,
-                quantity: item.quantity || 1,
-                applicationCategoryId: item.applicationCategory || null,
-                subApplicationId: item.subApplication || null,
-                selectedProcessKey: item.processName || null,
-                fileUrl: item.fileUrl,
-              },
-              viewer: {
-                units: 'mm' as const,
-                lastOrientation: 'FRONT' as const,
-                isWireframe: false,
-              },
-              revision: 1,
-              existsInLibrary: true,
-              addedAt: new Date(activeProj?.savedAt || new Date()),
-              pricing: item.unitPrice && item.totalPrice ? {
-                unitPrice: item.unitPrice,
-                totalPrice: item.totalPrice,
-                breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 },
-                estimatedDays: 2,
-              } : undefined,
-            };
-          });
-
-          useCustomerJobStore.setState({
-            currentJob: {
-              id: activeSessionProjectId,
-              status: 'configuring',
-              items: reconstructedItems,
-              createdAt: new Date(activeProj.savedAt),
-              updatedAt: new Date(),
-            }
-          });
+      try {
+        let activeProj = null;
+        // 2. Fetch from backend in the background if synced
+        if (!localProj || localProj.backendId) {
+          const fetchId = localProj?.backendId || activeSessionProjectId;
+          activeProj = await fetchProjectFromBackend(fetchId);
         }
+
+        if (activeProj) {
+          applyProjectToJobStore(activeProj);
+        }
+      } catch (err) {
+        console.error('Error fetching project details from backend:', err);
+      } finally {
+        setIsLoadingProject(false);
       }
     };
 
     loadProjectData();
-  }, [activeSessionProjectId, projects, materials, fetchProjectFromBackend]);
+  }, [activeSessionProjectId, materials]);
 
   // ── Sync job items with projectStore automatically ───────────
   useEffect(() => {
@@ -713,8 +729,10 @@ export default function CustomerHomePage() {
 
     if (jobItems.length === 0) {
       if (sessionProjectId && projectExists) {
-        removeProject(sessionProjectId);
-        setActiveSessionProject(null);
+        updateProject(sessionProjectId, {
+          items: [],
+          totalPrice: 0,
+        });
       }
       return;
     }
@@ -730,7 +748,7 @@ export default function CustomerHomePage() {
       return {
         id: i.id,
         fileName: i.file.name.replace(/\.[^/.]+$/, ''),
-        materialName: mat?.name ?? 'Unknown',
+        materialName: mat?.name ?? 'PLA',
         processName: 'FDM',
         applicationCategory: i.config.applicationCategoryId ?? undefined,
         subApplication: i.config.subApplicationId ?? undefined,
@@ -745,7 +763,7 @@ export default function CustomerHomePage() {
 
     if (!sessionProjectId || !projectExists) {
       const newId = addProject({
-        status: 'needs_help',
+        status: 'configuring',
         items: projectItems,
         totalPrice: projectTotalPrice,
       });
@@ -784,9 +802,31 @@ export default function CustomerHomePage() {
                   </button>
                   <div className="flex items-center justify-between gap-4">
                     <div>
-                      <h1 className="text-2xl font-bold text-white tracking-tight">
-                        {activeProj.name}
-                      </h1>
+                      <div className="flex items-center gap-3">
+                        <h1 className="text-2xl font-bold text-white tracking-tight">
+                          {activeProj.name}
+                        </h1>
+                        {activeProj.status && (
+                          <span className={cn(
+                            "text-[9px] font-semibold px-2 py-0.5 rounded-full border shrink-0",
+                            {
+                              ordered: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+                              quoted: 'text-violet-400 bg-violet-500/10 border-violet-500/20',
+                              in_review: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
+                              needs_help: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+                            }[activeProj.status]
+                          )}>
+                            {
+                              {
+                                ordered: 'Ordered',
+                                quoted: 'Quoted',
+                                in_review: 'In Review',
+                                needs_help: 'Needs Help',
+                              }[activeProj.status]
+                            }
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-400 mt-1">
                         <div className="flex items-center gap-1">
                           <Calendar className="h-3.5 w-3.5" />
@@ -821,132 +861,142 @@ export default function CustomerHomePage() {
       </div>
 
       <div className="max-w-7xl mx-auto px-4 py-8">
-        {/* Drop zone */}
-        <div
-          onDrop={handleDrop}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          className={cn(
-            'border-2 border-dashed rounded-xl p-8 text-center transition-all mb-8',
-            isDragging
-              ? 'border-primary bg-primary/10'
-              : 'border-[#333] bg-[#1a1a1a] hover:border-[#444]'
-          )}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept={ACCEPTED_EXTENSIONS.join(',')}
-            onChange={handleFileInputChange}
-            className="hidden"
-          />
-
-          <div className="flex flex-col items-center gap-4">
-            <div className="w-16 h-16 rounded-full bg-primary/20 flex items-center justify-center">
-              <Upload className="h-8 w-8 text-primary" />
-            </div>
-
-            <div>
-              <p className="text-lg font-semibold text-white mb-1">
-                Drag and drop files or Click to upload
-              </p>
-              <p className="text-sm text-gray-400">
-                Supported file formats: {ACCEPTED_EXTENSIONS.join(', ')}
-              </p>
-              <p className="text-xs text-gray-500 mt-1">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
-            </div>
-
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              className="px-6 py-2.5 bg-primary text-primary-foreground rounded-lg font-medium hover:opacity-90 transition-all"
-            >
-              Choose Files
-            </button>
+        {isLoadingProject ? (
+          <div className="flex flex-col items-center justify-center py-32 gap-3 text-gray-400">
+            <Loader2 className="h-10 w-10 text-primary animate-spin" />
+            <p className="text-sm font-medium animate-pulse text-gray-400">Loading project details...</p>
           </div>
-        </div>
-
-        {/* Parts Grid */}
-        {jobItems.length > 0 && (
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-white">
-                Configure Your Parts ({jobItems.length})
-              </h2>
-              {isProcessing && (
-                <div className="flex items-center gap-2 text-sm text-gray-400">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Analyzing files...
-                </div>
+        ) : (
+          <>
+            {/* Drop zone */}
+            <div
+              onDrop={handleDrop}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              className={cn(
+                'border-2 border-dashed rounded-xl p-8 text-center transition-all mb-8',
+                isDragging
+                  ? 'border-primary bg-primary/10'
+                  : 'border-[#333] bg-[#1a1a1a] hover:border-[#444]'
               )}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept={ACCEPTED_EXTENSIONS.join(',')}
+                onChange={handleFileInputChange}
+                className="hidden"
+              />
+
+              <div className="flex flex-col items-center gap-4">
+                <div className="w-16 h-16 rounded-full bg-primary/20 flex items-center justify-center">
+                  <Upload className="h-8 w-8 text-primary" />
+                </div>
+
+                <div>
+                  <p className="text-lg font-semibold text-white mb-1">
+                    Drag and drop files or Click to upload
+                  </p>
+                  <p className="text-sm text-gray-400">
+                    Supported file formats: {ACCEPTED_EXTENSIONS.join(', ')}
+                  </p>
+                  <p className="text-xs text-gray-500 mt-1">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
+                </div>
+
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-6 py-2.5 bg-primary text-primary-foreground rounded-lg font-medium hover:opacity-90 transition-all"
+                >
+                  Choose Files
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-              {jobItems.map((item) => {
-                const isSelected = item.id === selectedItemId;
-                return (
-                  <div
-                    key={item.id}
-                    id={`part-card-${item.id}`}
-                    className={cn(
-                      'transition-all duration-500 rounded-xl',
-                      enteringCardIds.has(item.id) && 'animate-part-card-enter',
-                      isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
-                    )}
-                  >
-                    <InlinePartCard
-                      id={item.id}
-                      name={item.file.name.replace(/\.[^/.]+$/, '')}
-                      thumbnailUrl={item.file.url}
-                      rawFile={item.file.rawFile}
-                      status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
-                      boundingBox={item.file.boundingBox}
-                      volumeMm3={item.file.volumeMm3}
-                      isManifold={item.file.isManifold}
-                      slicer={item.file.slicer}
-                      materialId={item.config.materialId}
-                      materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
-                      materials={materials}
-                      color={item.config.color}
-                      colors={colors}
-                      infillPercent={item.config.infillPercent}
-                      infillOptionId={item.config.infillOptionId ?? null}
-                      infillOptions={infillOptions}
-                      precisionId={item.config.precisionId}
-                      precisionOptionId={item.config.precisionOptionId ?? null}
-                      precisionOptions={precisionOptions}
-                      quantity={item.config.quantity}
-                      processes={processes}
-                      applicationCategoryId={item.config.applicationCategoryId ?? null}
-                      subApplicationId={item.config.subApplicationId ?? null}
-                      selectedProcessKey={item.config.selectedProcessKey ?? null}
-                      unitPrice={item.pricing?.unitPrice}
-                      totalPrice={item.pricing?.totalPrice}
-                      onRemove={() => handleRemoveFile(item.file.id)}
-                      onConfigChange={(config) => handleConfigChange(item.id, config)}
-                      onPriceCalculated={(u, t) => handlePriceCalculated(item.id, u, t)}
-                      onPlaceOrder={() => handlePlaceOrder(item.id)}
-                      onGetHelp={() => handleGetHelp(item.id)}
-                      isHelpLoading={submittingHelpId === item.id}
-                      show3D={active3DId === item.id}
-                      onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+            {/* Parts Grid */}
+            {jobItems.length > 0 && (
+              <div>
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-lg font-semibold text-white">
+                    Configure Your Parts ({jobItems.length})
+                  </h2>
+                  {isProcessing && (
+                    <div className="flex items-center gap-2 text-sm text-gray-400">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Analyzing files...
+                    </div>
+                  )}
+                </div>
 
-        {/* Empty State */}
-        {jobItems.length === 0 && !isProcessing && (
-          <div className="text-center py-16">
-            <div className="w-20 h-20 mx-auto bg-[#1a1a1a] rounded-full flex items-center justify-center mb-4">
-              <FileText className="h-10 w-10 text-gray-600" />
-            </div>
-            <h3 className="text-lg font-semibold text-white mb-2">No files uploaded yet</h3>
-            <p className="text-sm text-gray-500">Upload your 3D files to get started</p>
-          </div>
+                <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+                  {jobItems.map((item) => {
+                    const isSelected = item.id === selectedItemId;
+                    return (
+                      <div
+                        key={item.id}
+                        id={`part-card-${item.id}`}
+                        className={cn(
+                          'transition-all duration-500 rounded-xl',
+                          enteringCardIds.has(item.id) && 'animate-part-card-enter',
+                          isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
+                        )}
+                      >
+                        <InlinePartCard
+                          id={item.id}
+                          name={item.file.name.replace(/\.[^/.]+$/, '')}
+                          thumbnailUrl={item.file.url}
+                          rawFile={item.file.rawFile}
+                          status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
+                          boundingBox={item.file.boundingBox}
+                          volumeMm3={item.file.volumeMm3}
+                          isManifold={item.file.isManifold}
+                          slicer={item.file.slicer}
+                          materialId={item.config.materialId}
+                          materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
+                          materials={materials}
+                          color={item.config.color}
+                          colors={colors}
+                          infillPercent={item.config.infillPercent}
+                          infillOptionId={item.config.infillOptionId ?? null}
+                          infillOptions={infillOptions}
+                          precisionId={item.config.precisionId}
+                          precisionOptionId={item.config.precisionOptionId ?? null}
+                          precisionOptions={precisionOptions}
+                          quantity={item.config.quantity}
+                          processes={processes}
+                          applicationCategoryId={item.config.applicationCategoryId ?? null}
+                          subApplicationId={item.config.subApplicationId ?? null}
+                          selectedProcessKey={item.config.selectedProcessKey ?? null}
+                          unitPrice={item.pricing?.unitPrice}
+                          totalPrice={item.pricing?.totalPrice}
+                          onRemove={() => handleRemoveFile(item.file.id)}
+                          onConfigChange={(config) => handleConfigChange(item.id, config)}
+                          onPriceCalculated={(u, t) => handlePriceCalculated(item.id, u, t)}
+                          onPlaceOrder={() => handlePlaceOrder(item.id)}
+                          onGetHelp={() => handleGetHelp(item.id)}
+                          isHelpLoading={submittingHelpId === item.id}
+                          projectStatus={projectStatus}
+                          show3D={active3DId === item.id}
+                          onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Empty State */}
+            {jobItems.length === 0 && !isProcessing && (
+              <div className="text-center py-16">
+                <div className="w-20 h-20 mx-auto bg-[#1a1a1a] rounded-full flex items-center justify-center mb-4">
+                  <FileText className="h-10 w-10 text-gray-600" />
+                </div>
+                <h3 className="text-lg font-semibold text-white mb-2">No files uploaded yet</h3>
+                <p className="text-sm text-gray-500">Upload your 3D files to get started</p>
+              </div>
+            )}
+          </>
         )}
       </div>
 

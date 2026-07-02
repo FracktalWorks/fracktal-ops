@@ -66,6 +66,10 @@ class CartItemPayload(BaseModel):
     materialName: Optional[str] = None
     color: Optional[str] = None
     folderPath: Optional[str] = None
+    infillOptionId: Optional[str] = None
+    precisionOptionId: Optional[str] = None
+    infillLabel: Optional[str] = None
+    precisionLabel: Optional[str] = None
 
 
 class ConfirmOrderItemPayload(BaseModel):
@@ -337,7 +341,7 @@ async def place_order(body: CheckoutRequest):
             if body.cart:
                 order_items_data = []
                 for item in body.cart:
-                    order_items_data.append({
+                    item_data = {
                         "quantity": item.quantity,
                         "unitPrice": item.unitPrice,
                         "totalPrice": item.totalPrice,
@@ -346,7 +350,18 @@ async def place_order(body: CheckoutRequest):
                         "color": item.color,
                         "processName": "FDM",
                         "folderPath": item.folderPath,
-                    })
+                        "infillLabel": item.infillLabel,
+                        "precisionLabel": item.precisionLabel,
+                    }
+                    if item.infillOptionId:
+                        infill_exists = await db.infilloption.find_unique(where={"id": item.infillOptionId})
+                        if infill_exists:
+                            item_data["infillOptionId"] = item.infillOptionId
+                    if item.precisionOptionId:
+                        precision_exists = await db.precisionoption.find_unique(where={"id": item.precisionOptionId})
+                        if precision_exists:
+                            item_data["precisionOptionId"] = item.precisionOptionId
+                    order_items_data.append(item_data)
 
                 order = await db.order.update(
                     where={"id": order.id},

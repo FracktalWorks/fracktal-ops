@@ -37,9 +37,9 @@ import {
 } from '@/components/ui/alert-dialog';
 
 const customerNavItems = [
-  { icon: Upload,        label: 'Upload',     path: '/' },
-  { icon: FileText,     label: 'My Quotes',  path: '/quotes' },
-  { icon: Package,      label: 'My Orders',  path: '/orders' },
+  { icon: Upload, label: 'Upload', path: '/' },
+  { icon: FileText, label: 'My Quotes', path: '/quotes' },
+  { icon: Package, label: 'My Orders', path: '/orders' },
 ];
 
 
@@ -58,7 +58,7 @@ export function CustomerLayout() {
     patchBackend,
     activeSessionProjectId,
   } = useProjectStore();
-  
+
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [editProjectName, setEditProjectName] = useState('');
@@ -109,7 +109,7 @@ export function CustomerLayout() {
 
   const handleCreateProject = () => {
     const newId = addProject({
-      status: 'needs_help',
+      status: 'configuring',
       items: [],
       totalPrice: 0,
     });
@@ -248,7 +248,7 @@ export function CustomerLayout() {
                 <div className="flex items-center gap-1 pr-2 shrink-0">
                   <button
                     onClick={handleCreateProject}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded hover:bg-neutral-800 text-muted-foreground/60 hover:text-foreground"
+                    className="p-1 rounded hover:bg-neutral-800 text-muted-foreground/60 hover:text-foreground transition-opacity"
                     title="Create Project"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -298,10 +298,10 @@ export function CustomerLayout() {
                     project.status === 'ordered'
                       ? 'text-emerald-400'
                       : project.status === 'quoted'
-                      ? 'text-violet-400'
-                      : project.status === 'in_review'
-                      ? 'text-blue-400'
-                      : 'text-amber-400';
+                        ? 'text-violet-400'
+                        : project.status === 'in_review'
+                          ? 'text-blue-400'
+                          : 'text-amber-400';
 
                   return (
                     <div key={project.id} className="space-y-0.5">
@@ -446,6 +446,39 @@ export function CustomerLayout() {
                 })}
               </div>
             )}
+          </div>
+
+          {/* My Projects NavLink */}
+          <div className="pt-2">
+            <NavLink
+              to="/projects"
+              className={({ isActive }) =>
+                cn(
+                  'nav-item group relative flex items-center justify-between',
+                  isActive && 'nav-item-active',
+                  collapsed && 'justify-center px-2'
+                )
+              }
+            >
+              <div className="flex items-center">
+                <FolderOpen className="h-5 w-5 shrink-0" />
+                {!collapsed && (
+                  <span className="transition-all duration-300 whitespace-nowrap ml-3">
+                    My Projects
+                  </span>
+                )}
+              </div>
+              {!collapsed && projects.length > 0 && (
+                <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 mr-2">
+                  {projects.length}
+                </span>
+              )}
+              {collapsed && (
+                <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
+                  My Projects ({projects.length})
+                </div>
+              )}
+            </NavLink>
           </div>
 
           {/* 2. My Quotes NavLink */}

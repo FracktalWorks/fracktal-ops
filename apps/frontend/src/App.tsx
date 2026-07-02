@@ -21,6 +21,7 @@ import OrderPage from "@/pages/customer/OrderPage";
 import OrdersListPage from "@/pages/customer/OrdersListPage";
 import CustomerQuotesPage from "@/pages/customer/CustomerQuotesPage";
 import QuoteDetailPage from "@/pages/customer/QuoteDetailPage";
+import ProjectsPage from "@/pages/customer/ProjectsPage";
 
 // Internal pages
 import InternalDashboard from "@/pages/internal/InternalDashboard";
@@ -65,6 +66,7 @@ const router = createBrowserRouter(
         { path: "/login", element: <LoginPage /> },
         { path: "/register", element: <RegisterPage /> },
         { path: "/quote/:id", element: <QuoteDetailPage /> },
+        { path: "/projects", element: <ProjectsPage /> },
       ],
     },
     // Internal auth pages (no layout, standalone)

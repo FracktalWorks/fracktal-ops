@@ -48,6 +48,8 @@ interface CustomerJobActions {
   calculateItemPricing: (itemId: string) => void;
   /** Save the real slicer-calculated price into the item so addToCart uses it */
   updateItemPricing: (itemId: string, pricing: { unitPrice: number; totalPrice: number }) => void;
+  /** Patch the file object on a job item (e.g. after background upload gives us a persistent URL) */
+  updateFileInJob: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
   clearJob: () => void;
   
   // Cart actions
@@ -335,6 +337,22 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
 
       clearJob: () => {
         set({ currentJob: null });
+      },
+
+      updateFileInJob: (itemId, fileUpdate) => {
+        const { currentJob } = get();
+        if (!currentJob) return;
+        set({
+          currentJob: {
+            ...currentJob,
+            items: currentJob.items.map((item) =>
+              item.id === itemId
+                ? { ...item, file: { ...item.file, ...fileUpdate } }
+                : item
+            ),
+            updatedAt: new Date(),
+          },
+        });
       },
 
       // Cart actions

@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect } from 'react';
 import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check } from 'lucide-react';
-import type { SlicerData } from '@/types/customer';
+import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import {
   AlertDialog,
@@ -28,7 +28,7 @@ import {
   getRecommendedProcesses,
 } from '@/lib/applicationMapping';
 
-/** Maps precision name → pricing-engine precisionId (legacy fallback) */
+/** Maps precision name → pricing-engine precisionId */
 const PRECISION_ID_MAP: Record<string, string> = {
   '1': 'draft',
   '2': 'standard',
@@ -53,11 +53,11 @@ export interface InlinePartCardProps {
   color: string;
   colors: string[];
   infillPercent: number;
-  infillOptionId: string | null;
-  infillOptions: Array<{ id: string; name: string; percent: number; description?: string }>;
+  infillOptionId?: string | null;
+  infillOptions?: InfillOption[];
   precisionId: string;
-  precisionOptionId: string | null;
-  precisionOptions: Array<{ id: string; name: string; layerHeight: number; description?: string }>;
+  precisionOptionId?: string | null;
+  precisionOptions?: PrecisionOption[];
   quantity: number;
 
   // Process / application (from store)
@@ -69,6 +69,7 @@ export interface InlinePartCardProps {
   // Pricing (may come from store)
   unitPrice?: number;
   totalPrice?: number;
+  projectStatus?: 'configuring' | 'needs_help' | 'in_review' | 'quoted' | 'ordered';
 
   // Callbacks
   onRemove: () => void;
@@ -126,6 +127,7 @@ export function InlinePartCard({
   selectedProcessKey,
   unitPrice: propUnitPrice,
   totalPrice: propTotalPrice,
+  projectStatus,
   onRemove,
   onConfigChange,
   onPriceCalculated,
@@ -138,17 +140,13 @@ export function InlinePartCard({
 }: InlinePartCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
 
-  // Derive material density, volume, and mass for display below product
-  const selectedMat = materials.find((m) => m.id === materialId);
-  const density = selectedMat?.density ?? 1.24;
-  const volumeCm3 = typeof volumeMm3 === 'number' ? volumeMm3 / 1000 : null;
-  const massGrams = typeof volumeCm3 === 'number' ? volumeCm3 * density : null;
+
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
-  const [calcError, setCalcError]         = useState<string | null>(null);
-  const [calcResult, setCalcResult]       = useState<PricingBreakdown | null>(null);
-  const [slicerResult, setSlicerResult]   = useState<SlicerAnalysisResult | null>(null);
+  const [calcError, setCalcError] = useState<string | null>(null);
+  const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
+  const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
 
   // ── Application selection local state ─────────────────────────
   // Derive the current step from the stored values
@@ -169,6 +167,13 @@ export function InlinePartCard({
     }
   }, [selectedProcessKey, onConfigChange]);
 
+  // Sync default precision option from database if it is null
+  useEffect(() => {
+    if (!precisionOptionId && precisionOptions && precisionOptions.length > 0) {
+      onConfigChange({ precisionOptionId: precisionOptions[0].id });
+    }
+  }, [precisionOptionId, precisionOptions, onConfigChange]);
+
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
   const selectedSubApp = selectedCategory?.subApplications.find((s) => s.id === tempSubAppId) ?? null;
@@ -180,16 +185,21 @@ export function InlinePartCard({
   const isFDM = FDM_KEYS.some((k) => tempProcessKey?.toLowerCase().includes(k.toLowerCase()));
 
   // Displayed prices
-  const displayUnit  = calcResult?.unitPrice  ?? propUnitPrice  ?? 0;
-  const displayTotal = calcResult?.totalPrice ?? propTotalPrice ?? 0;
+  const displayUnit = calcResult?.unit_price ?? propUnitPrice ?? 0;
+  const displayTotal = calcResult?.total_price ?? propTotalPrice ?? 0;
 
   const animatedTotal = useAnimatedNumber(displayTotal, { durationMs: 500, decimals: 2 });
-  const animatedUnit  = useAnimatedNumber(displayUnit,  { durationMs: 500, decimals: 2 });
+  const animatedUnit = useAnimatedNumber(displayUnit, { durationMs: 500, decimals: 2 });
 
   const isReady = status === 'ready';
   const [localShow3D, setLocalShow3D] = useState(false);
-  const is3DActive   = show3D !== undefined ? show3D : localShow3D;
+  const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
+
+  const selectedMaterial = materials.find((m) => m.id === materialId);
+  const density = selectedMaterial?.density ?? 1.24;
+  const volumeCm3 = volumeMm3 ? volumeMm3 / 1000 : 0;
+  const mass = slicerResult?.slicer.filamentGrams ?? slicer?.filamentGrams ?? (volumeCm3 * density);
 
   // ── Calculate handler ─────────────────────────────────────────
   const handleCalculate = async () => {
@@ -208,9 +218,9 @@ export function InlinePartCard({
           const proxyUrl = `${BACKEND}/api/files/${storedFilename}`;
           response = await fetch(proxyUrl);
         }
-        
+
         if (!response.ok) throw new Error('Failed to download file');
-        
+
         let finalFilename = name;
         if (!finalFilename.toLowerCase().endsWith('.stl') && !finalFilename.toLowerCase().endsWith('.step') && !finalFilename.toLowerCase().endsWith('.stp')) {
           const ext = storedFilename.split('.').pop();
@@ -237,21 +247,21 @@ export function InlinePartCard({
     setCalcResult(null);
     setSlicerResult(null);
 
-    // Resolve layer height from the selected precision option or fall back to legacy mapping
-    const selectedPrecision = precisionOptions.find((p) => p.id === precisionOptionId);
-    const layerHeight = selectedPrecision
-      ? selectedPrecision.layerHeight
-      : precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2;
-    const qualityType = selectedPrecision
-      ? (selectedPrecision.layerHeight >= 0.25 ? 'draft' : selectedPrecision.layerHeight <= 0.15 ? 'high' : 'normal')
-      : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
-
     try {
+      const selectedPrecisionOpt = precisionOptions?.find(o => o.id === precisionOptionId);
+      const resolvedLayerHeight = selectedPrecisionOpt 
+        ? selectedPrecisionOpt.layerHeight 
+        : (precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2);
+      
+      const resolvedQualityType = selectedPrecisionOpt 
+        ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
+        : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
+
       const analysis = await slicerAnalyze({
-        file:          fileToAnalyze,
+        file: fileToAnalyze,
         infillPercent,
-        layerHeight,
-        qualityType,
+        layerHeight: resolvedLayerHeight,
+        qualityType: resolvedQualityType,
         supportEnabled: true,
       });
       setSlicerResult(analysis);
@@ -263,21 +273,21 @@ export function InlinePartCard({
       const supportVol = analysis.slicer.supportVolumeMm3;
 
       const materialCost = massGrams * pricePerGram;
-      const supportCost  = (supportVol * 0.00124) * pricePerGram;
+      const supportCost = (supportVol * 0.00124) * pricePerGram;
 
-      const unitPrice  = materialCost + supportCost;
+      const unitPrice = materialCost + supportCost;
       const totalPrice = unitPrice * quantity;
 
       setCalcResult({
-        unitPrice,
-        totalPrice,
-        materialCost,
-        machineTimeCost: 0,
-        supportCost,
-        surfaceAreaCost: 0,
-        startupCost: 0,
-        margin: 0,
+        material_cost: materialCost,
+        machineTime_price: 0,
+        support_cost: supportCost,
+        labor_cost: 0,
+        margin_price: 0,
         marginPercent: 0,
+        unit_price: unitPrice,
+        total_price: totalPrice,
+        shipping_price: 0,
         calculatedPrice: unitPrice,
         minimumApplied: false,
       });
@@ -309,9 +319,9 @@ export function InlinePartCard({
       )}
     >
       {/* Header with thumbnail */}
-      <div className="relative bg-[#111] p-6 flex flex-col items-center justify-center min-h-[140px]">
-        {/* Remove button */}
-        <div className="absolute top-3 right-3 z-10">
+      <div className="relative bg-[#111] p-4 flex flex-col items-center">
+        {/* Remove button (absolute top-right) */}
+        <div className="absolute top-3 right-3">
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <button
@@ -320,7 +330,7 @@ export function InlinePartCard({
                 <X className="h-4 w-4" />
               </button>
             </AlertDialogTrigger>
-            <AlertDialogContent className="bg-[#111] border-[#222] text-white">
+            <AlertDialogContent className="bg-[#111] border-[#222] text-white" onClick={(e) => e.stopPropagation()}>
               <AlertDialogHeader>
                 <AlertDialogTitle className="text-white">Remove part?</AlertDialogTitle>
                 <AlertDialogDescription className="text-gray-400">
@@ -342,51 +352,49 @@ export function InlinePartCard({
           </AlertDialog>
         </div>
 
-        {/* Thumbnail/Preview */}
-        <div className="flex items-center justify-center">
-          {status === 'analyzing' ? (
-            <div className="flex flex-col items-center justify-center gap-2">
+        {/* Thumbnail centered */}
+        <div className="flex flex-col items-center justify-center gap-2 mt-2">
+          <div className="flex items-center justify-center h-20 w-20 shrink-0">
+            {status === 'analyzing' ? (
               <Loader2 className="h-8 w-8 text-primary animate-spin" />
-              <span className="text-xs text-gray-500 font-medium">Analyzing model...</span>
-            </div>
-          ) : status === 'error' ? (
-            <div className="flex flex-col items-center justify-center gap-2">
+            ) : status === 'error' ? (
               <AlertCircle className="h-8 w-8 text-red-400" />
-              <span className="text-xs text-red-400 font-medium">Error analyzing model</span>
+            ) : (
+              <ModelThumbnail modelUrl={thumbnailUrl} className="w-20 h-20" onClick={() => setIs3DActive(true)} />
+            )}
+          </div>
+          
+          {/* Dimensions */}
+          {boundingBox && (
+            <div className="text-[10px] text-gray-500 font-mono mt-1">
+              {boundingBox[0].toFixed(1)} × {boundingBox[1].toFixed(1)} × {boundingBox[2].toFixed(1)} mm
             </div>
-          ) : (
-            <ModelThumbnail 
-              modelUrl={thumbnailUrl} 
-              className="w-24 h-24 rounded-xl" 
-              onClick={() => setIs3DActive(true)} 
-            />
           )}
         </div>
 
-        {/* Stats Row: Volume, Density, Mass */}
-        <div className="grid grid-cols-3 gap-2.5 mt-5 w-full">
-          <div className="rounded-lg bg-[#161616] border border-[#222] px-3 py-2 flex flex-col justify-between min-h-[58px] text-left">
-            <span className="text-[9px] font-semibold text-gray-500 uppercase tracking-wider">Volume</span>
-            <span className="text-xs font-mono text-white font-semibold mt-0.5">
-              {typeof volumeCm3 === 'number' ? `${volumeCm3.toFixed(2)}` : '—'}{' '}
-              <span className="text-[10px] text-gray-400 font-normal">cm³</span>
-            </span>
+        {/* Stats: Volume, Density, Mass */}
+        {status === 'ready' && (
+          <div className="w-full grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-[#222]/50 text-center text-xs">
+            <div className="flex flex-col items-center">
+              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Volume</span>
+              <span className="font-mono text-gray-300 font-medium">
+                {volumeCm3 > 0 ? `${volumeCm3.toFixed(2)} cm³` : '0.00 cm³'}
+              </span>
+            </div>
+            <div className="flex flex-col items-center border-x border-[#222]/50">
+              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Density</span>
+              <span className="font-mono text-gray-300 font-medium">
+                {density.toFixed(2)} g/cm³
+              </span>
+            </div>
+            <div className="flex flex-col items-center">
+              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Mass</span>
+              <span className="font-mono text-cyan-300 font-bold">
+                {mass > 0 ? `${mass.toFixed(2)} g` : '0.00 g'}
+              </span>
+            </div>
           </div>
-          <div className="rounded-lg bg-[#161616] border border-[#222] px-3 py-2 flex flex-col justify-between min-h-[58px] text-left">
-            <span className="text-[9px] font-semibold text-gray-500 uppercase tracking-wider">Density</span>
-            <span className="text-xs font-mono text-white font-semibold mt-0.5">
-              {density.toFixed(2)}{' '}
-              <span className="text-[10px] text-gray-400 font-normal">g/cm³</span>
-            </span>
-          </div>
-          <div className="rounded-lg bg-[#161616] border border-[#222] px-3 py-2 flex flex-col justify-between min-h-[58px] text-left">
-            <span className="text-[9px] font-semibold text-gray-500 uppercase tracking-wider">Mass</span>
-            <span className="text-xs font-mono text-white font-semibold mt-0.5">
-              {typeof massGrams === 'number' ? `${massGrams.toFixed(2)}` : '—'}{' '}
-              <span className="text-[10px] text-gray-400 font-normal">g</span>
-            </span>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* 3D Modal */}
@@ -517,154 +525,87 @@ export function InlinePartCard({
                 </div>
               </div>
 
-              {/* Infill — only for FDM */}
-              {isFDM && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-xs font-medium text-gray-300">
-                      Infill
-                    </label>
-                    {infillOptions.length > 0 && (
-                      <button
-                        onClick={() => {
-                          const next = !isCustomInfill;
-                          setIsCustomInfill(next);
-                          if (!next) {
-                            // switching back to preset: pick the closest option
-                            const closest = infillOptions.reduce((prev, curr) =>
-                              Math.abs(curr.percent - infillPercent) < Math.abs(prev.percent - infillPercent) ? curr : prev
-                            );
-                            onConfigChange({
-                              infillOptionId: closest.id,
-                              infillPercent: closest.percent,
-                            });
-                            setCalcResult(null);
-                          } else {
-                            // switching to custom: clear the FK
-                            onConfigChange({ infillOptionId: null });
-                          }
-                        }}
-                        className={cn(
-                          'text-[10px] px-2 py-0.5 rounded-full border transition-colors',
-                          isCustomInfill
-                            ? 'border-primary/60 bg-primary/10 text-primary'
-                            : 'border-[#444] bg-[#1a1a1a] text-gray-400 hover:border-[#555] hover:text-gray-300'
-                        )}
-                      >
-                        {isCustomInfill ? '✦ Custom' : 'Custom'}
-                      </button>
-                    )}
-                  </div>
+              {/* Precision (Layer Height) Selection */}
+              {precisionOptions && precisionOptions.length > 0 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                    Precision
+                  </label>
+                  <select
+                    value={precisionOptionId || ''}
+                    onChange={(e) => {
+                      onConfigChange({ precisionOptionId: e.target.value });
+                      setCalcResult(null);
+                    }}
+                    className="w-full bg-[#111] border border-[#333] rounded-lg p-2 text-sm text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                  >
+                    {precisionOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.name} ({opt.layerHeight}mm)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
-                  {/* DB Dropdown — shown when not in custom mode and options exist */}
-                  {!isCustomInfill && infillOptions.length > 0 ? (
+              {/* Infill Selection — only for FDM */}
+              {isFDM && infillOptions && infillOptions.length > 0 && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                      Infill Density
+                    </label>
                     <select
-                      value={infillOptionId ?? ''}
+                      value={infillOptionId || 'custom'}
                       onChange={(e) => {
-                        const selected = infillOptions.find((o) => o.id === e.target.value);
-                        if (selected) {
-                          onConfigChange({
-                            infillOptionId: selected.id,
-                            infillPercent: selected.percent,
-                          });
-                          setCalcResult(null);
+                        const val = e.target.value;
+                        if (val === 'custom') {
+                          onConfigChange({ infillOptionId: null });
+                        } else {
+                          const opt = infillOptions.find((o) => o.id === val);
+                          if (opt) {
+                            onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
+                          }
                         }
+                        setCalcResult(null);
                       }}
-                      className="w-full px-3 py-2 bg-[#111] border border-[#333] rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary"
+                      className="w-full bg-[#111] border border-[#333] rounded-lg p-2 text-sm text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none"
                     >
                       {infillOptions.map((opt) => (
                         <option key={opt.id} value={opt.id}>
                           {opt.name} ({opt.percent}%)
                         </option>
                       ))}
+                      <option value="custom">Custom Infill</option>
                     </select>
-                  ) : (
-                    /* Custom slider — shown when custom mode or no DB options */
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs text-gray-400">Light</span>
-                        <span className="text-xs font-semibold text-white font-mono">{infillPercent}%</span>
-                        <span className="text-xs text-gray-400">Solid</span>
+                  </div>
+
+                  {!infillOptionId && (
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-xs text-gray-400">
+                        <span>Custom Infill:</span>
+                        <span className="font-semibold text-white">{infillPercent}%</span>
                       </div>
                       <input
                         type="range"
-                        min="5"
+                        min="10"
                         max="100"
                         step="5"
                         value={infillPercent}
                         onChange={(e) => {
-                          onConfigChange({
-                            infillPercent: parseInt(e.target.value),
-                            infillOptionId: null, // custom
-                          });
+                          onConfigChange({ infillPercent: parseInt(e.target.value) });
                           setCalcResult(null);
                         }}
                         className="w-full h-2 bg-[#111] rounded-lg appearance-none cursor-pointer accent-primary"
                       />
+                      <div className="flex justify-between text-xs text-gray-400 mt-1">
+                        <span>Light</span>
+                        <span>Solid</span>
+                      </div>
                     </div>
                   )}
                 </div>
               )}
-
-              {/* Precision — button-group from DB */}
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1.5">
-                  Precision
-                </label>
-                {precisionOptions.length > 0 ? (
-                  <div className="flex gap-2 flex-wrap">
-                    {precisionOptions.map((opt) => {
-                      const isSelected = precisionOptionId === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          onClick={() => {
-                            onConfigChange({
-                              precisionOptionId: opt.id,
-                              precisionId: opt.id,
-                            });
-                            setCalcResult(null);
-                          }}
-                          title={opt.description || `${opt.layerHeight}mm layer height`}
-                          className={cn(
-                            'flex-1 min-w-[60px] flex flex-col items-center justify-center gap-0.5 rounded-lg border py-2 px-1.5 text-center transition-all duration-150',
-                            isSelected
-                              ? 'border-primary bg-primary/15 text-primary shadow-[0_0_8px_rgba(var(--primary-rgb),0.25)]'
-                              : 'border-[#333] bg-[#111] text-gray-400 hover:border-[#444] hover:text-gray-300'
-                          )}
-                        >
-                          <span className="text-[11px] font-semibold leading-tight">{opt.name}</span>
-                          <span className="text-[9px] opacity-70 font-mono">{opt.layerHeight}mm</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  /* Fallback: legacy 3-button group */
-                  <div className="flex gap-2">
-                    {(['1', '2', '3'] as const).map((pid) => {
-                      const labels = { '1': 'Draft', '2': 'Standard', '3': 'Fine' };
-                      const heights = { '1': '0.3mm', '2': '0.2mm', '3': '0.1mm' };
-                      const isSelected = precisionId === pid;
-                      return (
-                        <button
-                          key={pid}
-                          onClick={() => { onConfigChange({ precisionId: pid, precisionOptionId: null }); setCalcResult(null); }}
-                          className={cn(
-                            'flex-1 flex flex-col items-center gap-0.5 rounded-lg border py-2 px-1 text-center transition-all duration-150',
-                            isSelected
-                              ? 'border-primary bg-primary/15 text-primary'
-                              : 'border-[#333] bg-[#111] text-gray-400 hover:border-[#444] hover:text-gray-300'
-                          )}
-                        >
-                          <span className="text-[11px] font-semibold">{labels[pid]}</span>
-                          <span className="text-[9px] opacity-70 font-mono">{heights[pid]}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
 
               {/* Quantity */}
               <div>
@@ -742,17 +683,17 @@ export function InlinePartCard({
                   <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Price Breakdown</div>
                   <div className="flex justify-between text-gray-400">
                     <span>Base Material</span>
-                    <span className="font-mono text-white">₹{calcResult.materialCost.toFixed(2)}</span>
+                    <span className="font-mono text-white">₹{calcResult.material_cost.toFixed(2)}</span>
                   </div>
-                  {calcResult.supportCost > 0 && (
+                  {calcResult.support_cost > 0 && (
                     <div className="flex justify-between text-gray-400">
                       <span>Support Penalty</span>
-                      <span className="font-mono text-white">₹{calcResult.supportCost.toFixed(2)}</span>
+                      <span className="font-mono text-white">₹{calcResult.support_cost.toFixed(2)}</span>
                     </div>
                   )}
                   <div className="flex justify-between text-emerald-400 font-semibold pt-1 border-t border-[#222]">
                     <span>Unit Price</span>
-                    <span className="font-mono">₹{calcResult.unitPrice.toFixed(2)}</span>
+                    <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                   </div>
                 </div>
               )}
@@ -781,7 +722,7 @@ export function InlinePartCard({
         <div className="mt-auto border-t border-[#333] bg-[#171717]">
 
           {/* Price row */}
-          {calcResult && calcResult.totalPrice > 0 && (
+          {calcResult && (
             <div
               className={cn(
                 'px-4 py-2.5 transition-all duration-300',
@@ -790,7 +731,7 @@ export function InlinePartCard({
                   : 'bg-[#181818]'
               )}
             >
-              <span className="text-[10px] uppercase tracking-wide text-gray-400">Instant Price</span>
+              <span className="text-[10px] uppercase tracking-wide text-emerald-400">Calculated Price</span>
               <div className="flex items-end gap-3 mt-0.5">
                 <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-cyan-300">
                   ₹{animatedTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
@@ -822,11 +763,13 @@ export function InlinePartCard({
             {/* Get Help */}
             <button
               onClick={onGetHelp}
-              disabled={isHelpLoading}
+              disabled={isHelpLoading || projectStatus === 'needs_help' || projectStatus === 'in_review'}
               className={cn(
                 'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all',
                 isHelpLoading
                   ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
+                  : projectStatus === 'needs_help' || projectStatus === 'in_review'
+                  ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
                   : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
               )}
             >
@@ -834,6 +777,11 @@ export function InlinePartCard({
                 <>
                   <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
                   Submitting...
+                </>
+              ) : projectStatus === 'needs_help' || projectStatus === 'in_review' ? (
+                <>
+                  <Check className="h-4 w-4 text-amber-400" />
+                  Help Requested
                 </>
               ) : (
                 <>
