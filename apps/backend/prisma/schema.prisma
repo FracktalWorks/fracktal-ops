@@ -100,6 +100,7 @@ model User {
   id           String    @id @default(uuid()) @db.Uuid
   name         String
   email        String    @unique
+  passwordHash String?
   phone        String?
   company      String?
   role         UserRole  @default(user)
@@ -210,7 +211,7 @@ model CartItem {
 model Order {
   id                String         @id @default(uuid()) @db.Uuid
   orderNumber       String         @unique
-  customerId        String         @db.Uuid
+  customerId        String?        @db.Uuid
   userId            String?        @db.Uuid
   status            OrderStatus    @default(confirmed)
   deliveryMethod    DeliveryMethod
@@ -225,7 +226,7 @@ model Order {
   notes             String?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
-  customer          Customer       @relation(fields: [customerId], references: [id])
+  customer          Customer?      @relation(fields: [customerId], references: [id])
   user              User?          @relation(fields: [userId], references: [id])
   items             OrderItem[]
   quoteLineItems    QuoteLineItem[]
@@ -296,6 +297,8 @@ model QuoteLineItem {
 enum UserRole {
   admin
   user
+  customer
+  internal
 }
 
 enum OrderStatus {

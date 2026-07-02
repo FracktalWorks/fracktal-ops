@@ -4,7 +4,9 @@ quotes.py — Internal Quote Line Items endpoints
 Refactored to handle QuoteLineItem models directly without a parent Quote.
 """
 
-from typing import List, Optional
+from typing import List, Optional, Any
+from datetime import datetime
+import uuid
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db
@@ -12,11 +14,19 @@ from app.api.routes.auth import require_role
 
 router = APIRouter()
 
+def is_valid_uuid(val: str) -> bool:
+    try:
+        uuid.UUID(str(val))
+        return True
+    except ValueError:
+        return False
+
 # ──────────────────────────────────────────────
 # Pydantic Schemas
 # ──────────────────────────────────────────────
 
 class QuoteLineItemCreate(BaseModel):
+    id: Optional[str] = None
     customerId: Optional[str] = None
     orderId: Optional[str] = None
     materialId: Optional[str] = None
@@ -45,12 +55,68 @@ class QuoteLineItemCreate(BaseModel):
     taxAmount: float = 0.0
     shippingPrice: float = 150.0
     internalNotes: Optional[str] = None
+    createdAt: Optional[datetime] = None
 
 class QuoteLineItemUpdate(BaseModel):
+    customerId: Optional[str] = None
+    orderId: Optional[str] = None
+    materialId: Optional[str] = None
+    processId: Optional[str] = None
+    printerId: Optional[str] = None
+    color: Optional[str] = None
+    quantity: Optional[int] = None
+    supportType: Optional[str] = None
+    supportDensity: Optional[float] = None
+    printTimeSeconds: Optional[int] = None
+    filamentGrams: Optional[float] = None
+    layers: Optional[int] = None
+    supportVolumeMm3: Optional[float] = None
+    infillVolumeMm3: Optional[float] = None
+    shellVolumeMm3: Optional[float] = None
+    folderPath: Optional[str] = None
+    materialCost: Optional[float] = None
+    machineTimeCost: Optional[float] = None
+    supportCost: Optional[float] = None
+    laborCost: Optional[float] = None
     calculatedPrice: Optional[float] = None
     taxAmount: Optional[float] = None
     shippingPrice: Optional[float] = None
+    internalNotes: Optional[str] = None
+
+class QuoteLineItemResponse(BaseModel):
+    id: str
+    customerId: Optional[str] = None
     orderId: Optional[str] = None
+    materialId: Optional[str] = None
+    processId: Optional[str] = None
+    printerId: Optional[str] = None
+    color: Optional[str] = None
+    quantity: int
+    supportType: str
+    supportDensity: Optional[float] = None
+    printTimeSeconds: Optional[int] = None
+    filamentGrams: Optional[float] = None
+    layers: Optional[int] = None
+    supportVolumeMm3: Optional[float] = None
+    infillVolumeMm3: Optional[float] = None
+    shellVolumeMm3: Optional[float] = None
+    folderPath: Optional[str] = None
+    materialCost: Optional[float] = None
+    machineTimeCost: Optional[float] = None
+    supportCost: Optional[float] = None
+    laborCost: Optional[float] = None
+    calculatedPrice: float
+    taxAmount: float
+    shippingPrice: float
+    internalNotes: Optional[str] = None
+    createdAt: datetime
+    
+    # Optional Relations
+    customer: Optional[Any] = None
+    order: Optional[Any] = None
+    material: Optional[Any] = None
+    process: Optional[Any] = None
+    printer: Optional[Any] = None
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items
@@ -154,15 +220,20 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 "internalNotes": item.internalNotes,
                 "color": item.color,
             }
-            if item.customerId:
+            if item.id:
+                data["id"] = item.id
+            if item.createdAt:
+                data["createdAt"] = item.createdAt
+                
+            if item.customerId and is_valid_uuid(item.customerId):
                 data["customer"] = {"connect": {"id": item.customerId}}
-            if item.orderId:
+            if item.orderId and is_valid_uuid(item.orderId):
                 data["order"] = {"connect": {"id": item.orderId}}
-            if item.materialId:
+            if item.materialId and is_valid_uuid(item.materialId):
                 data["material"] = {"connect": {"id": item.materialId}}
-            if item.processId:
+            if item.processId and is_valid_uuid(item.processId):
                 data["process"] = {"connect": {"id": item.processId}}
-            if item.printerId:
+            if item.printerId and is_valid_uuid(item.printerId):
                 data["printer"] = {"connect": {"id": item.printerId}}
                 
             new_item = await db.quotelineitem.create(
@@ -175,6 +246,43 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+# ──────────────────────────────────────────────────────────────────────────────
+# PATCH /api/quotes/{item_id}  — update a line item
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.patch("/{item_id}")
+async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
+    try:
+        update_data = body.model_dump(exclude_unset=True)
+        if not update_data:
+            return await get_quote_line_item(item_id)
+            
+        # Extract connections
+        connections = {}
+        for key in ["customerId", "orderId", "materialId", "processId", "printerId"]:
+            if key in update_data:
+                val = update_data.pop(key)
+                if val and is_valid_uuid(val):
+                    connections[key.replace("Id", "")] = {"connect": {"id": val}}
+                else:
+                    connections[key.replace("Id", "")] = {"disconnect": True}
+                    
+        data = {**update_data, **connections}
+        
+        updated = await db.quotelineitem.update(
+            where={"id": item_id},
+            data=data,
+            include={
+                "customer": True,
+                "order": True,
+                "material": True,
+                "printer": True,
+                "process": True,
+            },
+        )
+        return _serialize_line_item(updated)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 def _serialize_line_item(item):
     if not item:

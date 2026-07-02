@@ -1,8 +1,10 @@
 import { MainLayout } from '@/components/layout/MainLayout';
-import { mockProcesses } from '@/lib/mockData';
+import { useAdminStore } from '@/store/adminStore';
 import { Plus, Pencil, Trash2, Layers } from 'lucide-react';
 
 export default function AdminProcesses() {
+  const { processes } = useAdminStore();
+
   return (
     <MainLayout>
       <div className="space-y-6">
@@ -22,7 +24,7 @@ export default function AdminProcesses() {
 
         {/* Processes Grid */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {mockProcesses.map((process) => (
+          {processes.map((process) => (
             <div
               key={process.id}
               className="card-industrial p-6 hover:border-primary/50 transition-colors"

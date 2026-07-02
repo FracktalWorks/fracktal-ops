@@ -1,9 +1,11 @@
 import { MainLayout } from '@/components/layout/MainLayout';
-import { mockPrinters } from '@/lib/mockData';
+import { useAdminStore } from '@/store/adminStore';
 import { cn } from '@/lib/utils';
 import { Plus, Pencil, Trash2, Check, X, Printer } from 'lucide-react';
 
 export default function AdminPrinters() {
+  const { printers } = useAdminStore();
+
   return (
     <MainLayout>
       <div className="space-y-6">
