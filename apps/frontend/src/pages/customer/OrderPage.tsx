@@ -105,18 +105,25 @@ export default function OrderPage() {
         </p>
 
         {/* Order number */}
-        <div className="mt-6 inline-flex items-center gap-3 px-6 py-3 rounded-xl bg-muted">
-          <span className="text-sm text-muted-foreground">Order Number:</span>
-          <span className="font-mono font-bold text-lg text-foreground">
-            {order.orderNumber}
-          </span>
-          <button
-            onClick={copyOrderNumber}
-            className="p-1.5 rounded hover:bg-background transition-colors"
-            title="Copy order number"
-          >
-            <Copy className="h-4 w-4 text-muted-foreground" />
-          </button>
+        <div className="mt-6 flex flex-col items-center gap-2">
+          <div className="inline-flex items-center gap-3 px-6 py-3 rounded-xl bg-muted">
+            <span className="text-sm text-muted-foreground">Order Number:</span>
+            <span className="font-mono font-bold text-lg text-foreground">
+              {order.orderNumber}
+            </span>
+            <button
+              onClick={copyOrderNumber}
+              className="p-1.5 rounded hover:bg-background transition-colors"
+              title="Copy order number"
+            >
+              <Copy className="h-4 w-4 text-muted-foreground" />
+            </button>
+          </div>
+          {order.projectName && (
+            <p className="text-sm font-semibold text-[#ff5b43] mt-1">
+              Project: {order.projectName}
+            </p>
+          )}
         </div>
       </div>
 

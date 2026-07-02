@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
+import { useProjectStore } from '@/store/projectStore';
 import { useUIStore } from '@/store/uiStore';
 import { useAdminStore } from '@/store/adminStore';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
@@ -64,7 +65,7 @@ export default function CheckoutPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
-  const { cart, getCartTotal, placeOrderWithCheckout, removeFromCart, clearCart } = useCustomerJobStore();
+  const { cart, getCartTotal, placeOrderWithCheckout, removeFromCart, clearCart, currentJob } = useCustomerJobStore();
   const { addNotification } = useUIStore();
   const { infillOptions, precisionOptions } = useAdminStore();
 
@@ -293,6 +294,13 @@ export default function CheckoutPage() {
         });
       }
 
+      const { projects, updateProject } = useProjectStore.getState();
+      const currentProject = projects.find((p) => p.id === currentJob?.id);
+      const activeProjectName = currentProject?.name;
+      const checkoutProjectName = activeProjectName || fetchedOrder?.projectName;
+      // Use backendId if the project has been synced, otherwise the local id
+      const checkoutProjectId = currentProject?.backendId || currentProject?.id || undefined;
+
       // 3. POST customer details + cart to backend
       const BACKEND_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
         const checkoutPayload = {
@@ -301,6 +309,8 @@ export default function CheckoutPage() {
           delivery,
           payment,
           notes,
+          projectName: checkoutProjectName,
+          projectId: checkoutProjectId,
           cart: orderId ? [] : cart.map((item) => {
           const originalName = item.jobItem.file.name;
           const fileNameWithoutExt = originalName.replace(/\.[^/.]+$/, '');
@@ -343,7 +353,12 @@ export default function CheckoutPage() {
       );
       console.log('Order saved to backend:', apiOrder);
 
-      // 4. Place order in local store (for UI / order detail page)
+      // 4. Update local project status to 'ordered' immediately for instant UI feedback
+      if (currentProject?.id) {
+        updateProject(currentProject.id, { status: 'ordered' });
+      }
+
+      // 5. Place order in local store (for UI / order detail page)
       const order = placeOrderWithCheckout({
         customer,
         delivery,
@@ -361,6 +376,7 @@ export default function CheckoutPage() {
         navigate('/orders');
         return;
       }
+
 
       addNotification({
         type: 'error',

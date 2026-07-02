@@ -91,6 +91,8 @@ class ConfirmOrderItemPayload(BaseModel):
 class ConfirmOrderRequest(BaseModel):
     """Payload when a customer clicks 'Confirm Order' on the configurator."""
     userId: Optional[str] = None
+    projectName: Optional[str] = None
+    projectId: Optional[str] = None
     items: List[ConfirmOrderItemPayload]
 
 
@@ -101,6 +103,8 @@ class CheckoutRequest(BaseModel):
     payment: PaymentInfo
     notes: Optional[str] = None
     cart: List[CartItemPayload]
+    projectName: Optional[str] = None
+    projectId: Optional[str] = None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -159,7 +163,13 @@ async def confirm_order(body: ConfirmOrderRequest):
             "subtotal":        subtotal,
             "taxAmount":       tax_amount,
             "totalAmount":     total_amount,
+            "projectName":     body.projectName,
         }
+        # Link project if a valid backend project ID was provided
+        if body.projectId:
+            proj_exists = await db.project.find_unique(where={"id": body.projectId})
+            if proj_exists:
+                order_data["projectId"] = body.projectId
 
         # Link to logged-in user if provided
         if body.userId:
@@ -300,20 +310,26 @@ async def place_order(body: CheckoutRequest):
         # ── 4. Update existing confirmed order or create new ──────────────────
         if body.orderId:
             # Update confirmed order → order_placed
+            update_data = {
+                "status":         "placed",
+                "customerId":     customer.id,
+                "deliveryMethod": delivery_method_enum,
+                "deliveryCost":   delivery_cost,
+                "estimatedDays":  estimated_days,
+                "paymentMethod":  payment_method_enum,
+                "subtotal":       subtotal,
+                "taxAmount":      tax_amount,
+                "totalAmount":    total_amount,
+                "trackingNumber": body.notes[:500] if body.notes else None,
+            }
+            if body.projectName:
+                update_data["projectName"] = body.projectName
+            if body.projectId:
+                update_data["projectId"] = body.projectId
+
             order = await db.order.update(
                 where={"id": body.orderId},
-                data={
-                    "status":         "placed",
-                    "customerId":     customer.id,
-                    "deliveryMethod": delivery_method_enum,
-                    "deliveryCost":   delivery_cost,
-                    "estimatedDays":  estimated_days,
-                    "paymentMethod":  payment_method_enum,
-                    "subtotal":       subtotal,
-                    "taxAmount":      tax_amount,
-                    "totalAmount":    total_amount,
-                    "trackingNumber": body.notes[:500] if body.notes else None,
-                },
+                data=update_data,
                 include={"customer": True, "items": True}
             )
         else:
@@ -325,7 +341,7 @@ async def place_order(body: CheckoutRequest):
                 data={
                     "orderNumber":       order_number,
                     "customerId":        customer.id,
-                "status":            "placed",
+                    "status":            "placed",
                     "deliveryMethod":    delivery_method_enum,
                     "deliveryCost":      delivery_cost,
                     "estimatedDays":     estimated_days,
@@ -333,6 +349,8 @@ async def place_order(body: CheckoutRequest):
                     "subtotal":          subtotal,
                     "taxAmount":         tax_amount,
                     "totalAmount":       total_amount,
+                    "projectName":       body.projectName,
+                    "projectId":         body.projectId,
                 },
                 include={"customer": True},
             )
@@ -374,11 +392,24 @@ async def place_order(body: CheckoutRequest):
                     include={"customer": True, "items": True}
                 )
 
+        # ── 5. Update linked project status to 'ordered' ─────────────────────
+        # Determine the projectId: prefer body.projectId, fall back to what's stored on the order
+        resolved_project_id = body.projectId or getattr(order, 'projectId', None)
+        if resolved_project_id:
+            try:
+                await db.project.update(
+                    where={"id": resolved_project_id},
+                    data={"status": "ordered"},
+                )
+            except Exception:
+                pass  # Non-fatal: order is placed even if project update fails
+
         return {
             "message":     "Order placed successfully",
             "orderId":     order.id,
             "orderNumber": order.orderNumber,
             "customerId":  customer.id,
+            "projectId":   resolved_project_id,
             "subtotal":    subtotal,
             "tax":         tax_amount,
             "shipping":    delivery_cost,

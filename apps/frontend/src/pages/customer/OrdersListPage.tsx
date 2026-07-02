@@ -52,6 +52,7 @@ interface Order {
   totalAmount: number;
   placedAt: string;
   items: OrderItem[];
+  projectName?: string;
 }
 
 export default function OrdersListPage() {
@@ -179,6 +180,11 @@ export default function OrdersListPage() {
                   <p className="font-mono text-sm font-semibold text-white">
                     {order.orderNumber}
                   </p>
+                  {order.projectName && (
+                    <p className="text-xs font-semibold text-[#ff5b43] mt-1">
+                      {order.projectName}
+                    </p>
+                  )}
                   <p className="text-xs text-gray-400 mt-1">
                     Placed on {new Date(order.placedAt).toLocaleDateString('en-IN', {
                       day: 'numeric',

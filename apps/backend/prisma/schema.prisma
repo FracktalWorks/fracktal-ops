@@ -226,10 +226,13 @@ model Order {
   notes             String?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
+  projectId         String?        @db.Uuid
   customer          Customer?      @relation(fields: [customerId], references: [id])
   user              User?          @relation(fields: [userId], references: [id])
+  project           Project?       @relation(fields: [projectId], references: [id])
   items             OrderItem[]
   quoteLineItems    QuoteLineItem[]
+  projectName       String?
 
   @@map("orders")
 }
@@ -351,6 +354,7 @@ model Project {
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
   items               ProjectItem[]
+  orders              Order[]
   user                User?         @relation(fields: [userId], references: [id])
 
   @@map("projects")

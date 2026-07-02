@@ -480,8 +480,16 @@ export default function CustomerHomePage() {
         (item.file.url && !item.file.url.startsWith('blob:') ? item.file.url : '') ||
         '';
 
+      const activeProjId = useProjectStore.getState().activeSessionProjectId;
+      const activeProj = useProjectStore.getState().projects.find((p) => p.id === activeProjId);
+      const projectName = activeProj?.name;
+      // Use backendId if synced, otherwise the local id (backend ignores it if not a valid UUID in db)
+      const projectId = activeProj?.backendId || activeProjId || undefined;
+
       const payload = {
         userId,
+        projectName,
+        projectId,
         items: [{
           fileName: item.file.name.replace(/\.[^/.]+$/, ''),
           quantity: item.config.quantity,
