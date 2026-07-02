@@ -117,7 +117,7 @@ export default function InternalQuoteBuilder() {
             
             order.items.forEach((item: any) => {
               const materials = useAdminStore.getState().materials;
-              const defaultMaterialId = materials.length > 0 ? materials[0].id : '1';
+              const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
               const materialId = item.jobItem?.materialId || defaultMaterialId;
               updateItemConfig(item.id, {
                 materialId: materialId,
@@ -166,22 +166,27 @@ export default function InternalQuoteBuilder() {
 
   const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
     try {
-      // Extract the stored filename from the Supabase URL
-      const storedFilename = url.split('/').pop() || '';
-      
+      // Strip query params and extract the stored filename from the Supabase URL
+      const urlWithoutQuery = url.split('?')[0];
+      const storedFilename = urlWithoutQuery.split('/').pop() || '';
+
+      if (!storedFilename) {
+        throw new Error('Could not determine the stored filename from the file URL.');
+      }
+
       // Fetch the file through our backend proxy to avoid CORS/permissions issues
       const proxyUrl = `${BACKEND}/api/files/${storedFilename}`;
       const response = await fetch(proxyUrl, {
         headers: getAuthHeaders(),
       });
-      
-      if (!response.ok) throw new Error(`Failed to download file: ${response.statusText}`);
+
+      if (!response.ok) throw new Error(`Failed to download file: ${response.status} ${response.statusText}`);
+
       // Ensure the filename has the correct extension for the slicer service
       let finalFilename = filename;
-      if (!finalFilename.toLowerCase().endsWith('.stl')) {
-        const ext = storedFilename.split('.').pop();
-        if (ext) finalFilename = `${filename}.${ext}`;
-        else finalFilename = `${filename}.stl`; // fallback
+      const storedExt = storedFilename.split('.').pop();
+      if (storedExt && !finalFilename.toLowerCase().endsWith(`.${storedExt}`)) {
+        finalFilename = `${filename}.${storedExt}`;
       }
 
       const blob = await response.blob();
@@ -189,7 +194,7 @@ export default function InternalQuoteBuilder() {
 
       // Call slicer API
       const result = await analyzeFile({ file });
-      
+
       // Update item with real geometry
       updateItemFile(itemId, {
         volumeMm3: result.geometry.volumeMm3,
@@ -199,11 +204,12 @@ export default function InternalQuoteBuilder() {
         isManifold: result.geometry.isManifold,
         geometryHash: result.geometry.geometryHash || '',
       });
-    } catch (err) {
-      console.error("Analyze failed:", err);
-      alert("Failed to analyze part. See console for details.");
+    } catch (err: any) {
+      console.error('Analyze failed:', err);
+      alert(`Analyze Failed: ${err?.message || 'Unknown error. See console for details.'}`);
     }
   };
+
 
   const saveQuoteToBackend = async (status: string) => {
     if (!currentInternalQuote) return null;
@@ -248,8 +254,7 @@ export default function InternalQuoteBuilder() {
       console.warn("Could not fetch fallback customer ID", e);
     }
     
-    // If still missing, pass fallback strings and let the backend handle
-    if (!customerId) customerId = 'fallback-customer-id';
+    // No fallback string. Let backend handle the missing customerId.
     
     // Map current items to the new QuoteLineItem schema
     const payload = currentInternalQuote.items.map(i => ({
@@ -257,9 +262,9 @@ export default function InternalQuoteBuilder() {
       orderId: orderId || undefined,
       quantity: i.config.quantity,
       folderPath: i.file.url,
-      materialId: i.config.materialId,
-      processId: i.config.processId,
-      printerId: i.config.printerId,
+      materialId: i.config.materialId || undefined,
+      processId: i.config.processId || undefined,
+      printerId: i.config.printerId || undefined,
       color: i.config.color,
       supportType: i.config.supportType || 'none',
       supportDensity: i.config.supportDensity,
@@ -292,7 +297,7 @@ export default function InternalQuoteBuilder() {
     
     // We saved quote line items successfully.
     // Clean up current quote and go back to list
-    clearCurrentQuote();
+    // clearCurrentQuote();
     navigate('/admin/quotes');
   };
 
@@ -555,7 +560,7 @@ export default function InternalQuoteBuilder() {
                       updateItemConfig(item.id, config);
                       calculateItemPricing(item.id);
                     }}
-                    onAnalyze={item.file.url ? () => handleAnalyzeItem(item.id, item.file.url, item.file.name) : undefined}
+                    onAnalyze={() => handleAnalyzeItem(item.id, item.file.url || '', item.file.name)}
                   />
                 ))}
               </div>
@@ -842,8 +847,9 @@ export default function InternalQuoteBuilder() {
             <div className="space-y-2 pt-4">
               <button 
                 onClick={handleCalculate} 
-                disabled={isCalculating || currentInternalQuote.items.some(i => i.file.volumeMm3 === 0)} 
+                disabled={isCalculating || currentInternalQuote.items.some(i => !i.slicerOutput)} 
                 className="w-full btn-primary"
+                title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
               >
                 {isCalculating ? (
                   <Loader2 className="h-4 w-4 animate-spin mx-auto" />
@@ -856,8 +862,9 @@ export default function InternalQuoteBuilder() {
               </button>
               <button 
                 onClick={handleSend} 
-                disabled={currentInternalQuote.items.some(i => i.file.volumeMm3 === 0)}
+                disabled={currentInternalQuote.items.some(i => !i.slicerOutput)}
                 className="w-full btn-primary"
+                title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
               >
                 <Send className="h-4 w-4 mr-2" />
                 Save & Send to Customer

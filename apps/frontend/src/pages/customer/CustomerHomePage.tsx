@@ -335,8 +335,11 @@ export default function CustomerHomePage() {
         .then((uploadRes) => {
           const persistentUrl = uploadRes.files?.[0]?.url;
           if (persistentUrl) {
-            // Silently update the job item's URL to the persistent cloud URL
-            useCustomerJobStore.getState().updateFileInJob(fileWithStatus.id, { url: persistentUrl });
+            // Update both file.url and config.fileUrl to the persistent cloud URL
+            const store = useCustomerJobStore.getState();
+            store.updateFileInJob(fileWithStatus.id, { url: persistentUrl });
+            // Also patch config.fileUrl so folderPath uses the real URL on confirm
+            store.updateItemConfig(fileWithStatus.id, { fileUrl: persistentUrl } as any);
           }
         })
         .catch((uploadErr) => {
@@ -469,6 +472,14 @@ export default function CustomerHomePage() {
         ? precisionOptions.find((o) => o.id === item.config.precisionOptionId)
         : null;
 
+      // Best-effort file URL: prefer config.fileUrl (Supabase), then file.url if it's an http URL.
+      // If neither is available (e.g. background upload still pending), we still proceed —
+      // folderPath is optional metadata and shouldn't block the order.
+      const fileUrl =
+        item.config.fileUrl ||
+        (item.file.url && !item.file.url.startsWith('blob:') ? item.file.url : '') ||
+        '';
+
       const payload = {
         userId,
         items: [{
@@ -479,7 +490,7 @@ export default function CustomerHomePage() {
           materialName: selectedMat?.name || 'PLA',
           color: item.config.color || 'White',
           processName: 'FDM',
-          folderPath: item.config.fileUrl || item.file.url || '',
+          folderPath: fileUrl,
           infillOptionId: item.config.infillOptionId || null,
           precisionOptionId: item.config.precisionOptionId || null,
           infillLabel: selectedInfill
@@ -552,7 +563,7 @@ export default function CustomerHomePage() {
             quantity: i.config.quantity,
             unitPrice: i.pricing?.unitPrice,
             totalPrice: i.pricing?.totalPrice,
-            fileUrl: i.config.fileUrl || i.file.url,
+            fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
           };
         });
 
@@ -757,7 +768,7 @@ export default function CustomerHomePage() {
         quantity: i.config.quantity,
         unitPrice: i.pricing?.unitPrice,
         totalPrice: i.pricing?.totalPrice,
-        fileUrl: i.config.fileUrl || i.file.url,
+        fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
       };
     });
 
@@ -972,6 +983,7 @@ export default function CustomerHomePage() {
                           onRemove={() => handleRemoveFile(item.file.id)}
                           onConfigChange={(config) => handleConfigChange(item.id, config)}
                           onPriceCalculated={(u, t) => handlePriceCalculated(item.id, u, t)}
+                          onFileUploaded={(url) => updateFileInJob(item.file.id, { url })}
                           onPlaceOrder={() => handlePlaceOrder(item.id)}
                           onGetHelp={() => handleGetHelp(item.id)}
                           isHelpLoading={submittingHelpId === item.id}

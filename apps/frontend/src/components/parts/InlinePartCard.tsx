@@ -16,7 +16,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
-import { analyzeFile as slicerAnalyze } from '@/lib/api';
+import { analyzeFile as slicerAnalyze, uploadFiles } from '@/lib/api';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
 import {
   APPLICATION_CATEGORIES,
@@ -86,6 +86,8 @@ export interface InlinePartCardProps {
     selectedProcessKey?: string | null;
   }) => void;
   onPriceCalculated?: (unitPrice: number, totalPrice: number) => void;
+  /** Called with the persistent Supabase URL once the file has been uploaded */
+  onFileUploaded?: (url: string) => void;
   /** Place Order — navigate to checkout/orders */
   onPlaceOrder: () => void;
   /** Get Help — save to projects page and notify team */
@@ -131,6 +133,7 @@ export function InlinePartCard({
   onRemove,
   onConfigChange,
   onPriceCalculated,
+  onFileUploaded,
   onPlaceOrder,
   onGetHelp,
   isHelpLoading,
@@ -203,29 +206,42 @@ export function InlinePartCard({
 
   // ── Calculate handler ─────────────────────────────────────────
   const handleCalculate = async () => {
+    setIsCalculating(true);
+    setCalcError(null);
+
     let fileToAnalyze = rawFile;
 
-    if (!fileToAnalyze && thumbnailUrl) {
-      setIsCalculating(true);
+    // ── Step 1: Resolve a File object to send to the slicer ───────
+    if (!fileToAnalyze) {
+      // No raw file in memory — try to fetch from the stored URL
+      const sourceUrl = thumbnailUrl;
+      if (!sourceUrl) {
+        setCalcError('Original file not available for analysis. Please re-upload.');
+        setIsCalculating(false);
+        return;
+      }
       try {
         let response;
         let storedFilename = '';
-        if (thumbnailUrl.startsWith('blob:')) {
-          response = await fetch(thumbnailUrl);
+        if (sourceUrl.startsWith('blob:')) {
+          response = await fetch(sourceUrl);
         } else {
-          storedFilename = thumbnailUrl.split('/').pop() || '';
+          // Strip query params, extract filename, proxy through backend
+          const urlWithoutQuery = sourceUrl.split('?')[0];
+          storedFilename = urlWithoutQuery.split('/').pop() || '';
           const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-          const proxyUrl = `${BACKEND}/api/files/${storedFilename}`;
-          response = await fetch(proxyUrl);
+          response = await fetch(`${BACKEND}/api/files/${storedFilename}`);
         }
-
         if (!response.ok) throw new Error('Failed to download file');
 
         let finalFilename = name;
-        if (!finalFilename.toLowerCase().endsWith('.stl') && !finalFilename.toLowerCase().endsWith('.step') && !finalFilename.toLowerCase().endsWith('.stp')) {
+        if (storedFilename) {
           const ext = storedFilename.split('.').pop();
-          if (ext) finalFilename = `${name}.${ext}`;
-          else finalFilename = `${name}.stl`;
+          if (ext && !finalFilename.toLowerCase().endsWith(`.${ext}`)) {
+            finalFilename = `${name}.${ext}`;
+          }
+        } else if (!finalFilename.toLowerCase().match(/\.(stl|step|stp|obj|3mf|iges|igs)$/)) {
+          finalFilename = `${name}.stl`;
         }
 
         const blob = await response.blob();
@@ -237,9 +253,22 @@ export function InlinePartCard({
       }
     }
 
-    if (!fileToAnalyze) {
-      setCalcError('Original file not available for analysis. Please re-upload.');
-      return;
+    // ── Step 2: Upload to Supabase if not yet stored ───────────────
+    // We do this before slicing so folderPath is always a persistent URL
+    const currentFileUrl = thumbnailUrl || '';
+    const alreadyUploaded = currentFileUrl && !currentFileUrl.startsWith('blob:');
+    if (!alreadyUploaded && fileToAnalyze) {
+      try {
+        const uploadRes = await uploadFiles([fileToAnalyze]);
+        const persistentUrl = uploadRes.files?.[0]?.url;
+        if (persistentUrl) {
+          // Persist to config.fileUrl and file.url in the store
+          onConfigChange({ fileUrl: persistentUrl } as any);
+          onFileUploaded?.(persistentUrl);
+        }
+      } catch (uploadErr) {
+        console.warn('Upload before calculate failed — proceeding without stored URL:', uploadErr);
+      }
     }
 
     setIsCalculating(true);
@@ -643,10 +672,10 @@ export function InlinePartCard({
               <button
                 id={`btn-calculate-${id}`}
                 onClick={handleCalculate}
-                disabled={isCalculating || (!rawFile && !thumbnailUrl)}
+                disabled={isCalculating}
                 className={cn(
                   'w-full flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all duration-200',
-                  (rawFile || thumbnailUrl) && !isCalculating
+                  !isCalculating
                     ? 'bg-primary/20 hover:bg-primary/30 border border-primary/40 text-primary hover:shadow-[0_0_12px_rgba(var(--primary-rgb),0.3)]'
                     : 'bg-[#222] border border-[#333] text-gray-500 cursor-not-allowed'
                 )}

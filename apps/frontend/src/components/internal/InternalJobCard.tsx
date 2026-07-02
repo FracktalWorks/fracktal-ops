@@ -102,9 +102,9 @@ export function InternalJobCard({
             </div>
           </div>
 
-          {/* Price or Analyze Button */}
-          <div className="text-right">
-            {volumeCm3 === 0 && onAnalyze && (
+          {/* Analyze button — always visible */}
+          <div className="text-right shrink-0">
+            {onAnalyze && (
               <button
                 onClick={async () => {
                   setIsAnalyzing(true);
@@ -115,12 +115,17 @@ export function InternalJobCard({
                   }
                 }}
                 disabled={isAnalyzing}
-                className="btn-primary py-1 px-3 text-xs rounded-lg"
+                className="btn-primary py-1 px-3 text-xs rounded-lg whitespace-nowrap"
               >
                 {isAnalyzing ? (
-                  <span className="flex items-center gap-2"><Loader2 className="h-3 w-3 animate-spin" /> Analyzing</span>
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Analyzing…
+                  </span>
+                ) : !!item.slicerOutput ? (
+                  'Analyze'
                 ) : (
-                  'Analyze Part'
+                  'Analyze'
                 )}
               </button>
             )}
@@ -158,6 +163,37 @@ export function InternalJobCard({
             </button>
           </div>
         </div>
+
+        {/* Slicer output summary — shown after analysis */}
+        {item.slicerOutput && (
+          <div className="mt-3 pt-3 border-t border-border grid grid-cols-3 gap-2 text-xs">
+            <div className="flex flex-col items-center bg-muted/40 rounded px-2 py-1.5">
+              <span className="text-muted-foreground flex items-center gap-1 mb-0.5">
+                <Layers className="h-3 w-3" /> Mass
+              </span>
+              <span className="font-mono text-foreground font-medium">
+                {item.slicerOutput.filamentGrams.toFixed(1)} g
+              </span>
+            </div>
+            <div className="flex flex-col items-center bg-muted/40 rounded px-2 py-1.5">
+              <span className="text-muted-foreground flex items-center gap-1 mb-0.5">
+                <Ruler className="h-3 w-3" /> Layers
+              </span>
+              <span className="font-mono text-foreground font-medium">
+                {item.slicerOutput.layers}
+              </span>
+            </div>
+            <div className="flex flex-col items-center bg-muted/40 rounded px-2 py-1.5">
+              <span className="text-muted-foreground flex items-center gap-1 mb-0.5">
+                <Clock className="h-3 w-3" /> Support
+              </span>
+              <span className="font-mono text-foreground font-medium">
+                {((item.slicerOutput.supportVolumeMm3 ?? 0) * 0.00124).toFixed(2)} g
+              </span>
+            </div>
+          </div>
+        )}
+
       </div>
 
       {/* Expanded config */}

@@ -156,8 +156,6 @@ export default function InternalQuotesList() {
                   </tr>
                 ) : (
                   filtered.map((quote, index) => {
-                    const sc = statusConfig[quote.status] || statusConfig.draft;
-                    const StatusIcon = sc.icon;
                     return (
                       <tr
                         key={quote.id}

@@ -90,53 +90,16 @@ interface AdminActions {
   fetchConfigurations: () => Promise<void>;
 }
 
-// Default mock data
-const defaultMaterials: MaterialOption[] = [
-  { id: '1', name: 'PLA', colors: ['White', 'Black', 'Gray', 'Red', 'Blue', 'Green', 'Yellow', 'Orange'], pricePerGram: 8, density: 1.24, description: 'Standard PLA filament' },
-  { id: '2', name: 'ABS', colors: ['White', 'Black', 'Gray', 'Red', 'Blue'], pricePerGram: 15, density: 1.10, description: 'High-strength ABS' },
-  { id: '3', name: 'PETG', colors: ['Clear', 'White', 'Black', 'Blue'], pricePerGram: 15, density: 1.38, description: 'Chemical resistant PETG' },
-  { id: '4', name: 'TPU', colors: ['Black', 'White', 'Clear'], pricePerGram: 30, density: 1.23, description: 'Flexible TPU' },
-  { id: '5', name: 'PEEK', colors: ['Natural', 'Black'], pricePerGram: 650, density: 1.30, description: 'High-performance PEEK' },
-  { id: '6', name: 'FR/PA6-CF', colors: ['Black'], pricePerGram: 35, density: 1.22, description: 'Fibre Reinforced PA6 (Carbon Fibre)' },
-  { id: '7', name: 'FR/PEEK', colors: ['Black'], pricePerGram: 650, density: 1.40, description: 'Fibre Reinforced PEEK' },
-  { id: '8', name: 'ULTEM-1010', colors: ['Natural', 'Black'], pricePerGram: 220, density: 1.27, description: 'ULTEM 1010 high-temp thermoplastic' },
-  { id: '9', name: 'ULTEM-9085', colors: ['Tan', 'Black'], pricePerGram: 250, density: 1.34, description: 'ULTEM 9085 flame-retardant' },
-  { id: '10', name: 'Flame-retardant-ABS (FR)', colors: ['White', 'Black'], pricePerGram: 20, density: 1.05, description: 'Flame-retardant ABS' },
-  { id: '11', name: 'Nylon-PA', colors: ['Natural', 'Black'], pricePerGram: 25, density: 1.14, description: 'Nylon PA' },
-  { id: '12', name: 'PC', colors: ['Clear', 'White', 'Black'], pricePerGram: 20, density: 1.19, description: 'Polycarbonate' },
-  { id: '13', name: 'FR/PC', colors: ['Black', 'White'], pricePerGram: 40, density: 1.30, description: 'Fibre Reinforced Polycarbonate' },
-  { id: '14', name: 'Nylon-PA12', colors: ['Natural', 'Black'], pricePerGram: 65, density: 1.01, description: 'Nylon PA12' },
-  { id: '15', name: 'FR/PA12', colors: ['Black'], pricePerGram: 70, density: 1.15, description: 'Fibre Reinforced PA12' },
-  { id: '16', name: 'Polypropylene', colors: ['Natural', 'Black'], pricePerGram: 35, density: 0.89, description: 'Polypropylene (PolyPro/Xylene)' },
-];
-
-const defaultInfillOptions: InfillOption[] = [];
-
-const defaultPrecisionOptions: PrecisionOption[] = [];
-
-const defaultPrinters: PrinterOption[] = [
-  { id: '1', name: 'Julia Pro', model: 'Fracktal Julia Pro', buildVolume: [200, 200, 200], nozzleDiameter: 0.4, costPerHour: 150, isAvailable: true },
-  { id: '2', name: 'Julia Extended', model: 'Fracktal Julia Extended', buildVolume: [200, 200, 400], nozzleDiameter: 0.4, costPerHour: 180, isAvailable: true },
-  { id: '3', name: 'Julia Advanced', model: 'Fracktal Julia Advanced', buildVolume: [300, 300, 300], nozzleDiameter: 0.4, costPerHour: 200, isAvailable: true },
-  { id: '4', name: 'Piocreat G12', model: 'Piocreat G12', buildVolume: [1000, 1000, 1000], nozzleDiameter: 0.8, costPerHour: 350, isAvailable: false },
-];
-
-const defaultProcesses: ProcessOption[] = [
-  { id: '1', name: 'FDM', description: 'Fused Deposition Modeling', baseMultiplier: 1.0 },
-  { id: '2', name: 'SLA', description: 'Stereolithography', baseMultiplier: 2.5 },
-  { id: '3', name: 'SLS', description: 'Selective Laser Sintering', baseMultiplier: 3.0 },
-];
-
 export const useAdminStore = create<AdminState & AdminActions>()(
   persist(
     (set) => ({
       // Initial state with defaults
-      materials: defaultMaterials,
+      materials: [],
       genericMaterials: [],
-      infillOptions: defaultInfillOptions,
-      precisionOptions: defaultPrecisionOptions,
-      printers: defaultPrinters,
-      processes: defaultProcesses,
+      infillOptions: [],
+      precisionOptions: [],
+      printers: [],
+      processes: [],
       settings: {
         companyName: 'Fracktal Works',
         companyEmail: 'quotes@fracktal.in',

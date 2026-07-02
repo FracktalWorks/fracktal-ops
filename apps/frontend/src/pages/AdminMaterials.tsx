@@ -1,9 +1,11 @@
 import { MainLayout } from '@/components/layout/MainLayout';
-import { mockMaterials } from '@/lib/mockData';
+import { useAdminStore } from '@/store/adminStore';
 import { cn } from '@/lib/utils';
 import { Plus, Pencil, Trash2, Check, X } from 'lucide-react';
 
 export default function AdminMaterials() {
+  const { materials } = useAdminStore();
+
   return (
     <MainLayout>
       <div className="space-y-6">
@@ -47,7 +49,7 @@ export default function AdminMaterials() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
-              {mockMaterials.map((material) => (
+              {materials.map((material) => (
                 <tr
                   key={material.id}
                   className="hover:bg-muted/30 transition-colors"

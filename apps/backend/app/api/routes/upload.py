@@ -97,7 +97,7 @@ async def upload_files(files: List[UploadFile] = File(...)):
         "files": uploaded_files_info
     }
 
-@router.get("/{filename}")
+@router.get("/{filename:path}")
 async def get_file(filename: str):
     """Fetch a file from Supabase storage."""
     if not supabase:
