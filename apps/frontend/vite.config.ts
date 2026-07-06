@@ -15,12 +15,6 @@ export default defineConfig(({ mode }) => ({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/slicer-api/, ""),
       },
-      // Proxy /pricing-api → pricing-engine on 8004
-      "/pricing-api": {
-        target: "http://localhost:8004",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/pricing-api/, ""),
-      },
     },
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),

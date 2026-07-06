@@ -42,6 +42,7 @@ interface InternalQuoteActions {
   removeItemFromQuote: (itemId: string) => void;
   updateItemConfig: (itemId: string, config: Partial<InternalJobItemConfig>) => void;
   updateItemFile: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
+  updateItemSlicerOutput: (itemId: string, slicerOutput: SlicerOutput) => void;
   calculateItemPricing: (itemId: string) => void;
   updateItemPricing: (itemId: string, pricing: InternalPricing) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
@@ -278,6 +279,33 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         get().calculateItemPricing(itemId);
       },
 
+      updateItemSlicerOutput: (itemId, slicerOutput) => {
+        const { currentInternalQuote } = get();
+        if (!currentInternalQuote) return;
+        
+        const item = currentInternalQuote.items.find((i) => i.id === itemId);
+        if (!item) return;
+
+        const pricing = calculateInternalPricing(item.file, item.config, slicerOutput);
+
+        const updatedQuote = {
+          ...currentInternalQuote,
+          items: currentInternalQuote.items.map((i) =>
+            i.id === itemId ? { ...i, slicerOutput, pricing } : i
+          ),
+          updatedAt: new Date(),
+        };
+        
+        set((state) => ({
+          currentInternalQuote: updatedQuote,
+          internalQuotes: state.internalQuotes.map((q) =>
+            q.id === updatedQuote.id ? updatedQuote : q
+          ),
+        }));
+        
+        get().recalculateTotals();
+      },
+
       removeItemFromQuote: (itemId) => {
         const { currentInternalQuote } = get();
         if (!currentInternalQuote) return;
@@ -327,7 +355,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         const item = currentInternalQuote.items.find((i) => i.id === itemId);
         if (!item) return;
         
-        const slicerOutput = generateMockSlicerOutput(item.file, item.config);
+        const slicerOutput = item.slicerOutput || generateMockSlicerOutput(item.file, item.config);
         const pricing = calculateInternalPricing(item.file, item.config, slicerOutput);
         
         const updatedQuote = {

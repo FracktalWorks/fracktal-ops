@@ -11,11 +11,9 @@ const BACKEND_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/
 // /pricing-api → :8004. If an explicit env var is set (e.g. in production),
 // use that instead.
 const SLICER_BASE_URL  = import.meta.env.VITE_SLICER_API  || '/slicer-api';
-const PRICING_BASE_URL = import.meta.env.VITE_PRICING_API || '/pricing-api';
 
 const apiClient     = axios.create({ baseURL: BACKEND_BASE_URL });
 const slicerClient  = axios.create({ baseURL: SLICER_BASE_URL });
-const pricingClient = axios.create({ baseURL: PRICING_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
 apiClient.interceptors.request.use((config) => {
@@ -153,7 +151,7 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
     infillPercent = 20,
     layerHeight   = 0.2,
     qualityType   = 'normal',
-    supportEnabled = false,
+    supportEnabled = true,
   } = params;
 
   const formData = new FormData();
@@ -195,7 +193,7 @@ export interface CalculateRequest {
  * Returns a full price breakdown for the part.
  */
 export const calculatePrice = async (request: CalculateRequest): Promise<PricingBreakdown> => {
-  const response = await pricingClient.post<{
+  const response = await apiClient.post<{
     total_price: number;
     unit_price: number;
     shipping_price: number;
@@ -209,7 +207,7 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
     marginPercent: number;
     calculatedPrice: number;
     minimumApplied: boolean;
-  }>('/calculate', request);
+  }>('/pricing/calculate', request);
 
   const d = response.data;
   return {
