@@ -5,18 +5,17 @@ import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 // ── Base URLs ──────────────────────────────────────────────────────────────
 // Backend: use env var or relative /api (proxied by Vite or same origin in prod)
 const BACKEND_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
+const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || 'http://localhost:8003/api';
 
 // Slicer & Pricing: use Vite proxy paths so the browser makes same-origin
 // requests (no CORS). The proxy rewrites /slicer-api → :8003 and
 // /pricing-api → :8004. If an explicit env var is set (e.g. in production),
 // use that instead.
-const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || '/slicer-api';
-const PRICING_BASE_URL = import.meta.env.VITE_PRICING_API || '/pricing-api';
+
 const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
 
 const apiClient = axios.create({ baseURL: BACKEND_BASE_URL });
-const slicerClient = axios.create({ baseURL: SLICER_BASE_URL });
-const pricingClient = axios.create({ baseURL: PRICING_BASE_URL });
+const slicerClient = axios.create({baseURL: SLICER_BASE_URL});
 const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
@@ -198,7 +197,7 @@ export interface CalculateRequest {
  * Returns a full price breakdown for the part.
  */
 export const calculatePrice = async (request: CalculateRequest): Promise<PricingBreakdown> => {
-  const response = await pricingClient.post<{
+  const response = await apiClient.post<{
     total_price: number;
     unit_price: number;
     shipping_price: number;
@@ -212,7 +211,7 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
     marginPercent: number;
     calculatedPrice: number;
     minimumApplied: boolean;
-  }>('/calculate', request);
+  }>('/pricing/calculate', request);
 
   const d = response.data;
   return {

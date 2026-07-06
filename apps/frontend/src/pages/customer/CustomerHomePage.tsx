@@ -510,9 +510,23 @@ export default function CustomerHomePage() {
         ? precisionOptions.find((o) => o.id === item.config.precisionOptionId)
         : null;
 
-      // Best-effort file URL: prefer config.fileUrl (Supabase), then file.url if it's an http URL.
-      // If neither is available (e.g. background upload still pending), we still proceed —
-      // folderPath is optional metadata and shouldn't block the order.
+      const store = useCustomerJobStore.getState();
+      if (item.file.url?.startsWith('blob:') && item.file.rawFile) {
+        try {
+          toast({ title: 'Finalizing upload...', description: 'Please wait a moment while we finish uploading your file.' });
+          const res = await uploadFiles([item.file.rawFile]);
+          const persistentUrl = res.files?.[0]?.url;
+          if (persistentUrl) {
+            store.updateFileInJob(item.file.id, { url: persistentUrl });
+            store.updateItemConfig(item.file.id, { fileUrl: persistentUrl } as any);
+            item.config.fileUrl = persistentUrl;
+            item.file.url = persistentUrl;
+          }
+        } catch (e) {
+          console.warn('Failed to finalize upload on Confirm:', e);
+        }
+      }
+
       const fileUrl =
         item.config.fileUrl ||
         (item.file.url && !item.file.url.startsWith('blob:') ? item.file.url : '') ||
@@ -587,10 +601,30 @@ export default function CustomerHomePage() {
       const projectExists = useProjectStore.getState().projects.some((p) => p.id === projectId);
 
       if (!projectId || !projectExists) {
-        // Fallback: Create the project dynamically if it doesn't exist yet
-        const jobItems = currentJob?.items || [];
+        // Ensure pending background uploads are finished before saving!
+        const store = useCustomerJobStore.getState();
+        const pendingUploads = (currentJob?.items || []).filter((i) => i.file.url?.startsWith('blob:'));
+        if (pendingUploads.length > 0) {
+          for (const i of pendingUploads) {
+            if (i.file.rawFile) {
+              try {
+                const res = await uploadFiles([i.file.rawFile]);
+                const persistentUrl = res.files?.[0]?.url;
+                if (persistentUrl) {
+                  store.updateFileInJob(i.file.id, { url: persistentUrl });
+                  store.updateItemConfig(i.file.id, { fileUrl: persistentUrl } as any);
+                }
+              } catch (e) {
+                console.warn('Failed to finalize upload on Get Help:', e);
+              }
+            }
+          }
+        }
+
+        // Re-fetch jobItems to get the updated URLs
+        const updatedJobItems = useCustomerJobStore.getState().currentJob?.items || [];
         let projectTotalPrice = 0;
-        const projectItems = jobItems.map((i) => {
+        const projectItems = updatedJobItems.map((i) => {
           const mat = materials.find((m) => m.id === i.config.materialId);
           const processKey = i.config.selectedProcessKey;
           const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
@@ -678,6 +712,13 @@ export default function CustomerHomePage() {
       if (!activeSessionProjectId) return;
 
       const { projects, fetchProjectFromBackend } = useProjectStore.getState();
+      
+      // CRITICAL FIX: If we JUST auto-created the project and updated currentJob's ID to match, 
+      // do NOT reload it from local storage! Reloading strips the physical file (rawFile) from memory.
+      if (useCustomerJobStore.getState().currentJob?.id === activeSessionProjectId) {
+        return;
+      }
+
       const localProj = projects.find((p) => p.id === activeSessionProjectId || p.backendId === activeSessionProjectId);
 
       // Helper to reconstruct items and update job store

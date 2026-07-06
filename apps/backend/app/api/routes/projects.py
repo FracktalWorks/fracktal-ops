@@ -83,7 +83,7 @@ async def create_project(body: ProjectCreate):
                 "totalPrice":          body.totalPrice,
                 "notes":               body.notes,
                 "items": {
-                    "create": [item.model_dump() for item in body.items]
+                    "create": [item.model_dump(exclude_none=True) for item in body.items]
                 }
             },
             include={"items": True}

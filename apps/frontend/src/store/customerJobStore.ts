@@ -247,7 +247,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
           currentJob: {
             ...currentJob,
             items: currentJob.items.map((item) =>
-              item.id === itemId
+              (item.file.id === itemId || item.id === itemId)
                 ? { ...item, config: { ...item.config, ...config } }
                 : item
             ),
@@ -346,7 +346,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
           currentJob: {
             ...currentJob,
             items: currentJob.items.map((item) =>
-              item.id === itemId
+              (item.file.id === itemId || item.id === itemId)
                 ? { ...item, file: { ...item.file, ...fileUpdate } }
                 : item
             ),

@@ -43,9 +43,9 @@ export default function InternalQuoteBuilder() {
     addCustomLineItem,
     setDiscount,
     recalculateTotals,
-    saveQuoteDraft,
     sendToCustomer,
     updateItemFile,
+    updateItemSlicerOutput,
   } = useInternalQuoteStore();
 
   const { printers, processes } = useAdminStore();
@@ -204,6 +204,9 @@ export default function InternalQuoteBuilder() {
         isManifold: result.geometry.isManifold,
         geometryHash: result.geometry.geometryHash || '',
       });
+
+      // Update item with actual slicer output to fix UI display
+      updateItemSlicerOutput(itemId, result.slicer);
     } catch (err: any) {
       console.error('Analyze failed:', err);
       alert(`Analyze Failed: ${err?.message || 'Unknown error. See console for details.'}`);
