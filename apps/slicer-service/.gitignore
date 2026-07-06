@@ -9,7 +9,7 @@ __pycache__/
 .env
 
 # Binaries — never commit these
-bin/
+# bin/ (Removed so we can deploy to Railway)
 
 # Cura source (large, cloned separately)
 cura-engine-src/
