@@ -16,11 +16,8 @@ cura-engine-src/
 
 # Docker
 .dockerignore
-dockerfile
 
 # Large files
-*.tar.gz
-
 # OS
 .DS_Store
 Thumbs.db
