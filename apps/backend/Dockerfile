@@ -14,6 +14,9 @@ RUN uv sync --frozen
 # Copy source code
 COPY . .
 
+# Generate Prisma Client
+RUN uv run prisma generate
+
 # Expose port
 EXPOSE 8001
 
