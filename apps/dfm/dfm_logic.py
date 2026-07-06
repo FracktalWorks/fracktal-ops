@@ -1,494 +1,700 @@
-import os
-import json
+"""
+DFM Logic — Core Analysis Engine
+==================================
+Implements the 4 core DFM checks for 3D printing manufacturability:
+
+  1. analyze_overhangs()  — detect overhanging surfaces and compute %
+  2. auto_orient()        — find optimal print orientation to reduce overhangs
+  3. check_thin_walls()   — ensure no features thinner than a minimum limit
+  4. check_manifold()     — validate mesh integrity (watertight, no holes, etc.)
+
+Dependencies:
+  - trimesh: mesh loading and geometry analysis
+  - numpy: vector math for face normals, angles, ray casting
+  - httpx: async HTTP client for slicer-service calls (auto-orient only)
+"""
+
 import math
-from typing import Dict, Any, List, Tuple
-from models import GeometryOutput, SlicerOutput, DFMCheck, DFMReport
+import tempfile
+import os
+from typing import List, Optional, Dict, Any
 
-# Hardcoded fallback specifications for fleet printers
-PRINTER_SPECS = {
-    "snowflake": {
-        "width": 200.0, "depth": 200.0, "height": 210.0,
-        "extruders": 1, "nozzle": 0.4, "heated_bed": True, "name": "Snowflake"
-    },
-    "julia_basic": {
-        "width": 200.0, "depth": 200.0, "height": 210.0,
-        "extruders": 1, "nozzle": 0.4, "heated_bed": False, "name": "Julia Basic"
-    },
-    "julia_extended": {
-        "width": 250.0, "depth": 250.0, "height": 300.0,
-        "extruders": 1, "nozzle": 0.4, "heated_bed": True, "name": "Julia Extended"
-    },
-    "julia_advanced": {
-        "width": 200.0, "depth": 200.0, "height": 210.0,
-        "extruders": 1, "nozzle": 0.4, "heated_bed": True, "name": "Julia Advanced"
-    },
-    "julia_intermediate": {
-        "width": 200.0, "depth": 200.0, "height": 210.0,
-        "extruders": 1, "nozzle": 0.4, "heated_bed": True, "name": "Julia Classic"
-    },
-    "julia_plus": {
-        "width": 210.0, "depth": 250.0, "height": 260.0,
-        "extruders": 1, "nozzle": 0.4, "heated_bed": True, "name": "Julia Plus"
-    },
-    "julia_pro_single": {
-        "width": 400.0, "depth": 395.0, "height": 400.0,
-        "extruders": 1, "nozzle": 0.6, "heated_bed": True, "name": "Julia Pro Single"
-    },
-    "julia_pro_dual": {
-        "width": 370.0, "depth": 395.0, "height": 400.0,
-        "extruders": 2, "nozzle": 0.6, "heated_bed": True, "name": "Julia Pro Dual"
-    },
-    "twin_dragon_600": {
-        "width": 600.0, "depth": 260.0, "height": 390.0,
-        "extruders": 2, "nozzle": 0.6, "heated_bed": True, "name": "Twin Dragon 600"
-    },
-    "volterra_dual": {
-        "width": 402.0, "depth": 400.0, "height": 402.0,
-        "extruders": 2, "nozzle": 0.6, "heated_bed": True, "name": "Volterra Dual"
-    }
-}
+import numpy as np
+import trimesh
 
-DEFINITIONS_DIR = os.getenv("DEFINITIONS_DIR", "../slicer-service/profiles/definitions")
+from models import (
+    OverhangResult,
+    OrientationCandidate,
+    AutoOrientResult,
+    ThinRegion,
+    ThinWallResult,
+    ManifoldResult,
+)
 
-def load_resolved_printer_spec(printer_id: str) -> Dict[str, Any]:
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 1. OVERHANG DETECTION
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def analyze_overhangs(
+    mesh: trimesh.Trimesh,
+    threshold_angle_deg: float = 45.0,
+) -> OverhangResult:
     """
-    Attempts to load printer specifications dynamically from Cura definition files.
-    Falls back to PRINTER_SPECS constants if definition files aren't available.
+    Analyze the mesh for overhanging surfaces.
+
+    An overhanging face is one whose normal points significantly downward —
+    specifically, where the angle between the face normal and the build
+    direction (positive Z) exceeds (180° - threshold_angle_deg).
+
+    In FDM 3D printing, faces angled more than ~45° from vertical
+    (i.e. the face normal makes an angle > 135° with the Z-up vector)
+    require support material.
+
+    Algorithm:
+        1. Get all face normals (unit vectors).
+        2. Compute the dot product of each normal with [0, 0, 1] (Z-up).
+        3. dot < 0 means the face points downward.
+        4. angle_from_z = arccos(dot). A face is overhanging if
+           angle_from_z > (180° - threshold_angle_deg).
+        5. Weight by face area to get the overhanging surface area percentage.
+
+    Args:
+        mesh: A trimesh.Trimesh object.
+        threshold_angle_deg: Overhang angle threshold in degrees.
+            Default 45° — faces angled more than 45° from vertical are flagged.
+
+    Returns:
+        OverhangResult with overhang percentage, areas, and face counts.
     """
-    fallback = PRINTER_SPECS.get(printer_id, {
-        "width": 200.0, "depth": 200.0, "height": 200.0,
-        "extruders": 1, "nozzle": 0.4, "heated_bed": True, "name": printer_id.capitalize()
-    })
+    face_normals = mesh.face_normals  # (N, 3) unit vectors
+    face_areas = mesh.area_faces      # (N,) area of each face
 
-    def_path = os.path.join(DEFINITIONS_DIR, f"{printer_id}.def.json")
-    if not os.path.exists(def_path):
-        return fallback
+    # Build direction is Z-up
+    build_direction = np.array([0.0, 0.0, 1.0])
 
-    try:
-        # Resolve recursively using inheritance if inherits is specified
-        profile_chain = []
-        curr_id = printer_id
-        while curr_id:
-            curr_path = os.path.join(DEFINITIONS_DIR, f"{curr_id}.def.json")
-            if os.path.exists(curr_path):
-                with open(curr_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    profile_chain.append(data)
-                    curr_id = data.get("inherits")
-            else:
-                break
+    # Dot product of each face normal with Z-up
+    # dot = 1.0 → face points straight up (no overhang)
+    # dot = 0.0 → face is vertical (borderline)
+    # dot = -1.0 → face points straight down (maximum overhang)
+    dots = np.dot(face_normals, build_direction)
 
-        # Merge chain values (parent first, then child overrides)
-        resolved_overrides = {}
-        for data in reversed(profile_chain):
-            if "overrides" in data:
-                for key, val_node in data["overrides"].items():
-                    if isinstance(val_node, dict):
-                        if "value" in val_node:
-                            resolved_overrides[key] = val_node["value"]
-                        elif "default_value" in val_node:
-                            resolved_overrides[key] = val_node["default_value"]
+    # Clamp to [-1, 1] for numerical safety
+    dots = np.clip(dots, -1.0, 1.0)
 
-        # Parse extruders count
-        extruders_count = resolved_overrides.get("machine_extruder_count", fallback["extruders"])
-        if isinstance(extruders_count, str):
-            try:
-                extruders_count = int(extruders_count)
-            except ValueError:
-                extruders_count = fallback["extruders"]
+    # Angle of each face normal from the Z-up vector (in degrees)
+    angles_from_z_deg = np.degrees(np.arccos(dots))
 
-        # Parse nozzle size
-        nozzle_size = fallback["nozzle"]
-        for data in profile_chain:
-            preferred_variant = data.get("metadata", {}).get("preferred_variant_name", "")
-            if preferred_variant:
-                import re
-                match = re.search(r'([\d\.]+)', preferred_variant)
-                if match:
-                    nozzle_size = float(match.group(1))
-                    break
+    # A face is overhanging if its normal points downward enough:
+    # angle_from_z > (180 - threshold) means the face is tilted beyond threshold
+    # from vertical. For threshold=45°, this means angle_from_z > 135°.
+    overhang_angle_limit = 180.0 - threshold_angle_deg
+    overhang_mask = angles_from_z_deg > overhang_angle_limit
 
-        return {
-            "width": float(resolved_overrides.get("machine_width", fallback["width"])),
-            "depth": float(resolved_overrides.get("machine_depth", fallback["depth"])),
-            "height": float(resolved_overrides.get("machine_height", fallback["height"])),
-            "extruders": extruders_count,
-            "nozzle": nozzle_size,
-            "heated_bed": bool(resolved_overrides.get("machine_heated_bed", fallback["heated_bed"])),
-            "name": fallback.get("name", printer_id.capitalize())
-        }
-    except Exception:
-        return fallback
+    # Exclude bottom-touching faces (faces that sit on the build plate)
+    # These are faces pointing straight down at Z ≈ mesh minimum Z
+    # We don't count them as overhangs since they rest on the plate.
+    face_centroids = mesh.triangles_center  # (N, 3)
+    min_z = mesh.bounds[0][2]
+    on_plate_tolerance = 0.1  # mm
+    on_plate_mask = face_centroids[:, 2] < (min_z + on_plate_tolerance)
 
-def run_pre_slice_checks(
-    geometry: GeometryOutput,
-    config: Dict[str, Any]
-) -> List[DFMCheck]:
-    """
-    Run checks that only require geometry and input configuration (no slicing needed).
-    """
-    checks = []
-    
-    # ── 1. Mesh Integrity Checks ───────────────────────────────────────────
-    if not geometry.isManifold:
-        checks.append(DFMCheck(
-            checkId="MESH_001",
-            category="mesh_integrity",
-            severity="error",
-            message="The uploaded model is non-manifold (not watertight).",
-            recommendation="Repair the 3D model in CAD software or a mesh repair tool (e.g. Netfabb, Meshmixer) to close all holes.",
-            affectedMachines=list(PRINTER_SPECS.keys())
-        ))
+    # Final overhang mask: overhanging AND not on the build plate
+    final_overhang_mask = overhang_mask & ~on_plate_mask
 
-    if geometry.volumeMm3 <= 0:
-        checks.append(DFMCheck(
-            checkId="MESH_002",
-            category="mesh_integrity",
-            severity="error",
-            message="The model has zero or invalid volume.",
-            recommendation="Check the model scale and orientation. Ensure it is a solid 3D manifold object.",
-            affectedMachines=list(PRINTER_SPECS.keys())
-        ))
-    elif geometry.volumeMm3 < 0:
-        checks.append(DFMCheck(
-            checkId="MESH_003",
-            category="mesh_integrity",
-            severity="warning",
-            message="The model indicates a negative volume (inverted normals).",
-            recommendation="Invert/recalculate the normals of the model faces in your CAD/mesh editor.",
-            affectedMachines=list(PRINTER_SPECS.keys())
-        ))
+    total_surface_area = float(np.sum(face_areas))
+    overhang_surface_area = float(np.sum(face_areas[final_overhang_mask]))
 
-    if geometry.triangleCount > 500000:
-        checks.append(DFMCheck(
-            checkId="MESH_004",
-            category="mesh_integrity",
-            severity="warning",
-            message=f"Model has an excessive triangle count ({geometry.triangleCount:,} triangles).",
-            recommendation="Decimate or simplify the mesh to reduce polygon count below 500,000 for faster slicing.",
-            affectedMachines=list(PRINTER_SPECS.keys())
-        ))
-    elif geometry.triangleCount < 100:
-        checks.append(DFMCheck(
-            checkId="MESH_005",
-            category="mesh_integrity",
-            severity="info",
-            message="Model has a very low triangle count.",
-            recommendation="Ensure the model has sufficient resolution to prevent visible faceting artifacts.",
-            affectedMachines=list(PRINTER_SPECS.keys())
-        ))
-
-    # ── 2. Build Volume Checks ─────────────────────────────────────────────
-    # Bounding box is [X_size, Y_size, Z_size]
-    part_x, part_y, part_z = geometry.boundingBox
-
-    for pid in PRINTER_SPECS.keys():
-        spec = load_resolved_printer_spec(pid)
-        m_x, m_y, m_z = spec["width"], spec["depth"], spec["height"]
-
-        if part_x > m_x:
-            checks.append(DFMCheck(
-                checkId="VOL_001",
-                category="build_volume",
-                severity="error",
-                message=f"Part width ({part_x:.1f}mm) exceeds {spec['name']} build width ({m_x}mm).",
-                recommendation=f"Rotate the part, scale it down, or select a larger machine like Julia Pro or Volterra.",
-                affectedMachines=[pid],
-                metadata={"partDimension": part_x, "machineDimension": m_x}
-            ))
-        if part_y > m_y:
-            checks.append(DFMCheck(
-                checkId="VOL_002",
-                category="build_volume",
-                severity="error",
-                message=f"Part depth ({part_y:.1f}mm) exceeds {spec['name']} build depth ({m_y}mm).",
-                recommendation=f"Rotate the part, scale it down, or select a larger machine.",
-                affectedMachines=[pid],
-                metadata={"partDimension": part_y, "machineDimension": m_y}
-            ))
-        if part_z > m_z:
-            checks.append(DFMCheck(
-                checkId="VOL_003",
-                category="build_volume",
-                severity="error",
-                message=f"Part height ({part_z:.1f}mm) exceeds {spec['name']} build height ({m_z}mm).",
-                recommendation=f"Scale down the height or select a taller machine.",
-                affectedMachines=[pid],
-                metadata={"partDimension": part_z, "machineDimension": m_z}
-            ))
-
-        # Check if near build limits (>90%)
-        if (m_x >= part_x > 0.9 * m_x) or (m_y >= part_y > 0.9 * m_y) or (m_z >= part_z > 0.9 * m_z):
-            checks.append(DFMCheck(
-                checkId="VOL_004",
-                category="build_volume",
-                severity="warning",
-                message=f"Part size is very close (>90%) to the build boundaries of {spec['name']}.",
-                recommendation="Ensure print adhesion brim/skirt parameters fit within limits or consider a larger printer.",
-                affectedMachines=[pid]
-            ))
-
-    if part_x < 10 and part_y < 10 and part_z < 10:
-        checks.append(DFMCheck(
-            checkId="VOL_005",
-            category="build_volume",
-            severity="info",
-            message=f"Part dimensions are extremely small ({part_x:.1f} x {part_y:.1f} x {part_z:.1f} mm).",
-            recommendation="Verify that the file was exported in correct units (mm vs inches).",
-            affectedMachines=list(PRINTER_SPECS.keys())
-        ))
-
-    # ── 3. Geometry Complexity Checks ──────────────────────────────────────
-    # aspect ratio: height vs min of width, depth
-    min_horizontal = min(part_x, part_y)
-    if min_horizontal > 0:
-        aspect_ratio = part_z / min_horizontal
-        if aspect_ratio > 5.0:
-            checks.append(DFMCheck(
-                checkId="GEO_005",
-                category="geometry",
-                severity="warning",
-                message=f"Part has a high aspect ratio height-to-width ({aspect_ratio:.1f}:1).",
-                recommendation="Use a brim or helper raft to prevent the model from toppling over during printing.",
-                affectedMachines=list(PRINTER_SPECS.keys())
-            ))
-
-    if geometry.volumeMm3 > 1000000:
-        checks.append(DFMCheck(
-            checkId="GEO_006",
-            category="geometry",
-            severity="info",
-            message="This is an extremely large volume part (>1,000 cm³).",
-            recommendation="Consider splitting the model into multiple smaller parts to assemble post-printing.",
-            affectedMachines=list(PRINTER_SPECS.keys())
-        ))
-
-    # Surface Area to Volume Complexity Ratio
-    if geometry.volumeMm3 > 0:
-        sa_vol_ratio = geometry.surfaceAreaMm2 / geometry.volumeMm3
-        if sa_vol_ratio > 1.5:
-            checks.append(DFMCheck(
-                checkId="GEO_004",
-                category="geometry",
-                severity="info",
-                message=f"High surface area to volume ratio ({sa_vol_ratio:.2f}).",
-                recommendation="Complex details detected; this will result in longer print times due to extra boundary walls.",
-                affectedMachines=list(PRINTER_SPECS.keys())
-            ))
-
-    # ── 4. Material Compatibility Checks (Pre-slice) ───────────────────────
-    material_id = config.get("materialId", "PLA").upper()
-    active_printer = config.get("printerId", "fdmprinter")
-    
-    spec = load_resolved_printer_spec(active_printer)
-
-    if material_id in ["ABS", "NYLON", "PC"] and not spec["heated_bed"]:
-        checks.append(DFMCheck(
-            checkId="MAT_001",
-            category="material",
-            severity="error",
-            message=f"Material {material_id} requires a heated print bed, which {spec['name']} does not have.",
-            recommendation="Choose a printer with a heated bed (e.g. Snowflake, Julia Advanced) or use PLA/TPU.",
-            affectedMachines=[active_printer]
-        ))
-
-    if material_id in ["PVA", "BVOH"] and spec["extruders"] < 2:
-        checks.append(DFMCheck(
-            checkId="MAT_003",
-            category="material",
-            severity="error",
-            message=f"Soluble support material ({material_id}) requires a dual-extruder machine.",
-            recommendation="Select a dual-extruder printer like Julia Pro Dual, Twin Dragon, or Volterra.",
-            affectedMachines=[active_printer]
-        ))
-
-    if material_id == "CF NYLON" and spec["nozzle"] < 0.6:
-        checks.append(DFMCheck(
-            checkId="MAT_002",
-            category="material",
-            severity="warning",
-            message="Carbon Fiber Nylon is highly abrasive and can quickly wear out standard 0.4mm nozzles.",
-            recommendation="It is highly recommended to use a hardened nozzle of 0.6mm or larger (e.g. Julia Pro Series).",
-            affectedMachines=[active_printer]
-        ))
-
-    if material_id == "TPU" and config.get("speedPrint") and config["speedPrint"] > 30:
-        checks.append(DFMCheck(
-            checkId="MAT_004",
-            category="material",
-            severity="info",
-            message="TPU (flexible filament) is selected but print speed is high.",
-            recommendation="Set the printing speed to ≤30 mm/s to prevent extrusion issues or clogging.",
-            affectedMachines=[active_printer]
-        ))
-
-    # ── 5. Print Parameter Checks ──────────────────────────────────────────
-    layer_height = config.get("layerHeight", 0.2)
-    nozzle_size = spec["nozzle"]
-
-    if layer_height > nozzle_size * 0.8:
-        checks.append(DFMCheck(
-            checkId="PRM_001",
-            category="print_parameters",
-            severity="warning",
-            message=f"Layer height ({layer_height}mm) is too high for the nozzle size ({nozzle_size}mm).",
-            recommendation=f"Set layer height to ≤ {nozzle_size * 0.8:.2f}mm (80% of nozzle diameter).",
-            affectedMachines=[active_printer]
-        ))
-    elif layer_height < nozzle_size * 0.1:
-        checks.append(DFMCheck(
-            checkId="PRM_002",
-            category="print_parameters",
-            severity="warning",
-            message=f"Layer height ({layer_height}mm) is extremely fine for the nozzle size.",
-            recommendation="This will result in very long print times. Consider increasing the layer height.",
-            affectedMachines=[active_printer]
-        ))
-
-    infill = config.get("infillPercent", 20)
-    if infill == 100:
-        checks.append(DFMCheck(
-            checkId="PRM_004",
-            category="print_parameters",
-            severity="info",
-            message="100% infill selected.",
-            recommendation="This results in a solid plastic part with maximum strength, but consumes much more material and print time.",
-            affectedMachines=[active_printer]
-        ))
-
-    return checks
-
-def run_post_slice_checks(
-    slicer: SlicerOutput,
-    geometry: GeometryOutput,
-    config: Dict[str, Any]
-) -> List[DFMCheck]:
-    """
-    Run checks that require Cura slicer statistics (print time, support volume).
-    """
-    checks = []
-    active_printer = config.get("printerId", "fdmprinter")
-    spec = load_resolved_printer_spec(active_printer)
-
-    # ── 1. Support Analysis Checks ─────────────────────────────────────────
-    total_volume = geometry.volumeMm3
-    support_volume = slicer.supportVolumeMm3
-
-    if total_volume > 0:
-        support_ratio = support_volume / total_volume
-        if support_ratio > 0.3:
-            checks.append(DFMCheck(
-                checkId="SUP_001",
-                category="support",
-                severity="warning",
-                message=f"High support volume detected ({support_ratio * 100:.1f}% of total volume is support structures).",
-                recommendation="Try to reorient the model on the build plate or redesign the part to reduce overhangs.",
-                affectedMachines=[active_printer],
-                metadata={"supportRatio": support_ratio}
-            ))
-
-        if support_volume > 0 and spec["extruders"] < 2:
-            checks.append(DFMCheck(
-                checkId="SUP_004",
-                category="support",
-                severity="info",
-                message="Support material is generated on a single-extruder machine.",
-                recommendation="For complex geometries requiring lots of support, consider a dual-extruder machine using soluble support (PVA/BVOH) to improve surface finish.",
-                affectedMachines=[active_printer]
-            ))
-
-    if support_volume == 0 and not config.get("supportEnabled", False):
-        # We can't definitively check if supports are required post-slice since Cura didn't generate any,
-        # but if we notice complex geometries or high aspect ratios, we can warn the user to double check.
-        pass
-
-    # ── 2. Print Parameter Checks (Post-slice) ─────────────────────────────
-    infill = config.get("infillPercent", 20)
-    if infill < 15 and geometry.volumeMm3 > 0:
-        sa_vol_ratio = geometry.surfaceAreaMm2 / geometry.volumeMm3
-        if sa_vol_ratio > 1.2:
-            checks.append(DFMCheck(
-                checkId="PRM_003",
-                category="print_parameters",
-                severity="info",
-                message="Low infill percent (<15%) selected with high complexity geometry.",
-                recommendation="Make sure the part is not structural, as low infill on complex parts reduces strength.",
-                affectedMachines=[active_printer]
-            ))
-
-    return checks
-
-def evaluate_dfm_report(
-    pre_checks: List[DFMCheck],
-    post_checks: List[DFMCheck],
-    geometry: GeometryOutput,
-    slicer: SlicerOutput = None
-) -> DFMReport:
-    """
-    Combines all checks, computes compatibility, and generates the final DFMReport.
-    """
-    all_checks = pre_checks + post_checks
-    
-    # Determine overall status
-    has_errors = any(c.severity == "error" for c in all_checks)
-    has_warnings = any(c.severity == "warning" for c in all_checks)
-    
-    if has_errors:
-        overall_status = "fail"
-    elif has_warnings:
-        overall_status = "warnings"
+    if total_surface_area > 0:
+        overhang_percentage = (overhang_surface_area / total_surface_area) * 100.0
     else:
-        overall_status = "pass"
+        overhang_percentage = 0.0
 
-    # Evaluate machine compatibility
-    machine_compatibility = {}
-    for pid in PRINTER_SPECS.keys():
-        # A machine is incompatible (False) if there is an error check that affects ONLY that machine
-        # or globally affects all machines.
-        incompatible = False
-        for c in all_checks:
-            if c.severity == "error" and (pid in c.affectedMachines or not c.affectedMachines):
-                incompatible = True
-                break
-        machine_compatibility[pid] = not incompatible
-
-    # List suggested/compatible machines
-    suggested_machines = [pid for pid, comp in machine_compatibility.items() if comp]
-
-    # Calculate complexity score (0.0 to 1.0)
-    # Based on triangle count and surface area to volume ratio
-    complexity_score = 0.1
-    if geometry.volumeMm3 > 0:
-        sa_ratio = geometry.surfaceAreaMm2 / geometry.volumeMm3
-        # Normalize sa_ratio (capped at 3.0)
-        complexity_score += min(sa_ratio / 3.0, 0.4)
-    if geometry.triangleCount > 0:
-        # Normalize triangle count (capped at 500,000)
-        complexity_score += min(geometry.triangleCount / 500000.0, 0.5)
-    complexity_score = min(round(complexity_score, 2), 1.0)
-
-    # Support ratio
-    support_ratio = 0.0
-    if slicer and slicer.supportVolumeMm3 > 0 and geometry.volumeMm3 > 0:
-        support_ratio = round(slicer.supportVolumeMm3 / geometry.volumeMm3, 3)
-
-    # Printability Score calculation (starts at 1.0, drops for errors/warnings)
-    printability_score = 1.0
-    for c in all_checks:
-        if c.severity == "error":
-            printability_score -= 0.3
-        elif c.severity == "warning":
-            printability_score -= 0.1
-        elif c.severity == "info":
-            printability_score -= 0.02
-    printability_score = max(round(printability_score, 2), 0.0)
-
-    return DFMReport(
-        overallStatus=overall_status,
-        checks=all_checks,
-        machineCompatibility=machine_compatibility,
-        complexityScore=complexity_score,
-        supportRatio=support_ratio,
-        printabilityScore=printability_score,
-        suggestedMachines=suggested_machines
+    return OverhangResult(
+        overhang_percentage=round(overhang_percentage, 2),
+        total_surface_area_mm2=round(total_surface_area, 2),
+        overhang_surface_area_mm2=round(overhang_surface_area, 2),
+        threshold_angle_deg=threshold_angle_deg,
+        total_face_count=len(face_normals),
+        overhang_face_count=int(np.sum(final_overhang_mask)),
     )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 2. AUTO-ORIENT
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _rotation_matrix(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
+    """Build a 4×4 rotation matrix from Euler angles (degrees) in XYZ order."""
+    rx = math.radians(rx_deg)
+    ry = math.radians(ry_deg)
+    rz = math.radians(rz_deg)
+
+    # Rotation around X
+    cx, sx = math.cos(rx), math.sin(rx)
+    Rx = np.array([
+        [1, 0, 0, 0],
+        [0, cx, -sx, 0],
+        [0, sx, cx, 0],
+        [0, 0, 0, 1],
+    ])
+
+    # Rotation around Y
+    cy, sy = math.cos(ry), math.sin(ry)
+    Ry = np.array([
+        [cy, 0, sy, 0],
+        [0, 1, 0, 0],
+        [-sy, 0, cy, 0],
+        [0, 0, 0, 1],
+    ])
+
+    # Rotation around Z
+    cz, sz = math.cos(rz), math.sin(rz)
+    Rz = np.array([
+        [cz, -sz, 0, 0],
+        [sz, cz, 0, 0],
+        [0, 0, 1, 0],
+        [0, 0, 0, 1],
+    ])
+
+    return Rz @ Ry @ Rx
+
+
+def _generate_candidate_rotations() -> List[Dict[str, float]]:
+    """
+    Generate a set of candidate orientations to evaluate.
+
+    We test rotations around X and Y axes at key angles.
+    Z rotation doesn't affect overhang (build direction is Z),
+    so we fix rz=0.
+
+    Returns a list of dicts with rx, ry, rz in degrees.
+    """
+    angles = [0, 45, 90, 135, 180, 270]
+    candidates = []
+    seen = set()
+
+    for rx in angles:
+        for ry in angles:
+            key = (rx % 360, ry % 360)
+            if key not in seen:
+                seen.add(key)
+                candidates.append({"rx": float(rx), "ry": float(ry), "rz": 0.0})
+
+    return candidates
+
+
+def _place_on_build_plate(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """
+    Translate the mesh so its lowest Z point sits at Z=0 (on the build plate).
+    """
+    min_z = mesh.bounds[0][2]
+    if min_z != 0.0:
+        mesh.apply_translation([0, 0, -min_z])
+    return mesh
+
+
+async def auto_orient(
+    stl_path: str,
+    threshold_angle_deg: float = 45.0,
+    slicer_service_url: Optional[str] = None,
+    slicer_config: Optional[Dict[str, Any]] = None,
+) -> AutoOrientResult:
+    """
+    Find the optimal print orientation to minimize overhangs and print time.
+
+    Algorithm:
+        1. Load the original mesh and compute its overhang %.
+        2. Generate N candidate rotations (combinations of X and Y axis rotations).
+        3. For each candidate:
+           a. Rotate the mesh by the candidate angles.
+           b. Place it on the build plate (Z=0).
+           c. Compute overhang %.
+           d. (Optional) If slicer_service_url is provided, export the rotated
+              mesh to a temp STL and call POST /analyze to get print time +
+              support volume.
+        4. Rank candidates by composite score:
+           - If slicer data: 0.6 × normalized_overhang + 0.4 × normalized_time
+           - If no slicer data: 1.0 × overhang_percentage
+        5. Return the best orientation and all candidates.
+
+    Args:
+        stl_path: Path to the original STL file.
+        threshold_angle_deg: Overhang angle threshold.
+        slicer_service_url: Optional URL of the slicer-service (e.g. http://localhost:8002).
+            If provided, each candidate orientation will be sliced to get print time.
+        slicer_config: Optional slicer configuration dict (printerId, layerHeight, etc.).
+
+    Returns:
+        AutoOrientResult with the best orientation and all candidates.
+    """
+    import httpx
+
+    original_mesh = trimesh.load(stl_path, force="mesh")
+
+    # Compute original overhang
+    original_result = analyze_overhangs(original_mesh.copy(), threshold_angle_deg)
+    original_overhang = original_result.overhang_percentage
+
+    # Generate candidate rotations
+    rotation_defs = _generate_candidate_rotations()
+    candidates: List[OrientationCandidate] = []
+
+    for rot in rotation_defs:
+        rx, ry, rz = rot["rx"], rot["ry"], rot["rz"]
+
+        # Rotate a copy of the mesh
+        rotated = original_mesh.copy()
+        rotation = _rotation_matrix(rx, ry, rz)
+        rotated.apply_transform(rotation)
+        _place_on_build_plate(rotated)
+
+        # Compute overhang for this orientation
+        oh_result = analyze_overhangs(rotated, threshold_angle_deg)
+
+        # Optionally get slicer data
+        est_time = None
+        support_vol = None
+
+        if slicer_service_url:
+            try:
+                # Export rotated mesh to temp STL
+                fd, tmp_stl = tempfile.mkstemp(suffix=".stl")
+                os.close(fd)
+                rotated.export(tmp_stl, file_type="stl")
+
+                config = slicer_config or {}
+                async with httpx.AsyncClient() as client:
+                    with open(tmp_stl, "rb") as f:
+                        files = {"file": ("rotated.stl", f, "application/octet-stream")}
+                        data = {
+                            "printerId": config.get("printerId", "julia_basic"),
+                            "infillPercent": str(config.get("infillPercent", 20)),
+                            "layerHeight": str(config.get("layerHeight", 0.2)),
+                            "qualityType": config.get("qualityType", "normal"),
+                            "supportEnabled": str(config.get("supportEnabled", True)),
+                        }
+                        resp = await client.post(
+                            f"{slicer_service_url}/analyze",
+                            files=files,
+                            data=data,
+                            timeout=120.0,
+                        )
+                        if resp.status_code == 200:
+                            slicer_data = resp.json()
+                            est_time = slicer_data.get("slicer", {}).get("printTimeSeconds")
+                            support_vol = slicer_data.get("slicer", {}).get("supportVolumeMm3")
+            except Exception:
+                # Slicer call failed — continue with geometry-only scoring
+                pass
+            finally:
+                if os.path.exists(tmp_stl):
+                    os.remove(tmp_stl)
+
+        candidates.append(OrientationCandidate(
+            rotation_x_deg=rx,
+            rotation_y_deg=ry,
+            rotation_z_deg=rz,
+            overhang_percentage=oh_result.overhang_percentage,
+            estimated_print_time_sec=est_time,
+            support_volume_mm3=support_vol,
+            composite_score=0.0,  # will be computed below
+            is_recommended=False,
+        ))
+
+    # ── Compute composite scores ──────────────────────────────────────────
+    overhangs = [c.overhang_percentage for c in candidates]
+    max_oh = max(overhangs) if overhangs else 1.0
+    min_oh = min(overhangs) if overhangs else 0.0
+    oh_range = max_oh - min_oh if max_oh > min_oh else 1.0
+
+    times = [c.estimated_print_time_sec for c in candidates if c.estimated_print_time_sec is not None]
+    has_times = len(times) > 0
+    if has_times:
+        max_time = max(times)
+        min_time = min(times)
+        time_range = max_time - min_time if max_time > min_time else 1.0
+
+    for c in candidates:
+        normalized_oh = (c.overhang_percentage - min_oh) / oh_range
+
+        if has_times and c.estimated_print_time_sec is not None:
+            normalized_time = (c.estimated_print_time_sec - min_time) / time_range
+            c.composite_score = round(0.6 * normalized_oh + 0.4 * normalized_time, 4)
+        else:
+            c.composite_score = round(normalized_oh, 4)
+
+    # Sort by composite score (lower = better)
+    candidates.sort(key=lambda c: c.composite_score)
+
+    # Mark the best
+    if candidates:
+        candidates[0].is_recommended = True
+
+    best = candidates[0] if candidates else OrientationCandidate(
+        rotation_x_deg=0, rotation_y_deg=0, rotation_z_deg=0,
+        overhang_percentage=original_overhang,
+        composite_score=1.0, is_recommended=True,
+    )
+
+    # Improvement
+    if original_overhang > 0:
+        improvement = ((original_overhang - best.overhang_percentage) / original_overhang) * 100.0
+    else:
+        improvement = 0.0
+
+    return AutoOrientResult(
+        original_overhang_percentage=original_overhang,
+        best_orientation=best,
+        candidates=candidates,
+        improvement_percent=round(max(improvement, 0.0), 2),
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 3. THIN WALL CHECK
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def check_thin_walls(
+    mesh: trimesh.Trimesh,
+    limit_mm: float = 0.4,
+    sample_count: int = 1000,
+    max_reported_regions: int = 20,
+) -> ThinWallResult:
+    """
+    Check the mesh for thin wall features below a minimum thickness.
+
+    Algorithm:
+        1. Sample N points uniformly on the mesh surface.
+        2. For each sample point, get the face normal at that point.
+        3. Cast a ray from the sample point inward (opposite to the face normal).
+        4. If the ray hits the opposite wall, the distance = wall thickness.
+        5. Flag regions where thickness < limit_mm.
+
+    The inward ray approach measures the actual material thickness at each
+    point — if the ray crosses a short distance before hitting the opposite
+    inner wall, that feature is thin.
+
+    Args:
+        mesh: A trimesh.Trimesh object (should be watertight for best results).
+        limit_mm: Minimum acceptable wall thickness in mm (default = 0.4 mm,
+            typical FDM nozzle diameter).
+        sample_count: Number of surface points to sample.
+        max_reported_regions: Maximum number of thin regions to include in the result.
+
+    Returns:
+        ThinWallResult with thickness measurements and flagged thin regions.
+    """
+    # Sample points on the surface with their face indices
+    points, face_indices = trimesh.sample.sample_surface(mesh, sample_count)
+    normals = mesh.face_normals[face_indices]
+
+    # Ray origins: slightly offset inward from the surface to avoid self-intersection
+    offset = 0.01  # mm
+    ray_origins = points - normals * offset
+    ray_directions = -normals  # shoot inward (opposite to outward normal)
+
+    # Cast rays to find the opposite wall
+    # intersector for the mesh
+    locations, index_ray, index_tri = mesh.ray.intersects_location(
+        ray_origins=ray_origins,
+        ray_directions=ray_directions,
+        multiple_hits=False,
+    )
+
+    # Compute distances for rays that hit something
+    thicknesses = np.full(len(points), float("inf"))
+    if len(locations) > 0:
+        hit_origins = ray_origins[index_ray]
+        distances = np.linalg.norm(locations - hit_origins, axis=1)
+        thicknesses[index_ray] = distances
+
+    # Filter out infinite (no-hit) and very small (self-intersection noise) values
+    valid_mask = (thicknesses < 1e6) & (thicknesses > offset * 2)
+    valid_thicknesses = thicknesses[valid_mask]
+    valid_points = points[valid_mask]
+
+    if len(valid_thicknesses) == 0:
+        # No valid measurements — can't assess thin walls
+        return ThinWallResult(
+            has_thin_walls=False,
+            min_wall_thickness_mm=0.0,
+            thin_wall_percentage=0.0,
+            limit_mm=limit_mm,
+            sample_count=sample_count,
+            thin_sample_count=0,
+            thin_regions=[],
+        )
+
+    # Find thin samples
+    thin_mask = valid_thicknesses < limit_mm
+    thin_count = int(np.sum(thin_mask))
+    thin_percentage = (thin_count / len(valid_thicknesses)) * 100.0
+
+    min_thickness = float(np.min(valid_thicknesses))
+
+    # Collect representative thin regions (up to max_reported_regions)
+    thin_regions: List[ThinRegion] = []
+    if thin_count > 0:
+        thin_points = valid_points[thin_mask]
+        thin_thicks = valid_thicknesses[thin_mask]
+
+        # Sort by thickness (thinnest first)
+        sort_idx = np.argsort(thin_thicks)
+        for i in range(min(len(sort_idx), max_reported_regions)):
+            idx = sort_idx[i]
+            thin_regions.append(ThinRegion(
+                location=[round(float(thin_points[idx][j]), 2) for j in range(3)],
+                measured_thickness_mm=round(float(thin_thicks[idx]), 3),
+            ))
+
+    return ThinWallResult(
+        has_thin_walls=thin_count > 0,
+        min_wall_thickness_mm=round(min_thickness, 3),
+        thin_wall_percentage=round(thin_percentage, 2),
+        limit_mm=limit_mm,
+        sample_count=len(valid_thicknesses),
+        thin_sample_count=thin_count,
+        thin_regions=thin_regions,
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 4. MANIFOLD CHECK
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def check_manifold(mesh: trimesh.Trimesh) -> ManifoldResult:
+    """
+    Validate the mesh for manifold integrity and common STL issues.
+
+    Checks performed:
+        1. **Watertight** — mesh.is_watertight: no boundary edges (holes).
+        2. **Volume** — mesh.is_volume: encloses a valid positive volume.
+        3. **Winding consistency** — mesh.is_winding_consistent: all face
+           normals point outward consistently.
+        4. **Degenerate faces** — faces with zero or near-zero area.
+        5. **Boundary edges** — edges shared by only one face (indicates holes).
+
+    Args:
+        mesh: A trimesh.Trimesh object.
+
+    Returns:
+        ManifoldResult with detailed integrity information and a list of issues.
+    """
+    issues: List[str] = []
+
+    # ── Watertight check ──
+    is_watertight = bool(mesh.is_watertight)
+    if not is_watertight:
+        issues.append("Mesh is not watertight — it has open boundaries (holes).")
+
+    # ── Volume check ──
+    has_volume = bool(mesh.is_volume)
+    try:
+        volume = float(mesh.volume)
+    except Exception:
+        volume = 0.0
+        has_volume = False
+
+    if not has_volume:
+        issues.append("Mesh does not enclose a valid volume.")
+    elif volume < 0:
+        issues.append(
+            f"Mesh volume is negative ({volume:.2f} mm³) — face normals may be inverted."
+        )
+
+    # ── Winding consistency (inverted normals) ──
+    try:
+        is_winding_consistent = bool(mesh.is_winding_consistent)
+    except Exception:
+        is_winding_consistent = True  # assume OK if check fails
+
+    has_inverted_normals = not is_winding_consistent
+    if has_inverted_normals:
+        issues.append(
+            "Face winding is inconsistent — some normals point inward. "
+            "Recalculate normals in your CAD/mesh editor."
+        )
+
+    # ── Degenerate faces (zero-area triangles) ──
+    face_areas = mesh.area_faces
+    degenerate_threshold = 1e-10  # mm²
+    degenerate_count = int(np.sum(face_areas < degenerate_threshold))
+    if degenerate_count > 0:
+        issues.append(
+            f"Found {degenerate_count} degenerate (zero-area) triangle(s). "
+            "These can cause slicing artifacts."
+        )
+
+    # ── Boundary edges (holes) ──
+    # Boundary edges are edges that belong to only one face.
+    # In a watertight mesh, every edge is shared by exactly 2 faces.
+    try:
+        # trimesh exposes edges_unique and edges_sorted
+        # Count edges shared by fewer than 2 faces
+        edges = mesh.edges_sorted
+        from collections import Counter
+        edge_tuples = [tuple(e) for e in edges]
+        edge_counts = Counter(edge_tuples)
+        boundary_edges = [e for e, count in edge_counts.items() if count == 1]
+        hole_count = len(boundary_edges) // 3  # approximate: 3 boundary edges ≈ 1 hole
+        if hole_count < 0:
+            hole_count = 0
+    except Exception:
+        hole_count = 0 if is_watertight else 1  # fallback estimate
+
+    if hole_count > 0 and is_watertight:
+        # Trim conflicting results — trust trimesh's watertight check
+        hole_count = 0
+
+    if hole_count > 0:
+        issues.append(
+            f"Detected approximately {hole_count} hole(s) in the mesh. "
+            "Repair with Netfabb, MeshMixer, or your CAD software."
+        )
+
+    # ── Determine overall manifold status ──
+    # A mesh is manifold if it's watertight, has consistent winding, and no degenerate faces
+    is_manifold = is_watertight and is_winding_consistent and degenerate_count == 0
+
+    if not issues:
+        issues.append("No issues detected — mesh is valid for 3D printing.")
+
+    return ManifoldResult(
+        is_manifold=is_manifold,
+        is_watertight=is_watertight,
+        has_volume=has_volume,
+        has_inverted_normals=has_inverted_normals,
+        hole_count=hole_count,
+        degenerate_face_count=degenerate_count,
+        volume_mm3=round(volume, 2),
+        triangle_count=len(mesh.faces),
+        issues=issues,
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# COMBINED ANALYSIS — runs all 4 checks
+# ═══════════════════════════════════════════════════════════════════════════════
+
+async def run_full_analysis(
+    stl_path: str,
+    overhang_threshold_deg: float = 45.0,
+    thin_wall_limit_mm: float = 0.4,
+    thin_wall_samples: int = 1000,
+    run_auto_orient: bool = False,
+    slicer_service_url: Optional[str] = None,
+    slicer_config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Run all 4 DFM checks on an STL file and return a combined result.
+
+    Args:
+        stl_path: Path to the STL file.
+        overhang_threshold_deg: Overhang angle threshold.
+        thin_wall_limit_mm: Minimum wall thickness limit.
+        thin_wall_samples: Number of surface samples for thin wall check.
+        run_auto_orient: Whether to run auto-orient analysis.
+        slicer_service_url: Optional slicer service URL for auto-orient.
+        slicer_config: Optional slicer config for auto-orient.
+
+    Returns:
+        Dict with keys: overhang, auto_orient, thin_wall, manifold,
+        printability_score, recommendations.
+    """
+    mesh = trimesh.load(stl_path, force="mesh")
+
+    # Run the 3 geometry-only checks
+    overhang_result = analyze_overhangs(mesh, overhang_threshold_deg)
+    thin_wall_result = check_thin_walls(mesh, thin_wall_limit_mm, thin_wall_samples)
+    manifold_result = check_manifold(mesh)
+
+    # Optionally run auto-orient
+    orient_result = None
+    if run_auto_orient:
+        orient_result = await auto_orient(
+            stl_path, overhang_threshold_deg,
+            slicer_service_url, slicer_config,
+        )
+
+    # ── Compute printability score (0.0 to 1.0) ──
+    score = 1.0
+    recommendations: List[str] = []
+
+    # Manifold issues
+    if not manifold_result.is_manifold:
+        score -= 0.4
+        recommendations.append(
+            "⛔ CRITICAL: Mesh is not manifold. Repair the model before printing "
+            "(use Netfabb, MeshMixer, or PrusaSlicer's repair feature)."
+        )
+    if manifold_result.has_inverted_normals:
+        score -= 0.1
+        recommendations.append(
+            "⚠️ Face normals are inconsistent. Recalculate normals in your CAD software."
+        )
+    if manifold_result.degenerate_face_count > 0:
+        score -= 0.05
+        recommendations.append(
+            f"⚠️ Found {manifold_result.degenerate_face_count} degenerate triangles. "
+            "Clean up the mesh to avoid slicing artifacts."
+        )
+
+    # Overhang severity
+    if overhang_result.overhang_percentage > 50:
+        score -= 0.25
+        recommendations.append(
+            f"⚠️ High overhang detected ({overhang_result.overhang_percentage:.1f}% of surface). "
+            "Enable support structures or re-orient the model."
+        )
+    elif overhang_result.overhang_percentage > 25:
+        score -= 0.1
+        recommendations.append(
+            f"ℹ️ Moderate overhang detected ({overhang_result.overhang_percentage:.1f}%). "
+            "Consider enabling supports for best results."
+        )
+
+    # Auto-orient suggestion
+    if orient_result and orient_result.improvement_percent > 10:
+        recommendations.append(
+            f"💡 Auto-orient found a better orientation that reduces overhang by "
+            f"{orient_result.improvement_percent:.1f}%. "
+            f"Rotate X={orient_result.best_orientation.rotation_x_deg}°, "
+            f"Y={orient_result.best_orientation.rotation_y_deg}°."
+        )
+
+    # Thin wall severity
+    if thin_wall_result.has_thin_walls:
+        if thin_wall_result.thin_wall_percentage > 20:
+            score -= 0.2
+            recommendations.append(
+                f"⛔ Significant thin walls detected ({thin_wall_result.thin_wall_percentage:.1f}% "
+                f"of sampled points below {thin_wall_limit_mm}mm). "
+                "Thicken walls to at least the nozzle diameter."
+            )
+        elif thin_wall_result.thin_wall_percentage > 5:
+            score -= 0.1
+            recommendations.append(
+                f"⚠️ Some thin wall features found (min: {thin_wall_result.min_wall_thickness_mm:.2f}mm, "
+                f"limit: {thin_wall_limit_mm}mm). These may not print correctly."
+            )
+        else:
+            score -= 0.05
+            recommendations.append(
+                f"ℹ️ Minor thin wall features detected (min: {thin_wall_result.min_wall_thickness_mm:.2f}mm). "
+                "Review and thicken if structurally important."
+            )
+
+    score = max(round(score, 2), 0.0)
+
+    if not recommendations:
+        recommendations.append("✅ Model looks great — ready for 3D printing!")
+
+    return {
+        "overhang": overhang_result,
+        "auto_orient": orient_result,
+        "thin_wall": thin_wall_result,
+        "manifold": manifold_result,
+        "printability_score": score,
+        "recommendations": recommendations,
+    }

@@ -3,10 +3,12 @@ import { Box, Eye } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 interface ModelThumbnailProps {
   modelUrl?: string;
   className?: string;
+  rotationDeg?: [number, number, number];
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }
 
@@ -31,9 +33,8 @@ function processRenderQueue() {
   }
 }
 
-// Single shared renderer instance - created lazily and disposed when not needed
+// Share a single WebGLRenderer across all thumbnails to prevent "Too many WebGL contexts" crash
 let sharedRenderer: THREE.WebGLRenderer | null = null;
-
 function getOrCreateRenderer(): THREE.WebGLRenderer {
   if (!sharedRenderer) {
     const canvas = document.createElement('canvas');
@@ -52,7 +53,7 @@ function getOrCreateRenderer(): THREE.WebGLRenderer {
   return sharedRenderer;
 }
 
-export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailProps) {
+export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: ModelThumbnailProps) {
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [hasError, setHasError] = useState(false);
@@ -64,15 +65,17 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
   }, []);
 
   useEffect(() => {
-    if (!modelUrl) {
-      setThumbnailUrl(null);
-      setHasError(false);
+    const cacheKey = modelUrl + (rotationDeg ? `_rot_${rotationDeg.join(',')}` : '');
+    const cached = thumbnailCache.get(cacheKey);
+    if (cached) {
+      setThumbnailUrl(cached);
       return;
     }
 
-    // Check cache first
-    if (thumbnailCache.has(modelUrl)) {
-      setThumbnailUrl(thumbnailCache.get(modelUrl)!);
+    const cleanUrl = getCleanModelUrl(modelUrl);
+    if (!cleanUrl) {
+      setThumbnailUrl(null);
+      setHasError(modelUrl ? true : false);
       return;
     }
 
@@ -84,7 +87,7 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
       const loader = new STLLoader();
 
       loader.load(
-        modelUrl,
+        cleanUrl,
         (geometry) => {
           if (!mountedRef.current) {
             geometry.dispose();
@@ -121,6 +124,15 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
               flatShading: false,
             });
             const mesh = new THREE.Mesh(geometry, material);
+            
+            if (rotationDeg) {
+              mesh.rotation.set(
+                THREE.MathUtils.degToRad(rotationDeg[0]),
+                THREE.MathUtils.degToRad(rotationDeg[1]),
+                THREE.MathUtils.degToRad(rotationDeg[2])
+              );
+            }
+            
             scene.add(mesh);
 
             // Lighting
@@ -146,8 +158,10 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
             // Get image data
             const dataUrl = r.domElement.toDataURL('image/png');
 
+            const cacheKey = modelUrl + (rotationDeg ? `_rot_${rotationDeg.join(',')}` : '');
+
             // Cache it
-            thumbnailCache.set(modelUrl, dataUrl);
+            thumbnailCache.set(cacheKey, dataUrl);
 
             if (mountedRef.current) {
               setThumbnailUrl(dataUrl);

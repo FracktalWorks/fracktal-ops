@@ -23,16 +23,16 @@ import type {
 interface CustomerJobState {
   // Current job being built
   currentJob: Job | null;
-  
+
   // Cart
   cart: CartItem[];
-  
+
   // Checkout info
   checkoutInfo: Partial<CheckoutInfo> | null;
-  
+
   // Orders history
   orders: Order[];
-  
+
   // Customer quotes (received from internal)
   quotes: CustomerQuote[];
 }
@@ -51,19 +51,19 @@ interface CustomerJobActions {
   /** Patch the file object on a job item (e.g. after background upload gives us a persistent URL) */
   updateFileInJob: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
   clearJob: () => void;
-  
+
   // Cart actions
   addToCart: (itemIds: string[]) => void;
   removeFromCart: (itemId: string) => void;
   updateCartQuantity: (itemId: string, quantity: number) => void;
   clearCart: () => void;
   getCartTotal: () => number;
-  
+
   // Checkout actions
   setCheckoutInfo: (info: Partial<CheckoutInfo>) => void;
   placeOrderWithCheckout: (info: Partial<CheckoutInfo>) => Order | null;
   placeOrder: () => Order | null;
-  
+
   // Quote actions
   approveQuote: (quoteId: string) => void;
   rejectQuote: (quoteId: string) => void;
@@ -104,7 +104,7 @@ const calculateMockPricing = (file: AnalyzedFile, config: JobItemConfig): MockPr
   // Minimum operational cost: ₹100.00
   const unitPrice = Math.max(100, rawUnitPrice);
   const totalPrice = unitPrice * config.quantity;
-  
+
   return {
     unitPrice: Math.round(unitPrice),
     totalPrice: Math.round(totalPrice),
@@ -214,7 +214,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             existsInLibrary: false,
             addedAt: new Date(),
           }));
-          
+
           set({
             currentJob: {
               ...currentJob,
@@ -229,7 +229,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       removeFileFromJob: (itemId) => {
         const { currentJob } = get();
         if (!currentJob) return;
-        
+
         set({
           currentJob: {
             ...currentJob,
@@ -242,7 +242,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       updateItemConfig: (itemId, config) => {
         const { currentJob } = get();
         if (!currentJob) return;
-        
+
         set({
           currentJob: {
             ...currentJob,
@@ -259,7 +259,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       updateItemViewer: (itemId, viewer) => {
         const { currentJob } = get();
         if (!currentJob) return;
-        
+
         set({
           currentJob: {
             ...currentJob,
@@ -276,7 +276,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       updateItemComments: (itemId, comments) => {
         const { currentJob } = get();
         if (!currentJob) return;
-        
+
         set({
           currentJob: {
             ...currentJob,
@@ -293,12 +293,12 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       calculateItemPricing: (itemId) => {
         const { currentJob } = get();
         if (!currentJob) return;
-        
+
         const item = currentJob.items.find((i) => i.id === itemId);
         if (!item) return;
-        
+
         const pricing = calculateMockPricing(item.file, item.config);
-        
+
         set({
           currentJob: {
             ...currentJob,
@@ -320,14 +320,14 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             items: currentJob.items.map((i) =>
               i.id === itemId
                 ? {
-                    ...i,
-                    pricing: {
-                      // keep any existing breakdown fields; only overwrite unit/total
-                      ...(i.pricing ?? { breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 }, estimatedDays: 3 }),
-                      unitPrice,
-                      totalPrice,
-                    },
-                  }
+                  ...i,
+                  pricing: {
+                    // keep any existing breakdown fields; only overwrite unit/total
+                    ...(i.pricing ?? { breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 }, estimatedDays: 3 }),
+                    unitPrice,
+                    totalPrice,
+                  },
+                }
                 : i
             ),
             updatedAt: new Date(),
@@ -359,9 +359,9 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       addToCart: (itemIds) => {
         const { currentJob, cart } = get();
         if (!currentJob) return;
-        
+
         const itemsToAdd = currentJob.items.filter((item) => itemIds.includes(item.id));
-        
+
         const newCartItems: CartItem[] = itemsToAdd.map((item) => {
           const pricing = item.pricing ?? calculateMockPricing(item.file, item.config);
 
@@ -377,13 +377,13 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             addedToCartAt: new Date(),
           };
         });
-        
+
         // Filter out duplicates
         const existingIds = cart.map((c) => c.jobItemId);
         const filteredNew = newCartItems.filter(
           (item) => !existingIds.includes(item.jobItemId)
         );
-        
+
         set({ cart: [...cart, ...filteredNew] });
       },
 
@@ -398,10 +398,10 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
           cart: state.cart.map((item) =>
             item.jobItemId === itemId
               ? {
-                  ...item,
-                  quantity,
-                  totalPrice: item.unitPrice * quantity,
-                }
+                ...item,
+                quantity,
+                totalPrice: item.unitPrice * quantity,
+              }
               : item
           ),
         }));
@@ -464,16 +464,16 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
 
       placeOrder: () => {
         const { cart, checkoutInfo } = get();
-        
+
         if (cart.length === 0 || !checkoutInfo?.customer || !checkoutInfo?.delivery) {
           return null;
         }
-        
+
         const subtotal = cart.reduce((sum, item) => sum + item.totalPrice, 0);
         const tax = subtotal * 0.18;
         const deliveryCost = checkoutInfo.delivery.method === 'courier' ? 150 : 0;
         const total = subtotal + tax + deliveryCost;
-        
+
         const order: Order = {
           id: crypto.randomUUID(),
           orderNumber: generateOrderNumber(),
@@ -492,14 +492,14 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             { status: 'placed', timestamp: new Date() },
           ],
         };
-        
+
         set((state) => ({
           orders: [...state.orders, order],
           cart: [],
           checkoutInfo: null,
           currentJob: null,
         }));
-        
+
         return order;
       },
 

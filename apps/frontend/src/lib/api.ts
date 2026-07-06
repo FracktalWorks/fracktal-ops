@@ -10,12 +10,14 @@ const BACKEND_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/
 // requests (no CORS). The proxy rewrites /slicer-api → :8003 and
 // /pricing-api → :8004. If an explicit env var is set (e.g. in production),
 // use that instead.
-const SLICER_BASE_URL  = import.meta.env.VITE_SLICER_API  || '/slicer-api';
+const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || '/slicer-api';
 const PRICING_BASE_URL = import.meta.env.VITE_PRICING_API || '/pricing-api';
+const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
 
-const apiClient     = axios.create({ baseURL: BACKEND_BASE_URL });
-const slicerClient  = axios.create({ baseURL: SLICER_BASE_URL });
+const apiClient = axios.create({ baseURL: BACKEND_BASE_URL });
+const slicerClient = axios.create({ baseURL: SLICER_BASE_URL });
 const pricingClient = axios.create({ baseURL: PRICING_BASE_URL });
+const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
 apiClient.interceptors.request.use((config) => {
@@ -98,6 +100,7 @@ export interface UploadResponse {
     url: string;
     size: number;
     analysis: SlicerAnalysis | null;
+    dfm?: DFMAnalysisResult | null;
   }[];
 }
 
@@ -149,10 +152,10 @@ export interface AnalyzeParams {
 export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysisResult> => {
   const {
     file,
-    printerId     = 'julia_basic',
+    printerId = 'julia_basic',
     infillPercent = 20,
-    layerHeight   = 0.2,
-    qualityType   = 'normal',
+    layerHeight = 0.2,
+    qualityType = 'normal',
     supportEnabled = false,
   } = params;
 
@@ -186,8 +189,8 @@ export interface CalculateConfig {
 
 export interface CalculateRequest {
   geometry: SlicerAnalysisResult['geometry'];
-  slicer:   SlicerAnalysisResult['slicer'];
-  config:   CalculateConfig;
+  slicer: SlicerAnalysisResult['slicer'];
+  config: CalculateConfig;
 }
 
 /**
@@ -213,16 +216,92 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
 
   const d = response.data;
   return {
-    material_cost:    d.break_down.material_cost,
-    machineTime_price: d.break_down.machineTime_price,
-    support_cost:     d.break_down.support_cost,
-    labor_cost:       d.break_down.labor_cost,
-    margin_price:     d.margin_price,
-    marginPercent:    d.marginPercent,
-    unit_price:       d.unit_price,
-    total_price:      d.total_price,
-    shipping_price:   d.shipping_price,
-    calculatedPrice:  d.calculatedPrice,
-    minimumApplied:   d.minimumApplied,
+    materialCost: d.breakdown.materialCost,
+    machineTimeCost: d.breakdown.machineTimeCost,
+    supportCost: d.breakdown.supportCost,
+    surfaceAreaCost: d.breakdown.surfaceAreaCost,
+    startupCost: d.breakdown.startupCost,
+    margin: d.margin,
+    marginPercent: d.marginPercent,
+    unitPrice: d.unitPrice,
+    totalPrice: d.totalPrice,
+    calculatedPrice: d.calculatedPrice,
+    minimumApplied: d.minimumApplied,
   };
+};
+
+// ── DFM Service ───────────────────────────────────────────────────────────
+
+export interface DFMOverhangResult {
+  overhang_percentage: number;
+  total_surface_area_mm2: number;
+  overhang_surface_area_mm2: number;
+  threshold_angle_deg: number;
+  total_face_count: number;
+  overhang_face_count: number;
+}
+
+export interface DFMThinWallResult {
+  has_thin_walls: boolean;
+  min_wall_thickness_mm: number;
+  thin_wall_percentage: number;
+  limit_mm: number;
+  sample_count: number;
+  thin_sample_count: number;
+  thin_regions: { location: number[]; measured_thickness_mm: number }[];
+}
+
+export interface DFMManifoldResult {
+  is_manifold: boolean;
+  is_watertight: boolean;
+  has_volume: boolean;
+  has_inverted_normals: boolean;
+  hole_count: number;
+  degenerate_face_count: number;
+  volume_mm3: number;
+  triangle_count: number;
+  issues: string[];
+}
+
+export interface DFMAutoOrientResult {
+  original_overhang_percentage: number;
+  best_overhang_percentage: number;
+  improvement_percent: number;
+  best_orientation: {
+    rotation_x_deg: number;
+    rotation_y_deg: number;
+    rotation_z_deg: number;
+  };
+}
+
+export interface DFMAnalysisResult {
+  overhang: DFMOverhangResult;
+  auto_orient: DFMAutoOrientResult | null;
+  thin_wall: DFMThinWallResult;
+  manifold: DFMManifoldResult;
+  printability_score: number;
+  recommendations: string[];
+}
+
+/**
+ * Sends an STL file to the DFM service /analyze endpoint.
+ * Returns overhang detection, thin wall check, manifold validation,
+ * printability score, and actionable recommendations.
+ */
+export const analyzeDFM = async (
+  file: File,
+  overhangThreshold = 45,
+  thinWallLimit = 2,
+  autoOrient = true,
+): Promise<DFMAnalysisResult> => {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('overhangThreshold', String(overhangThreshold));
+  formData.append('thinWallLimit', String(thinWallLimit));
+  formData.append('autoOrient', String(autoOrient));
+
+  const response = await dfmClient.post<DFMAnalysisResult>('/analyze', formData, {
+    timeout: 60000, // increased timeout for auto orient
+  });
+  return response.data;
 };

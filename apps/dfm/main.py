@@ -1,14 +1,47 @@
+"""
+DFM Service — FastAPI Application
+====================================
+Design for Manufacturing analysis endpoints for 3D printing.
+
+Provides 5 endpoints:
+  POST /analyze       — Full DFM analysis (all 4 checks)
+  POST /overhang      — Overhang detection only
+  POST /auto-orient   — Auto-orient analysis
+  POST /thin-walls    — Thin wall check only
+  POST /manifold      — Manifold check only
+  GET  /health        — Health check
+"""
+
 import os
-import httpx
+import tempfile
+
+import trimesh
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from models import DFMAnalyzeResponse, GeometryOutput, SlicerOutput
-from dfm_logic import run_pre_slice_checks, run_post_slice_checks, evaluate_dfm_report
+
+from models import (
+    OverhangResult,
+    AutoOrientResult,
+    ThinWallResult,
+    ManifoldResult,
+    DFMAnalysisResponse,
+)
+from dfm_logic import (
+    analyze_overhangs,
+    auto_orient,
+    check_thin_walls,
+    check_manifold,
+    run_full_analysis,
+)
 
 app = FastAPI(
-    title="Fracktal DFM Engine",
-    description="Automated Design for Manufacturing (DFM) analysis for 3D printing",
-    version="0.1.0"
+    title="Fracktal DFM Service",
+    description=(
+        "Design for Manufacturing (DFM) analysis for 3D printing. "
+        "Solves 4 core problems: overhang detection, auto-orient, "
+        "thin wall check, and manifold validation."
+    ),
+    version="2.0.0",
 )
 
 # CORS Setup
@@ -22,95 +55,187 @@ app.add_middleware(
 
 SLICER_SERVICE_URL = os.getenv("SLICER_SERVICE_URL", "http://localhost:8002")
 
+
+# ── Helpers ─────────────────────────────────────────────────────────────────
+
+async def _save_upload_to_temp(file: UploadFile) -> str:
+    """Save an uploaded file to a temp path. Caller must clean up."""
+    if not file.filename.lower().endswith(".stl"):
+        raise HTTPException(status_code=400, detail="Only STL files are supported.")
+    fd, temp_path = tempfile.mkstemp(suffix=".stl")
+    try:
+        content = await file.read()
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+    except Exception:
+        os.close(fd)
+        raise
+    return temp_path
+
+
+def _load_mesh(stl_path: str) -> trimesh.Trimesh:
+    """Load a mesh from an STL file path."""
+    try:
+        mesh = trimesh.load(stl_path, force="mesh")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to parse STL file: {e}")
+    return mesh
+
+
+# ── Endpoints ───────────────────────────────────────────────────────────────
+
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "service": "dfm-service"}
+    """Health check endpoint."""
+    return {"status": "ok", "service": "dfm-service", "version": "2.0.0"}
 
-@app.post("/analyze", response_model=DFMAnalyzeResponse)
-async def analyze_dfm(
-    file: UploadFile = File(...),
-    printerId: str = Form("fdmprinter"),
-    infillPercent: int = Form(20),
-    layerHeight: float = Form(0.2),
-    qualityType: str = Form("normal"),
-    speedPrint: float = Form(None),
-    supportEnabled: bool = Form(False),
-    materialId: str = Form("PLA"),
+
+@app.post("/analyze", response_model=DFMAnalysisResponse)
+async def analyze_full(
+    file: UploadFile = File(..., description="STL file to analyze"),
+    overhangThreshold: float = Form(45.0, description="Overhang angle threshold in degrees"),
+    thinWallLimit: float = Form(0.4, description="Minimum wall thickness limit in mm"),
+    thinWallSamples: int = Form(1000, description="Number of surface samples for thin wall check"),
+    autoOrient: bool = Form(False, description="Whether to run auto-orient analysis"),
+    printerId: str = Form("julia_basic", description="Printer ID for slicer (auto-orient only)"),
+    layerHeight: float = Form(0.2, description="Layer height in mm (auto-orient only)"),
+    infillPercent: int = Form(20, description="Infill percentage (auto-orient only)"),
 ):
-    if not file.filename.lower().endswith(".stl"):
-        raise HTTPException(status_code=400, detail="Only STL files are supported")
+    """
+    Full DFM analysis — runs all 4 checks on the uploaded STL file.
 
-    # Read the file content to be able to forward it and run initial checks
-    file_content = await file.read()
-    
-    # 1. Forward to Slicer Service
-    slicer_data = None
-    geometry_data = None
-    
-    async with httpx.AsyncClient() as client:
-        files_payload = {
-            "file": (file.filename, file_content, file.content_type or "application/octet-stream")
-        }
-        form_data = {
+    Returns overhang detection, thin wall analysis, manifold check, and
+    optionally auto-orient results with an overall printability score.
+    """
+    temp_path = await _save_upload_to_temp(file)
+    try:
+        slicer_config = {
             "printerId": printerId,
-            "infillPercent": infillPercent,
             "layerHeight": layerHeight,
-            "qualityType": qualityType,
-            "supportEnabled": supportEnabled
+            "infillPercent": infillPercent,
+            "qualityType": "normal",
+            "supportEnabled": True,
         }
-        if speedPrint is not None:
-            form_data["speedPrint"] = speedPrint
-            
-        try:
-            response = await client.post(
-                f"{SLICER_SERVICE_URL}/analyze",
-                files=files_payload,
-                data={k: str(v) for k, v in form_data.items()},
-                timeout=300.0
-            )
-            if response.status_code != 200:
-                raise HTTPException(
-                    status_code=response.status_code,
-                    detail=f"Slicer service error: {response.text}"
-                )
-            
-            slicer_response = response.json()
-            geometry_data = GeometryOutput(**slicer_response["geometry"])
-            slicer_data = SlicerOutput(**slicer_response["slicer"])
-            
-        except httpx.RequestError as e:
-            raise HTTPException(
-                status_code=503,
-                detail=f"Failed to communicate with slicer service: {str(e)}"
-            )
 
-    # 2. Run DFM checks
-    config = {
-        "printerId": printerId,
-        "infillPercent": infillPercent,
-        "layerHeight": layerHeight,
-        "qualityType": qualityType,
-        "speedPrint": speedPrint,
-        "supportEnabled": supportEnabled,
-        "materialId": materialId,
-    }
-    
-    pre_checks = run_pre_slice_checks(geometry_data, config)
-    post_checks = run_post_slice_checks(slicer_data, geometry_data, config)
-    
-    # 3. Generate DFM report
-    dfm_report = evaluate_dfm_report(
-        pre_checks=pre_checks,
-        post_checks=post_checks,
-        geometry=geometry_data,
-        slicer=slicer_data
-    )
-    
-    return DFMAnalyzeResponse(
-        geometry=geometry_data,
-        slicer=slicer_data,
-        dfm=dfm_report
-    )
+        result = await run_full_analysis(
+            stl_path=temp_path,
+            overhang_threshold_deg=overhangThreshold,
+            thin_wall_limit_mm=thinWallLimit,
+            thin_wall_samples=thinWallSamples,
+            run_auto_orient=autoOrient,
+            slicer_service_url=SLICER_SERVICE_URL if autoOrient else None,
+            slicer_config=slicer_config,
+        )
+
+        return DFMAnalysisResponse(**result)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"DFM analysis failed: {e}")
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@app.post("/overhang", response_model=OverhangResult)
+async def analyze_overhang(
+    file: UploadFile = File(..., description="STL file to analyze"),
+    threshold: float = Form(45.0, description="Overhang angle threshold in degrees"),
+):
+    """
+    Overhang detection — find the percentage of overhanging surface area.
+
+    Analyzes each face of the mesh and classifies it as overhanging if the
+    face normal angle from vertical exceeds the threshold. Returns the
+    percentage of total surface area that is overhanging.
+    """
+    temp_path = await _save_upload_to_temp(file)
+    try:
+        mesh = _load_mesh(temp_path)
+        return analyze_overhangs(mesh, threshold)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@app.post("/auto-orient", response_model=AutoOrientResult)
+async def analyze_auto_orient(
+    file: UploadFile = File(..., description="STL file to analyze"),
+    threshold: float = Form(45.0, description="Overhang angle threshold in degrees"),
+    useSlicer: bool = Form(False, description="Whether to use slicer for print time estimates"),
+    printerId: str = Form("julia_basic", description="Printer ID for slicer"),
+    layerHeight: float = Form(0.2, description="Layer height in mm"),
+    infillPercent: int = Form(20, description="Infill percentage"),
+):
+    """
+    Auto-orient — find the best print orientation to minimize overhangs.
+
+    Tests multiple candidate rotations of the model and ranks them by
+    overhang percentage (and optionally print time from the slicer service).
+    Returns the best orientation and all evaluated candidates.
+    """
+    temp_path = await _save_upload_to_temp(file)
+    try:
+        slicer_url = SLICER_SERVICE_URL if useSlicer else None
+        slicer_config = {
+            "printerId": printerId,
+            "layerHeight": layerHeight,
+            "infillPercent": infillPercent,
+            "qualityType": "normal",
+            "supportEnabled": True,
+        }
+
+        return await auto_orient(
+            stl_path=temp_path,
+            threshold_angle_deg=threshold,
+            slicer_service_url=slicer_url,
+            slicer_config=slicer_config,
+        )
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@app.post("/thin-walls", response_model=ThinWallResult)
+async def analyze_thin_walls(
+    file: UploadFile = File(..., description="STL file to analyze"),
+    limit: float = Form(0.4, description="Minimum wall thickness in mm"),
+    samples: int = Form(1000, description="Number of surface samples"),
+):
+    """
+    Thin wall check — ensure no features are thinner than the limit.
+
+    Samples points on the mesh surface and casts rays inward to measure
+    wall thickness at each point. Flags regions below the minimum limit.
+    """
+    temp_path = await _save_upload_to_temp(file)
+    try:
+        mesh = _load_mesh(temp_path)
+        return check_thin_walls(mesh, limit, samples)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@app.post("/manifold", response_model=ManifoldResult)
+async def analyze_manifold(
+    file: UploadFile = File(..., description="STL file to analyze"),
+):
+    """
+    Manifold check — validate mesh integrity for 3D printing.
+
+    Checks if the STL is watertight, has consistent face normals, no
+    degenerate triangles, and encloses a valid volume. Returns a list
+    of detected issues with recommendations.
+    """
+    temp_path = await _save_upload_to_temp(file)
+    try:
+        mesh = _load_mesh(temp_path)
+        return check_manifold(mesh)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
 
 if __name__ == "__main__":
     import uvicorn
@@ -118,5 +243,5 @@ if __name__ == "__main__":
         "main:app",
         host="0.0.0.0",
         port=8005,
-        reload=True
+        reload=True,
     )

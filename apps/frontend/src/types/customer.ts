@@ -34,6 +34,7 @@ export interface AnalyzedFile extends UploadedFile {
   analysisStatus: 'pending' | 'analyzing' | 'ready' | 'error';
   analysisError?: string;
   slicer?: SlicerData;
+  dfm?: import('@/lib/api').DFMAnalysisResult;
 }
 
 // Unit types for dimension display
@@ -143,11 +144,11 @@ export interface PaymentInfo {
 }
 
 // Order
-export type OrderStatus = 
-  | 'placed' 
-  | 'review_pending' 
-  | 'awaiting_payment' 
-  | 'in_production' 
+export type OrderStatus =
+  | 'placed'
+  | 'review_pending'
+  | 'awaiting_payment'
+  | 'in_production'
   | 'completed'
   | 'cancelled';
 
