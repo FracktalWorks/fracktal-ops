@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
 import { analyzeFile as slicerAnalyze, uploadFiles } from '@/lib/api';
+import type { DFMAnalysisResult } from '@/lib/api';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
 import {
   APPLICATION_CATEGORIES,
@@ -87,7 +88,6 @@ export interface InlinePartCardProps {
     applicationCategoryId?: string | null;
     subApplicationId?: string | null;
     selectedProcessKey?: string | null;
-    fileUrl?: string;
   }) => void;
   onPriceCalculated?: (unitPrice: number, totalPrice: number) => void;
   /** Called with the persistent Supabase URL once the file has been uploaded */
@@ -156,6 +156,7 @@ export function InlinePartCard({
   const [calcError, setCalcError] = useState<string | null>(null);
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
+  const localDfm = dfm;
 
   // ── Application selection local state ─────────────────────────
   // Derive the current step from the stored values
@@ -194,8 +195,8 @@ export function InlinePartCard({
   const isFDM = FDM_KEYS.some((k) => tempProcessKey?.toLowerCase().includes(k.toLowerCase()));
 
   // Displayed prices
-  const displayUnit = calcResult?.unitPrice ?? propUnitPrice ?? 0;
-  const displayTotal = calcResult?.totalPrice ?? propTotalPrice ?? 0;
+  const displayUnit = calcResult?.unit_price ?? propUnitPrice ?? 0;
+  const displayTotal = calcResult?.total_price ?? propTotalPrice ?? 0;
 
   const animatedTotal = useAnimatedNumber(displayTotal, { durationMs: 500, decimals: 2 });
   const animatedUnit = useAnimatedNumber(displayUnit, { durationMs: 500, decimals: 2 });
@@ -204,6 +205,7 @@ export function InlinePartCard({
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
+  const effectiveModelUrl = getCleanModelUrl(fileUrl || thumbnailUrl);
 
   const selectedMaterial = materials.find((m) => m.id === materialId);
   const density = selectedMaterial?.density ?? 1.24;
@@ -271,7 +273,7 @@ export function InlinePartCard({
         const persistentUrl = uploadRes.files?.[0]?.url;
         if (persistentUrl) {
           // Persist to config.fileUrl and file.url in the store
-          onConfigChange({ fileUrl: persistentUrl });
+          onConfigChange({ fileUrl: persistentUrl } as any);
           onFileUploaded?.(persistentUrl);
         }
       } catch (uploadErr) {
@@ -286,11 +288,11 @@ export function InlinePartCard({
 
     try {
       const selectedPrecisionOpt = precisionOptions?.find(o => o.id === precisionOptionId);
-      const resolvedLayerHeight = selectedPrecisionOpt 
-        ? selectedPrecisionOpt.layerHeight 
+      const resolvedLayerHeight = selectedPrecisionOpt
+        ? selectedPrecisionOpt.layerHeight
         : (precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2);
-      
-      const resolvedQualityType = selectedPrecisionOpt 
+
+      const resolvedQualityType = selectedPrecisionOpt
         ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
         : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
 
@@ -400,7 +402,7 @@ export function InlinePartCard({
               <ModelThumbnail modelUrl={thumbnailUrl} className="w-20 h-20" onClick={() => setIs3DActive(true)} />
             )}
           </div>
-          
+
           {/* Dimensions */}
           {boundingBox && (
             <div className="text-[10px] text-gray-500 font-mono mt-1">
@@ -966,8 +968,8 @@ export function InlinePartCard({
                 isHelpLoading
                   ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
                   : projectStatus === 'needs_help' || projectStatus === 'in_review'
-                  ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
-                  : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
+                    ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
+                    : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
               )}
             >
               {isHelpLoading ? (

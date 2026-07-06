@@ -216,15 +216,15 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
 
   const d = response.data;
   return {
-    materialCost: d.breakdown.materialCost,
-    machineTimeCost: d.breakdown.machineTimeCost,
-    supportCost: d.breakdown.supportCost,
-    surfaceAreaCost: d.breakdown.surfaceAreaCost,
-    startupCost: d.breakdown.startupCost,
-    margin: d.margin,
+    material_cost: d.break_down.material_cost,
+    machineTime_price: d.break_down.machineTime_price,
+    support_cost: d.break_down.support_cost,
+    labor_cost: d.break_down.labor_cost,
+    margin_price: d.margin_price,
     marginPercent: d.marginPercent,
-    unitPrice: d.unitPrice,
-    totalPrice: d.totalPrice,
+    unit_price: d.unit_price,
+    total_price: d.total_price,
+    shipping_price: d.shipping_price,
     calculatedPrice: d.calculatedPrice,
     minimumApplied: d.minimumApplied,
   };
