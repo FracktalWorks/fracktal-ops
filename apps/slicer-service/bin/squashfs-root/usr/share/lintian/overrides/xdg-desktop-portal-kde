@@ -1,0 +1,2 @@
+# NoDisplay=true, shipped for Wayland purposes
+xdg-desktop-portal-kde: desktop-entry-missing-required-key usr/share/applications/org.freedesktop.impl.portal.desktop.kde.desktop Name
