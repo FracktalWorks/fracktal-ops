@@ -5,17 +5,19 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2 } from 'lucide-react';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 interface ModelProps {
   geometry: THREE.BufferGeometry | null;
+  rotationDeg?: [number, number, number];
 }
 
-function Model({ geometry }: ModelProps) {
-  const meshRef = useRef<THREE.Mesh>(null);
+function Model({ geometry, rotationDeg }: ModelProps) {
+  const groupRef = useRef<THREE.Group>(null);
 
   useFrame((state) => {
-    if (meshRef.current) {
-      meshRef.current.rotation.y = state.clock.elapsedTime * 0.2;
+    if (groupRef.current) {
+      groupRef.current.rotation.y = state.clock.elapsedTime * 0.2;
     }
   });
 
@@ -38,16 +40,26 @@ function Model({ geometry }: ModelProps) {
     const maxDim = Math.max(size.x, size.y, size.z) || 1;
     const scale = 2 / maxDim;
 
+    const rotationRad: [number, number, number] = rotationDeg 
+      ? [
+          THREE.MathUtils.degToRad(rotationDeg[0]),
+          THREE.MathUtils.degToRad(rotationDeg[1]),
+          THREE.MathUtils.degToRad(rotationDeg[2])
+        ]
+      : [0, 0, 0];
+
     return (
       <Center>
-        <mesh
-          ref={meshRef}
-          geometry={geometry}
-          material={material}
-          scale={[scale, scale, scale]}
-          castShadow
-          receiveShadow
-        />
+        <group ref={groupRef}>
+          <mesh
+            geometry={geometry}
+            material={material}
+            scale={[scale, scale, scale]}
+            rotation={rotationRad}
+            castShadow
+            receiveShadow
+          />
+        </group>
       </Center>
     );
   }
@@ -55,7 +67,7 @@ function Model({ geometry }: ModelProps) {
   // Placeholder model when no file is loaded
   return (
     <Center>
-      <mesh ref={meshRef} position={[0, 0, 0]} castShadow>
+      <mesh position={[0, 0, 0]} castShadow>
         <torusKnotGeometry args={[0.8, 0.3, 128, 32]} />
         <primitive object={material} />
       </mesh>
@@ -69,9 +81,10 @@ interface SceneContentProps {
   resetTrigger: number;
   zoomInTrigger: number;
   zoomOutTrigger: number;
+  rotationDeg?: [number, number, number];
 }
 
-function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger }: SceneContentProps) {
+function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg }: SceneContentProps) {
   const controlsRef = useRef<any>(null);
   const { camera, size: canvasSize } = useThree();
 
@@ -160,7 +173,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger }:
       <pointLight position={[0, 5, 0]} intensity={0.3} color="#14b8a6" />
 
       {/* Model */}
-      <Model geometry={geometry} />
+      <Model geometry={geometry} rotationDeg={rotationDeg} />
 
       {/* Ground */}
       <Grid
@@ -202,14 +215,15 @@ interface CachedModelData {
 }
 const modelCache = new Map<string, CachedModelData>();
 
-interface ModelViewerProps {
+export interface ModelViewerProps {
   className?: string;
   fileUrl?: string;
   fileName?: string;
   materialDensity?: number; // g/cm³ — defaults to PLA (1.24)
+  rotationDeg?: [number, number, number];
 }
 
-export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24 }: ModelViewerProps) {
+export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [modelStats, setModelStats] = useState<{
@@ -247,15 +261,16 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
   };
 
   useEffect(() => {
-    if (!fileUrl) {
+    const cleanUrl = getCleanModelUrl(fileUrl);
+    if (!cleanUrl) {
       setGeometry(null);
       setModelStats(null);
       return;
     }
 
     // Check global cache for instant, zero-delay loading
-    if (modelCache.has(fileUrl)) {
-      const cached = modelCache.get(fileUrl)!;
+    if (modelCache.has(cleanUrl)) {
+      const cached = modelCache.get(cleanUrl)!;
       // Evict stale cache entries from before the volumeCm3 change
       if (cached.stats && 'volumeCm3' in cached.stats) {
         setGeometry(cached.geometry);
@@ -263,7 +278,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         setIsLoading(false);
         return;
       } else {
-        modelCache.delete(fileUrl);
+        modelCache.delete(cleanUrl);
       }
     }
 
@@ -271,7 +286,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
     const loader = new STLLoader();
     
     loader.load(
-      fileUrl,
+      cleanUrl,
       (loadedGeometry) => {
         // Initial compute
         loadedGeometry.computeBoundingBox();
@@ -385,6 +400,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
             <Suspense fallback={null}>
               <SceneContent 
                 geometry={geometry} 
+                rotationDeg={rotationDeg}
                 resetTrigger={resetTrigger}
                 zoomInTrigger={zoomInTrigger}
                 zoomOutTrigger={zoomOutTrigger}

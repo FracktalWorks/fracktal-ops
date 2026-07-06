@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { Box } from 'lucide-react';
+import { Box, Eye } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 interface ModelThumbnailProps {
   modelUrl?: string;
   className?: string;
+  rotationDeg?: [number, number, number];
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }
 
@@ -31,15 +33,14 @@ function processRenderQueue() {
   }
 }
 
-// Single shared renderer instance - created lazily and disposed when not needed
+// Share a single WebGLRenderer across all thumbnails to prevent "Too many WebGL contexts" crash
 let sharedRenderer: THREE.WebGLRenderer | null = null;
-
 function getOrCreateRenderer(): THREE.WebGLRenderer {
   if (!sharedRenderer) {
     const canvas = document.createElement('canvas');
     canvas.width = 128;
     canvas.height = 128;
-    sharedRenderer = new THREE.WebGLRenderer({ 
+    sharedRenderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true, // Enable for super smooth curves and edges
       alpha: false,
@@ -52,7 +53,7 @@ function getOrCreateRenderer(): THREE.WebGLRenderer {
   return sharedRenderer;
 }
 
-export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailProps) {
+export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: ModelThumbnailProps) {
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [hasError, setHasError] = useState(false);
@@ -64,15 +65,17 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
   }, []);
 
   useEffect(() => {
-    if (!modelUrl) {
-      setThumbnailUrl(null);
-      setHasError(false);
+    const cacheKey = modelUrl + (rotationDeg ? `_rot_${rotationDeg.join(',')}` : '');
+    const cached = thumbnailCache.get(cacheKey);
+    if (cached) {
+      setThumbnailUrl(cached);
       return;
     }
 
-    // Check cache first
-    if (thumbnailCache.has(modelUrl)) {
-      setThumbnailUrl(thumbnailCache.get(modelUrl)!);
+    const cleanUrl = getCleanModelUrl(modelUrl);
+    if (!cleanUrl) {
+      setThumbnailUrl(null);
+      setHasError(modelUrl ? true : false);
       return;
     }
 
@@ -82,9 +85,9 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
       setHasError(false);
 
       const loader = new STLLoader();
-      
+
       loader.load(
-        modelUrl,
+        cleanUrl,
         (geometry) => {
           if (!mountedRef.current) {
             geometry.dispose();
@@ -96,12 +99,12 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
             const scene = new THREE.Scene();
             scene.background = new THREE.Color(0x1e1e1e);
             const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
-            
+
             // Center and scale geometry
             geometry.center();
             geometry.computeVertexNormals();
             geometry.computeBoundingBox();
-            
+
             const bbox = geometry.boundingBox;
             if (bbox) {
               const size = new THREE.Vector3();
@@ -121,16 +124,25 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
               flatShading: false,
             });
             const mesh = new THREE.Mesh(geometry, material);
+            
+            if (rotationDeg) {
+              mesh.rotation.set(
+                THREE.MathUtils.degToRad(rotationDeg[0]),
+                THREE.MathUtils.degToRad(rotationDeg[1]),
+                THREE.MathUtils.degToRad(rotationDeg[2])
+              );
+            }
+            
             scene.add(mesh);
 
             // Lighting
             const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
             scene.add(ambientLight);
-            
+
             const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
             directionalLight.position.set(5, 5, 5);
             scene.add(directionalLight);
-            
+
             const fillLight = new THREE.DirectionalLight(0x60a5fa, 0.45);
             fillLight.position.set(-5, 3, -5);
             scene.add(fillLight);
@@ -145,10 +157,12 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
 
             // Get image data
             const dataUrl = r.domElement.toDataURL('image/png');
-            
+
+            const cacheKey = modelUrl + (rotationDeg ? `_rot_${rotationDeg.join(',')}` : '');
+
             // Cache it
-            thumbnailCache.set(modelUrl, dataUrl);
-            
+            thumbnailCache.set(cacheKey, dataUrl);
+
             if (mountedRef.current) {
               setThumbnailUrl(dataUrl);
               setIsLoading(false);
@@ -192,13 +206,21 @@ export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailP
       ) : (
         <>
           {thumbnailUrl && !hasError ? (
-            <img 
-              src={thumbnailUrl} 
+            <img
+              src={thumbnailUrl}
               alt="Model preview"
               className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
             />
           ) : (
             <Box className="h-12 w-12 text-gray-500 group-hover:text-primary/70 transition-colors" />
+          )}
+
+          {/* 3D View Mini Badge Overlay */}
+          {modelUrl && (
+            <div className="absolute bottom-0 left-0 right-0 bg-black/75 backdrop-blur-xs py-0.5 sm:py-1 flex items-center justify-center gap-1 border-t border-white/10 transition-all duration-300 group-hover:bg-emerald-950/80 group-hover:border-emerald-500/20">
+              <Eye className="h-2.5 w-2.5 text-emerald-400 group-hover:scale-110 transition-transform" />
+              <span className="text-[9px] font-mono font-medium tracking-wider text-emerald-400 uppercase group-hover:text-emerald-300">3D View</span>
+            </div>
           )}
         </>
       )}

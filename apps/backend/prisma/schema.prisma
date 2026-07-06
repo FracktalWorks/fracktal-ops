@@ -238,6 +238,49 @@ model Order {
 }
 
 model OrderItem {
+  id           String   @id @default(uuid()) @db.Uuid
+  orderId      String   @db.Uuid
+  jobItemId    String?  @db.Uuid
+  quantity     Int
+  unitPrice    Float
+  totalPrice   Float
+  folderPath   String?
+  fileName     String?
+  materialName String?
+  color        String?
+  processName  String?
+  jobItem      JobItem? @relation(fields: [jobItemId], references: [id])
+  order        Order    @relation(fields: [orderId], references: [id])
+
+  @@map("order_items")
+}
+
+model Quote {
+  id             String          @id @default(uuid()) @db.Uuid
+  customerId     String?         @db.Uuid
+  userId         String?         @db.Uuid
+  orderId        String?         @db.Uuid
+  createdById    String          @db.Uuid
+  status         QuoteStatus     @default(draft)
+  validUntil     DateTime
+  subtotal       Float
+  taxAmount      Float
+  totalAmount    Float
+  discountAmount Float           @default(0)
+  internalNotes  String?
+  customerNotes  String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  lineItems      QuoteLineItem[]
+  createdBy      InternalUser    @relation(fields: [createdById], references: [id])
+  customer       Customer?       @relation(fields: [customerId], references: [id])
+  user           User?           @relation(fields: [userId], references: [id])
+  order          Order?          @relation(fields: [orderId], references: [id])
+
+  @@map("quotes")
+}
+
+model QuoteLineItem {
   id                String           @id @default(uuid()) @db.Uuid
   orderId           String           @db.Uuid
   jobItemId         String?          @db.Uuid

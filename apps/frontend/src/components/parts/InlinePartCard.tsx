@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from 'react';
+import { useRef, useState, useEffect, useMemo } from 'react';
 import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
 import { analyzeFile as slicerAnalyze, uploadFiles } from '@/lib/api';
+import type { DFMAnalysisResult } from '@/lib/api';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
 import {
   APPLICATION_CATEGORIES,
@@ -27,6 +28,7 @@ import {
   FDM_KEYS,
   getRecommendedProcesses,
 } from '@/lib/applicationMapping';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 /** Maps precision name → pricing-engine precisionId */
 const PRECISION_ID_MAP: Record<string, string> = {
@@ -39,12 +41,14 @@ export interface InlinePartCardProps {
   id: string;
   name: string;
   thumbnailUrl?: string;
+  fileUrl?: string;
   rawFile?: File;
   status: 'analyzing' | 'ready' | 'error';
   boundingBox?: [number, number, number];
   volumeMm3?: number;
   isManifold?: boolean;
   slicer?: SlicerData;
+  dfm?: DFMAnalysisResult;
 
   // Configuration
   materialId: string;
@@ -105,12 +109,14 @@ export function InlinePartCard({
   id,
   name,
   thumbnailUrl,
+  fileUrl,
   rawFile,
   status,
   boundingBox,
   volumeMm3,
   isManifold,
   slicer,
+  dfm,
   materialId,
   materialName,
   materials,
@@ -150,6 +156,7 @@ export function InlinePartCard({
   const [calcError, setCalcError] = useState<string | null>(null);
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
+  const localDfm = dfm;
 
   // ── Application selection local state ─────────────────────────
   // Derive the current step from the stored values
@@ -198,6 +205,7 @@ export function InlinePartCard({
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
+  const effectiveModelUrl = getCleanModelUrl(fileUrl || thumbnailUrl);
 
   const selectedMaterial = materials.find((m) => m.id === materialId);
   const density = selectedMaterial?.density ?? 1.24;
@@ -232,7 +240,9 @@ export function InlinePartCard({
           const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
           response = await fetch(`${BACKEND}/api/files/${storedFilename}`);
         }
+
         if (!response.ok) throw new Error('Failed to download file');
+
 
         let finalFilename = name;
         if (storedFilename) {
@@ -278,19 +288,19 @@ export function InlinePartCard({
 
     try {
       const selectedPrecisionOpt = precisionOptions?.find(o => o.id === precisionOptionId);
-      const resolvedLayerHeight = selectedPrecisionOpt 
-        ? selectedPrecisionOpt.layerHeight 
+      const resolvedLayerHeight = selectedPrecisionOpt
+        ? selectedPrecisionOpt.layerHeight
         : (precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2);
-      
-      const resolvedQualityType = selectedPrecisionOpt 
+
+      const resolvedQualityType = selectedPrecisionOpt
         ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
         : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
 
       const analysis = await slicerAnalyze({
         file: fileToAnalyze,
         infillPercent,
-        layerHeight: resolvedLayerHeight,
-        qualityType: resolvedQualityType,
+        layerHeight: precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2,
+        qualityType: precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal',
         supportEnabled: true,
       });
       setSlicerResult(analysis);
@@ -392,7 +402,7 @@ export function InlinePartCard({
               <ModelThumbnail modelUrl={thumbnailUrl} className="w-20 h-20" onClick={() => setIs3DActive(true)} />
             )}
           </div>
-          
+
           {/* Dimensions */}
           {boundingBox && (
             <div className="text-[10px] text-gray-500 font-mono mt-1">
@@ -427,7 +437,7 @@ export function InlinePartCard({
       </div>
 
       {/* 3D Modal */}
-      {is3DActive && thumbnailUrl && (
+      {is3DActive && effectiveModelUrl && (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-md"
@@ -440,7 +450,15 @@ export function InlinePartCard({
             >
               <X className="h-5 w-5" />
             </button>
-            <ModelViewer className="w-full h-full" fileUrl={thumbnailUrl} />
+            <ModelViewer
+              className="w-full h-full"
+              fileUrl={effectiveModelUrl}
+              rotationDeg={localDfm?.auto_orient?.best_orientation ? [
+                localDfm.auto_orient.best_orientation.rotation_x_deg,
+                localDfm.auto_orient.best_orientation.rotation_y_deg,
+                localDfm.auto_orient.best_orientation.rotation_z_deg
+              ] : undefined}
+            />
           </div>
         </div>
       )}
@@ -516,6 +534,158 @@ export function InlinePartCard({
                 </div>
               </div>
             ) : null}
+
+            {/* DFM Analysis Results */}
+            {localDfm && (
+              <div className="rounded-lg bg-[#111] border border-[#222] p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-[10px] text-orange-400">
+                    <AlertCircle className="h-3.5 w-3.5" />
+                    DFM Analysis
+                  </div>
+                  <div className={cn(
+                    'px-2 py-0.5 rounded-full text-[10px] font-bold',
+                    localDfm.printability_score >= 0.8 ? 'bg-emerald-500/20 text-emerald-400' :
+                      localDfm.printability_score >= 0.5 ? 'bg-amber-500/20 text-amber-400' :
+                        'bg-red-500/20 text-red-400'
+                  )}>
+                    Score: {(localDfm.printability_score * 100).toFixed(0)}%
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 pt-1.5 border-t border-[#222]">
+                  {/* Manifold Check */}
+                  <div className={cn(
+                    'flex items-center gap-2 px-2 py-1.5 rounded-md',
+                    localDfm.manifold.is_manifold ? 'bg-emerald-500/5' : 'bg-red-500/10 border border-red-500/20'
+                  )}>
+                    <span className={cn('text-sm', localDfm.manifold.is_manifold ? 'text-emerald-400' : 'text-red-400')}>
+                      {localDfm.manifold.is_manifold ? '✓' : '✗'}
+                    </span>
+                    <span className={cn('font-medium', localDfm.manifold.is_manifold ? 'text-gray-300' : 'text-red-400')}>
+                      Manifold
+                    </span>
+                    <span className="text-gray-500 ml-auto">
+                      {localDfm.manifold.is_manifold
+                        ? 'Watertight mesh — ready to print'
+                        : `${localDfm.manifold.hole_count} hole(s) detected — repair before printing`}
+                    </span>
+                  </div>
+
+                  {/* Overhang Check */}
+                  <div className={cn(
+                    'flex items-center gap-2 px-2 py-1.5 rounded-md',
+                    localDfm.overhang.overhang_percentage < 10 ? 'bg-emerald-500/5' :
+                      localDfm.overhang.overhang_percentage < 30 ? 'bg-amber-500/5 border border-amber-500/10' :
+                        'bg-red-500/10 border border-red-500/20'
+                  )}>
+                    <span className={cn('text-sm',
+                      localDfm.overhang.overhang_percentage < 10 ? 'text-emerald-400' :
+                        localDfm.overhang.overhang_percentage < 30 ? 'text-amber-400' :
+                          'text-red-400'
+                    )}>
+                      {localDfm.overhang.overhang_percentage < 10 ? '✓' : '⚠'}
+                    </span>
+                    <span className={cn('font-medium',
+                      localDfm.overhang.overhang_percentage < 10 ? 'text-gray-300' :
+                        localDfm.overhang.overhang_percentage < 30 ? 'text-amber-400' :
+                          'text-red-400'
+                    )}>
+                      Overhang
+                    </span>
+                    <span className="text-gray-500 ml-auto font-mono">
+                      {localDfm.overhang.overhang_percentage.toFixed(1)}%
+                    </span>
+                  </div>
+
+                  {/* Thin Wall Check */}
+                  <div className={cn(
+                    'flex items-center gap-2 px-2 py-1.5 rounded-md',
+                    !localDfm.thin_wall.has_thin_walls ? 'bg-emerald-500/5' :
+                      localDfm.thin_wall.thin_wall_percentage < 10 ? 'bg-amber-500/5 border border-amber-500/10' :
+                        'bg-red-500/10 border border-red-500/20'
+                  )}>
+                    <span className={cn('text-sm',
+                      !localDfm.thin_wall.has_thin_walls ? 'text-emerald-400' :
+                        localDfm.thin_wall.thin_wall_percentage < 10 ? 'text-amber-400' :
+                          'text-red-400'
+                    )}>
+                      {!localDfm.thin_wall.has_thin_walls ? '✓' : '⚠'}
+                    </span>
+                    <span className={cn('font-medium',
+                      !localDfm.thin_wall.has_thin_walls ? 'text-gray-300' :
+                        localDfm.thin_wall.thin_wall_percentage < 10 ? 'text-amber-400' :
+                          'text-red-400'
+                    )}>
+                      Thin Walls
+                    </span>
+                    <span className="text-gray-500 ml-auto">
+                      {localDfm.thin_wall.has_thin_walls
+                        ? `Min ${localDfm.thin_wall.min_wall_thickness_mm.toFixed(2)}mm (limit: ${localDfm.thin_wall.limit_mm}mm)`
+                        : 'No thin features'}
+                    </span>
+                  </div>
+
+                  {/* Auto Orient Check */}
+                  {localDfm.auto_orient && (
+                    <div className="flex flex-col gap-2 p-2 rounded-md bg-[#161616] border border-[#333] mt-2">
+                      <div className="flex items-center gap-2">
+                        <span className={cn('text-sm', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-emerald-400')}>
+                          {localDfm.auto_orient.improvement_percent > 10 ? '💡' : '✓'}
+                        </span>
+                        <span className={cn('font-medium', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-gray-300')}>
+                          Orientation
+                        </span>
+                        <span className="text-gray-500 ml-auto">
+                          {localDfm.auto_orient.improvement_percent > 10
+                            ? `Rotated for ${localDfm.auto_orient.improvement_percent.toFixed(1)}% less overhang`
+                            : 'Optimal orientation found'}
+                        </span>
+                      </div>
+
+                      {/* Before / After Visual */}
+                      {localDfm.auto_orient.improvement_percent > 10 && (
+                        <div className="flex gap-4 items-center justify-center pt-2 border-t border-[#222]">
+                          <div className="flex flex-col items-center gap-1.5">
+                            <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider">Original</span>
+                            <div className="relative pointer-events-none">
+                              <ModelThumbnail
+                                modelUrl={effectiveModelUrl || undefined}
+                                className="w-16 h-16 rounded-lg opacity-50 grayscale"
+                              />
+                            </div>
+                          </div>
+                          <div className="text-gray-600 text-lg">→</div>
+                          <div className="flex flex-col items-center gap-1.5">
+                            <span className="text-[10px] text-primary font-medium uppercase tracking-wider">Optimized</span>
+                            <div className="relative pointer-events-none ring-1 ring-primary/30 rounded-lg">
+                              <ModelThumbnail
+                                modelUrl={effectiveModelUrl || undefined}
+                                rotationDeg={[
+                                  localDfm.auto_orient.best_orientation.rotation_x_deg,
+                                  localDfm.auto_orient.best_orientation.rotation_y_deg,
+                                  localDfm.auto_orient.best_orientation.rotation_z_deg
+                                ]}
+                                className="w-16 h-16 rounded-lg shadow-[0_0_10px_rgba(20,184,166,0.15)]"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Recommendations */}
+                {localDfm.recommendations.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-[#222]">
+                    {localDfm.recommendations.map((rec, i) => (
+                      <p key={i} className="text-[11px] text-gray-400 leading-relaxed">{rec}</p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Configuration controls */}
             <div className="space-y-3">
@@ -798,8 +968,8 @@ export function InlinePartCard({
                 isHelpLoading
                   ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
                   : projectStatus === 'needs_help' || projectStatus === 'in_review'
-                  ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
-                  : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
+                    ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
+                    : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
               )}
             >
               {isHelpLoading ? (

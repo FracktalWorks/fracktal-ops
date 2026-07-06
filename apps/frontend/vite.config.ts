@@ -21,6 +21,12 @@ export default defineConfig(({ mode }) => ({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/pricing-api/, ""),
       },
+      // Proxy /dfm-api → DFM service on 8005
+      "/dfm-api": {
+        target: "http://localhost:8005",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/dfm-api/, ""),
+      },
     },
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),

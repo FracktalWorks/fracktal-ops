@@ -2,7 +2,7 @@ import os
 import uuid
 from typing import List
 import httpx
-from fastapi import APIRouter, UploadFile, File, HTTPException, status
+from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
 from app.api.core.supabase import supabase
 
 router = APIRouter()
@@ -12,7 +12,7 @@ MAX_FILE_SIZE = 40 * 1024 * 1024  # 40MB
 MAX_FILES_PER_UPLOAD = 50
 
 @router.post("/upload")
-async def upload_files(files: List[UploadFile] = File(...)):
+async def upload_files(request: Request, files: List[UploadFile] = File(...)):
     if not supabase:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -52,8 +52,8 @@ async def upload_files(files: List[UploadFile] = File(...)):
                 file_options={"content-type": file.content_type or "application/octet-stream"}
             )
             
-            # Retrieve the public URL for the uploaded file
-            public_url = supabase.storage.from_("models").get_public_url(unique_filename)
+            # Retrieve the proxy URL for the uploaded file
+            proxy_url = str(request.url_for("get_file", filename=unique_filename))
             
             # Forward the file to the slicer-service
             slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
@@ -79,12 +79,38 @@ async def upload_files(files: List[UploadFile] = File(...)):
             except Exception as e:
                 print(f"Error calling slicer-service for {file.filename}: {str(e)}")
             
+            # Forward STL files to the DFM service for manufacturability analysis
+            dfm_result = None
+            if ext == ".stl":
+                dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8005")
+                dfm_analyze_url = f"{dfm_url}/analyze"
+                try:
+                    async with httpx.AsyncClient() as client:
+                        dfm_files_data = {
+                            "file": (file.filename, content, file.content_type or "application/octet-stream")
+                        }
+                        dfm_data = {
+                            "overhangThreshold": "45",
+                            "thinWallLimit": "2",
+                            "autoOrient": "true",
+                        }
+                        dfm_response = await client.post(
+                            dfm_analyze_url, files=dfm_files_data, data=dfm_data, timeout=60.0
+                        )
+                        if dfm_response.status_code == 200:
+                            dfm_result = dfm_response.json()
+                        else:
+                            print(f"DFM analysis failed for {file.filename}: {dfm_response.status_code} - {dfm_response.text}")
+                except Exception as e:
+                    print(f"Error calling DFM service for {file.filename}: {str(e)}")
+            
             uploaded_files_info.append({
                 "original_name": file.filename,
                 "stored_name": unique_filename,
-                "url": public_url,
+                "url": proxy_url,
                 "size": len(content),
                 "analysis": analysis_result,
+                "dfm": dfm_result,
             })
         except Exception as e:
             raise HTTPException(
