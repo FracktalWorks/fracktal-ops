@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import axios from 'axios';
 import { useCustomerJobStore } from './customerJobStore';
 
-const API_BASE_URL = (import.meta as any).env?.VITE_API_URL || '';
+const BACKEND_BASE_URL = (import.meta as any).env?.VITE_API_URL || '';
 
 // =============================================================
 // PROJECT STORE
@@ -36,9 +36,9 @@ export interface SavedProject {
   /** Optional — set when user provides email */
   customerEmail?: string;
   status: ProjectStatus;
-  
+
   items: SavedProjectItem[];
-  
+
   totalPrice?: number;
   notes?: string;
   /** ISO timestamp of last save */
@@ -181,12 +181,13 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const project = get().projects.find((p) => p.id === id);
         if (!project) return;
         try {
-          const res = await axios.post(`${API_BASE_URL}/projects/`, {
-            name:                project.name,
-            customerEmail:       project.customerEmail,
-            status:              project.status,
-            notes:               project.notes,
-            items:               project.items.map(item => ({
+          const res = await axios.post(`${BACKEND_BASE_URL}/projects/`, {
+            name: project.name,
+            customerEmail: project.customerEmail,
+            status: project.status,
+            totalPrice: project.totalPrice,
+            notes: project.notes,
+            items: project.items.map(item => ({
               fileName: item.fileName,
               fileUrl: item.fileUrl,
               materialName: item.materialName,
@@ -212,7 +213,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const backendId = project?.backendId;
         if (!backendId) return;
         try {
-          await axios.patch(`${API_BASE_URL}/projects/${backendId}`, updates);
+          await axios.patch(`${BACKEND_BASE_URL}/projects/${backendId}`, updates);
         } catch (err) {
           console.warn('Failed to patch project on backend:', err);
         }
@@ -223,15 +224,30 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const backendId = project?.backendId;
         if (!backendId) return;
         try {
-          await axios.delete(`${API_BASE_URL}/projects/${backendId}`);
+          await axios.delete(`${BACKEND_BASE_URL}/projects/${backendId}`);
         } catch (err) {
           console.warn('Failed to delete project on backend:', err);
         }
       },
 
       fetchProjectFromBackend: async (idOrBackendId) => {
+        const state = get();
+        const localProject = state.projects.find(
+          (p) => p.id === idOrBackendId || p.backendId === idOrBackendId
+        );
+
+        if (localProject && !localProject.backendId) {
+          return null;
+        }
+
+        if (!localProject && idOrBackendId === state.activeSessionProjectId) {
+          return null;
+        }
+
+        const fetchId = localProject?.backendId || idOrBackendId;
+
         try {
-          const res = await axios.get(`${API_BASE_URL}/projects/${idOrBackendId}`);
+          const res = await axios.get(`${BACKEND_BASE_URL}/projects/${fetchId}`);
           const projectData = res.data?.project;
           if (projectData) {
             const formattedProject: SavedProject = {
@@ -277,8 +293,10 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
             return formattedProject;
           }
           return null;
-        } catch (err) {
-          console.warn('Failed to fetch project from backend:', err);
+        } catch (err: any) {
+          if (err?.response?.status !== 404) {
+            console.warn('Failed to fetch project from backend:', err);
+          }
           return null;
         }
       },
@@ -287,12 +305,12 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
       saveProject: (input) => {
         const { projects, activeSessionProjectId } = get();
         const existing = projects.find((p) => p.id === activeSessionProjectId);
-        
+
         const newItem: SavedProjectItem = {
-          fileName:     input.fileName,
+          fileName: input.fileName,
           materialName: input.materialName,
-          color:        input.color,
-          quantity:     input.quantity,
+          color: input.color,
+          quantity: input.quantity,
           infillPercent: input.infillPercent,
         };
 

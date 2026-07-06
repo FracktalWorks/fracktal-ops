@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles } from '@/lib/api';
+import { uploadFiles, analyzeDFM } from '@/lib/api';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import {
   Dialog,
@@ -301,25 +301,35 @@ export default function CustomerHomePage() {
       const result = await analyzeSTLFile(fileWithStatus.file);
 
       geometryHashes.current.add(result.geometryHash);
+      const localBlobUrl = URL.createObjectURL(fileWithStatus.file);
 
-      // 2. Use a local blob URL immediately so the card can display right away
-      const blobUrl = URL.createObjectURL(fileWithStatus.file);
+      // Run DFM analysis for STL files (non-blocking — if DFM fails, we continue without it)
+      let dfmResult = undefined;
+      const ext = fileWithStatus.file.name.split('.').pop()?.toLowerCase();
+      if (ext === 'stl') {
+        try {
+          dfmResult = await analyzeDFM(fileWithStatus.file);
+        } catch (dfmErr) {
+          console.warn('DFM analysis failed (non-blocking):', dfmErr);
+        }
+      }
 
       const analyzed: AnalyzedFile = {
-        id:             fileWithStatus.id,
-        name:           fileWithStatus.file.name,
-        size:           fileWithStatus.file.size,
-        type:           '.' + fileWithStatus.file.name.split('.').pop()?.toLowerCase(),
-        url:            blobUrl,
-        uploadedAt:     new Date(),
-        rawFile:        fileWithStatus.file,
-        geometryHash:   result.geometryHash,
-        volumeMm3:      result.volumeMm3,
+        id: fileWithStatus.id,
+        name: fileWithStatus.file.name,
+        size: fileWithStatus.file.size,
+        type: '.' + ext,
+        url: localBlobUrl,
+        uploadedAt: new Date(),
+        rawFile: fileWithStatus.file,
+        geometryHash: result.geometryHash,
+        volumeMm3: result.volumeMm3,
         surfaceAreaMm2: result.surfaceAreaMm2,
-        boundingBox:    result.boundingBox,
-        triangleCount:  result.triangleCount,
-        isManifold:     result.isManifold,
+        boundingBox: result.boundingBox,
+        triangleCount: result.triangleCount,
+        isManifold: dfmResult ? dfmResult.manifold.is_manifold : result.isManifold,
         analysisStatus: 'ready',
+        dfm: dfmResult ?? undefined,
       };
 
       setFiles((prev) =>
@@ -448,6 +458,34 @@ export default function CustomerHomePage() {
     // 1. Save the real slicer price into the store immediately so
     //    addToCart (called by Place Order) picks it up.
     updateItemPricing(itemId, { unitPrice, totalPrice });
+
+    // 2. Upload file to Supabase storage in background
+    if (item.file.rawFile) {
+      try {
+        const res = await uploadFiles([item.file.rawFile]);
+        const fileUrl = res?.files?.[0]?.url ?? (res as any)?.[0]?.url ?? undefined;
+        if (fileUrl) {
+          updateItemConfig(itemId, { fileUrl } as any);
+
+          // Also update the main file URL so that subsequent renders immediately use the backend URL
+          useCustomerJobStore.setState((state) => {
+            if (!state.currentJob) return {};
+            return {
+              currentJob: {
+                ...state.currentJob,
+                items: state.currentJob.items.map((i) =>
+                  i.id === itemId
+                    ? { ...i, file: { ...i.file, url: fileUrl } }
+                    : i
+                ),
+              },
+            };
+          });
+        }
+      } catch (err) {
+        console.warn('Background upload failed:', err);
+      }
+    }
 
     // Pricing is managed in InlinePartCard local state (calcResult); no store update needed.
   };
@@ -589,7 +627,8 @@ export default function CustomerHomePage() {
         const projectItems = updatedJobItems.map((i) => {
           const mat = materials.find((m) => m.id === i.config.materialId);
           const processKey = i.config.selectedProcessKey;
-          
+          const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
+
           if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
 
           return {
@@ -801,7 +840,7 @@ export default function CustomerHomePage() {
       const mat = materials.find((m) => m.id === i.config.materialId);
       const processKey = i.config.selectedProcessKey;
       const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
-      
+
       if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
 
       return {
@@ -987,64 +1026,60 @@ export default function CustomerHomePage() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-                  {jobItems.map((item) => {
-                    const isSelected = item.id === selectedItemId;
-                    return (
-                      <div
-                        key={item.id}
-                        id={`part-card-${item.id}`}
-                        className={cn(
-                          'transition-all duration-500 rounded-xl',
-                          enteringCardIds.has(item.id) && 'animate-part-card-enter',
-                          isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
-                        )}
-                      >
-                        <InlinePartCard
-                          id={item.id}
-                          name={item.file.name.replace(/\.[^/.]+$/, '')}
-                          thumbnailUrl={item.config.fileUrl || item.file.url || undefined}
-                          rawFile={item.file.rawFile}
-                          status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
-                          boundingBox={item.file.boundingBox}
-                          volumeMm3={item.file.volumeMm3}
-                          isManifold={item.file.isManifold}
-                          slicer={item.file.slicer}
-                          materialId={item.config.materialId}
-                          materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
-                          materials={materials}
-                          color={item.config.color}
-                          colors={colors}
-                          infillPercent={item.config.infillPercent}
-                          infillOptionId={item.config.infillOptionId ?? null}
-                          infillOptions={infillOptions}
-                          precisionId={item.config.precisionId}
-                          precisionOptionId={item.config.precisionOptionId ?? null}
-                          precisionOptions={precisionOptions}
-                          quantity={item.config.quantity}
-                          processes={processes}
-                          applicationCategoryId={item.config.applicationCategoryId ?? null}
-                          subApplicationId={item.config.subApplicationId ?? null}
-                          selectedProcessKey={item.config.selectedProcessKey ?? null}
-                          unitPrice={item.pricing?.unitPrice}
-                          totalPrice={item.pricing?.totalPrice}
-                          onRemove={() => handleRemoveFile(item.file.id)}
-                          onConfigChange={(config) => handleConfigChange(item.id, config)}
-                          onPriceCalculated={(u, t) => handlePriceCalculated(item.id, u, t)}
-                          onFileUploaded={(url) => updateFileInJob(item.file.id, { url })}
-                          onPlaceOrder={() => handlePlaceOrder(item.id)}
-                          onGetHelp={() => handleGetHelp(item.id)}
-                          isHelpLoading={submittingHelpId === item.id}
-                          projectStatus={projectStatus}
-                          show3D={active3DId === item.id}
-                          onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+              {jobItems.map((item) => {
+                const isSelected = item.id === selectedItemId;
+                return (
+                  <div
+                    key={item.id}
+                    id={`part-card-${item.id}`}
+                    className={cn(
+                      'transition-all duration-500 rounded-xl',
+                      enteringCardIds.has(item.id) && 'animate-part-card-enter',
+                      isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
+                    )}
+                  >
+                    <InlinePartCard
+                      id={item.id}
+                      name={item.file.name.replace(/\.[^/.]+$/, '')}
+                      thumbnailUrl={item.file.url}
+                      fileUrl={item.config.fileUrl}
+                      rawFile={item.file.rawFile}
+                      status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
+                      boundingBox={item.file.boundingBox}
+                      volumeMm3={item.file.volumeMm3}
+                      isManifold={item.file.isManifold}
+                      slicer={item.file.slicer}
+                      dfm={item.file.dfm}
+                      materialId={item.config.materialId}
+                      materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
+                      materials={materials}
+                      color={item.config.color}
+                      colors={colors}
+                      infillPercent={item.config.infillPercent}
+                      precisionId={item.config.precisionId}
+                      quantity={item.config.quantity}
+                      processes={processes}
+                      applicationCategoryId={item.config.applicationCategoryId ?? null}
+                      subApplicationId={item.config.subApplicationId ?? null}
+                      selectedProcessKey={item.config.selectedProcessKey ?? null}
+                      unitPrice={item.pricing?.unitPrice}
+                      totalPrice={item.pricing?.totalPrice}
+                      onRemove={() => handleRemoveFile(item.file.id)}
+                      onConfigChange={(config) => handleConfigChange(item.id, config)}
+                      onPriceCalculated={(u, t) => handlePriceCalculated(item.id, u, t)}
+                      onPlaceOrder={() => handlePlaceOrder(item.id)}
+                      onGetHelp={() => handleGetHelp(item.id)}
+                      isHelpLoading={submittingHelpId === item.id}
+                      show3D={active3DId === item.id}
+                      onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
             {/* Empty State */}
             {jobItems.length === 0 && !isProcessing && (
