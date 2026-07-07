@@ -1057,7 +1057,11 @@ export default function CustomerHomePage() {
                       color={item.config.color}
                       colors={colors}
                       infillPercent={item.config.infillPercent}
+                      infillOptionId={item.config.infillOptionId ?? null}
+                      infillOptions={infillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent }))}
                       precisionId={item.config.precisionId}
+                      precisionOptionId={item.config.precisionOptionId ?? null}
+                      precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
                       quantity={item.config.quantity}
                       processes={processes}
                       applicationCategoryId={item.config.applicationCategoryId ?? null}
