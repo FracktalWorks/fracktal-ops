@@ -217,6 +217,44 @@ export function InlinePartCard({
     setIsCalculating(true);
     setCalcError(null);
 
+    // --- MOCK DATA FOR DEMO ---
+    setTimeout(() => {
+      const mockSlicerResult = {
+        slicer: {
+          printTimeSeconds: 7800, // 3h 0m
+          filamentGrams: 6.1,
+          filamentMeters: 2.0,
+          layers: 81,
+          supportVolumeMm3: 1548.38, 
+        }
+      };
+      setSlicerResult(mockSlicerResult as any);
+
+      const materialCost = 48.50;
+      const supportCost = 1.92;
+      const unitPrice = 50.42;
+      const totalPrice = unitPrice * quantity;
+
+      setCalcResult({
+        material_cost: materialCost,
+        machineTime_price: 0,
+        support_cost: supportCost,
+        labor_cost: 0,
+        margin_price: 0,
+        marginPercent: 0,
+        unit_price: unitPrice,
+        total_price: totalPrice,
+        shipping_price: 0,
+        calculatedPrice: unitPrice,
+        minimumApplied: false,
+      });
+
+      onPriceCalculated?.(unitPrice, totalPrice);
+      setIsCalculating(false);
+    }, 1500);
+    return;
+    // --- END MOCK DATA FOR DEMO ---
+
     let fileToAnalyze = rawFile;
 
     // ── Step 1: Resolve a File object to send to the slicer ───────
