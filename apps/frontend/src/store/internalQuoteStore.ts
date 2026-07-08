@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useAdminStore } from './adminStore';
+import { calculatePrice } from '@/lib/api';
 import type {
   InternalQuote,
   InternalQuoteItem,
@@ -42,8 +43,8 @@ interface InternalQuoteActions {
   removeItemFromQuote: (itemId: string) => void;
   updateItemConfig: (itemId: string, config: Partial<InternalJobItemConfig>) => void;
   updateItemFile: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
-  updateItemSlicerOutput: (itemId: string, slicerOutput: SlicerOutput) => void;
-  calculateItemPricing: (itemId: string) => void;
+  updateItemSlicerOutput: (itemId: string, slicerOutput: SlicerOutput) => Promise<void>;
+  calculateItemPricing: (itemId: string) => Promise<void>;
   updateItemPricing: (itemId: string, pricing: InternalPricing) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
   
@@ -89,10 +90,13 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
   const density = material?.density ?? 1.24;
 
+  const estimatedMassGrams = Math.round((infillVolume + shellVolume + supportVolume) * density);
+
   return {
     printTimeSeconds: file.slicer?.printTimeSeconds || Math.round(volumeCm3 * 180 + 1800),
-    filamentGrams: file.slicer?.filamentGrams || Math.round((infillVolume + shellVolume + supportVolume) * density),
+    filamentGrams: file.slicer?.filamentGrams || estimatedMassGrams,
     filamentMeters: file.slicer?.filamentMeters || Math.round((infillVolume + shellVolume + supportVolume) * 0.4),
+    massGrams: file.slicer?.massGrams || estimatedMassGrams,
     layers: file.slicer?.layers || Math.round(file.boundingBox[2] / (config.precisionId === '1' ? 0.3 : config.precisionId === '2' ? 0.2 : 0.1)),
     supportVolumeMm3: file.slicer?.supportVolumeMm3 || Math.round(supportVolume * 1000),
     infillVolumeMm3: Math.round(infillVolume * 1000),
@@ -100,37 +104,53 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   };
 };
 
-// Mock pricing calculation (internal - more detailed)
-const calculateInternalPricing = (
+// Placeholder shown synchronously the instant an item is added, before the real
+// backend price comes back (see addItemsToQuote / calculateItemPricing).
+const ZERO_PRICING: InternalPricing = {
+  calculatedPrice: 0,
+  finalPrice: 0,
+  breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, labor_cost: 0 },
+  margin_price: 0,
+  marginPercent: 0,
+};
+
+// Calls the real backend pricing engine (/pricing/calculate) and adapts its response
+// into the InternalPricing shape consumers already expect — this replaces what used
+// to be an independent JS reimplementation of the cost formula, so internal quotes and
+// customer quotes always price off the same server-side calculation.
+const calculateRealInternalPricing = async (
   file: AnalyzedFile,
   config: InternalJobItemConfig,
   slicerOutput: SlicerOutput
-): InternalPricing => {
-  const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
-  const pricePerGram = material?.pricePerGram ?? 8;
-
-  const materialCost = slicerOutput.filamentGrams * pricePerGram;
-  const machineTimeCost = (slicerOutput.printTimeSeconds / 3600) * 100; // subsequent hour rate: ₹100
-  const supportCost = (slicerOutput.supportVolumeMm3 / 1000) * pricePerGram;
-  const laborCost = 50;
-  const overheadCost = 25;
-  
-  const totalCost = materialCost + machineTimeCost + supportCost + laborCost + overheadCost;
-  const margin = totalCost * 0.35;
-  // Apply "Minimum operational cost: ₹100.00" per part
-  const calculatedPrice = Math.max(100 * config.quantity, (totalCost + margin) * config.quantity);
-  
-  return {
-    calculatedPrice: Math.round(calculatedPrice),
-    finalPrice: Math.round(calculatedPrice),
-    breakdown: {
-      material_cost:    Math.round(materialCost),
-      machineTime_price: Math.round(machineTimeCost),
-      support_cost:     Math.round(supportCost),
-      labor_cost:       Math.round(laborCost + overheadCost),
+): Promise<InternalPricing> => {
+  const result = await calculatePrice({
+    geometry: {
+      volumeMm3: file.volumeMm3,
+      surfaceAreaMm2: file.surfaceAreaMm2,
+      boundingBox: file.boundingBox,
+      triangleCount: file.triangleCount,
+      isManifold: file.isManifold,
     },
-    margin_price: Math.round(margin * config.quantity),
-    marginPercent: 35,
+    slicer: slicerOutput,
+    config: {
+      materialId: config.materialId,
+      infillPercent: config.infillPercent,
+      precisionId: config.precisionId,
+      quantity: config.quantity,
+    },
+  });
+
+  return {
+    calculatedPrice: Math.round(result.calculatedPrice),
+    finalPrice: Math.round(result.total_price),
+    breakdown: {
+      material_cost: Math.round(result.material_cost),
+      machineTime_price: Math.round(result.machineTime_price),
+      support_cost: Math.round(result.support_cost),
+      labor_cost: Math.round(result.labor_cost),
+    },
+    margin_price: Math.round(result.margin_price),
+    marginPercent: Math.round(result.marginPercent),
   };
 };
 
@@ -231,33 +251,38 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           };
           
           const slicerOutput = generateMockSlicerOutput(file, config);
-          const pricing = calculateInternalPricing(file, config, slicerOutput);
-          
+
           return {
             id: file.id || crypto.randomUUID(),
             file,
             config,
-            pricing,
+            pricing: ZERO_PRICING,
             slicerOutput,
             addedAt: new Date(),
           };
         });
-        
+
         const updatedQuote = {
           ...currentInternalQuote,
           items: [...currentInternalQuote.items, ...newItems],
           updatedAt: new Date(),
         };
-        
+
         set((state) => ({
           currentInternalQuote: updatedQuote,
           internalQuotes: state.internalQuotes.map((q) =>
             q.id === updatedQuote.id ? updatedQuote : q
           ),
         }));
-        
+
         // Recalculate totals
         get().recalculateTotals();
+
+        // Fetch the real price for each new item asynchronously (fire-and-forget —
+        // the reactive store update is what the UI actually watches).
+        newItems.forEach((item) => {
+          get().calculateItemPricing(item.id);
+        });
       },
 
       updateItemFile: (itemId, fileUpdate) => {
@@ -279,30 +304,40 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         get().calculateItemPricing(itemId);
       },
 
-      updateItemSlicerOutput: (itemId, slicerOutput) => {
+      updateItemSlicerOutput: async (itemId, slicerOutput) => {
         const { currentInternalQuote } = get();
         if (!currentInternalQuote) return;
-        
+
         const item = currentInternalQuote.items.find((i) => i.id === itemId);
         if (!item) return;
 
-        const pricing = calculateInternalPricing(item.file, item.config, slicerOutput);
+        let pricing: InternalPricing;
+        try {
+          pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
+        } catch (err) {
+          console.error(`Failed to price "${item.file.name}":`, err);
+          // Keep the slicerOutput update even if pricing failed — don't lose the real analysis.
+          pricing = item.pricing;
+        }
+
+        const latest = get().currentInternalQuote;
+        if (!latest) return;
 
         const updatedQuote = {
-          ...currentInternalQuote,
-          items: currentInternalQuote.items.map((i) =>
+          ...latest,
+          items: latest.items.map((i) =>
             i.id === itemId ? { ...i, slicerOutput, pricing } : i
           ),
           updatedAt: new Date(),
         };
-        
+
         set((state) => ({
           currentInternalQuote: updatedQuote,
           internalQuotes: state.internalQuotes.map((q) =>
             q.id === updatedQuote.id ? updatedQuote : q
           ),
         }));
-        
+
         get().recalculateTotals();
       },
 
@@ -348,31 +383,41 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         }));
       },
 
-      calculateItemPricing: (itemId) => {
+      calculateItemPricing: async (itemId) => {
         const { currentInternalQuote } = get();
         if (!currentInternalQuote) return;
-        
+
         const item = currentInternalQuote.items.find((i) => i.id === itemId);
         if (!item) return;
-        
+
         const slicerOutput = item.slicerOutput || generateMockSlicerOutput(item.file, item.config);
-        const pricing = calculateInternalPricing(item.file, item.config, slicerOutput);
-        
+
+        let pricing: InternalPricing;
+        try {
+          pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
+        } catch (err) {
+          console.error(`Failed to price "${item.file.name}":`, err);
+          return;
+        }
+
+        const latest = get().currentInternalQuote;
+        if (!latest) return;
+
         const updatedQuote = {
-          ...currentInternalQuote,
-          items: currentInternalQuote.items.map((i) =>
+          ...latest,
+          items: latest.items.map((i) =>
             i.id === itemId ? { ...i, slicerOutput, pricing } : i
           ),
           updatedAt: new Date(),
         };
-        
+
         set((state) => ({
           currentInternalQuote: updatedQuote,
           internalQuotes: state.internalQuotes.map((q) =>
             q.id === updatedQuote.id ? updatedQuote : q
           ),
         }));
-        
+
         get().recalculateTotals();
       },
 

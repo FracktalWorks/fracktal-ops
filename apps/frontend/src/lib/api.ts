@@ -98,8 +98,12 @@ export interface UploadResponse {
     stored_name: string;
     url: string;
     size: number;
+    uploadedFileId?: string | null;
+    geometryHash?: string;
     analysis: SlicerAnalysis | null;
+    analysisError?: string | null;
     dfm?: DFMAnalysisResult | null;
+    dfmError?: string | null;
   }[];
 }
 

@@ -500,6 +500,7 @@ export function InlinePartCard({
             <ModelViewer
               className="w-full h-full"
               fileUrl={effectiveModelUrl}
+              materialDensity={density}
               rotationDeg={localDfm?.auto_orient?.best_orientation ? [
                 localDfm.auto_orient.best_orientation.rotation_x_deg,
                 localDfm.auto_orient.best_orientation.rotation_y_deg,

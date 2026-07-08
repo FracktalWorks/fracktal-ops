@@ -9,17 +9,22 @@ datasource db {
 }
 
 model Material {
-  id             String          @id @default(uuid()) @db.Uuid
-  name           String          @unique
-  description    String?
-  pricePerGram   Float
-  colors         String[]
-  isActive       Boolean         @default(true)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  density        Float?
-  jobItems       JobItem[]
-  quoteLineItems QuoteLineItem[]
+  id                 String          @id @default(uuid()) @db.Uuid
+  name               String          @unique
+  description        String?
+  pricePerGram       Float
+  colors             String[]
+  isActive           Boolean         @default(true)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  density            Float?
+  // Per-material pricing overrides for pricing_engine.calculate_price; null falls back to its global defaults.
+  marginPercent      Float?
+  pricePerArea       Float?
+  startupCostBase    Float?
+  printerCostPerHour Float?
+  jobItems           JobItem[]
+  quoteLineItems     QuoteLineItem[]
 
   @@map("materials")
 }
@@ -80,20 +85,6 @@ model PrecisionOption {
   @@map("precision_options")
 }
 
-model SystemSettings {
-  id                String   @id @default(uuid()) @db.Uuid
-  companyName       String
-  companyEmail      String
-  defaultTaxRate    Float    @default(18.0)
-  defaultMargin     Float    @default(35.0)
-  maxFileSizeMb     Int      @default(40)
-  maxFilesPerUpload Int      @default(50)
-  quoteValidityDays Int      @default(30)
-  updatedAt         DateTime @updatedAt
-
-  @@map("system_settings")
-}
-
 model User {
   id           String    @id @default(uuid()) @db.Uuid
   name         String
@@ -109,8 +100,6 @@ model User {
   orders       Order[]
   projects     Project[]
   jobs         Job[]
-  createdQuotes Quote[] @relation("QuoteCreatedBy")
-  userQuotes    Quote[] @relation("QuoteUser")
   @@map("users")
 }
 
@@ -131,7 +120,6 @@ model Customer {
   orders         Order[]
   user           User?           @relation(fields: [userId], references: [id])
   quoteLineItems QuoteLineItem[]
-  quotes         Quote[]
 
   @@map("customers")
 }
@@ -233,55 +221,32 @@ model Order {
   project           Project?       @relation(fields: [projectId], references: [id])
   items             OrderItem[]
   quoteLineItems    QuoteLineItem[]
-  quotes            Quote[]
   projectName       String?
 
   @@map("orders")
 }
 
 model OrderItem {
-  id           String   @id @default(uuid()) @db.Uuid
-  orderId      String   @db.Uuid
-  jobItemId    String?  @db.Uuid
-  quantity     Int
-  unitPrice    Float
-  totalPrice   Float
-  folderPath   String?
-  fileName     String?
-  materialName String?
-  color        String?
-  processName  String?
-  jobItem      JobItem? @relation(fields: [jobItemId], references: [id])
-  order        Order    @relation(fields: [orderId], references: [id])
+  id                String   @id @default(uuid()) @db.Uuid
+  orderId           String   @db.Uuid
+  jobItemId         String?  @db.Uuid
+  quantity          Int
+  unitPrice         Float
+  totalPrice        Float
+  folderPath        String?
+  fileName          String?
+  materialName      String?
+  color             String?
+  processName       String?
+  infillLabel       String?
+  infillOptionId    String?  @db.Uuid
+  precisionLabel    String?
+  precisionOptionId String?  @db.Uuid
+  jobItem           JobItem? @relation(fields: [jobItemId], references: [id])
+  order             Order    @relation(fields: [orderId], references: [id])
 
   @@map("order_items")
 }
-
-model Quote {
-  id             String          @id @default(uuid()) @db.Uuid
-  customerId     String?         @db.Uuid
-  userId         String?         @db.Uuid
-  orderId        String?         @db.Uuid
-  createdById    String          @db.Uuid
-  status         QuoteStatus     @default(draft)
-  validUntil     DateTime
-  subtotal       Float
-  taxAmount      Float
-  totalAmount    Float
-  discountAmount Float           @default(0)
-  internalNotes  String?
-  customerNotes  String?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  lineItems      QuoteLineItem[]
-  createdBy      User            @relation("QuoteCreatedBy", fields: [createdById], references: [id])
-  customer       Customer?       @relation(fields: [customerId], references: [id])
-  user           User?           @relation("QuoteUser", fields: [userId], references: [id])
-  order          Order?          @relation(fields: [orderId], references: [id])
-
-  @@map("quotes")
-}
-
 
 model QuoteLineItem {
   id               String       @id @default(uuid()) @db.Uuid
@@ -315,8 +280,6 @@ model QuoteLineItem {
   order            Order?       @relation(fields: [orderId], references: [id])
   printer          Printer?     @relation(fields: [printerId], references: [id])
   process          Process?     @relation(fields: [processId], references: [id])
-  quoteId          String?      @db.Uuid
-  quote            Quote?       @relation(fields: [quoteId], references: [id])
 
   @@map("quote_line_items")
 }
@@ -410,11 +373,4 @@ enum ProjectStatus {
   in_review
   quoted
   ordered
-}
-
-enum QuoteStatus {
-  draft
-  sent
-  accepted
-  rejected
 }

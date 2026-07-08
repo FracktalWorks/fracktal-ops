@@ -120,6 +120,10 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             pricePerGram: Math.round(material.pricePerGram),
             description: material.description,
             isActive: true,
+            marginPercent: material.marginPercent,
+            pricePerArea: material.pricePerArea,
+            startupCostBase: material.startupCostBase,
+            printerCostPerHour: material.printerCostPerHour,
           });
         } catch (err) {
           console.error("Failed to add material in backend:", err);
@@ -134,6 +138,10 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             density: updates.density,
             pricePerGram: updates.pricePerGram !== undefined ? Math.round(updates.pricePerGram) : undefined,
             description: updates.description,
+            marginPercent: updates.marginPercent,
+            pricePerArea: updates.pricePerArea,
+            startupCostBase: updates.startupCostBase,
+            printerCostPerHour: updates.printerCostPerHour,
           });
         } catch (err) {
           console.error("Failed to update material in backend:", err);
@@ -379,6 +387,10 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               pricePerGram: m.pricePerGram,
               description: m.description || undefined,
               density: m.density || undefined,
+              marginPercent: m.marginPercent ?? undefined,
+              pricePerArea: m.pricePerArea ?? undefined,
+              startupCostBase: m.startupCostBase ?? undefined,
+              printerCostPerHour: m.printerCostPerHour ?? undefined,
             }));
             set({ materials: mapped });
           }

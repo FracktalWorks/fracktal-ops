@@ -14,10 +14,11 @@ Dependencies:
   - httpx: async HTTP client for slicer-service calls (auto-orient only)
 """
 
+import asyncio
 import math
 import tempfile
 import os
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 
 import numpy as np
 import trimesh
@@ -236,66 +237,89 @@ async def auto_orient(
     original_result = analyze_overhangs(original_mesh.copy(), threshold_angle_deg)
     original_overhang = original_result.overhang_percentage
 
-    # Generate candidate rotations
+    # ── Pass 1: cheap, local, geometry-only overhang score for every candidate ──
+    # (rotation + overhang analysis is fast trimesh/numpy math — no slicer involved)
     rotation_defs = _generate_candidate_rotations()
-    candidates: List[OrientationCandidate] = []
+    geo_results: List[Tuple[dict, "trimesh.Trimesh", float]] = []
 
     for rot in rotation_defs:
         rx, ry, rz = rot["rx"], rot["ry"], rot["rz"]
-
-        # Rotate a copy of the mesh
         rotated = original_mesh.copy()
-        rotation = _rotation_matrix(rx, ry, rz)
-        rotated.apply_transform(rotation)
+        rotated.apply_transform(_rotation_matrix(rx, ry, rz))
         _place_on_build_plate(rotated)
-
-        # Compute overhang for this orientation
         oh_result = analyze_overhangs(rotated, threshold_angle_deg)
+        geo_results.append((rot, rotated, oh_result.overhang_percentage))
 
-        # Optionally get slicer data
-        est_time = None
-        support_vol = None
+    # ── Pass 2: only slice-score the best few candidates by overhang, concurrently ──
+    # A full slice is the expensive part (each is a real CuraEngine invocation via the
+    # slicer-service); scoring all ~36 candidates sequentially is what made this take
+    # 1-6 minutes. Since the top-K by overhang are already the most likely to also win
+    # on the combined score, slicing only those (concurrently, bounded) preserves the
+    # recommendation quality while cutting both the number of slices and their latency.
+    SLICER_SCORE_TOP_K = 5
+    SLICER_MAX_CONCURRENCY = 3
 
-        if slicer_service_url:
-            try:
-                # Export rotated mesh to temp STL
-                fd, tmp_stl = tempfile.mkstemp(suffix=".stl")
-                os.close(fd)
-                rotated.export(tmp_stl, file_type="stl")
+    slicer_scores: Dict[int, Tuple[Optional[float], Optional[float]]] = {}
+    if slicer_service_url:
+        geo_results_sorted_idx = sorted(
+            range(len(geo_results)), key=lambda i: geo_results[i][2]
+        )[:SLICER_SCORE_TOP_K]
 
-                config = slicer_config or {}
-                async with httpx.AsyncClient() as client:
-                    with open(tmp_stl, "rb") as f:
-                        files = {"file": ("rotated.stl", f, "application/octet-stream")}
-                        data = {
-                            "printerId": config.get("printerId", "julia_basic"),
-                            "infillPercent": str(config.get("infillPercent", 20)),
-                            "layerHeight": str(config.get("layerHeight", 0.2)),
-                            "qualityType": config.get("qualityType", "normal"),
-                            "supportEnabled": str(config.get("supportEnabled", True)),
-                        }
-                        resp = await client.post(
-                            f"{slicer_service_url}/analyze",
-                            files=files,
-                            data=data,
-                            timeout=120.0,
-                        )
-                        if resp.status_code == 200:
-                            slicer_data = resp.json()
-                            est_time = slicer_data.get("slicer", {}).get("printTimeSeconds")
-                            support_vol = slicer_data.get("slicer", {}).get("supportVolumeMm3")
-            except Exception:
-                # Slicer call failed — continue with geometry-only scoring
-                pass
-            finally:
-                if os.path.exists(tmp_stl):
-                    os.remove(tmp_stl)
+        semaphore = asyncio.Semaphore(SLICER_MAX_CONCURRENCY)
+        config = slicer_config or {}
 
+        async def _score_with_slicer(idx: int) -> Tuple[int, Optional[float], Optional[float]]:
+            rotated = geo_results[idx][1]
+            tmp_stl = None
+            async with semaphore:
+                try:
+                    fd, tmp_stl = tempfile.mkstemp(suffix=".stl")
+                    os.close(fd)
+                    rotated.export(tmp_stl, file_type="stl")
+
+                    async with httpx.AsyncClient() as client:
+                        with open(tmp_stl, "rb") as f:
+                            files = {"file": ("rotated.stl", f, "application/octet-stream")}
+                            data = {
+                                "printerId": config.get("printerId", "julia_basic"),
+                                "infillPercent": str(config.get("infillPercent", 20)),
+                                "layerHeight": str(config.get("layerHeight", 0.2)),
+                                "qualityType": config.get("qualityType", "normal"),
+                                "supportEnabled": str(config.get("supportEnabled", True)),
+                            }
+                            resp = await client.post(
+                                f"{slicer_service_url}/analyze",
+                                files=files,
+                                data=data,
+                                timeout=120.0,
+                            )
+                            if resp.status_code == 200:
+                                slicer_data = resp.json()
+                                return (
+                                    idx,
+                                    slicer_data.get("slicer", {}).get("printTimeSeconds"),
+                                    slicer_data.get("slicer", {}).get("supportVolumeMm3"),
+                                )
+                except Exception:
+                    # Slicer call failed for this candidate — it falls back to
+                    # geometry-only scoring below.
+                    pass
+                finally:
+                    if tmp_stl and os.path.exists(tmp_stl):
+                        os.remove(tmp_stl)
+            return (idx, None, None)
+
+        results = await asyncio.gather(*(_score_with_slicer(i) for i in geo_results_sorted_idx))
+        slicer_scores = {idx: (est_time, support_vol) for idx, est_time, support_vol in results}
+
+    candidates: List[OrientationCandidate] = []
+    for i, (rot, _rotated, overhang_pct) in enumerate(geo_results):
+        est_time, support_vol = slicer_scores.get(i, (None, None))
         candidates.append(OrientationCandidate(
-            rotation_x_deg=rx,
-            rotation_y_deg=ry,
-            rotation_z_deg=rz,
-            overhang_percentage=oh_result.overhang_percentage,
+            rotation_x_deg=rot["rx"],
+            rotation_y_deg=rot["ry"],
+            rotation_z_deg=rot["rz"],
+            overhang_percentage=overhang_pct,
             estimated_print_time_sec=est_time,
             support_volume_mm3=support_vol,
             composite_score=0.0,  # will be computed below

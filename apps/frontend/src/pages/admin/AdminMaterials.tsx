@@ -21,6 +21,10 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
   const [density, setDensity] = useState(initial?.density?.toString() ?? '');
   const [pricePerGram, setPricePerGram] = useState(initial?.pricePerGram?.toString() ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
+  const [marginPercent, setMarginPercent] = useState(initial?.marginPercent?.toString() ?? '');
+  const [pricePerArea, setPricePerArea] = useState(initial?.pricePerArea?.toString() ?? '');
+  const [startupCostBase, setStartupCostBase] = useState(initial?.startupCostBase?.toString() ?? '');
+  const [printerCostPerHour, setPrinterCostPerHour] = useState(initial?.printerCostPerHour?.toString() ?? '');
 
   const handleSave = () => {
     const colorList = colors.split(',').map((c) => c.trim()).filter(Boolean);
@@ -30,6 +34,10 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
       density: density ? parseFloat(density) : undefined,
       pricePerGram: parseFloat(pricePerGram) || 0,
       description: description || undefined,
+      marginPercent: marginPercent ? parseFloat(marginPercent) : undefined,
+      pricePerArea: pricePerArea ? parseFloat(pricePerArea) : undefined,
+      startupCostBase: startupCostBase ? parseFloat(startupCostBase) : undefined,
+      printerCostPerHour: printerCostPerHour ? parseFloat(printerCostPerHour) : undefined,
     });
   };
 
@@ -100,6 +108,58 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
               className="input-field mt-1 w-full h-20 resize-none"
               placeholder="Optional material description"
             />
+          </div>
+
+          <div className="pt-1">
+            <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground mb-2">
+              Pricing overrides (optional — blank uses global defaults)
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-sm font-medium text-foreground">Margin (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={marginPercent}
+                  onChange={(e) => setMarginPercent(e.target.value)}
+                  className="input-field mt-1 w-full"
+                  placeholder="e.g. 25"
+                />
+              </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Price per Area (₹/mm²)</label>
+                <input
+                  type="number"
+                  step="0.001"
+                  value={pricePerArea}
+                  onChange={(e) => setPricePerArea(e.target.value)}
+                  className="input-field mt-1 w-full"
+                  placeholder="e.g. 0.01"
+                />
+              </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Startup Cost (₹/job)</label>
+                <input
+                  type="number"
+                  step="1"
+                  value={startupCostBase}
+                  onChange={(e) => setStartupCostBase(e.target.value)}
+                  className="input-field mt-1 w-full"
+                  placeholder="e.g. 100"
+                />
+              </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Printer Cost (₹/hr)</label>
+                <input
+                  type="number"
+                  step="1"
+                  value={printerCostPerHour}
+                  onChange={(e) => setPrinterCostPerHour(e.target.value)}
+                  className="input-field mt-1 w-full"
+                  placeholder="e.g. 100"
+                />
+              </div>
+            </div>
           </div>
         </div>
 

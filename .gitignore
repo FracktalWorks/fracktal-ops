@@ -47,6 +47,10 @@ venv/
 uploads/
 temp/
 
+# Agent tooling — local state (config files .mcp.json/codegraph.json/.claude are committed)
+.codegraph/
+.claude/settings.local.json
+
 # Lock files (keep in workspaces)
 # package-lock.json
 # bun.lockb
