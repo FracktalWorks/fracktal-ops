@@ -322,8 +322,8 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
           volumeCm3: parseFloat(realVolumeCm3.toFixed(2)),
         };
 
-        // Save to global cache
-        modelCache.set(fileUrl, {
+        // Save to global cache — keyed by cleanUrl, matching the has()/get() checks above.
+        modelCache.set(cleanUrl, {
           geometry: loadedGeometry,
           stats: stats,
         });

@@ -84,10 +84,10 @@ async def calculate_price_endpoint(request: PriceRequest):
             "ratePerGram":        match.pricePerGram,
             "density":            match.density or 1.24,
             "label":              match.name,
-            "marginPercent":      getattr(match, 'marginPercent', None),
-            "pricePerArea":       getattr(match, 'pricePerArea', None),
-            "startupCostBase":    getattr(match, 'startupCostBase', None),
-            "printerCostPerHour": getattr(match, 'printerCostPerHour', None),
+            "marginPercent":      match.marginPercent,
+            "pricePerArea":       match.pricePerArea,
+            "startupCostBase":    match.startupCostBase,
+            "printerCostPerHour": match.printerCostPerHour,
         }
 
     payload = request.model_dump()

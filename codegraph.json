@@ -1,0 +1,15 @@
+{
+  "//": "CodeGraph index config for fracktal-ops. CodeGraph already excludes node_modules/.venv/dist/build/.next and respects .gitignore. These excludes keep the symbol graph focused on source actually edited by agents.",
+  "exclude": [
+    "apps/slicer-service/bin/**",
+    "apps/slicer-service/profiles/**",
+    "**/__pycache__/**",
+    "**/*.min.js",
+    "**/*.min.mjs",
+    "**/*.generated.*",
+    "**/migrations/**",
+    "**/uv.lock",
+    "**/package-lock.json",
+    "**/*.lockb"
+  ]
+}

@@ -1,56 +1,11 @@
 // Core domain types for Fracktal OPS
-
-export interface Material {
-  id: string;
-  name: string;
-  density: number;
-  costPerKg: number;
-  speedFactor: number;
-  supportFactor: number;
-  color: string;
-  available: boolean;
-}
-
-export interface Process {
-  id: string;
-  name: string;
-  description: string;
-  parameters: Record<string, unknown>;
-}
-
-export interface Infill {
-  id: string;
-  name: string;
-  percentage: number;
-  description: string;
-}
-
-export interface Precision {
-  id: string;
-  name: string;
-  layerHeight: number;
-  description: string;
-}
-
-export interface Printer {
-  id: string;
-  name: string;
-  costPerHour: number;
-  nozzleDiameter: number;
-  buildVolume: { x: number; y: number; z: number };
-  available: boolean;
-}
-
-export interface SlicerOutput {
-  printTimeSeconds: number;
-  filamentGrams: number;
-  supportVolumeMm3: number;
-  layers: number;
-  boundingBox: [number, number, number];
-  volumeMm3: number;
-  surfaceAreaMm2: number;
-  convexHullVolumeMm3: number;
-}
+//
+// Note: this file previously also defined Material/Process/Infill/Precision/
+// Printer/SlicerOutput/Quote/UploadedFile/DashboardStats, but those were only
+// ever consumed by dead code (store/quoteStore.ts, lib/mockData.ts,
+// components/dashboard/RecentQuotesTable.tsx — all deleted). The live
+// equivalents of those domain types live in types/customer.ts and
+// types/internal.ts, scoped to the portal that actually uses them.
 
 export interface PricingBreakdown {
   material_cost: number;
@@ -86,37 +41,4 @@ export interface SlicerAnalysisResult {
     infillVolumeMm3: number;
     shellVolumeMm3: number;
   };
-}
-
-export interface Quote {
-  id: string;
-  fileName: string;
-  fileSize: number;
-  createdAt: string;
-  status: 'uploading' | 'slicing' | 'pricing' | 'ready' | 'error';
-  material?: Material;
-  process?: Process;
-  infill?: Infill;
-  precision?: Precision;
-  printer?: Printer;
-  quantity: number;
-  slicerOutput?: SlicerOutput;
-  pricing?: PricingBreakdown;
-  debugVariables?: Record<string, number>;
-}
-
-export interface UploadedFile {
-  id: string;
-  name: string;
-  size: number;
-  type: string;
-  url?: string;
-  geometryHash?: string;
-}
-
-export interface DashboardStats {
-  totalQuotes: number;
-  quotesThisWeek: number;
-  avgQuoteValue: number;
-  conversionRate: number;
 }

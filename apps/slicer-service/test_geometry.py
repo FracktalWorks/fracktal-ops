@@ -1,0 +1,133 @@
+"""
+Slicer Service — Unit Tests
+=============================
+Tests for geometry.py's analyze_geometry() and parse_print_statistics().
+
+Both are pure/local (no CuraEngine subprocess, no network) — analyze_geometry
+just reads mesh properties via trimesh, and parse_print_statistics is regex
+parsing over strings/files. That makes them the highest-value, easiest place
+to have real tests for this service without needing the vendored CuraEngine
+binary or a live slicer-service process.
+"""
+
+import unittest
+import tempfile
+import os
+
+import trimesh
+
+from geometry import analyze_geometry, parse_print_statistics
+
+
+class TestAnalyzeGeometry(unittest.TestCase):
+    def test_box_geometry(self):
+        mesh = trimesh.creation.box(extents=[10.0, 20.0, 30.0])
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+
+        try:
+            result = analyze_geometry(tmp)
+            self.assertAlmostEqual(result["volumeMm3"], 10.0 * 20.0 * 30.0, delta=1.0)
+            self.assertGreater(result["surfaceAreaMm2"], 0)
+            self.assertEqual(len(result["boundingBox"]), 3)
+            self.assertGreater(result["triangleCount"], 0)
+            self.assertTrue(result["isManifold"])
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    def test_open_mesh_is_not_manifold(self):
+        mesh = trimesh.creation.box(extents=[10.0, 10.0, 10.0])
+        # Remove a face to make it non-watertight
+        mesh.faces = mesh.faces[:-1]
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+
+        try:
+            result = analyze_geometry(tmp)
+            self.assertFalse(result["isManifold"])
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
+class TestParsePrintStatistics(unittest.TestCase):
+    def _write_gcode(self, lines):
+        fd, tmp = tempfile.mkstemp(suffix=".gcode")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        return tmp
+
+    def test_parses_print_time_and_filament_from_log(self):
+        log = "Print time (s): 3600\nFilament (mm^3): 1000.0\n"
+        gcode_path = self._write_gcode([])  # empty file, no layer/type data needed
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertEqual(result["printTimeSeconds"], 3600)
+            # massGrams = filament_volume_mm3 * PLA_DENSITY_G_PER_MM3 (0.00124)
+            self.assertAlmostEqual(result["massGrams"], 1000.0 * 0.00124, places=5)
+            self.assertGreater(result["filamentMeters"], 0)
+        finally:
+            os.remove(gcode_path)
+
+    def test_falls_back_to_gcode_header_when_stdout_has_no_filament(self):
+        log = "Print time (s): 100\n"  # no "Filament (mm^3):" line
+        gcode_path = self._write_gcode([
+            ";Filament used: 2.50m",
+            ";LAYER:0",
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertGreater(result["massGrams"], 0)  # recovered via gcode fallback
+        finally:
+            os.remove(gcode_path)
+
+    def test_counts_layers_and_splits_extrusion_by_type(self):
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            ";LAYER:0",
+            ";TYPE:WALL-OUTER",
+            "G1 X10 Y10 E5.0",
+            ";TYPE:FILL",
+            "G1 X20 Y20 E8.0",
+            ";LAYER:1",
+            ";TYPE:SUPPORT",
+            "G1 X30 Y30 E10.0",
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertEqual(result["layers"], 2)
+            self.assertGreater(result["shellVolumeMm3"], 0)   # from WALL-OUTER
+            self.assertGreater(result["infillVolumeMm3"], 0)  # from FILL
+            self.assertGreater(result["supportVolumeMm3"], 0)  # from SUPPORT
+        finally:
+            os.remove(gcode_path)
+
+    def test_g92_resets_extrusion_reference(self):
+        """G92 E0 resets the extruder position — the next G1's E delta should
+        be measured from the reset point, not accumulate the pre-reset value."""
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            ";TYPE:FILL",
+            "G1 X10 Y10 E5.0",
+            "G92 E0",
+            "G1 X20 Y20 E2.0",
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            # Total infill extrusion should be 5.0 (first move) + 2.0 (post-reset), not 5.0 - 2.0 or negative
+            self.assertGreater(result["infillVolumeMm3"], 0)
+        finally:
+            os.remove(gcode_path)
+
+    def test_missing_gcode_file_does_not_crash(self):
+        log = "Print time (s): 100\nFilament (mm^3): 200.0\n"
+        result = parse_print_statistics(log, "/nonexistent/path.gcode")
+        self.assertEqual(result["layers"], 0)
+        self.assertGreater(result["massGrams"], 0)  # still comes from stdout log
+
+
+if __name__ == "__main__":
+    unittest.main()

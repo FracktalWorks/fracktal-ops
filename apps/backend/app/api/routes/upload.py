@@ -1,11 +1,15 @@
 import os
 import uuid
+import hashlib
+import logging
 from typing import List
 import httpx
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
 from app.api.core.supabase import supabase
+from app.api.core.db import db
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn")
 
 ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 MAX_FILE_SIZE = 40 * 1024 * 1024  # 40MB
@@ -60,6 +64,7 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
             analyze_url = f"{slicer_url}/analyze"
             
             analysis_result = None
+            analysis_error = None
             try:
                 async with httpx.AsyncClient() as client:
                     files_data = {
@@ -75,12 +80,15 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
                     if response.status_code == 200:
                         analysis_result = response.json()
                     else:
-                        print(f"Failed to analyze {file.filename}: {response.status_code} - {response.text}")
+                        analysis_error = f"Slicer service returned {response.status_code}: {response.text}"
+                        logger.error(f"Failed to analyze {file.filename}: {analysis_error}")
             except Exception as e:
-                print(f"Error calling slicer-service for {file.filename}: {str(e)}")
-            
+                analysis_error = f"Slicer service unreachable: {str(e)}"
+                logger.error(f"Error calling slicer-service for {file.filename}: {str(e)}")
+
             # Forward STL files to the DFM service for manufacturability analysis
             dfm_result = None
+            dfm_error = None
             if ext == ".stl":
                 dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8005")
                 dfm_analyze_url = f"{dfm_url}/analyze"
@@ -100,17 +108,50 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
                         if dfm_response.status_code == 200:
                             dfm_result = dfm_response.json()
                         else:
-                            print(f"DFM analysis failed for {file.filename}: {dfm_response.status_code} - {dfm_response.text}")
+                            dfm_error = f"DFM service returned {dfm_response.status_code}: {dfm_response.text}"
+                            logger.error(f"DFM analysis failed for {file.filename}: {dfm_error}")
                 except Exception as e:
-                    print(f"Error calling DFM service for {file.filename}: {str(e)}")
-            
+                    dfm_error = f"DFM service unreachable: {str(e)}"
+                    logger.error(f"Error calling DFM service for {file.filename}: {str(e)}")
+
+            # Best-effort audit-trail row — never blocks the upload response if it fails.
+            uploaded_file_id = None
+            geometry_hash = hashlib.sha256(content).hexdigest()
+            try:
+                geometry = (analysis_result or {}).get("geometry") if analysis_result else None
+                bbox = (geometry or {}).get("boundingBox") or []
+                record = await db.uploadedfile.create(
+                    data={
+                        "originalName": file.filename or unique_filename,
+                        "fileUrl": proxy_url,
+                        "fileSizeBytes": len(content),
+                        "fileType": ext,
+                        "geometryHash": geometry_hash,
+                        "volumeMm3": geometry.get("volumeMm3") if geometry else None,
+                        "surfaceAreaMm2": geometry.get("surfaceAreaMm2") if geometry else None,
+                        "boundingBoxX": bbox[0] if len(bbox) > 0 else None,
+                        "boundingBoxY": bbox[1] if len(bbox) > 1 else None,
+                        "boundingBoxZ": bbox[2] if len(bbox) > 2 else None,
+                        "triangleCount": geometry.get("triangleCount") if geometry else None,
+                        "isManifold": geometry.get("isManifold") if geometry else None,
+                        "analysisStatus": "ready" if geometry else ("error" if analysis_error else "pending"),
+                    }
+                )
+                uploaded_file_id = record.id
+            except Exception as e:
+                logger.error(f"Failed to persist UploadedFile record for {file.filename}: {str(e)}")
+
             uploaded_files_info.append({
                 "original_name": file.filename,
                 "stored_name": unique_filename,
                 "url": proxy_url,
                 "size": len(content),
+                "uploadedFileId": uploaded_file_id,
+                "geometryHash": geometry_hash,
                 "analysis": analysis_result,
+                "analysisError": analysis_error,
                 "dfm": dfm_result,
+                "dfmError": dfm_error,
             })
         except Exception as e:
             raise HTTPException(

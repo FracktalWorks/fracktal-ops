@@ -209,6 +209,11 @@ export interface MaterialOption {
   pricePerGram: number;
   description?: string;
   density?: number;
+  // Per-material pricing overrides — omitted/undefined falls back to the backend's global defaults
+  marginPercent?: number;
+  pricePerArea?: number;
+  startupCostBase?: number;
+  printerCostPerHour?: number;
 }
 
 export interface InfillOption {

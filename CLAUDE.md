@@ -1,0 +1,190 @@
+# Fracktal OPS — Project Instructions
+
+Automated 3D-printing quoting/manufacturing platform ("Fracktal Quotes") with
+three portals (Customer, Internal, Admin) over four independently deployed
+services. No root `package.json`/workspaces despite the `apps/` layout —
+each app is its own project with its own package manager.
+
+## Services
+
+| App | Stack | Package manager | Run | Test |
+|---|---|---|---|---|
+| `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | no test suite; `npx tsc --noEmit` for type-check |
+| `apps/backend` | FastAPI, Prisma (async) → Postgres, JWT auth | `uv` | `uv run uvicorn main:app --reload --port 8001` | `uv run python -m unittest test_pricing_engine.py` (pricing_engine only — no DB-backed route tests yet) |
+| `apps/dfm` | FastAPI, trimesh geometry checks | `uv` | `uv run uvicorn main:app --port 8005` | `uv run python -m unittest test_dfm.py` |
+| `apps/slicer-service` | FastAPI wrapper around vendored CuraEngine binary | `uv` | `uv run uvicorn main:app --port 8002` (needs `bin/` unpacked, see Dockerfile) | `uv run python -m unittest test_geometry.py` (geometry.py only — no CuraEngine-dependent tests yet) |
+
+Never `rtk` a `uv run` command — rtk is a standalone binary, not a uv-managed
+tool; the hook already guards this but don't hand-type `rtk uv ...` either.
+
+`docker-compose.yml` at root wires `backend` + `slicer-service` only
+(frontend and dfm aren't containerized there yet).
+
+## Dead/legacy paths
+
+Root `src/`, `packages/types|utils`, `infra/docker`, `scripts/`, the entire
+unused frontend page/store tree (`jobStore`, the parallel `routes/` router,
+stray top-level pages), and several other confirmed-orphaned files were
+**deleted 2026-07-08** (P2 cleanup — see backlog below). If you're looking
+for pre-monorepo scaffolding or a "legacy" version of something, it no
+longer exists; the real apps are under `apps/`.
+
+- `apps/slicer-service/bin/squashfs-root/**` — extracted Cura AppImage
+  (CuraEngine binary + Qt/PyQt6/Charon libs). Only the `CuraEngine` executable
+  is invoked; never edit inside it. Excluded from the CodeGraph index.
+
+## Docs
+
+- `docs/WORKFLOW.md` — frontend flow doc, **still stale** (says backend
+  API is "Future: Not Implemented" — it's live). Don't trust it over the code.
+- `README.md` — updated 2026-07-08 to match reality (per-app `uv`/npm setup,
+  no more workspaces/TODO claims). Should be reliable now.
+
+## Working in this repo
+
+- **Query CodeGraph before reading files.** `codegraph_explore` (MCP) returns
+  verbatim source + callers + blast radius in one call — use it instead of a
+  grep→read→re-read loop. Re-run after moving/deleting files you touched.
+- **RTK compresses noisy shell output** (git/pytest/ruff/mypy/docker/psql/npm/
+  etc.) automatically via a `.claude/hooks/rtk-bash.sh` PreToolUse hook —
+  nothing to type, it rewrites transparently. Never applies to `uv run` or
+  file reads (`cat`/`head`/`tail`) by design.
+- **Review before commit**: use `/code-review` (adversarial pass — try to
+  refute each finding, keep only what survives) on non-trivial changes.
+- **Verify end-to-end**: use `/verify` — a green test suite is necessary, not
+  sufficient; drive the actual affected flow.
+
+## Known architecture issues (from principal-level review, 2026-07-07)
+
+Full writeup was delivered in chat; summary here so it survives context
+resets. Ordered by priority — fix top-down.
+
+**P0 — correctness/security, fix before real traffic:**
+1. ✅ **Fixed 2026-07-07** (code + client regen — DB migration still open).
+   Added `marginPercent`, `pricePerArea`, `startupCostBase`,
+   `printerCostPerHour` to the Prisma `Material` model,
+   `MaterialCreate`/`MaterialUpdate` schemas, `pricing.py` (direct attribute
+   access, no more `getattr` masking), and the admin materials
+   form/store/types end-to-end. `uv` is now installed, `uv sync` ran in
+   `apps/backend`, and `uv run prisma generate` regenerated the Python
+   client — it now has these 4 fields (verified in
+   `.venv/Lib/site-packages/prisma/models.py`). **Still open:** no `.env`
+   exists locally (no `DATABASE_URL`), so the actual DB schema change
+   (`uv run prisma db push`, or `migrate dev` for a tracked migration) has
+   not been applied to any real database — someone with real DB credentials
+   needs to run that before this field exists in Postgres.
+2. ✅ **Fixed 2026-07-07.** `upload.py` no longer swallows slicer/DFM
+   failures silently — replaced `print()` with real logging, and added
+   `analysisError`/`dfmError` fields to the upload response (additive,
+   `analysis`/`dfm` still null on failure so nothing existing breaks).
+   **Follow-up still open:** nothing in the frontend reads these new error
+   fields yet — actually blocking the pricing flow on DFM failure per the
+   product spec is a UX decision (block "Calculate"? banner? redirect to
+   helpline?) that needs a product call, not just a bug fix.
+3. ✅ **Fixed 2026-07-07.** `JWT_SECRET_KEY` now raises `RuntimeError` at
+   startup if unset instead of defaulting to a hardcoded string. CORS origins
+   are now env-configurable (`CORS_ALLOWED_ORIGINS`, comma-separated,
+   defaults to `http://localhost:5173`), methods/headers scoped down from
+   wildcard. Both new env vars documented in `.env.example`.
+4. ✅ **Fixed 2026-07-07** (partial, deliberately). `projects.py`'s
+   `GET /` (list-all, unfiltered) now requires admin/internal role — it was
+   leaking every customer's PII/pricing to anyone unauthenticated and isn't
+   called by any live frontend code. Per-ID routes (`GET/POST/PATCH/DELETE
+   /{project_id}`) were deliberately left unauthenticated: the guest
+   checkout flow creates/reads projects before login, so a blanket auth
+   guard there would break the working product flow. Real ownership-scoped
+   access control (vs. today's unguessable-UUID model) is a product/schema
+   decision beyond a bug fix — worth revisiting if guest PII exposure via a
+   leaked/logged project ID becomes a concern.
+
+**P1 — architectural debt:**
+5. ✅ **Fixed 2026-07-07.** Removed both frontend mock cost formulas
+   (`customerJobStore.calculateMockPricing`,
+   `internalQuoteStore.calculateInternalPricing`) — both now call the real
+   `/pricing/calculate` endpoint via `calculatePrice()` (`lib/api.ts`) and
+   adapt its response into the same result shapes consumers already used
+   (`MockPricing`, `InternalPricing`), so none of the ~10 consumer components
+   (`InlinePartCard`, `InternalJobCard`, `PricingBreakdown`, etc.) needed to
+   change. `internalQuoteStore.generateMockSlicerOutput` was deliberately
+   kept — it estimates *slicer input data* for instant feedback before a real
+   slice, which is a legitimate UX pattern, not duplicated pricing math.
+   `customerJobStore.addToCart` no longer fabricates a price for an unpriced
+   item — it skips it (logs a warning) rather than showing a wrong number.
+   Verified with a full `npx tsc --noEmit` pass (zero errors) — **not
+   verified live in a browser** (couldn't run the full 4-service stack here).
+6. ✅ **Fixed 2026-07-07.** `upload.py` now writes a best-effort `UploadedFile`
+   audit-trail row (geometry hash via server-side SHA-256, analysis status,
+   geometry fields) after each upload. Note: this plugs into nothing else yet
+   — investigation while fixing this turned up that `Job`/`JobItem`/
+   `CartItem` are *also* entirely unused by the live app (which runs on
+   `Project`/`Order` instead), so this is deliberately audit-trail-only, per
+   your call not to touch that wider dead branch.
+7. ✅ **Fixed 2026-07-07.** Removed the dead `Quote` header model and
+   `SystemSettings` table from `schema.prisma` (and their back-relations on
+   `User`/`Customer`/`Order`/`QuoteLineItem`, plus the now-unused
+   `QuoteStatus` enum). Verified no route referenced `db.quote`/
+   `db.systemsettings` before removing, and `prisma generate` regenerates
+   cleanly after. **Still open:** needs the same DB-migration step as #1
+   above (no local `.env`/DB credentials to apply it).
+8. DFM engine is FDM-only despite PRD mentioning SLS/SLA/MJF/Vacuum Casting.
+   (Not addressed — this is a scope/feature gap, not a bug fix.)
+9. ✅ **Fixed 2026-07-07.** `dfm/dfm_logic.py`'s `auto_orient`: the feature
+   (per-part orientation suggestion, consumed live by `InlinePartCard.tsx`)
+   had to stay working, so instead of a job-queue rewrite, this now (a) scores
+   all ~36 candidates by cheap geometry-only overhang first, then (b) slicer-
+   scores only the top 5 by overhang, (c) concurrently (bounded to 3 at once
+   via a semaphore) instead of sequentially. Cuts slicer calls from ~36 to 5
+   and removes the sequential-wait multiplier on top. Added a mocked test
+   (`test_auto_orient_slicer_scoring_only_hits_top_k_concurrently`) proving
+   only 5 candidates get slicer-scored and calls genuinely overlap — full
+   `apps/dfm` suite (20 tests) passes.
+10. ✅ **Fixed 2026-07-07.** `apps/slicer-service/main.py`'s direct-run
+    fallback now uses port 8002, matching the Dockerfile/docker-compose/docs
+    (was 8003).
+
+**P2 — code health:**
+11. ✅ **Fixed 2026-07-07.** `ModelViewer.tsx`'s geometry cache wrote under
+    `fileUrl` but read/checked under `cleanUrl` — now both use `cleanUrl`.
+12. ✅ **Fixed 2026-07-08.** Deleted the entire dead frontend tree: unused
+    parallel router (`routes/AdminRouter|CustomerRouter|InternalRouter.tsx`),
+    `store/jobStore.ts` + `types/job.ts`, `components/job/*`, the
+    `pages/{job,cart,checkout,upload,order}/` directories, 10 unreferenced
+    top-level stray pages (`AdminConfigs`/`AdminMaterials`/`AdminPricing`/
+    `AdminPrinters`/`AdminProcesses`/`AdminSettings`/`Dashboard`/`Index`/
+    `NewQuote`/`QuotesList.tsx`), 5 unreferenced `pages/customer/*` files
+    (`CartPage`/`CustomerDashboard`/`JobPage`/`QuotesListPage`/`UploadPage`),
+    and (found while consolidating types, item 14) `store/quoteStore.ts`,
+    `components/quote/QuantityInput.tsx`, `components/quote/FileUploader.tsx`,
+    `components/dashboard/RecentQuotesTable.tsx`, `lib/mockData.ts`. Verified
+    every deletion via grep for importers first, then `tsc --noEmit`
+    (0 errors) after each batch.
+13. ✅ **Fixed 2026-07-08.** Deleted dead root scaffolding: `src/` (4 stray
+    pre-monorepo files), `packages/types|utils` (empty `.gitkeep`),
+    `infra/docker` (empty), `scripts/` (empty) — none had a root
+    `package.json` tying them to any build. Updated `README.md` to match.
+14. ✅ **Fixed 2026-07-08.** `types/index.ts` had 7 domain types
+    (`Material`/`Process`/`Infill`/`Precision`/`Printer`/`SlicerOutput`/
+    `Quote`/`UploadedFile`/`DashboardStats`) that turned out to be consumed
+    only by the dead files removed in item 12 — trimmed to just the 2 that
+    are actually live (`PricingBreakdown`, `SlicerAnalysisResult`). Separately,
+    `types/customer.ts`'s `SlicerData` and `types/internal.ts`'s `SlicerOutput`
+    were both live but near-duplicate (internal's was missing `massGrams`) —
+    `internal.ts` now re-exports `SlicerData` as `SlicerOutput` instead of
+    redefining it, and `internalQuoteStore.generateMockSlicerOutput` was
+    updated to populate `massGrams`. Verified via `tsc --noEmit` (0 errors).
+15. ✅ **Fixed 2026-07-08.** Added real unit tests where none existed:
+    `apps/backend/test_pricing_engine.py` (16 tests — covers the exact
+    per-material-override bug fixed in P0 item 1, precision multipliers,
+    minimum price floor, quantity/startup-cost amortization, shipping) and
+    `apps/slicer-service/test_geometry.py` (7 tests — geometry analysis,
+    print-statistics regex parsing, G-code fallback, per-type extrusion
+    split). Both test pure/local logic only — no DB, no CuraEngine subprocess,
+    no live slicer-service needed. Frontend still has 0 tests (only
+    `tsc --noEmit` type-checking); no DB-backed backend route has a test yet.
+
+**P3 — polish:** stale `WORKFLOW.md`, debug panels shipped in
+customer-facing `PricingBreakdown`, `customer.py::place_order` swallows
+exceptions silently on project-status update.
+
+Working cadence on this backlog is **on-demand** — no autonomous/scheduled
+agent runs against it; pick items up when asked.

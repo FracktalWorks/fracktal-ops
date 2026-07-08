@@ -2,7 +2,7 @@
 // INTERNAL PORTAL TYPES
 // ===========================================
 
-import type { AnalyzedFile, CustomerInfo } from './customer';
+import type { AnalyzedFile, CustomerInfo, SlicerData } from './customer';
 
 // Internal quote status
 export type InternalQuoteStatus = 
@@ -46,16 +46,11 @@ export interface InternalPricing {
   marginPercent: number;
 }
 
-// Mock slicer output
-export interface SlicerOutput {
-  printTimeSeconds: number;
-  filamentGrams: number;
-  filamentMeters: number;
-  layers: number;
-  supportVolumeMm3: number;
-  infillVolumeMm3: number;
-  shellVolumeMm3: number;
-}
+// Slicer output — same shape as the customer portal's SlicerData (both are
+// either real slicer-service results or an instant client-side estimate
+// before one is available); kept as a named re-export so existing internal
+// code doesn't need to change its imports.
+export type SlicerOutput = SlicerData;
 
 // Internal quote item
 export interface InternalQuoteItem {
