@@ -227,19 +227,23 @@ model Order {
 }
 
 model OrderItem {
-  id           String   @id @default(uuid()) @db.Uuid
-  orderId      String   @db.Uuid
-  jobItemId    String?  @db.Uuid
-  quantity     Int
-  unitPrice    Float
-  totalPrice   Float
-  folderPath   String?
-  fileName     String?
-  materialName String?
-  color        String?
-  processName  String?
-  jobItem      JobItem? @relation(fields: [jobItemId], references: [id])
-  order        Order    @relation(fields: [orderId], references: [id])
+  id                String   @id @default(uuid()) @db.Uuid
+  orderId           String   @db.Uuid
+  jobItemId         String?  @db.Uuid
+  quantity          Int
+  unitPrice         Float
+  totalPrice        Float
+  folderPath        String?
+  fileName          String?
+  materialName      String?
+  color             String?
+  processName       String?
+  infillLabel       String?
+  infillOptionId    String?  @db.Uuid
+  precisionLabel    String?
+  precisionOptionId String?  @db.Uuid
+  jobItem           JobItem? @relation(fields: [jobItemId], references: [id])
+  order             Order    @relation(fields: [orderId], references: [id])
 
   @@map("order_items")
 }
