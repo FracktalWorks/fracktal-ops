@@ -1,5 +1,10 @@
 # Fracktal Quotes Platform - Workflow Documentation
 
+> Last refreshed 2026-07-08. The backend (FastAPI + Prisma/Postgres), slicer-service
+> (CuraEngine), and DFM service are **live** — pricing and analysis are real API calls,
+> not client-side mocks. For per-app run/test commands and the current architecture
+> backlog, see the root `CLAUDE.md`.
+
 ## Overview
 
 The Fracktal Quotes Platform is a 3D printing quote management system with three distinct portals:
@@ -19,14 +24,14 @@ The Fracktal Quotes Platform is a 3D printing quote management system with three
 │   CUSTOMER PORTAL   │   INTERNAL PORTAL   │         ADMIN PORTAL            │
 │        (/)          │     (/internal)     │          (/admin)               │
 ├─────────────────────┼─────────────────────┼─────────────────────────────────┤
-│ • Dashboard         │ • Dashboard         │ • Dashboard                     │
-│ • Upload            │ • Quote Builder     │ • Materials                     │
-│ • Job Config        │ • Quotes List       │ • Processes                     │
-│ • Cart              │ • Quote Detail      │ • Printers                      │
-│ • Checkout          │ • Orders List       │ • Infill & Precision            │
-│ • Order Status      │                     │ • Pricing Engine                │
-│ • Quotes List       │                     │ • Settings                      │
-│ • Quote Detail      │                     │                                 │
+│ • Home (upload +    │ • Dashboard         │ • Dashboard                     │
+│   configure parts)  │ • Quote Builder     │ • Materials                     │
+│ • Checkout          │ • Quotes List       │ • Processes                     │
+│ • Orders List       │ • Quote Detail      │ • Printers                      │
+│ • Order Detail      │ • Orders List       │ • Infill & Precision            │
+│ • Quotes List       │ • Order Detail      │ • Pricing Engine                │
+│ • Quote Detail      │                     │ • Settings                      │
+│ • Projects          │                     │                                 │
 └─────────────────────┴─────────────────────┴─────────────────────────────────┘
 ``` 
 
@@ -40,7 +45,9 @@ Each portal has isolated state management:
 |-------|------|---------|
 | `useCustomerJobStore` | `customerJobStore.ts` | Customer jobs, cart, orders, quotes |
 | `useInternalQuoteStore` | `internalQuoteStore.ts` | Internal quotes, orders, pricing |
-| `useAdminStore` | `adminStore.ts` | Materials, printers, processes, settings |
+| `useAdminStore` | `adminStore.ts` | Materials, printers, processes, settings (synced to backend) |
+| `useAuthStore` | `authStore.ts` | JWT token + user/role (persisted) |
+| `useProjectStore` | `projectStore.ts` | Saved project sessions (synced to backend) |
 | `useUIStore` | `uiStore.ts` | Drawers, modals, notifications, loading |
 
 ---
@@ -63,7 +70,7 @@ Each portal has isolated state management:
 • Duplicate detect   • Manifold check
 ```
 
-**Upload Page (`/upload`)**
+**Customer Home Page (`/`)** — upload and part configuration live on one page (`CustomerHomePage.tsx`)
 - Accepts: `.stl`, `.step`, `.stp`, `.3mf`, `.obj`, `.iges`, `.igs`
 - Max file size: 40MB
 - Max files: 50 per upload
@@ -123,20 +130,16 @@ interface JobItemConfig {
 }
 ```
 
-**Pricing Calculation (Mock):**
-```typescript
-function calculatePrice(item: JobItem): number {
-  const volumeCm3 = item.file.volumeMm3 / 1000;
-  const materialRate = getMaterialRate(item.config.materialId);
-  const infillFactor = item.config.infillPercent / 100;
-  const precisionFactor = getPrecisionFactor(item.config.precisionId);
-  
-  const basePrice = volumeCm3 * materialRate * infillFactor * precisionFactor;
-  const unitPrice = Math.max(basePrice, 150); // Minimum ₹150
-  
-  return unitPrice * item.config.quantity;
-}
-```
+**Pricing Calculation (real backend call):**
+
+Pricing is computed server-side by the pricing engine
+(`apps/backend/app/services/pricing_engine.py`) via `POST /api/pricing/calculate`.
+The frontend sends geometry + slicer output + config and receives a full
+breakdown (material / machine time / support / labor / margin, minimum-price
+floor of ₹150, shipping). Both the customer flow (`customerJobStore`) and the
+internal quote builder (`internalQuoteStore`) call the same endpoint — there is
+no client-side pricing formula. Per-material overrides (margin %, price/area,
+startup cost, printer ₹/hr) are configurable in Admin → Materials.
 
 ---
 
@@ -521,11 +524,13 @@ interface SystemSettings {
                                     │
                                     ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                      FUTURE: BACKEND API (Not Implemented)                   │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐        │
-│  │   /api/     │  │   /api/     │  │   /api/     │  │   /api/     │        │
-│  │   files     │  │   quotes    │  │   orders    │  │   admin     │        │
-│  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘        │
+│                    BACKEND API (FastAPI, port 8001 — LIVE)                   │
+│  /api/files (upload + proxy)   /api/pricing/calculate   /api/auth           │
+│  /api/projects   /api/customers (orders/checkout)   /api/quotes             │
+│  /api/admin/{materials,processes,printers,infill,precision}                 │
+│                                                                              │
+│  Storage: Supabase (files) + Postgres via Prisma (orders/projects/config)   │
+│  Calls out to: slicer-service :8002 (CuraEngine)  ·  dfm-service :8005      │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -537,46 +542,60 @@ interface SystemSettings {
 apps/frontend/src/
 ├── components/
 │   ├── layout/
-│   │   ├── CustomerLayout.tsx    # Customer portal wrapper
+│   │   ├── CustomerLayout.tsx    # Customer portal wrapper (sidebar = project mgmt)
 │   │   ├── InternalLayout.tsx    # Internal portal wrapper
 │   │   └── AdminLayout.tsx       # Admin portal wrapper
+│   ├── auth/
+│   │   └── ProtectedRoute.tsx    # Role-gated route guard
 │   ├── customer/
-│   │   ├── JobCard.tsx           # Job item display card
 │   │   └── JobItemDrawer.tsx     # Configuration drawer
+│   ├── parts/
+│   │   ├── InlinePartCard.tsx    # Per-part config card (main customer UI)
+│   │   └── ...                   # 3D viewers (STLModel, ThreeModelViewer)
+│   ├── quote/
+│   │   ├── ModelViewer.tsx       # 3D model viewer
+│   │   └── PricingBreakdown.tsx  # Price breakdown display
 │   └── internal/
 │       └── InternalJobCard.tsx   # Internal job card with debug
 ├── pages/
 │   ├── customer/
-│   │   ├── CustomerDashboard.tsx
-│   │   ├── UploadPage.tsx
-│   │   ├── JobPage.tsx
-│   │   ├── CartPage.tsx
+│   │   ├── CustomerHomePage.tsx  # Upload + configure (route: /)
 │   │   ├── CheckoutPage.tsx
 │   │   ├── OrderPage.tsx
+│   │   ├── OrdersListPage.tsx
+│   │   ├── CustomerQuotesPage.tsx
 │   │   ├── QuoteDetailPage.tsx
-│   │   └── QuotesListPage.tsx
-│   ├── internal/
+│   │   └── ProjectsPage.tsx
+│   ├── internal/                 # + InternalLoginPage / InternalRegister
 │   │   ├── InternalDashboard.tsx
 │   │   ├── InternalQuoteBuilder.tsx
 │   │   ├── InternalQuoteDetail.tsx
 │   │   ├── InternalQuotesList.tsx
-│   │   └── InternalOrdersList.tsx
-│   └── admin/
-│       ├── AdminDashboard.tsx
-│       ├── AdminMaterials.tsx
-│       ├── AdminProcesses.tsx
-│       ├── AdminPrinters.tsx
-│       ├── AdminInfill.tsx
-│       ├── AdminPricing.tsx
-│       └── AdminSettings.tsx
+│   │   ├── InternalOrdersList.tsx
+│   │   └── InternalOrderDetail.tsx
+│   ├── admin/                    # + AdminLoginPage / AdminRegisterPage
+│   │   ├── AdminDashboard.tsx
+│   │   ├── AdminMaterials.tsx
+│   │   ├── AdminProcesses.tsx
+│   │   ├── AdminPrinters.tsx
+│   │   ├── AdminInfill.tsx
+│   │   ├── AdminPricing.tsx
+│   │   └── AdminSettings.tsx
+│   └── auth/                     # Customer LoginPage / RegisterPage
 ├── store/
 │   ├── customerJobStore.ts       # Customer state
 │   ├── internalQuoteStore.ts     # Internal state
-│   ├── adminStore.ts             # Admin config state
+│   ├── adminStore.ts             # Admin config state (backend-synced)
+│   ├── authStore.ts              # JWT auth state
+│   ├── projectStore.ts           # Project sessions (backend-synced)
 │   └── uiStore.ts                # UI state
+├── lib/
+│   ├── api.ts                    # All backend/slicer/DFM API calls
+│   └── blobRegistry.ts           # Blob-URL lifecycle for 3D previews
 ├── types/
-│   ├── customer.ts               # Customer types
-│   └── internal.ts               # Internal types
+│   ├── customer.ts               # Customer types (incl. SlicerData)
+│   ├── internal.ts               # Internal types
+│   └── index.ts                  # PricingBreakdown, SlicerAnalysisResult
 └── App.tsx                       # Router configuration
 ```
 
@@ -584,19 +603,19 @@ apps/frontend/src/
 
 ## URL Routes
 
-### Customer Portal
+### Customer Portal (open — no auth required until checkout)
 | Route | Page | Description |
 |-------|------|-------------|
-| `/` | CustomerDashboard | Welcome, quick links, stats |
-| `/upload` | UploadPage | File upload with drag-drop |
-| `/job` | JobPage | Configure job items |
-| `/cart` | CartPage | Review cart |
+| `/` | CustomerHomePage | Upload + configure parts (drag-drop, 3D preview, live pricing) |
 | `/checkout` | CheckoutPage | Complete order |
-| `/order/:id` | OrderPage | Order confirmation |
-| `/quotes` | QuotesListPage | View all quotes |
+| `/orders` | OrdersListPage | Order history |
+| `/order/:id` | OrderPage | Order detail |
+| `/quotes` | CustomerQuotesPage | View all quotes |
 | `/quote/:id` | QuoteDetailPage | Quote details |
+| `/projects` | ProjectsPage | Saved project sessions |
+| `/login`, `/register` | Auth pages | Customer auth |
 
-### Internal Portal
+### Internal Portal (requires `internal` or `admin` role)
 | Route | Page | Description |
 |-------|------|-------------|
 | `/internal` | InternalDashboard | Stats, pending items |
@@ -604,8 +623,10 @@ apps/frontend/src/
 | `/internal/quote/:id` | InternalQuoteDetail | View quote |
 | `/internal/quotes` | InternalQuotesList | All quotes |
 | `/internal/orders` | InternalOrdersList | All orders |
+| `/internal/orders/:id` | InternalOrderDetail | Order detail |
+| `/internal/login`, `/internal/register` | Auth pages | Standalone (no layout) |
 
-### Admin Portal
+### Admin Portal (requires `admin` role)
 | Route | Page | Description |
 |-------|------|-------------|
 | `/admin` | AdminDashboard | Config overview |
@@ -632,20 +653,17 @@ apps/frontend/src/
 
 ## Future Enhancements
 
-1. **Backend Integration**
-   - REST API for file upload
-   - Database for quotes/orders
-   - User authentication
-   - Real slicer integration
+(Backend integration, auth, real slicer/pricing, and 3D preview are done — see
+the header note. Remaining ideas:)
 
-2. **Features**
-   - 3D model preview
+1. **Features**
    - Real-time notifications
    - Email notifications
-   - PDF generation
+   - PDF quote/invoice generation
    - Payment gateway integration
+   - DFM rules for non-FDM processes (SLS / SLA / MJF / Vacuum Casting)
 
-3. **Analytics**
+2. **Analytics**
    - Quote conversion rates
    - Revenue tracking
    - Customer insights

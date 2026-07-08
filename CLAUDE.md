@@ -35,10 +35,10 @@ longer exists; the real apps are under `apps/`.
 
 ## Docs
 
-- `docs/WORKFLOW.md` — frontend flow doc, **still stale** (says backend
-  API is "Future: Not Implemented" — it's live). Don't trust it over the code.
+- `docs/WORKFLOW.md` — frontend flow doc, refreshed 2026-07-08 (backend now
+  documented as live, routes/stores/file-structure corrected).
 - `README.md` — updated 2026-07-08 to match reality (per-app `uv`/npm setup,
-  no more workspaces/TODO claims). Should be reliable now.
+  no more workspaces/TODO claims). Both should be reliable now.
 
 ## Working in this repo
 
@@ -182,9 +182,19 @@ resets. Ordered by priority — fix top-down.
     no live slicer-service needed. Frontend still has 0 tests (only
     `tsc --noEmit` type-checking); no DB-backed backend route has a test yet.
 
-**P3 — polish:** stale `WORKFLOW.md`, debug panels shipped in
-customer-facing `PricingBreakdown`, `customer.py::place_order` swallows
-exceptions silently on project-status update.
+**P3 — polish:** ✅ all fixed 2026-07-08.
+16. ✅ `docs/WORKFLOW.md` refreshed: header note stating backend/slicer/DFM
+    are live, customer routes/pages corrected (upload+configure merged into
+    `/`), stores table completed, mock-pricing section replaced with the real
+    `/pricing/calculate` description, "FUTURE: BACKEND (Not Implemented)"
+    diagram replaced with the live API surface, file-structure tree updated
+    post-cleanup, done items pruned from Future Enhancements.
+17. ✅ Slicer-debug panel in customer-facing `PricingBreakdown.tsx` is now
+    gated behind `import.meta.env.DEV` — visible in dev builds, stripped
+    from production. (`InternalJobCard`'s debug panel left as-is: internal
+    portal is role-gated.)
+18. ✅ `customer.py::place_order`'s project-status update now logs failures
+    (order number + project id) instead of `except Exception: pass`.
 
 Working cadence on this backlog is **on-demand** — no autonomous/scheduled
 agent runs against it; pick items up when asked.
