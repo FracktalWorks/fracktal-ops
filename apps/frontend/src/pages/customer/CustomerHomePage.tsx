@@ -138,8 +138,10 @@ export default function CustomerHomePage() {
 
     setActiveSessionProject(selectedProjId);
 
-    // Reconstruct existing items from the project
-    const reconstructedItems = proj.items.map((item) => {
+    const currentJob = useCustomerJobStore.getState().currentJob;
+    const reconstructedItems = (currentJob?.id === selectedProjId)
+      ? currentJob.items
+      : proj.items.map((item) => {
       const mat = materials.find((m) => m.name === item.materialName);
       return {
         id: item.id || crypto.randomUUID(),
@@ -723,7 +725,13 @@ export default function CustomerHomePage() {
 
       // Helper to reconstruct items and update job store
       const applyProjectToJobStore = (projData: any) => {
+        const currentJob = useCustomerJobStore.getState().currentJob;
+        const existingItems = currentJob?.id === activeSessionProjectId ? currentJob.items : [];
+
         const reconstructedItems = projData.items.map((item: any) => {
+          const existing = existingItems.find((i) => i.id === item.id || i.file.name.replace(/\.stl$/i, '') === item.fileName);
+          if (existing) return existing;
+
           const mat = materials.find((m) => m.name === item.materialName);
           return {
             id: item.id || crypto.randomUUID(),
@@ -1057,7 +1065,11 @@ export default function CustomerHomePage() {
                       color={item.config.color}
                       colors={colors}
                       infillPercent={item.config.infillPercent}
+                      infillOptionId={item.config.infillOptionId ?? null}
+                      infillOptions={infillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent }))}
                       precisionId={item.config.precisionId}
+                      precisionOptionId={item.config.precisionOptionId ?? null}
+                      precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
                       quantity={item.config.quantity}
                       processes={processes}
                       applicationCategoryId={item.config.applicationCategoryId ?? null}

@@ -52,6 +52,12 @@ class OrientationCandidate(BaseModel):
     support_volume_mm3: Optional[float] = Field(
         None, description="Estimated support volume in mm³ (from slicer, if available)"
     )
+    z_height_mm: Optional[float] = Field(
+        None, description="Bounding box Z height in mm"
+    )
+    footprint_area_mm2: Optional[float] = Field(
+        None, description="Area of faces touching the build plate in mm²"
+    )
     composite_score: float = Field(
         ..., description="Composite ranking score (lower = better)"
     )

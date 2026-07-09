@@ -133,7 +133,11 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
               );
             }
             
-            scene.add(mesh);
+            // Map STL's Z-up to ThreeJS's Y-up
+            const group = new THREE.Group();
+            group.rotation.x = -Math.PI / 2;
+            group.add(mesh);
+            scene.add(group);
 
             // Lighting
             const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);

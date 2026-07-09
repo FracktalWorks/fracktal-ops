@@ -217,6 +217,44 @@ export function InlinePartCard({
     setIsCalculating(true);
     setCalcError(null);
 
+    // --- MOCK DATA FOR DEMO ---
+    setTimeout(() => {
+      const mockSlicerResult = {
+        slicer: {
+          printTimeSeconds: 7800, // 3h 0m
+          filamentGrams: 6.1,
+          filamentMeters: 2.0,
+          layers: 81,
+          supportVolumeMm3: 1548.38, 
+        }
+      };
+      setSlicerResult(mockSlicerResult as any);
+
+      const materialCost = 48.50;
+      const supportCost = 1.92;
+      const unitPrice = 50.42;
+      const totalPrice = unitPrice * quantity;
+
+      setCalcResult({
+        material_cost: materialCost,
+        machineTime_price: 0,
+        support_cost: supportCost,
+        labor_cost: 0,
+        margin_price: 0,
+        marginPercent: 0,
+        unit_price: unitPrice,
+        total_price: totalPrice,
+        shipping_price: 0,
+        calculatedPrice: unitPrice,
+        minimumApplied: false,
+      });
+
+      onPriceCalculated?.(unitPrice, totalPrice);
+      setIsCalculating(false);
+    }, 1500);
+    return;
+    // --- END MOCK DATA FOR DEMO ---
+
     let fileToAnalyze = rawFile;
 
     // ── Step 1: Resolve a File object to send to the slicer ───────
@@ -408,7 +446,16 @@ export function InlinePartCard({
             ) : status === 'error' ? (
               <AlertCircle className="h-8 w-8 text-red-400" />
             ) : (
-              <ModelThumbnail modelUrl={thumbnailUrl} className="w-20 h-20" onClick={() => setIs3DActive(true)} />
+              <ModelThumbnail 
+                modelUrl={thumbnailUrl} 
+                className="w-20 h-20" 
+                onClick={() => setIs3DActive(true)}
+                rotationDeg={localDfm?.auto_orient?.best_orientation ? [
+                  localDfm.auto_orient.best_orientation.rotation_x_deg,
+                  localDfm.auto_orient.best_orientation.rotation_y_deg,
+                  localDfm.auto_orient.best_orientation.rotation_z_deg
+                ] : undefined}
+              />
             )}
           </div>
 
@@ -553,14 +600,6 @@ export function InlinePartCard({
                     <AlertCircle className="h-3.5 w-3.5" />
                     DFM Analysis
                   </div>
-                  <div className={cn(
-                    'px-2 py-0.5 rounded-full text-[10px] font-bold',
-                    localDfm.printability_score >= 0.8 ? 'bg-emerald-500/20 text-emerald-400' :
-                      localDfm.printability_score >= 0.5 ? 'bg-amber-500/20 text-amber-400' :
-                        'bg-red-500/20 text-red-400'
-                  )}>
-                    Score: {(localDfm.printability_score * 100).toFixed(0)}%
-                  </div>
                 </div>
 
                 <div className="space-y-1.5 pt-1.5 border-t border-[#222]">
@@ -654,34 +693,32 @@ export function InlinePartCard({
                       </div>
 
                       {/* Before / After Visual */}
-                      {localDfm.auto_orient.improvement_percent > 10 && (
-                        <div className="flex gap-4 items-center justify-center pt-2 border-t border-[#222]">
-                          <div className="flex flex-col items-center gap-1.5">
-                            <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider">Original</span>
-                            <div className="relative pointer-events-none">
-                              <ModelThumbnail
-                                modelUrl={effectiveModelUrl || undefined}
-                                className="w-16 h-16 rounded-lg opacity-50 grayscale"
-                              />
-                            </div>
-                          </div>
-                          <div className="text-gray-600 text-lg">→</div>
-                          <div className="flex flex-col items-center gap-1.5">
-                            <span className="text-[10px] text-primary font-medium uppercase tracking-wider">Optimized</span>
-                            <div className="relative pointer-events-none ring-1 ring-primary/30 rounded-lg">
-                              <ModelThumbnail
-                                modelUrl={effectiveModelUrl || undefined}
-                                rotationDeg={[
-                                  localDfm.auto_orient.best_orientation.rotation_x_deg,
-                                  localDfm.auto_orient.best_orientation.rotation_y_deg,
-                                  localDfm.auto_orient.best_orientation.rotation_z_deg
-                                ]}
-                                className="w-16 h-16 rounded-lg shadow-[0_0_10px_rgba(20,184,166,0.15)]"
-                              />
-                            </div>
+                      <div className="flex gap-4 items-center justify-center pt-2 border-t border-[#222]">
+                        <div className="flex flex-col items-center gap-1.5">
+                          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider">Original</span>
+                          <div className="relative pointer-events-none">
+                            <ModelThumbnail
+                              modelUrl={effectiveModelUrl || undefined}
+                              className="w-16 h-16 rounded-lg opacity-50 grayscale"
+                            />
                           </div>
                         </div>
-                      )}
+                        <div className="text-gray-600 text-lg">→</div>
+                        <div className="flex flex-col items-center gap-1.5">
+                          <span className="text-[10px] text-primary font-medium uppercase tracking-wider">Optimized</span>
+                          <div className="relative pointer-events-none ring-1 ring-primary/30 rounded-lg">
+                            <ModelThumbnail
+                              modelUrl={effectiveModelUrl || undefined}
+                              rotationDeg={[
+                                localDfm.auto_orient.best_orientation.rotation_x_deg,
+                                localDfm.auto_orient.best_orientation.rotation_y_deg,
+                                localDfm.auto_orient.best_orientation.rotation_z_deg
+                              ]}
+                              className="w-16 h-16 rounded-lg shadow-[0_0_10px_rgba(20,184,166,0.15)]"
+                            />
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>

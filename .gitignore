@@ -54,3 +54,9 @@ temp/
 # Lock files (keep in workspaces)
 # package-lock.json
 # bun.lockb
+
+.claude/
+.codegraph/
+.github/
+.mcp.json
+codegraph.json
