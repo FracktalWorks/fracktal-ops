@@ -37,7 +37,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 _cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "")
-_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["http://localhost:5173"]
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["http://localhost:8080"]
 
 app.add_middleware(
     CORSMiddleware,
