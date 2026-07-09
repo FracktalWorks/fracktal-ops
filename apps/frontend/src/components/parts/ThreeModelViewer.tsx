@@ -93,12 +93,12 @@ export function ThreeModelViewer({
   return (
     <div className={cn('relative rounded-lg overflow-hidden', className)}>
       {/* 3D Canvas */}
-      <div className="w-full aspect-[4/3] bg-[#1a1a1a]">
+      <div className="w-full aspect-[4/3] bg-secondary/60">
         <Canvas
           shadows
           camera={{ position: [3, 2, 3], fov: 45 }}
           gl={{ antialias: true, alpha: true }}
-          style={{ background: '#1a1a1a' }}
+          style={{ background: 'transparent' }}
         >
           <Suspense fallback={null}>
             {/* Lighting */}
@@ -142,10 +142,10 @@ export function ThreeModelViewer({
         <button
           onClick={() => setIsWireframe(false)}
           className={cn(
-            'w-10 h-10 rounded-lg flex items-center justify-center transition-colors',
+            'w-10 h-10 rounded-xl flex items-center justify-center transition-all shadow-sm',
             !isWireframe
-              ? 'bg-[#333] text-white'
-              : 'bg-[#222] text-gray-500 hover:bg-[#2a2a2a]'
+              ? 'bg-primary text-primary-foreground shadow-glow scale-105'
+              : 'bg-secondary/90 text-muted-foreground hover:bg-secondary hover:text-foreground'
           )}
           title="Solid View"
         >
@@ -154,10 +154,10 @@ export function ThreeModelViewer({
         <button
           onClick={() => setIsWireframe(true)}
           className={cn(
-            'w-10 h-10 rounded-lg flex items-center justify-center transition-colors',
+            'w-10 h-10 rounded-xl flex items-center justify-center transition-all shadow-sm',
             isWireframe
-              ? 'bg-[#333] text-white'
-              : 'bg-[#222] text-gray-500 hover:bg-[#2a2a2a]'
+              ? 'bg-primary text-primary-foreground shadow-glow scale-105'
+              : 'bg-secondary/90 text-muted-foreground hover:bg-secondary hover:text-foreground'
           )}
           title="Wireframe View"
         >

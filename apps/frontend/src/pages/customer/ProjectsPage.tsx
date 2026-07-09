@@ -186,7 +186,7 @@ function ProjectCard({ project }: { project: SavedProject }) {
   return (
     <div 
       onClick={handleEditConfig}
-      className="group relative bg-[#111] border border-[#222] rounded-2xl overflow-hidden hover:border-[#333] cursor-pointer transition-all duration-300 hover:shadow-[0_0_30px_rgba(0,0,0,0.4)] flex flex-col h-full"
+      className="group relative bg-card border border-border rounded-2xl overflow-hidden hover:border-primary/50 cursor-pointer transition-all duration-500 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] hover:shadow-elevated hover:-translate-y-1 hover:scale-[1.005] dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)] flex flex-col h-full"
     >
       <div className="p-5 flex flex-col flex-1">
         {/* Header */}
@@ -202,21 +202,21 @@ function ProjectCard({ project }: { project: SavedProject }) {
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter') handleSaveName(); if (e.key === 'Escape') setEditing(false); }}
-                  className="flex-1 bg-[#1a1a1a] border border-primary/50 rounded px-2 py-0.5 text-xs text-white focus:outline-none"
+                  className="flex-1 bg-secondary border border-primary/50 rounded px-2 py-0.5 text-xs text-foreground focus:outline-none"
                 />
                 <button onClick={(e) => handleSaveName(e)} className="text-emerald-400 hover:text-emerald-300 transition-colors">
                   <Check className="h-4 w-4" />
                 </button>
-                <button onClick={(e) => { e.stopPropagation(); setEditing(false); }} className="text-gray-500 hover:text-gray-300 transition-colors">
+                <button onClick={(e) => { e.stopPropagation(); setEditing(false); }} className="text-muted-foreground hover:text-foreground transition-colors">
                   <X className="h-4 w-4" />
                 </button>
               </div>
             ) : (
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                <span className="text-sm font-semibold text-white truncate">{project.name}</span>
+                <span className="text-sm font-semibold text-foreground truncate">{project.name}</span>
                 <button
                   onClick={(e) => { e.stopPropagation(); setEditing(true); }}
-                  className="p-1 rounded hover:bg-neutral-800 text-gray-500 hover:text-gray-300 transition-colors shrink-0"
+                  className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
                 >
                   <Pencil className="h-3 w-3" />
                 </button>
@@ -245,16 +245,16 @@ function ProjectCard({ project }: { project: SavedProject }) {
           <p className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">Parts List</p>
           <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
             {project.items?.slice(0, 3).map((item, idx) => (
-              <div key={item.id || idx} className="flex items-center justify-between gap-3 text-xs bg-[#171717] px-3 py-2 rounded-lg border border-[#222]">
+              <div key={item.id || idx} className="flex items-center justify-between gap-3 text-xs bg-secondary/50 px-3 py-2 rounded-lg border border-border/60">
                 <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="h-3.5 w-3.5 text-gray-500 shrink-0" />
-                  <span className="font-mono text-gray-300 truncate" title={item.fileName}>
+                  <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span className="font-mono text-foreground truncate" title={item.fileName}>
                     {item.fileName}
                   </span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0 text-[10px]">
                   {item.materialName && (
-                    <span className="text-gray-500 bg-[#222] px-1.5 py-0.5 rounded font-medium">
+                    <span className="text-muted-foreground bg-secondary px-1.5 py-0.5 rounded font-medium">
                       {item.materialName}
                     </span>
                   )}
@@ -265,12 +265,12 @@ function ProjectCard({ project }: { project: SavedProject }) {
               </div>
             ))}
             {project.items?.length > 3 && (
-              <div className="text-[10px] text-gray-500 text-center font-medium py-1">
+              <div className="text-[10px] text-muted-foreground text-center font-medium py-1">
                 + {project.items.length - 3} more {project.items.length - 3 === 1 ? 'part' : 'parts'}
               </div>
             )}
             {(!project.items || project.items.length === 0) && (
-              <div className="text-xs text-gray-600 italic py-2 text-center bg-[#171717] rounded-lg border border-[#222]">
+              <div className="text-xs text-muted-foreground italic py-2 text-center bg-secondary/50 rounded-lg border border-border/60">
                 No parts in this project
               </div>
             )}
@@ -278,7 +278,7 @@ function ProjectCard({ project }: { project: SavedProject }) {
         </div>
 
         {/* Date & Price Footer */}
-        <div className="flex items-end justify-between mt-auto pt-3 border-t border-[#1e1e1e] text-xs">
+        <div className="flex items-end justify-between mt-auto pt-3 border-t border-border text-xs">
           <div className="flex items-center gap-1 text-[10px] text-gray-500">
             <Clock className="h-3 w-3" />
             {savedDate}
@@ -304,7 +304,7 @@ function ProjectCard({ project }: { project: SavedProject }) {
       </div>
 
       {/* Action Buttons */}
-      <div className="grid grid-cols-2 border-t border-[#222] bg-[#141414]">
+      <div className="grid grid-cols-2 border-t border-border bg-secondary/30">
         <button
           onClick={handlePlaceOrder}
           disabled={project.status !== 'quoted'}
@@ -312,18 +312,18 @@ function ProjectCard({ project }: { project: SavedProject }) {
             "flex items-center justify-center gap-2 py-3 text-xs font-semibold transition-all",
             (() => {
               if (project.status === 'quoted') {
-                return "bg-emerald-600 hover:bg-emerald-500 text-white hover:shadow-[0_0_12px_rgba(16,185,129,0.2)] border-r border-[#222]";
+                return "bg-primary hover:opacity-90 text-primary-foreground hover:shadow-glow border-r border-border";
               }
               if (project.status === 'ordered') {
-                return "bg-emerald-500/10 text-emerald-400/80 cursor-default border-r border-[#222]";
+                return "bg-primary/10 text-primary cursor-default border-r border-border";
               }
               if (project.status === 'needs_help') {
-                return "bg-amber-500/10 text-amber-400/80 cursor-default border-r border-[#222]";
+                return "bg-amber-500/10 text-amber-500 dark:text-amber-400 cursor-default border-r border-border";
               }
               if (project.status === 'in_review') {
-                return "bg-blue-500/10 text-blue-400/80 cursor-default border-r border-[#222]";
+                return "bg-blue-500/10 text-blue-500 dark:text-blue-400 cursor-default border-r border-border";
               }
-              return "bg-[#111] text-gray-600 cursor-not-allowed border-r border-[#222]";
+              return "bg-secondary text-muted-foreground cursor-not-allowed border-r border-border";
             })()
           )}
           title={
@@ -382,16 +382,16 @@ function ProjectCard({ project }: { project: SavedProject }) {
       </div>
 
       <AlertDialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>
-        <AlertDialogContent className="bg-[#111] border-[#222] text-white" onClick={(e) => e.stopPropagation()}>
+        <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl" onClick={(e) => e.stopPropagation()}>
           <AlertDialogHeader>
-            <AlertDialogTitle className="text-white">Are you sure you want to delete this project?</AlertDialogTitle>
-            <AlertDialogDescription className="text-gray-400">
+            <AlertDialogTitle className="text-foreground">Are you sure you want to delete this project?</AlertDialogTitle>
+            <AlertDialogDescription className="text-muted-foreground">
               This action cannot be undone. This will permanently delete the project and all associated files.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel 
-              className="border-[#333] hover:bg-[#222] text-white bg-transparent" 
+              className="border-border hover:bg-secondary text-foreground bg-transparent rounded-xl" 
               onClick={(e) => { e.stopPropagation(); setIsDeleteOpen(false); }}
             >
               Cancel
@@ -402,7 +402,7 @@ function ProjectCard({ project }: { project: SavedProject }) {
                 await handleDelete();
                 setIsDeleteOpen(false);
               }}
-              className="bg-destructive hover:bg-destructive/90 text-white"
+              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-xl shadow-sm"
             >
               Delete
             </AlertDialogAction>
@@ -418,38 +418,65 @@ export default function ProjectsPage() {
   const { projects } = useProjectStore();
 
   return (
-    <div className="min-h-screen bg-[#0a0a0a] pb-16">
-      {/* Header */}
-      <div className="bg-[#111] border-b border-[#222] sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
-          <div>
-            <h1 className="text-2xl font-bold text-white">My Projects</h1>
-            <p className="text-sm text-gray-400 mt-0.5">
-              Saved sessions and parts needing review
-            </p>
+    <div className="min-h-screen bg-transparent pb-16">
+      {/* Floating Glassmorphic Header Card */}
+      <div className="sticky top-4 z-30 max-w-7xl mx-auto px-4 pt-4 transition-all duration-300">
+        <div className="group relative rounded-2xl bg-gradient-to-r from-card/95 via-card/90 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/70 p-6 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_10px_35px_rgba(0,0,0,0.25)] transition-all duration-500 hover:border-primary/60 hover:shadow-[0_12px_35px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_35px_hsl(var(--primary)/0.25)] hover:-translate-y-0.5 overflow-hidden">
+          {/* Ambient light effects inside card */}
+          <div className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full bg-primary/15 blur-[70px] transition-all duration-500 group-hover:bg-primary/25 group-hover:scale-125 opacity-70" />
+          <div className="pointer-events-none absolute -left-20 -bottom-20 h-52 w-52 rounded-full bg-accent/15 blur-[70px] transition-all duration-500 group-hover:bg-accent/25 group-hover:scale-125 opacity-50" />
+          
+          <div className="relative z-10 flex items-center justify-between">
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">My Projects</h1>
+              <p className="text-sm text-muted-foreground mt-1 font-sans">
+                Saved sessions and parts needing review
+              </p>
+            </div>
           </div>
         </div>
       </div>
 
       <div className="max-w-7xl mx-auto px-4 py-8">
         {projects.length === 0 ? (
-          /* Empty state */
-          <div className="flex flex-col items-center justify-center py-24 text-center">
-            <div className="w-20 h-20 rounded-full bg-[#1a1a1a] flex items-center justify-center mb-5">
-              <FolderOpen className="h-10 w-10 text-gray-600" />
+          /* Ultra-Premium Glassmorphic Launchpad Empty State */
+          <div className="py-6">
+            <div className="group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-10 sm:p-16 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_12px_40px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
+              {/* Background ambient neon orbs */}
+              <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
+              <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-accent/20 blur-[80px] transition-all duration-700 group-hover:bg-accent/30 group-hover:scale-125 opacity-40" />
+
+              {/* Glowing decorative grid pattern */}
+              <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none opacity-50" />
+
+              <div className="relative z-10 flex flex-col items-center">
+                {/* Multi-layered neon pulsing icon container */}
+                <div className="relative mb-6">
+                  <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
+                  <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
+                    <FolderOpen className="h-9 w-9 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
+                  </div>
+                </div>
+
+                {/* Typography */}
+                <h2 className="text-2xl font-extrabold text-foreground tracking-tight mb-2 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+                  No Saved Projects Yet
+                </h2>
+                <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
+                  Your workspace is ready. Upload your 3D CAD files, configure manufacturing parameters, and save your sessions here for instant quoting and ordering.
+                </p>
+
+                {/* Interactive Action Button */}
+                <button
+                  onClick={() => navigate('/')}
+                  className="btn-3d group/btn relative inline-flex items-center gap-3 px-8 py-3.5 rounded-2xl font-semibold text-sm transition-all duration-300 shadow-[0_0_25px_hsl(var(--primary)/0.3)] hover:shadow-[0_0_35px_hsl(var(--primary)/0.5)] hover:scale-105 active:scale-95 overflow-hidden border border-primary/40 bg-gradient-to-r from-primary via-primary to-primary/90 text-primary-foreground"
+                >
+                  <Upload className="h-4 w-4 transition-transform duration-300 group-hover/btn:-translate-y-0.5" />
+                  <span>Upload 3D Files</span>
+                  <ChevronRight className="h-4 w-4 transition-transform duration-300 group-hover/btn:translate-x-1" />
+                </button>
+              </div>
             </div>
-            <h2 className="text-lg font-semibold text-white mb-2">No projects yet</h2>
-            <p className="text-sm text-gray-500 mb-6 max-w-xs">
-              Upload a 3D file, configure it, and click <strong className="text-gray-300">Get Help</strong> to save it here.
-            </p>
-            <button
-              onClick={() => navigate('/')}
-              className="flex items-center gap-2 px-5 py-2.5 bg-primary text-primary-foreground rounded-lg font-semibold hover:opacity-90 transition-all"
-            >
-              <Upload className="h-4 w-4" />
-              Upload Files
-              <ChevronRight className="h-4 w-4" />
-            </button>
           </div>
         ) : (
           /* Single grid of projects */

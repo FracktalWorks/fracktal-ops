@@ -4,6 +4,8 @@ import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useAuthStore } from '@/store/authStore';
+import { BrandLogo } from '@/components/layout/BrandLogo';
+import { TopNavbar } from '@/components/layout/TopNavbar';
 import {
   Upload,
   Package,
@@ -176,49 +178,33 @@ export function CustomerLayout() {
   const { isAuthenticated, user, logout } = useAuthStore();
 
   return (
-    <div className="flex h-screen bg-background">
+    <div className="flex h-screen bg-transparent">
       {/* Sidebar */}
       <aside
         className={cn(
-          'flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out',
+          'relative flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out overflow-visible',
           collapsed ? 'w-[72px]' : 'w-64'
         )}
       >
-        {/* Logo */}
-        <div className="flex h-16 items-center justify-between border-b border-sidebar-border px-4">
-          <div className={cn('flex items-center gap-3 overflow-hidden', collapsed && 'justify-center')}>
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg gradient-primary shadow-glow shrink-0">
-              <Hexagon className="h-5 w-5 text-primary-foreground" />
-            </div>
-            <div
-              className={cn(
-                'transition-all duration-300 overflow-hidden whitespace-nowrap',
-                collapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'
-              )}
-            >
-              <p className="font-bold text-foreground">Fracktal</p>
-              <p className="text-xs text-muted-foreground font-mono">Customer Portal</p>
-            </div>
+        {/* Clickable Logo to Toggle Collapse */}
+        <div
+          onClick={() => setCollapsed(!collapsed)}
+          title={collapsed ? "Click to expand sidebar" : "Click to collapse sidebar"}
+          className="relative flex h-24 items-center justify-center border-b border-sidebar-border px-3 cursor-pointer hover:bg-sidebar-accent/50 transition-colors duration-200 select-none group/logo"
+        >
+          <div className="flex-1 overflow-visible flex items-center justify-center">
+            <BrandLogo collapsed={collapsed} portalTitle="Customer Portal" />
           </div>
-          <button
-            onClick={() => setCollapsed(!collapsed)}
-            className={cn(
-              'flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-all duration-200 shrink-0',
-              collapsed && 'absolute right-2'
-            )}
-          >
-            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-          </button>
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
+        <nav className="flex-1 space-y-1 p-3 overflow-y-auto overflow-x-hidden">
           {/* 1. Get Quote Expandable Item */}
           <div className="space-y-1">
             <div
               className={cn(
                 'group flex items-center justify-between rounded-lg text-sm transition-all',
-                location.pathname === '/' && !activeSessionProjectId
+                location.pathname === '/'
                   ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold border border-sidebar-border/30'
                   : 'text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground border border-transparent'
               )}
@@ -248,14 +234,14 @@ export function CustomerLayout() {
                 <div className="flex items-center gap-1 pr-2 shrink-0">
                   <button
                     onClick={handleCreateProject}
-                    className="p-1 rounded hover:bg-neutral-800 text-muted-foreground/60 hover:text-foreground transition-opacity"
+                    className="p-1 rounded hover:bg-sidebar-accent text-muted-foreground/60 hover:text-foreground transition-opacity"
                     title="Create Project"
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
                   <button
                     onClick={() => setGetQuoteExpanded((v) => !v)}
-                    className="p-1 rounded hover:bg-neutral-800 text-muted-foreground/60 hover:text-foreground"
+                    className="p-1 rounded hover:bg-sidebar-accent text-muted-foreground/60 hover:text-foreground"
                   >
                     {getQuoteExpanded ? (
                       <ChevronDown className="h-3.5 w-3.5" />
@@ -321,7 +307,7 @@ export function CustomerLayout() {
                         {!collapsed && (
                           <button
                             onClick={(e) => toggleProjectExpand(project.id, e)}
-                            className="p-0.5 rounded hover:bg-neutral-800 transition-colors shrink-0 mr-0.5 text-muted-foreground/60 hover:text-foreground"
+                            className="p-0.5 rounded hover:bg-sidebar-accent transition-colors shrink-0 mr-0.5 text-muted-foreground/60 hover:text-foreground"
                           >
                             {isExpanded ? (
                               <ChevronDown className="h-3 w-3" />
@@ -351,7 +337,7 @@ export function CustomerLayout() {
                                     if (e.key === 'Enter') handleSaveProjectName(project.id);
                                     if (e.key === 'Escape') setEditingProjectId(null);
                                   }}
-                                  className="flex-1 bg-neutral-900 border border-primary/50 rounded px-1.5 py-0.5 text-xs text-white focus:outline-none"
+                                  className="flex-1 bg-input border border-primary/50 rounded px-1.5 py-0.5 text-xs text-foreground focus:outline-none"
                                 />
                                 <button
                                   onClick={() => handleSaveProjectName(project.id)}
@@ -361,7 +347,7 @@ export function CustomerLayout() {
                                 </button>
                                 <button
                                   onClick={() => setEditingProjectId(null)}
-                                  className="text-gray-500 hover:text-gray-300 transition-colors"
+                                  className="text-muted-foreground hover:text-foreground transition-colors"
                                 >
                                   <X className="h-3.5 w-3.5" />
                                 </button>
@@ -380,7 +366,7 @@ export function CustomerLayout() {
                                       setEditingProjectId(project.id);
                                       setEditProjectName(project.name);
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded text-muted-foreground/60 hover:text-foreground hover:bg-neutral-800"
+                                    className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded text-muted-foreground/60 hover:text-foreground hover:bg-sidebar-accent"
                                     title="Rename project"
                                   >
                                     <Pencil className="h-3 w-3" />
@@ -390,12 +376,12 @@ export function CustomerLayout() {
                                       e.stopPropagation();
                                       setProjectToDelete(project.id);
                                     }}
-                                    className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded text-muted-foreground/60 hover:text-destructive hover:bg-neutral-800"
+                                    className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded text-muted-foreground/60 hover:text-destructive hover:bg-sidebar-accent"
                                     title="Delete project"
                                   >
                                     <Trash2 className="h-3 w-3" />
                                   </button>
-                                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-neutral-800 text-muted-foreground/80 group-hover:opacity-0 transition-opacity">
+                                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-secondary text-secondary-foreground group-hover:opacity-0 transition-opacity">
                                     {project.items?.length || 0}
                                   </span>
                                 </div>
@@ -431,7 +417,7 @@ export function CustomerLayout() {
                                 {/* Remove Part Action */}
                                 <button
                                   onClick={(e) => handleDeleteItem(project.id, partId || '', item.fileName, e)}
-                                  className="opacity-0 group-hover/item:opacity-100 transition-opacity p-0.5 rounded text-muted-foreground/50 hover:text-destructive hover:bg-neutral-800 shrink-0"
+                                  className="opacity-0 group-hover/item:opacity-100 transition-opacity p-0.5 rounded text-muted-foreground/50 hover:text-destructive hover:bg-sidebar-accent shrink-0"
                                   title="Remove part from project"
                                 >
                                   <X className="h-3 w-3" />
@@ -449,7 +435,8 @@ export function CustomerLayout() {
           </div>
 
           {/* My Projects NavLink */}
-          <div className="pt-2">
+          <div className="pt-3">
+            <div className="sidebar-divider mx-3 mb-3" />
             <NavLink
               to="/projects"
               className={({ isActive }) =>
@@ -482,7 +469,8 @@ export function CustomerLayout() {
           </div>
 
           {/* 2. My Quotes NavLink */}
-          <div className="pt-2">
+          <div className="pt-3">
+            <div className="sidebar-divider mx-3 mb-3" />
             <NavLink
               to="/quotes"
               className={({ isActive }) =>
@@ -535,23 +523,20 @@ export function CustomerLayout() {
               to="/orders"
               className={({ isActive }) =>
                 cn(
-                  'nav-item group relative',
+                  'nav-item group relative flex items-center justify-between',
                   isActive && 'nav-item-active',
                   collapsed && 'justify-center px-2'
                 )
               }
             >
-              <div className="relative">
+              <div className="flex items-center">
                 <Package className="h-5 w-5 shrink-0" />
-              </div>
-              <span
-                className={cn(
-                  'transition-all duration-300 whitespace-nowrap',
-                  collapsed ? 'w-0 opacity-0 ml-0' : 'w-auto opacity-100 ml-3'
+                {!collapsed && (
+                  <span className="transition-all duration-300 whitespace-nowrap ml-3">
+                    My Orders
+                  </span>
                 )}
-              >
-                My Orders
-              </span>
+              </div>
 
               {/* Tooltip for collapsed state */}
               {collapsed && (
@@ -564,77 +549,99 @@ export function CustomerLayout() {
         </nav>
 
         {/* Footer */}
-        <div className="border-t border-sidebar-border p-4">
-          <div
-            className={cn(
-              'transition-all duration-300 overflow-hidden space-y-4',
-              collapsed ? 'opacity-0 h-0' : 'opacity-100'
-            )}
-          >
-            {/* Auth Section */}
-            {isAuthenticated && user ? (
-              <div className="flex items-center justify-between border-b border-border/50 pb-4">
-                <div className="flex items-center gap-2 overflow-hidden">
-                  <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center shrink-0">
-                    <User className="h-4 w-4 text-primary" />
-                  </div>
-                  <div className="flex flex-col overflow-hidden">
-                    <span className="text-sm font-medium text-foreground truncate">
-                      {user.name}
-                    </span>
-                    <span className="text-[10px] text-muted-foreground truncate">
-                      {user.email}
-                    </span>
-                  </div>
-                </div>
+        <div className={cn("border-t border-sidebar-border transition-all duration-300", collapsed ? "p-2 flex flex-col items-center justify-center" : "p-4")}>
+          {collapsed ? (
+            <div className="flex flex-col items-center gap-3 py-1">
+              {isAuthenticated && user ? (
                 <button
                   onClick={() => logout()}
-                  className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
-                  title="Logout"
+                  className="h-9 w-9 rounded-full bg-primary/20 flex items-center justify-center text-primary hover:bg-destructive/20 hover:text-destructive transition-colors"
+                  title={`Logout (${user.name})`}
                 >
-                  <LogOut className="h-4 w-4" />
+                  <User className="h-4 w-4" />
                 </button>
-              </div>
-            ) : (
-              <div className="border-b border-border/50 pb-4">
+              ) : (
                 <button
                   onClick={() => navigate('/login')}
-                  className="w-full flex items-center justify-center gap-2 bg-primary/10 hover:bg-primary/20 text-primary py-2 rounded-lg text-sm font-medium transition-colors"
+                  className="h-9 w-9 rounded-lg gradient-primary flex items-center justify-center transition-all duration-300 shadow-glow hover:scale-110 hover:shadow-[0_0_20px_hsl(var(--primary)/0.5)] active:scale-95"
+                  title="Log in / Sign up"
                 >
-                  <LogIn className="h-4 w-4" />
-                  Log in / Sign up
+                  <LogIn className="h-4 w-4 text-primary-foreground" />
                 </button>
-              </div>
-            )}
-
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <div className="h-2 w-2 rounded-full bg-success animate-pulse" />
-              <span>Online</span>
+              )}
             </div>
-            <p className="font-mono text-[10px] text-muted-foreground/50 mt-1">
-              © 2025 Fracktal Works
-            </p>
-          </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Auth Section */}
+              {isAuthenticated && user ? (
+                <div className="flex items-center justify-between border-b border-border/50 pb-4">
+                  <div className="flex items-center gap-2 overflow-hidden">
+                    <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center shrink-0">
+                      <User className="h-4 w-4 text-primary" />
+                    </div>
+                    <div className="flex flex-col overflow-hidden">
+                      <span className="text-sm font-medium text-foreground truncate">
+                        {user.name}
+                      </span>
+                      <span className="text-[10px] text-muted-foreground truncate">
+                        {user.email}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => logout()}
+                    className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
+                    title="Logout"
+                  >
+                    <LogOut className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <div className="border-b border-border/50 pb-4">
+                  <button
+                    onClick={() => navigate('/login')}
+                    className="group/login w-full relative flex items-center justify-center gap-2 gradient-primary text-primary-foreground py-2.5 rounded-xl text-sm font-bold transition-all duration-300 shadow-glow hover:shadow-[0_0_25px_hsl(var(--primary)/0.5)] hover:scale-[1.02] active:scale-[0.98] overflow-hidden"
+                  >
+                    {/* Shimmer sweep effect */}
+                    <span className="absolute inset-0 -translate-x-full group-hover/login:translate-x-full transition-transform duration-700 bg-gradient-to-r from-transparent via-white/20 to-transparent pointer-events-none" />
+                    <LogIn className="h-4 w-4 relative z-10" />
+                    <span className="relative z-10">Log in / Sign up</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <div className="h-2 w-2 rounded-full bg-success animate-pulse" />
+                <span>Online</span>
+              </div>
+              <p className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-400 mt-1">
+                © 2025 Fracktal Works
+              </p>
+            </div>
+          )}
         </div>
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 overflow-auto">
-        <div className="p-6">
-          <Outlet />
+      <main className="flex-1 flex flex-col overflow-hidden bg-transparent">
+        <TopNavbar title="RapidTool Studio" subtitle="Fixture Design & Manufacturing by Fracktal Works" />
+        <div className="flex-1 p-6 overflow-y-auto">
+          <div key={location.pathname} className="animate-page-enter">
+            <Outlet />
+          </div>
         </div>
       </main>
 
       <AlertDialog open={projectToDelete !== null} onOpenChange={(open) => { if (!open) setProjectToDelete(null); }}>
-        <AlertDialogContent className="bg-[#111] border-[#222] text-white">
+        <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl">
           <AlertDialogHeader>
-            <AlertDialogTitle className="text-white">Are you sure you want to delete this project?</AlertDialogTitle>
-            <AlertDialogDescription className="text-gray-400">
+            <AlertDialogTitle className="text-foreground">Are you sure you want to delete this project?</AlertDialogTitle>
+            <AlertDialogDescription className="text-muted-foreground">
               This action cannot be undone. This will permanently delete the project and all associated files.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel className="border-[#333] hover:bg-[#222] text-white bg-transparent">Cancel</AlertDialogCancel>
+            <AlertDialogCancel className="border-border hover:bg-secondary text-foreground bg-transparent rounded-xl">Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={async () => {
                 if (projectToDelete) {
@@ -643,7 +650,7 @@ export function CustomerLayout() {
                   setProjectToDelete(null);
                 }
               }}
-              className="bg-destructive hover:bg-destructive/90 text-white"
+              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-xl shadow-sm"
             >
               Delete
             </AlertDialogAction>
@@ -652,15 +659,15 @@ export function CustomerLayout() {
       </AlertDialog>
 
       <AlertDialog open={partToDelete !== null} onOpenChange={(open) => { if (!open) setPartToDelete(null); }}>
-        <AlertDialogContent className="bg-[#111] border-[#222] text-white">
+        <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl">
           <AlertDialogHeader>
-            <AlertDialogTitle className="text-white">Are you sure you want to remove this part?</AlertDialogTitle>
-            <AlertDialogDescription className="text-gray-400">
-              This will remove the part <strong className="text-gray-300">"{partToDelete?.itemName}"</strong> from the project.
+            <AlertDialogTitle className="text-foreground">Are you sure you want to remove this part?</AlertDialogTitle>
+            <AlertDialogDescription className="text-muted-foreground">
+              This will remove the part <strong className="text-foreground font-semibold">"{partToDelete?.itemName}"</strong> from the project.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel className="border-[#333] hover:bg-[#222] text-white bg-transparent">Cancel</AlertDialogCancel>
+            <AlertDialogCancel className="border-border hover:bg-secondary text-foreground bg-transparent rounded-xl">Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={async () => {
                 if (partToDelete) {
@@ -668,7 +675,7 @@ export function CustomerLayout() {
                   setPartToDelete(null);
                 }
               }}
-              className="bg-destructive hover:bg-destructive/90 text-white"
+              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-xl shadow-sm"
             >
               Remove
             </AlertDialogAction>

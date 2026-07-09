@@ -197,10 +197,16 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     <button
       onClick={onClick}
       className={cn(
-        'w-16 h-16 rounded-lg bg-[#2a2a2a] flex items-center justify-center shrink-0 relative overflow-hidden group border border-border/50 hover:border-primary/50 transition-all cursor-pointer shadow-sm',
+        'w-16 h-16 rounded-lg bg-secondary flex items-center justify-center shrink-0 relative overflow-hidden group border border-border/50 hover:border-primary/50 transition-all cursor-pointer shadow-sm',
         className
       )}
     >
+      {/* HUD viewfinder corner brackets */}
+      <div className="hud-corner hud-corner-tl" />
+      <div className="hud-corner hud-corner-tr" />
+      <div className="hud-corner hud-corner-bl" />
+      <div className="hud-corner hud-corner-br" />
+
       {isLoading ? (
         <div className="w-6 h-6 border-2 border-gray-500 border-t-transparent rounded-full animate-spin" />
       ) : (
@@ -209,7 +215,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             <img
               src={thumbnailUrl}
               alt="Model preview"
-              className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+              className="w-full h-full object-contain group-hover:scale-110 group-hover:rotate-2 transition-transform duration-500"
             />
           ) : (
             <Box className="h-12 w-12 text-gray-500 group-hover:text-primary/70 transition-colors" />

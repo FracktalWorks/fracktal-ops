@@ -108,13 +108,29 @@ export default function OrdersListPage() {
   if (error) {
     return (
       <div className="max-w-4xl mx-auto">
-        <div className="card-industrial p-6 flex flex-col items-center text-center text-destructive">
-          <AlertCircle className="h-10 w-10 mb-2 shrink-0" />
-          <p className="font-medium text-lg">Failed to load orders</p>
-          <p className="text-sm mt-1 text-destructive/70">{error}</p>
-          <button onClick={fetchOrders} className="btn-secondary mt-4">
-            Retry
-          </button>
+        <div className="group relative rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-destructive/30 p-8 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] overflow-hidden animate-fade-in">
+          {/* Background glow */}
+          <div className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 h-32 w-32 rounded-full bg-destructive/15 blur-[60px]" />
+
+          <div className="relative z-10 flex flex-col items-center gap-3">
+            <div className="relative mb-1">
+              <div className="absolute inset-0 rounded-xl bg-destructive/20 blur-lg animate-pulse" />
+              <div className="relative flex h-14 w-14 items-center justify-center rounded-xl bg-destructive/10 border border-destructive/30">
+                <AlertCircle className="h-7 w-7 text-destructive" />
+              </div>
+            </div>
+
+            <h3 className="text-lg font-bold text-foreground">Failed to Load Orders</h3>
+            <p className="text-sm text-muted-foreground max-w-sm">{error}</p>
+
+            <button
+              onClick={fetchOrders}
+              className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm gradient-primary text-primary-foreground shadow-glow hover:shadow-[0_0_25px_hsl(var(--primary)/0.5)] hover:scale-[1.03] active:scale-[0.97] transition-all duration-300"
+            >
+              <RefreshCw className="h-4 w-4" />
+              Try Again
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -122,41 +138,72 @@ export default function OrdersListPage() {
 
   if (orders.length === 0) {
     return (
-      <div className="max-w-2xl mx-auto text-center py-16">
-        <div className="w-20 h-20 mx-auto bg-[#1a1a1a] rounded-full flex items-center justify-center mb-4">
-          <Package className="h-10 w-10 text-gray-600" />
+      <div className="py-6 w-full">
+        <div className="group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-border/80 p-10 sm:p-16 text-center shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
+          {/* Background ambient neon orbs */}
+          <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
+          <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-accent/20 blur-[80px] transition-all duration-700 group-hover:bg-accent/30 group-hover:scale-125 opacity-40" />
+
+          {/* Glowing decorative grid pattern */}
+          <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none opacity-50" />
+
+          <div className="relative z-10 flex flex-col items-center">
+            {/* Multi-layered neon pulsing icon container */}
+            <div className="relative mb-6">
+              <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
+              <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
+                <Package className="h-9 w-9 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
+              </div>
+            </div>
+
+            {/* Typography */}
+            <h2 className="text-2xl font-extrabold text-foreground tracking-tight mb-2 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+              No Orders Placed Yet
+            </h2>
+            <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
+              You haven't submitted any manufacturing orders yet. Get an instant quote on your 3D models to start production.
+            </p>
+
+            {/* Interactive Action Button */}
+            <button
+              onClick={() => navigate('/')}
+              className="btn-3d group/btn relative inline-flex items-center gap-3 px-8 py-3.5 rounded-2xl font-semibold text-sm transition-all duration-300 shadow-[0_0_25px_hsl(var(--primary)/0.3)] hover:shadow-[0_0_35px_hsl(var(--primary)/0.5)] hover:scale-105 active:scale-95 overflow-hidden border border-primary/40 bg-gradient-to-r from-primary via-primary to-primary/90 text-primary-foreground"
+            >
+              <span>Get an Instant Quote</span>
+              <ChevronRight className="h-4 w-4 transition-transform duration-300 group-hover/btn:translate-x-1" />
+            </button>
+          </div>
         </div>
-        <h1 className="text-2xl font-bold text-white mb-2">No orders yet</h1>
-        <p className="text-gray-400 mb-6">
-          Your orders will appear here once you place them
-        </p>
-        <button
-          onClick={() => navigate('/')}
-          className="px-6 py-2.5 bg-primary text-primary-foreground rounded-lg font-medium hover:opacity-90 transition-all"
-        >
-          Get a Quote
-        </button>
       </div>
     );
   }
 
   return (
     <div className="max-w-4xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-white">My Orders</h1>
-          <p className="text-sm text-gray-400 mt-1">
-            Track your orders and view details
-          </p>
+      {/* Floating Glassmorphic Header Card */}
+      <div className="sticky top-4 z-30 mb-6 transition-all duration-300">
+        <div className="group relative rounded-2xl bg-gradient-to-r from-card/95 via-card/90 to-card/95 backdrop-blur-xl border border-border/70 p-6 shadow-[0_10px_35px_rgba(0,0,0,0.25)] transition-all duration-500 hover:border-primary/60 hover:shadow-[0_0_35px_hsl(var(--primary)/0.25)] hover:-translate-y-0.5 overflow-hidden">
+          {/* Ambient light effects inside card */}
+          <div className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full bg-primary/15 blur-[70px] transition-all duration-500 group-hover:bg-primary/25 group-hover:scale-125 opacity-70" />
+          <div className="pointer-events-none absolute -left-20 -bottom-20 h-52 w-52 rounded-full bg-accent/15 blur-[70px] transition-all duration-500 group-hover:bg-accent/25 group-hover:scale-125 opacity-50" />
+          
+          <div className="relative z-10 flex items-center justify-between">
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">My Orders</h1>
+              <p className="text-sm text-muted-foreground mt-1 font-sans">
+                Track your orders and view details
+              </p>
+            </div>
+            <button
+              onClick={fetchOrders}
+              disabled={loading}
+              className="btn-3d px-4 py-2 text-sm rounded-xl transition-all shadow-sm flex items-center gap-2"
+            >
+              <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
+              Refresh
+            </button>
+          </div>
         </div>
-        <button
-          onClick={fetchOrders}
-          disabled={loading}
-          className="btn-secondary text-sm"
-        >
-          <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
-          Refresh
-        </button>
       </div>
 
       <div className="space-y-4">
@@ -164,7 +211,7 @@ export default function OrdersListPage() {
           const status = statusConfig[order.status] ?? {
             label: order.status.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
             icon: Clock,
-            color: 'bg-slate-100 text-slate-800',
+            color: 'bg-secondary text-foreground',
           };
           const StatusIcon = status.icon;
           const itemCount = order.items?.length || 0;
@@ -173,19 +220,19 @@ export default function OrdersListPage() {
             <div
               key={order.id}
               onClick={() => navigate(`/order/${order.id}`)}
-              className="bg-[#1a1a1a] rounded-lg border border-[#333] p-4 hover:shadow-md transition-shadow cursor-pointer"
+              className="bg-card rounded-xl border border-border p-5 hover:shadow-elevated hover:border-primary/50 transition-all cursor-pointer shadow-card"
             >
               <div className="flex items-start justify-between mb-3">
                 <div>
-                  <p className="font-mono text-sm font-semibold text-white">
+                  <p className="font-mono text-sm font-semibold text-foreground">
                     {order.orderNumber}
                   </p>
                   {order.projectName && (
-                    <p className="text-xs font-semibold text-[#ff5b43] mt-1">
+                    <p className="text-xs font-semibold text-primary mt-1">
                       {order.projectName}
                     </p>
                   )}
-                  <p className="text-xs text-gray-400 mt-1">
+                  <p className="text-xs text-muted-foreground mt-1">
                     Placed on {new Date(order.placedAt).toLocaleDateString('en-IN', {
                       day: 'numeric',
                       month: 'short',
@@ -195,7 +242,7 @@ export default function OrdersListPage() {
                 </div>
                 <span
                   className={cn(
-                    'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5',
+                    'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 shadow-sm border border-border/40',
                     status.color
                   )}
                 >
@@ -204,11 +251,11 @@ export default function OrdersListPage() {
                 </span>
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-[#333]">
-                <div className="text-sm text-gray-400">
+              <div className="flex items-center justify-between pt-3 border-t border-border">
+                <div className="text-sm text-muted-foreground font-medium">
                   {itemCount} {itemCount === 1 ? 'item' : 'items'}
                 </div>
-                <div className="text-lg font-bold text-white">
+                <div className="text-lg font-bold text-foreground font-mono">
                   ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
                 </div>
               </div>

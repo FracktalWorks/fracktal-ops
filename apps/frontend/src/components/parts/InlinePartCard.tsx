@@ -400,36 +400,36 @@ export function InlinePartCard({
     <div
       ref={cardRef}
       className={cn(
-        'relative rounded-xl border border-[#222] bg-[#181818] overflow-hidden flex flex-col',
+        'relative rounded-xl border border-border bg-card overflow-hidden flex flex-col shadow-card hover:border-primary/50 hover:shadow-elevated hover:-translate-y-1 hover:scale-[1.003] transition-all duration-500 dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)]',
         step !== 'done' && 'md:col-span-1',
       )}
     >
       {/* Header with thumbnail */}
-      <div className="relative bg-[#111] p-4 flex flex-col items-center">
+      <div className="relative bg-secondary/40 p-4 flex flex-col items-center border-b border-border/50">
         {/* Remove button (absolute top-right) */}
         <div className="absolute top-3 right-3">
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <button
-                className="p-1.5 rounded-lg hover:bg-[#222] text-gray-500 hover:text-red-400 transition-colors shrink-0"
+                className="p-1.5 rounded-lg hover:bg-secondary text-muted-foreground hover:text-destructive transition-colors shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
             </AlertDialogTrigger>
-            <AlertDialogContent className="bg-[#111] border-[#222] text-white" onClick={(e) => e.stopPropagation()}>
+            <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl" onClick={(e) => e.stopPropagation()}>
               <AlertDialogHeader>
-                <AlertDialogTitle className="text-white">Remove part?</AlertDialogTitle>
-                <AlertDialogDescription className="text-gray-400">
-                  Are you sure you want to remove <strong className="text-gray-300">"{name}"</strong>? This will permanently delete the part and all configured settings.
+                <AlertDialogTitle className="text-foreground">Remove part?</AlertDialogTitle>
+                <AlertDialogDescription className="text-muted-foreground">
+                  Are you sure you want to remove <strong className="text-foreground">"{name}"</strong>? This will permanently delete the part and all configured settings.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel className="border-[#333] hover:bg-[#222] text-white bg-transparent">
+                <AlertDialogCancel className="border-border hover:bg-secondary text-foreground bg-transparent rounded-xl">
                   Cancel
                 </AlertDialogCancel>
                 <AlertDialogAction
                   onClick={onRemove}
-                  className="bg-destructive hover:bg-destructive/90 text-white"
+                  className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-xl shadow-sm"
                 >
                   Remove
                 </AlertDialogAction>
@@ -460,22 +460,22 @@ export function InlinePartCard({
 
         {/* Stats: Volume, Density, Mass */}
         {status === 'ready' && (
-          <div className="w-full grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-[#222]/50 text-center text-xs">
+          <div className="w-full grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-border/50 text-center text-xs">
             <div className="flex flex-col items-center">
-              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Volume</span>
-              <span className="font-mono text-gray-300 font-medium">
+              <span className="text-[9px] uppercase tracking-wider text-muted-foreground font-semibold mb-0.5">Volume</span>
+              <span className="font-mono text-foreground font-medium">
                 {volumeCm3 > 0 ? `${volumeCm3.toFixed(2)} cm³` : '0.00 cm³'}
               </span>
             </div>
-            <div className="flex flex-col items-center border-x border-[#222]/50">
-              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Density</span>
-              <span className="font-mono text-gray-300 font-medium">
+            <div className="flex flex-col items-center border-x border-border/50">
+              <span className="text-[9px] uppercase tracking-wider text-muted-foreground font-semibold mb-0.5">Density</span>
+              <span className="font-mono text-foreground font-medium">
                 {density.toFixed(2)} g/cm³
               </span>
             </div>
             <div className="flex flex-col items-center">
-              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Mass</span>
-              <span className="font-mono text-cyan-300 font-bold">
+              <span className="text-[9px] uppercase tracking-wider text-muted-foreground font-semibold mb-0.5">Mass</span>
+              <span className="font-mono text-primary font-bold">
                 {mass > 0 ? `${mass.toFixed(2)} g` : '0.00 g'}
               </span>
             </div>
@@ -520,71 +520,71 @@ export function InlinePartCard({
 
             {/* Slicer estimates */}
             {slicerResult ? (
-              <div className="rounded-lg bg-[#111] border border-[#222] p-3 space-y-2 text-xs">
+              <div className="rounded-lg bg-secondary/50 border border-border p-3 space-y-2 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold text-primary/90 uppercase tracking-wider text-[10px]">
                   <Sparkles className="h-3.5 w-3.5 text-primary" />
                   Slicer Estimates
                 </div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1.5 border-t border-[#222]">
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Clock className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1.5 border-t border-border/50">
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     <span>Print Time:</span>
-                    <span className="text-white font-medium ml-auto font-mono">
+                    <span className="text-foreground font-medium ml-auto font-mono">
                       {Math.floor(slicerResult.slicer.printTimeSeconds / 3600)}h{' '}
                       {Math.floor((slicerResult.slicer.printTimeSeconds % 3600) / 60)}m
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Scale className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <Scale className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     <span>Mass:</span>
-                    <span className="text-white font-medium ml-auto font-mono">{slicerResult.slicer.filamentGrams.toFixed(1)}g</span>
+                    <span className="text-foreground font-medium ml-auto font-mono">{slicerResult.slicer.filamentGrams.toFixed(1)}g</span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Ruler className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <Ruler className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     <span>Filament:</span>
-                    <span className="text-white font-medium ml-auto font-mono">{slicerResult.slicer.filamentMeters.toFixed(1)}m</span>
+                    <span className="text-foreground font-medium ml-auto font-mono">{slicerResult.slicer.filamentMeters.toFixed(1)}m</span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Layers className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <Layers className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     <span>Layers:</span>
-                    <span className="text-white font-medium ml-auto font-mono">{slicerResult.slicer.layers}</span>
+                    <span className="text-foreground font-medium ml-auto font-mono">{slicerResult.slicer.layers}</span>
                   </div>
                 </div>
               </div>
             ) : status === 'ready' && slicer ? (
-              <div className="rounded-lg bg-[#111] border border-[#222] p-3 space-y-2 text-xs">
+              <div className="rounded-lg bg-secondary/50 border border-border p-3 space-y-2 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold text-primary/90 uppercase tracking-wider text-[10px]">
                   <Sparkles className="h-3.5 w-3.5 text-primary" />
                   Slicer Estimates
                 </div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1.5 border-t border-[#222]">
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Clock className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1.5 border-t border-border/50">
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     <span>Print Time:</span>
-                    <span className="text-white font-medium ml-auto font-mono">
+                    <span className="text-foreground font-medium ml-auto font-mono">
                       {Math.floor(slicer.printTimeSeconds / 3600)}h {Math.floor((slicer.printTimeSeconds % 3600) / 60)}m
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Scale className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                  <div className="flex items-center gap-1.5 text-muted-foreground">
+                    <Scale className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     <span>Mass:</span>
-                    <span className="text-white font-medium ml-auto font-mono">{slicer.filamentGrams}g</span>
+                    <span className="text-foreground font-medium ml-auto font-mono">{slicer.filamentGrams}g</span>
                   </div>
                 </div>
               </div>
             ) : status === 'ready' && !slicer && !slicerResult ? (
-              <div className="rounded-lg bg-[#111]/40 border border-[#222] p-3 text-xs text-gray-500 flex items-start gap-2">
-                <AlertCircle className="h-4 w-4 text-gray-600 shrink-0 mt-0.5" />
+              <div className="rounded-lg bg-secondary/30 border border-border p-3 text-xs text-muted-foreground flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-medium text-gray-400">Slicer Estimates Unavailable</p>
-                  <p className="text-[10px] text-gray-600 mt-0.5">Only STL files support full slicer estimates.</p>
+                  <p className="font-medium text-foreground">Slicer Estimates Unavailable</p>
+                  <p className="text-[10px] text-muted-foreground mt-0.5">Only STL files support full slicer estimates.</p>
                 </div>
               </div>
             ) : null}
 
             {/* DFM Analysis Results */}
             {localDfm && (
-              <div className="rounded-lg bg-[#111] border border-[#222] p-3 space-y-2 text-xs">
+              <div className="rounded-lg bg-secondary/50 border border-border p-3 space-y-2 text-xs">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-[10px] text-orange-400">
                     <AlertCircle className="h-3.5 w-3.5" />
@@ -600,7 +600,7 @@ export function InlinePartCard({
                   </div>
                 </div>
 
-                <div className="space-y-1.5 pt-1.5 border-t border-[#222]">
+                <div className="space-y-1.5 pt-1.5 border-t border-border/50">
                   {/* Manifold Check */}
                   <div className={cn(
                     'flex items-center gap-2 px-2 py-1.5 rounded-md',
@@ -660,13 +660,13 @@ export function InlinePartCard({
                       {!localDfm.thin_wall.has_thin_walls ? '✓' : '⚠'}
                     </span>
                     <span className={cn('font-medium',
-                      !localDfm.thin_wall.has_thin_walls ? 'text-gray-300' :
+                      !localDfm.thin_wall.has_thin_walls ? 'text-foreground' :
                         localDfm.thin_wall.thin_wall_percentage < 10 ? 'text-amber-400' :
                           'text-red-400'
                     )}>
                       Thin Walls
                     </span>
-                    <span className="text-gray-500 ml-auto">
+                    <span className="text-muted-foreground ml-auto">
                       {localDfm.thin_wall.has_thin_walls
                         ? `Min ${localDfm.thin_wall.min_wall_thickness_mm.toFixed(2)}mm (limit: ${localDfm.thin_wall.limit_mm}mm)`
                         : 'No thin features'}
@@ -675,15 +675,15 @@ export function InlinePartCard({
 
                   {/* Auto Orient Check */}
                   {localDfm.auto_orient && (
-                    <div className="flex flex-col gap-2 p-2 rounded-md bg-[#161616] border border-[#333] mt-2">
+                    <div className="flex flex-col gap-2 p-2 rounded-md bg-secondary/70 border border-border mt-2">
                       <div className="flex items-center gap-2">
                         <span className={cn('text-sm', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-emerald-400')}>
                           {localDfm.auto_orient.improvement_percent > 10 ? '💡' : '✓'}
                         </span>
-                        <span className={cn('font-medium', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-gray-300')}>
+                        <span className={cn('font-medium', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-foreground')}>
                           Orientation
                         </span>
-                        <span className="text-gray-500 ml-auto">
+                        <span className="text-muted-foreground ml-auto">
                           {localDfm.auto_orient.improvement_percent > 10
                             ? `Rotated for ${localDfm.auto_orient.improvement_percent.toFixed(1)}% less overhang`
                             : 'Optimal orientation found'}
@@ -692,9 +692,9 @@ export function InlinePartCard({
 
                       {/* Before / After Visual */}
                       {localDfm.auto_orient.improvement_percent > 10 && (
-                        <div className="flex gap-4 items-center justify-center pt-2 border-t border-[#222]">
+                        <div className="flex gap-4 items-center justify-center pt-2 border-t border-border/50">
                           <div className="flex flex-col items-center gap-1.5">
-                            <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider">Original</span>
+                            <span className="text-[10px] text-muted-foreground font-medium uppercase tracking-wider">Original</span>
                             <div className="relative pointer-events-none">
                               <ModelThumbnail
                                 modelUrl={effectiveModelUrl || undefined}
@@ -702,7 +702,7 @@ export function InlinePartCard({
                               />
                             </div>
                           </div>
-                          <div className="text-gray-600 text-lg">→</div>
+                          <div className="text-muted-foreground text-lg">→</div>
                           <div className="flex flex-col items-center gap-1.5">
                             <span className="text-[10px] text-primary font-medium uppercase tracking-wider">Optimized</span>
                             <div className="relative pointer-events-none ring-1 ring-primary/30 rounded-lg">
@@ -725,9 +725,9 @@ export function InlinePartCard({
 
                 {/* Recommendations */}
                 {localDfm.recommendations.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-[#222]">
+                  <div className="space-y-2 pt-2 border-t border-border/50">
                     {localDfm.recommendations.map((rec, i) => (
-                      <p key={i} className="text-[11px] text-gray-400 leading-relaxed">{rec}</p>
+                      <p key={i} className="text-[11px] text-muted-foreground leading-relaxed">{rec}</p>
                     ))}
                   </div>
                 )}
@@ -740,11 +740,11 @@ export function InlinePartCard({
 
               {/* Material */}
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1.5">Material</label>
+                <label className="block text-xs font-medium text-foreground mb-1.5">Material</label>
                 <select
                   value={materialId}
                   onChange={(e) => { onConfigChange({ materialId: e.target.value }); setCalcResult(null); }}
-                  className="w-full px-3 py-2 bg-[#111] border border-[#333] rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary"
+                  className="w-full px-3 py-2 bg-secondary/80 border border-border rounded-lg text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
                 >
                   {materials.map((mat) => (
                     <option key={mat.id} value={mat.id}>{mat.name}</option>
@@ -754,15 +754,15 @@ export function InlinePartCard({
 
               {/* Color */}
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1.5">Color</label>
+                <label className="block text-xs font-medium text-foreground mb-1.5">Color</label>
                 <div className="flex flex-wrap gap-2">
                   {colors.map((c) => (
                     <button
                       key={c}
                       onClick={() => onConfigChange({ color: c })}
                       className={cn(
-                        'w-7 h-7 rounded-full border-2 transition-all',
-                        color === c ? 'border-primary scale-110' : 'border-[#444] hover:border-[#555]'
+                        'w-7 h-7 rounded-full border-2 transition-all shadow-sm',
+                        color === c ? 'border-primary scale-110 ring-2 ring-primary/20' : 'border-border hover:border-foreground/50'
                       )}
                       style={{ backgroundColor: c.toLowerCase() }}
                       title={c}
@@ -774,7 +774,7 @@ export function InlinePartCard({
               {/* Precision (Layer Height) Selection */}
               {precisionOptions && precisionOptions.length > 0 && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                  <label className="block text-xs font-medium text-foreground mb-1.5">
                     Precision
                   </label>
                   <select
@@ -783,7 +783,7 @@ export function InlinePartCard({
                       onConfigChange({ precisionOptionId: e.target.value });
                       setCalcResult(null);
                     }}
-                    className="w-full bg-[#111] border border-[#333] rounded-lg p-2 text-sm text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                    className="w-full bg-secondary/80 border border-border rounded-lg p-2 text-sm text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
                   >
                     {precisionOptions.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -798,7 +798,7 @@ export function InlinePartCard({
               {isFDM && infillOptions && infillOptions.length > 0 && (
                 <div className="space-y-3">
                   <div>
-                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                    <label className="block text-xs font-medium text-foreground mb-1.5">
                       Infill Density
                     </label>
                     <select
@@ -815,7 +815,7 @@ export function InlinePartCard({
                         }
                         setCalcResult(null);
                       }}
-                      className="w-full bg-[#111] border border-[#333] rounded-lg p-2 text-sm text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                      className="w-full bg-secondary/80 border border-border rounded-lg p-2 text-sm text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
                     >
                       {infillOptions.map((opt) => (
                         <option key={opt.id} value={opt.id}>
@@ -828,9 +828,9 @@ export function InlinePartCard({
 
                   {!infillOptionId && (
                     <div className="space-y-1.5">
-                      <div className="flex justify-between text-xs text-gray-400">
+                      <div className="flex justify-between text-xs text-muted-foreground">
                         <span>Custom Infill:</span>
-                        <span className="font-semibold text-white">{infillPercent}%</span>
+                        <span className="font-semibold text-foreground">{infillPercent}%</span>
                       </div>
                       <input
                         type="range"
@@ -842,9 +842,9 @@ export function InlinePartCard({
                           onConfigChange({ infillPercent: parseInt(e.target.value) });
                           setCalcResult(null);
                         }}
-                        className="w-full h-2 bg-[#111] rounded-lg appearance-none cursor-pointer accent-primary"
+                        className="w-full h-2 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
                       />
-                      <div className="flex justify-between text-xs text-gray-400 mt-1">
+                      <div className="flex justify-between text-xs text-muted-foreground mt-1">
                         <span>Light</span>
                         <span>Solid</span>
                       </div>
@@ -855,12 +855,12 @@ export function InlinePartCard({
 
               {/* Quantity */}
               <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1.5">Quantity</label>
+                <label className="block text-xs font-medium text-foreground mb-1.5">Quantity</label>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => quantity > 1 && onConfigChange({ quantity: quantity - 1 })}
                     disabled={quantity <= 1}
-                    className="h-8 w-8 rounded-lg border border-[#333] flex items-center justify-center hover:bg-[#222] disabled:opacity-50 disabled:cursor-not-allowed text-white"
+                    className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed text-foreground font-semibold"
                   >
                     -
                   </button>
@@ -874,11 +874,11 @@ export function InlinePartCard({
                       onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
                       setCalcResult(null);
                     }}
-                    className="h-8 w-14 px-2 text-center border border-[#333] rounded-lg bg-[#111] text-white focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                   />
                   <button
                     onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
-                    className="h-8 w-8 rounded-lg border border-[#333] flex items-center justify-center hover:bg-[#222] text-white"
+                    className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
                   >
                     +
                   </button>
@@ -901,10 +901,10 @@ export function InlinePartCard({
                     onClick={handleCalculate}
                     disabled={isCalculating}
                     className={cn(
-                      'w-full flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all duration-200',
+                      'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
                       !isCalculating
-                        ? 'bg-primary/20 hover:bg-primary/30 border border-primary/40 text-primary hover:shadow-[0_0_12px_rgba(var(--primary-rgb),0.3)]'
-                        : 'bg-[#222] border border-[#333] text-gray-500 cursor-not-allowed'
+                        ? 'btn-3d shadow-glow hover:scale-[1.02]'
+                        : 'bg-secondary border border-border text-muted-foreground cursor-not-allowed'
                     )}
                   >
                     {isCalculating ? (
@@ -937,19 +937,19 @@ export function InlinePartCard({
 
               {/* Price breakdown mini-panel */}
               {calcResult && (
-                <div className="rounded-lg bg-[#111] border border-[#222] p-3 text-xs space-y-1.5">
-                  <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Price Breakdown</div>
-                  <div className="flex justify-between text-gray-400">
+                <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                  <div className="flex justify-between text-muted-foreground">
                     <span>Base Material</span>
-                    <span className="font-mono text-white">₹{calcResult.material_cost.toFixed(2)}</span>
+                    <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
                   </div>
                   {calcResult.support_cost > 0 && (
-                    <div className="flex justify-between text-gray-400">
+                    <div className="flex justify-between text-muted-foreground">
                       <span>Support Penalty</span>
-                      <span className="font-mono text-white">₹{calcResult.support_cost.toFixed(2)}</span>
+                      <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
                     </div>
                   )}
-                  <div className="flex justify-between text-emerald-400 font-semibold pt-1 border-t border-[#222]">
+                  <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
                     <span>Unit Price</span>
                     <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                   </div>
@@ -965,11 +965,11 @@ export function InlinePartCard({
             {status === 'analyzing' && (
               <>
                 <Loader2 className="h-8 w-8 text-primary animate-spin" />
-                <p className="text-sm text-gray-400">Analyzing file…</p>
+                <p className="text-sm text-muted-foreground">Analyzing file…</p>
               </>
             )}
             {status === 'error' && (
-              <p className="text-sm text-red-400">Failed to analyze file</p>
+              <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
             )}
           </div>
         )}
@@ -977,7 +977,7 @@ export function InlinePartCard({
 
       {/* ── Footer: Price + Place Order / Get Help ─── */}
       {step === 'done' && isReady && (
-        <div className="mt-auto border-t border-[#333] bg-[#171717]">
+        <div className="mt-auto border-t border-border bg-card/90">
 
           {/* Price row */}
           {calcResult && (
@@ -985,16 +985,16 @@ export function InlinePartCard({
               className={cn(
                 'px-4 py-2.5 transition-all duration-300',
                 isCalculating
-                  ? 'bg-cyan-500/10 shadow-[inset_0_0_0_1px_rgba(34,211,238,0.2),0_0_16px_rgba(34,211,238,0.28)]'
-                  : 'bg-[#181818]'
+                  ? 'bg-primary/10 shadow-[inset_0_0_0_1px_rgba(var(--primary-rgb),0.2)]'
+                  : 'bg-secondary/40'
               )}
             >
-              <span className="text-[10px] uppercase tracking-wide text-emerald-400">Calculated Price</span>
+              <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
               <div className="flex items-end gap-3 mt-0.5">
-                <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-cyan-300">
+                <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-foreground">
                   ₹{animatedTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
                 </span>
-                <span className="text-[11px] text-emerald-300/90 pb-1">
+                <span className="text-[11px] text-muted-foreground font-medium pb-1">
                   ₹{animatedUnit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / part
                 </span>
               </div>
@@ -1002,16 +1002,16 @@ export function InlinePartCard({
           )}
 
           {/* Action buttons */}
-          <div className="grid grid-cols-2 border-t border-[#333]">
+          <div className="grid grid-cols-2 border-t border-border">
             {/* Confirm */}
             <button
               onClick={onPlaceOrder}
               disabled={!calcResult}
               className={cn(
-                'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-[#333]',
+                'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
                 calcResult
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                  : 'bg-[#1a1a1a] text-gray-600 cursor-not-allowed'
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                  : 'bg-secondary text-muted-foreground cursor-not-allowed'
               )}
             >
               <Check className="h-4 w-4" />

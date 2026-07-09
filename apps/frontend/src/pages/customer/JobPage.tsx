@@ -136,29 +136,33 @@ export default function JobPage() {
   });
 
   return (
-    <div className="min-h-screen bg-[#0a0a0a]">
-      {/* Header */}
-      <div className="bg-[#111] border-b border-[#222]">
-        <div className="max-w-6xl mx-auto px-6 py-4">
-          <div className="flex items-center justify-between">
+    <div className="min-h-screen bg-transparent pb-16">
+      {/* Floating Glassmorphic Header Card */}
+      <div className="sticky top-4 z-30 max-w-6xl mx-auto px-6 pt-4 transition-all duration-300">
+        <div className="group relative rounded-2xl bg-gradient-to-r from-card/95 via-card/90 to-card/95 backdrop-blur-xl border border-border/70 p-6 shadow-[0_10px_35px_rgba(0,0,0,0.25)] transition-all duration-500 hover:border-primary/60 hover:shadow-[0_0_35px_hsl(var(--primary)/0.25)] hover:-translate-y-0.5 overflow-hidden">
+          {/* Ambient light effects inside card */}
+          <div className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full bg-primary/15 blur-[70px] transition-all duration-500 group-hover:bg-primary/25 group-hover:scale-125 opacity-70" />
+          <div className="pointer-events-none absolute -left-20 -bottom-20 h-52 w-52 rounded-full bg-accent/15 blur-[70px] transition-all duration-500 group-hover:bg-accent/25 group-hover:scale-125 opacity-50" />
+          
+          <div className="relative z-10 flex items-center justify-between">
             <div className="flex items-center gap-4">
-              <h1 className="text-xl font-semibold text-white">
-                Parts <span className="text-gray-500">({currentJob.items.length})</span>
+              <h1 className="text-2xl font-extrabold text-foreground tracking-tight bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+                Parts <span className="text-muted-foreground font-normal text-lg">({currentJob.items.length})</span>
               </h1>
             </div>
             <div className="flex items-center gap-3">
               <Link
                 to="/upload"
-                className="flex items-center gap-2 px-4 py-2 bg-white text-black rounded-lg font-medium hover:bg-gray-100 transition-colors"
+                className="btn-3d flex items-center gap-2 px-4 py-2 rounded-xl font-medium transition-all shadow-glow"
               >
                 <Upload className="h-4 w-4" />
                 Upload Part
               </Link>
-              <button className="flex items-center gap-2 px-4 py-2 bg-[#222] text-white rounded-lg hover:bg-[#333] transition-colors">
+              <button className="flex items-center gap-2 px-4 py-2 bg-secondary text-foreground rounded-xl hover:bg-secondary/80 transition-all border border-border/50 shadow-sm font-medium">
                 <Lock className="h-4 w-4" />
                 Library
               </button>
-              <button className="p-2 text-gray-400 hover:text-white transition-colors">
+              <button className="p-2 text-muted-foreground hover:text-foreground transition-colors">
                 <HelpCircle className="h-5 w-5" />
               </button>
             </div>
@@ -187,7 +191,7 @@ export default function JobPage() {
         <div className="mt-8 flex justify-end">
           <button
             onClick={handleAddAllToCart}
-            className="flex items-center gap-2 px-6 py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition-colors group"
+            className="btn-3d flex items-center gap-2 px-6 py-3 rounded-xl font-medium transition-all group shadow-glow"
           >
             <ShoppingCart className="h-5 w-5" />
             Add All to Cart

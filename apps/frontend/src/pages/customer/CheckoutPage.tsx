@@ -736,7 +736,7 @@ export default function CheckoutPage() {
               <button
                 onClick={handleSubmit}
                 disabled={isSubmitting}
-                className="mt-6 w-full rounded-2xl bg-[#ff5b43] px-5 py-3 text-sm font-bold uppercase tracking-wider text-white shadow-lg shadow-[#ff5b43]/20 transition-colors hover:bg-[#ff4e35] disabled:cursor-not-allowed disabled:opacity-50"
+                className="mt-6 w-full btn-3d py-3.5 text-sm font-bold uppercase tracking-wider rounded-2xl shadow-glow disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isSubmitting ? (
                   <span className="inline-flex items-center gap-2">
