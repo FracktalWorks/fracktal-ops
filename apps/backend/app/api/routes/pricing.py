@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.services.pricing_engine import calculate_price
+from app.services.process_models import resolve_process_family
 from typing import Optional
 
 router = APIRouter()
@@ -20,6 +21,9 @@ class SlicerInput(BaseModel):
     printTimeSeconds: float
     filamentGrams: float
     filamentMeters: float
+    # Density-independent extruded volume from the slicer — preferred mass basis.
+    # Optional so older cached slicer results keep working (falls back to filamentGrams).
+    filamentVolumeMm3: Optional[float] = None
     layers: int
     supportVolumeMm3: float
     infillVolumeMm3: float
@@ -31,6 +35,8 @@ class JobConfig(BaseModel):
     infillPercent: int = Field(default=20, ge=0, le=100, description="Infill percentage (0-100)")
     precisionId: str = Field(default="standard", description="Precision level (draft, standard, high)")
     quantity: int = Field(default=1, ge=1, le=1000, description="Number of copies")
+    printerId: Optional[str] = Field(default=None, description="Printer ID or name — machine cost comes from its costPerHour")
+    processId: Optional[str] = Field(default=None, description="Process ID, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting). Defaults to FDM.")
 
 
 class PriceRequest(BaseModel):
@@ -90,9 +96,49 @@ async def calculate_price_endpoint(request: PriceRequest):
             "printerCostPerHour": match.printerCostPerHour,
         }
 
+    # Resolve the printer so machine cost comes from the machine's own
+    # economics (Printer.costPerHour per Julia variant), not a material-level
+    # constant. Matches by DB id or (case-insensitive) name.
+    resolved_printer = None
+    printer_id = request.config.printerId
+    if printer_id:
+        printers = await db.printer.find_many(where={"isAvailable": True})
+        printer_match = next(
+            (p for p in printers if p.id == printer_id or p.name.lower() == printer_id.lower()),
+            None,
+        )
+        if printer_match:
+            resolved_printer = {
+                "name":        printer_match.name,
+                "costPerHour": printer_match.costPerHour,
+            }
+
+    # Resolve the manufacturing process family. Accepts a DB Process id/name
+    # (uses its admin-set multiplier) or a raw keyword like "SLA"/"MJF" from
+    # the configurator. Unresolvable/absent → FDM (the slicer-backed default).
+    resolved_process = None
+    process_ref = request.config.processId
+    if process_ref:
+        processes = await db.process.find_many(where={"isActive": True})
+        proc_match = next(
+            (p for p in processes if p.id == process_ref or p.name.lower() == process_ref.lower()),
+            None,
+        )
+        if proc_match:
+            family = resolve_process_family(proc_match.name) or resolve_process_family(proc_match.description)
+            resolved_process = {"family": family or "fdm", "multiplier": proc_match.multiplier}
+        else:
+            family = resolve_process_family(process_ref)
+            if family:
+                resolved_process = {"family": family, "multiplier": 1.0}
+
     payload = request.model_dump()
     if resolved_material:
         payload["resolvedMaterial"] = resolved_material
+    if resolved_printer:
+        payload["resolvedPrinter"] = resolved_printer
+    if resolved_process:
+        payload["resolvedProcess"] = resolved_process
 
     try:
         price_data = calculate_price(payload)

@@ -145,6 +145,8 @@ export interface AnalyzeParams {
   speedPrint?: number;
   /** Enable support structures (default: false) */
   supportEnabled?: boolean;
+  /** Material key (e.g. 'pla', 'abs', 'cf-nylon') — slicer resolves real density/diameter/temps from its material library */
+  materialKey?: string;
 }
 
 /**
@@ -172,6 +174,9 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
   if (params.speedPrint !== undefined) {
     formData.append('speedPrint', String(params.speedPrint));
   }
+  if (params.materialKey) {
+    formData.append('materialKey', params.materialKey);
+  }
 
   const response = await slicerClient.post<SlicerAnalysisResult>('/analyze', formData);
   return response.data;
@@ -188,6 +193,10 @@ export interface CalculateConfig {
   precisionId: string;
   /** Number of copies to produce */
   quantity: number;
+  /** Printer DB id or name — machine cost comes from its costPerHour */
+  printerId?: string;
+  /** Process id, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting); defaults to FDM */
+  processId?: string;
 }
 
 export interface CalculateRequest {

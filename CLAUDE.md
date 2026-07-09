@@ -198,3 +198,50 @@ resets. Ordered by priority — fix top-down.
 
 Working cadence on this backlog is **on-demand** — no autonomous/scheduled
 agent runs against it; pick items up when asked.
+
+## Pricing & process architecture (added 2026-07-09)
+
+Domain decisions made with the user (they MANUFACTURE the Julia printers —
+in-house FDM machines with several industry-specific variants; they left
+Phasio because its parametric equations "hallucinated" prices):
+
+- **FDM quotes are slicer-backed** (real CuraEngine slice = measured time/
+  mass) — never replace this with parametric time formulas.
+- **Mass = extruded volume × material density.** The slicer returns
+  density-independent `filamentVolumeMm3`; `pricing_engine.py` re-masses it
+  with the chosen DB material's density. `filamentGrams` is a PLA-normalized
+  legacy fallback only.
+- **The machine owns its economics**: machine cost resolves
+  material-override → `Printer.costPerHour` (via `config.printerId`) →
+  global default. Material-level `printerCostPerHour` is an explicit
+  admin exception, not the norm.
+- **Material physics come from `profiles/materials/*.xml.fdm_material`**
+  (Fracktal-branded library) via `slicer-service/materials.py` — density,
+  filament diameter, print/bed temps (pass `materialKey` to /analyze).
+  Temps feed CuraEngine's cooling model, so engineering materials
+  (CF-Nylon 260°C) get honest print times.
+- **Multi-process quoting** lives in
+  `apps/backend/app/services/process_models.py`: first-principles cost
+  models for SLA, DLP, SLS, MJF, PolyJet, Vacuum Casting (each with its own
+  physics — e.g. DLP time ∝ height only; powder-bed has zero support cost;
+  vacuum casting amortizes mold over ~20 casts). Dispatched via
+  `config.processId` (DB Process id/name or raw keyword); FDM stays on the
+  slicer path. `Process.multiplier` (admin knob) scales the whole cost base.
+
+**Open follow-ups (next up when asked):**
+19. Tune `PROCESS_PARAMS` in `process_models.py` against real shop costs,
+    then migrate them into the DB (per-Process parameter table + admin UI)
+    so finance can adjust without deploys.
+20. Author real per-variant quality profiles under
+    `apps/slicer-service/profiles/quality/` for julia_basic/intermediate/
+    advanced/plus/pro_single/snowflake/twin_dragon_600/volterra_dual —
+    all currently borrow julia_extended (or pro_dual) speeds via the shim
+    map in `slicer.py`.
+21. Auto printer selection: pick the cheapest available Printer whose
+    buildVolume fits the part bbox (internal portal override allowed);
+    wire a printer picker (customer side is auto-only).
+22. Wire `materialKey` into the live analyze calls (InternalQuoteBuilder
+    knows the selected material; customer flow re-analyzes on material
+    change) so slicer temps/density match the chosen material.
+23. Per-process DFM rules (SLS/SLA/MJF have different min-wall/clearance
+    constraints than FDM) — extends backlog item 8.

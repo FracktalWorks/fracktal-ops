@@ -51,7 +51,8 @@ def calculate_price(payload: dict) -> dict:
     ----------
     payload : dict
         Must contain keys: geometry, slicer, config.
-        Optionally contains resolvedMaterial (injected by main.py).
+        Optionally contains resolvedMaterial and resolvedPrinter
+        (injected by the /pricing/calculate route).
 
     Returns
     -------
@@ -66,6 +67,7 @@ def calculate_price(payload: dict) -> dict:
     quantity     = max(int(config.get("quantity", 1)), 1)
 
     material = payload.get("resolvedMaterial", {})
+    printer  = payload.get("resolvedPrinter", {})
 
     precision_mul = PRECISION_FACTORS.get(precision_id, 1.0)
 
@@ -73,36 +75,80 @@ def calculate_price(payload: dict) -> dict:
     margin_pct         = _get(material, "marginPercent",      DEFAULT_MARGIN_PERCENT)
     price_per_area     = _get(material, "pricePerArea",       DEFAULT_PRICE_PER_AREA)
     startup_cost_base  = _get(material, "startupCostBase",    DEFAULT_STARTUP_COST_BASE)
-    printer_cost_per_h = _get(material, "printerCostPerHour", DEFAULT_PRINTER_COST_PER_HR)
     rate_per_gram      = _get(material, "ratePerGram",        3.5)
     density            = _get(material, "density",            1.24)
 
-    # ── 1. Material cost ───────────────────────────────────────────────────
-    filament_grams = slicer.get("filamentGrams", 0.0)
-    material_cost  = filament_grams * rate_per_gram
+    # ── Machine hourly rate: the machine owns its economics ────────────────
+    # Precedence: explicit per-material override (admin exception, e.g. a
+    # material that requires a hardened-nozzle machine) → the selected
+    # printer's costPerHour (the normal case — each Julia variant has its
+    # own rate) → global default.
+    if material.get("printerCostPerHour") is not None:
+        printer_cost_per_h = float(material["printerCostPerHour"])
+    elif printer.get("costPerHour") is not None:
+        printer_cost_per_h = float(printer["costPerHour"])
+    else:
+        printer_cost_per_h = DEFAULT_PRINTER_COST_PER_HR
 
-    # ── 2. Machine time cost ───────────────────────────────────────────────
-    print_time_hrs = slicer.get("printTimeSeconds", 0.0) / 3600.0
-    machine_cost   = print_time_hrs * printer_cost_per_h * precision_mul
+    # ── Process dispatch ────────────────────────────────────────────────────
+    # FDM (the default) prices from REAL slicer output. Every other family
+    # (SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting) has its own first-principles
+    # cost model in process_models.py, since no slicer exists for them.
+    resolved_process = payload.get("resolvedProcess") or {}
+    process_family = resolved_process.get("family") or "fdm"
+    process_multiplier = float(resolved_process.get("multiplier") or 1.0)
 
-    # ── 3. Support material cost ───────────────────────────────────────────
-    support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)
-    support_grams   = support_vol_mm3 * (density / 1000.0)
-    support_cost    = support_grams * rate_per_gram * SUPPORT_COST_FACTOR
+    if process_family != "fdm":
+        from app.services.process_models import compute_process_costs
+        pc = compute_process_costs(process_family, geometry, quantity, material)
+    else:
+        pc = None
 
-    # ── 4. Labor cost (setup + surface finishing) ──────────────────────────
-    surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
-    surface_area_cost = surface_area_mm2 * price_per_area
-    startup_cost      = (startup_cost_base * precision_mul) / quantity
-    labor_cost        = (surface_area_cost + startup_cost) * LABOR_COST_FACTOR
+    if pc is not None:
+        material_cost  = pc["material_cost"]
+        machine_cost   = pc["machine_cost"] * precision_mul
+        support_cost   = pc["support_cost"]
+        # Surface-area finishing + amortized startup apply across processes.
+        surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
+        startup_cost      = (startup_cost_base * precision_mul) / quantity
+        labor_cost        = (pc["labor_cost"] + surface_area_mm2 * price_per_area + startup_cost) * LABOR_COST_FACTOR
+        filament_grams    = pc["mass_grams"]   # feeds shipping weight below
+    else:
+        # ── 1. Material cost — mass from extruded VOLUME × the chosen material's
+        #       density. filamentVolumeMm3 is density-independent slicer output;
+        #       filamentGrams (legacy, PLA-normalized) is only a fallback for old
+        #       slicer responses that lack the volume field.
+        filament_volume_mm3 = slicer.get("filamentVolumeMm3") or 0.0
+        if filament_volume_mm3 > 0:
+            filament_grams = filament_volume_mm3 * (density / 1000.0)
+        else:
+            filament_grams = slicer.get("filamentGrams", 0.0)
+        material_cost = filament_grams * rate_per_gram
+
+        # ── 2. Machine time cost ───────────────────────────────────────────
+        print_time_hrs = slicer.get("printTimeSeconds", 0.0) / 3600.0
+        machine_cost   = print_time_hrs * printer_cost_per_h * precision_mul
+
+        # ── 3. Support material cost ───────────────────────────────────────
+        support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)
+        support_grams   = support_vol_mm3 * (density / 1000.0)
+        support_cost    = support_grams * rate_per_gram * SUPPORT_COST_FACTOR
+
+        # ── 4. Labor cost (setup + surface finishing) ────────────────────────
+        surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
+        surface_area_cost = surface_area_mm2 * price_per_area
+        startup_cost      = (startup_cost_base * precision_mul) / quantity
+        labor_cost        = (surface_area_cost + startup_cost) * LABOR_COST_FACTOR
 
     # ── Subtotal (cost price) ──────────────────────────────────────────────
+    # The admin-configured Process.multiplier scales the whole cost base —
+    # a shop-level knob for a process running hotter/cooler than its model.
     cost_price = (
         material_cost
         + machine_cost
         + support_cost
         + labor_cost
-    )
+    ) * process_multiplier
 
     # ── Margin ─────────────────────────────────────────────────────────────
     margin_value = cost_price * (margin_pct / 100.0)

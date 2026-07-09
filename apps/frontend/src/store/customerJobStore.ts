@@ -94,6 +94,9 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
       infillPercent: config.infillPercent,
       precisionId: config.precisionId,
       quantity: config.quantity,
+      // Process keyword resolved from the chosen application (e.g. 'FDM', 'SLA') —
+      // the backend maps it to the matching cost model; absent → FDM.
+      processId: config.selectedProcessKey ?? undefined,
     },
   });
 
