@@ -29,14 +29,9 @@ function Model({ geometry, rotationDeg }: ModelProps) {
   }), []);
 
   if (geometry) {
-    // Center and scale the loaded geometry for local display
+    // Show the loaded geometry at its real physical size
     geometry.computeBoundingBox();
     geometry.computeVertexNormals();
-    const box = geometry.boundingBox!;
-    const size = new THREE.Vector3();
-    box.getSize(size);
-    const maxDim = Math.max(size.x, size.y, size.z) || 1;
-    const scale = 2 / maxDim;
 
     const rotationRad: [number, number, number] = rotationDeg 
       ? [
@@ -47,12 +42,11 @@ function Model({ geometry, rotationDeg }: ModelProps) {
       : [0, 0, 0];
 
     return (
-      <Center>
+      <Center top>
         <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
           <mesh
             geometry={geometry}
             material={material}
-            scale={[scale, scale, scale]}
             rotation={rotationRad}
             castShadow
             receiveShadow
@@ -175,15 +169,15 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
 
       {/* Ground */}
       <Grid
-        position={[0, -1.05, 0]}
-        args={[10, 10]}
-        cellSize={0.5}
-        cellThickness={0.5}
+        position={[0, 0, 0]}
+        args={[500, 500]}
+        cellSize={10}
+        cellThickness={1}
         cellColor="#1e293b"
-        sectionSize={2}
-        sectionThickness={1}
+        sectionSize={50}
+        sectionThickness={1.5}
         sectionColor="#334155"
-        fadeDistance={12}
+        fadeDistance={400}
         fadeStrength={1}
         followCamera={false}
       />
