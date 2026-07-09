@@ -15,10 +15,8 @@ interface ModelProps {
 function Model({ geometry, rotationDeg }: ModelProps) {
   const groupRef = useRef<THREE.Group>(null);
 
-  useFrame((state) => {
-    if (groupRef.current) {
-      groupRef.current.rotation.y = state.clock.elapsedTime * 0.2;
-    }
+  useFrame(() => {
+    // Removed auto-rotation so user can inspect the static real angle
   });
 
   const material = useMemo(() => new THREE.MeshStandardMaterial({
@@ -50,7 +48,7 @@ function Model({ geometry, rotationDeg }: ModelProps) {
 
     return (
       <Center>
-        <group ref={groupRef}>
+        <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
           <mesh
             geometry={geometry}
             material={material}
