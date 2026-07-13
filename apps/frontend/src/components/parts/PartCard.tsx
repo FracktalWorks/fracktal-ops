@@ -63,7 +63,7 @@ export function PartCard({
   };
 
   return (
-    <div className="bg-[#1a1a1a] rounded-xl overflow-hidden">
+    <div className="bg-card border border-border rounded-xl shadow-card overflow-hidden transition-all duration-300">
       {/* Main Card Content */}
       <div className="p-4">
         <div className="flex items-start gap-4">
@@ -78,19 +78,19 @@ export function PartCard({
             {/* Row 1: Name + Status + Library Badge */}
             <div className="flex items-center gap-2 flex-wrap">
               {/* Status Dot */}
-              <span className={cn('w-2 h-2 rounded-full shrink-0', statusColors[item.status])} />
+              <span className={cn('w-2 h-2 rounded-full shrink-0 shadow-sm', statusColors[item.status])} />
               
               {/* Part Name */}
               <button 
                 onClick={onOpenDrawer}
-                className="font-medium text-white hover:text-gray-300 transition-colors cursor-pointer"
+                className="font-medium text-foreground hover:text-primary transition-colors cursor-pointer"
               >
-                {item.name} <span className="text-gray-400">(Rev {item.revision})</span>
+                {item.name} <span className="text-muted-foreground">(Rev {item.revision})</span>
               </button>
 
               {/* Exists in Library Badge */}
               {item.existsInLibrary && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#333] text-xs text-gray-400">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-secondary text-xs text-muted-foreground border border-border/50">
                   Exists in library
                   <Lock className="h-3 w-3" />
                 </span>
@@ -98,17 +98,17 @@ export function PartCard({
             </div>
 
             {/* Row 2: Technology + Material + Dimensions */}
-            <div className="flex items-center gap-3 mt-1.5 text-sm text-gray-400 flex-wrap">
+            <div className="flex items-center gap-3 mt-1.5 text-sm text-muted-foreground flex-wrap">
               <span className="flex items-center gap-1">
                 <Settings2 className="h-3.5 w-3.5" />
                 {item.technology}
               </span>
               <span className="flex items-center gap-1">
-                <span className="text-gray-500">◈</span>
+                <span className="text-muted-foreground">◈</span>
                 {item.material}
               </span>
               <span className="flex items-center gap-1">
-                <span className="text-gray-500">⌐</span>
+                <span className="text-muted-foreground">⌐</span>
                 {formatDimensions(item.boundingBox, units)}
               </span>
             </div>
@@ -122,20 +122,20 @@ export function PartCard({
               />
 
               {/* Quantity Controls */}
-              <div className="flex items-center bg-[#2a2a2a] rounded-md">
+              <div className="flex items-center bg-secondary rounded-lg border border-border/50 shadow-sm">
                 <button
                   onClick={handleQuantityDecrement}
                   disabled={item.quantity <= 1}
-                  className="w-9 h-8 flex items-center justify-center text-gray-400 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                  className="w-9 h-8 flex items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-semibold"
                 >
                   <Minus className="h-4 w-4" />
                 </button>
-                <span className="w-10 text-center text-white font-medium">
+                <span className="w-10 text-center text-foreground font-medium">
                   {item.quantity}
                 </span>
                 <button
                   onClick={handleQuantityIncrement}
-                  className="w-9 h-8 flex items-center justify-center text-gray-400 hover:text-white transition-colors"
+                  className="w-9 h-8 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors font-semibold"
                 >
                   <Plus className="h-4 w-4" />
                 </button>
@@ -145,18 +145,18 @@ export function PartCard({
 
           {/* Price Section */}
           <div className="text-right shrink-0">
-            <div className="flex items-center gap-2">
-              <span className="text-xl font-bold text-white">
+            <div className="flex items-center gap-2 justify-end">
+              <span className="text-xl font-bold text-foreground font-mono">
                 ₹{item.totalPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
               </span>
               <button 
-                className="p-1.5 rounded hover:bg-[#333] transition-colors text-gray-400"
+                className="p-1.5 rounded hover:bg-secondary transition-colors text-muted-foreground hover:text-foreground"
                 title="Price Calculator"
               >
                 <Calculator className="h-4 w-4" />
               </button>
             </div>
-            <p className="text-sm text-gray-500 mt-0.5">
+            <p className="text-sm text-muted-foreground mt-0.5 font-medium">
               ₹{item.unitPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })} / per part
             </p>
           </div>
@@ -166,25 +166,25 @@ export function PartCard({
       {/* Comments Section */}
       <button
         onClick={onCommentsToggle}
-        className="w-full px-4 py-3 flex items-center justify-between border-t border-[#2a2a2a] hover:bg-[#1e1e1e] transition-colors"
+        className="w-full px-4 py-3 flex items-center justify-between border-t border-border hover:bg-secondary/40 transition-colors"
       >
-        <div className="flex items-center gap-2 text-gray-400">
+        <div className="flex items-center gap-2 text-muted-foreground">
           <MessageCircle className="h-4 w-4" />
-          <span className="text-sm">Comments</span>
+          <span className="text-sm font-medium">Comments</span>
         </div>
         {commentsExpanded ? (
-          <ChevronUp className="h-4 w-4 text-gray-500" />
+          <ChevronUp className="h-4 w-4 text-muted-foreground" />
         ) : (
-          <ChevronDown className="h-4 w-4 text-gray-500" />
+          <ChevronDown className="h-4 w-4 text-muted-foreground" />
         )}
       </button>
 
       {/* Expanded Comments */}
       {commentsExpanded && (
-        <div className="px-4 pb-4 border-t border-[#2a2a2a]">
+        <div className="px-4 pb-4 border-t border-border bg-secondary/20">
           <textarea
             placeholder="Add a comment..."
-            className="w-full mt-3 p-3 bg-[#222] rounded-lg text-sm text-white placeholder-gray-500 border-0 outline-none resize-none focus:ring-1 focus:ring-white/20"
+            className="w-full mt-3 p-3 bg-secondary/80 rounded-lg text-sm text-foreground placeholder:text-muted-foreground border border-border outline-none resize-none focus:ring-2 focus:ring-primary/20"
             rows={2}
           />
         </div>

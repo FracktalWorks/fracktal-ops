@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import axios from 'axios';
 import { useCustomerJobStore } from './customerJobStore';
 
-const BACKEND_BASE_URL = (import.meta as any).env?.VITE_API_URL || '';
+const BACKEND_BASE_URL = (import.meta as any).env?.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
 
 // =============================================================
 // PROJECT STORE
@@ -16,6 +16,7 @@ export type ProjectStatus = 'configuring' | 'needs_help' | 'in_review' | 'quoted
 
 export interface SavedProjectItem {
   id?: string;
+  fileId?: string;
   fileName: string;
   fileUrl?: string;
   materialName?: string;
@@ -27,6 +28,13 @@ export interface SavedProjectItem {
   quantity: number;
   unitPrice?: number;
   totalPrice?: number;
+  volumeMm3?: number;
+  surfaceAreaMm2?: number;
+  boundingBox?: [number, number, number];
+  isManifold?: boolean;
+  triangleCount?: number;
+  slicer?: any;
+  dfm?: any;
 }
 
 export interface SavedProject {
@@ -58,7 +66,7 @@ interface ProjectActions {
    * Add a brand-new project to the store and optionally sync to backend.
    * Returns the created project's local ID.
    */
-  addProject: (input: Omit<SavedProject, 'id' | 'name' | 'savedAt'>) => string;
+  addProject: (input: Omit<SavedProject, 'id' | 'savedAt'> & { name?: string }) => string;
   /**
    * Update an existing project in-store and optionally sync to backend.
    */
@@ -105,7 +113,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const project: SavedProject = {
           ...input,
           id,
-          name: generateProjectName(get().projects.length),
+          name: input.name?.trim() || generateProjectName(get().projects.length),
           savedAt: new Date().toISOString(),
         };
         set((state) => ({ projects: [...state.projects, project] }));

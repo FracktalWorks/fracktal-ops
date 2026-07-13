@@ -96,6 +96,7 @@ export type JobStatus = 'draft' | 'configuring' | 'ready' | 'ordered';
 // Job
 export interface Job {
   id: string;
+  name?: string;
   status: JobStatus;
   items: JobItem[];
   createdAt: Date;
