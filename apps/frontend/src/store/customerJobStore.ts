@@ -76,7 +76,9 @@ interface CustomerJobActions {
 // fabricating a number, so a stale/rough estimate never gets shown as if it were real.
 const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): Promise<MockPricing | null> => {
   if (!file.slicer) {
-    console.warn(`Cannot price "${file.name}" yet — no slicer analysis available.`);
+    // Transient/expected before the first Calculate runs a real slice —
+    // the card's Calculate button is the path that populates file.slicer.
+    console.debug(`Skipping price for "${file.name}" — no slicer analysis yet.`);
     return null;
   }
 

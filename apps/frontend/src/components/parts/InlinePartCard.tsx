@@ -16,7 +16,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
-import { analyzeFile as slicerAnalyze, uploadFiles } from '@/lib/api';
+import { analyzeFile as slicerAnalyze, uploadFiles, calculatePrice } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
 import {
@@ -90,6 +90,8 @@ export interface InlinePartCardProps {
     selectedProcessKey?: string | null;
   }) => void;
   onPriceCalculated?: (unitPrice: number, totalPrice: number) => void;
+  /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
+  onSlicerAnalyzed?: (slicer: SlicerData) => void;
   /** Called with the persistent Supabase URL once the file has been uploaded */
   onFileUploaded?: (url: string) => void;
   /** Place Order — navigate to checkout/orders */
@@ -139,6 +141,7 @@ export function InlinePartCard({
   onRemove,
   onConfigChange,
   onPriceCalculated,
+  onSlicerAnalyzed,
   onFileUploaded,
   onPlaceOrder,
   onGetHelp,
@@ -213,47 +216,12 @@ export function InlinePartCard({
   const mass = slicerResult?.slicer.filamentGrams ?? slicer?.filamentGrams ?? (volumeCm3 * density);
 
   // ── Calculate handler ─────────────────────────────────────────
+  // Real pipeline: fetch/upload the file → real CuraEngine slice at the
+  // selected config (material temps/density, layer height, infill) →
+  // real /pricing/calculate (DB-configured engine). No client-side math.
   const handleCalculate = async () => {
     setIsCalculating(true);
     setCalcError(null);
-
-    // --- MOCK DATA FOR DEMO ---
-    setTimeout(() => {
-      const mockSlicerResult = {
-        slicer: {
-          printTimeSeconds: 7800, // 3h 0m
-          filamentGrams: 6.1,
-          filamentMeters: 2.0,
-          layers: 81,
-          supportVolumeMm3: 1548.38, 
-        }
-      };
-      setSlicerResult(mockSlicerResult as any);
-
-      const materialCost = 48.50;
-      const supportCost = 1.92;
-      const unitPrice = 50.42;
-      const totalPrice = unitPrice * quantity;
-
-      setCalcResult({
-        material_cost: materialCost,
-        machineTime_price: 0,
-        support_cost: supportCost,
-        labor_cost: 0,
-        margin_price: 0,
-        marginPercent: 0,
-        unit_price: unitPrice,
-        total_price: totalPrice,
-        shipping_price: 0,
-        calculatedPrice: unitPrice,
-        minimumApplied: false,
-      });
-
-      onPriceCalculated?.(unitPrice, totalPrice);
-      setIsCalculating(false);
-    }, 1500);
-    return;
-    // --- END MOCK DATA FOR DEMO ---
 
     let fileToAnalyze = rawFile;
 
@@ -343,48 +311,44 @@ export function InlinePartCard({
         ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
         : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
 
+      const selectedMat = materials.find((m) => m.id === materialId);
+
+      // Slice at the ACTUAL configuration — layer height, infill, and the
+      // material's real physics (density/diameter/temps resolved from the
+      // slicer's material library by name, e.g. "CF Nylon" → cf-nylon).
       const analysis = await slicerAnalyze({
         file: fileToAnalyze,
         infillPercent,
-        layerHeight: precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2,
-        qualityType: precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal',
+        layerHeight: resolvedLayerHeight,
+        qualityType: resolvedQualityType,
         supportEnabled: true,
+        materialKey: selectedMat?.name,
       });
       setSlicerResult(analysis);
+      // Persist to the store so config changes can reprice without re-slicing
+      onSlicerAnalyzed?.(analysis.slicer as SlicerData);
 
-      const selectedMat = materials.find((m) => m.id === materialId);
-      const pricePerGram = selectedMat?.pricePerGram ?? 2.5;
-
-      const massGrams = analysis.slicer.filamentGrams;
-      const supportVol = analysis.slicer.supportVolumeMm3;
-
-      const materialCost = massGrams * pricePerGram;
-      const supportCost = (supportVol * 0.00124) * pricePerGram;
-
-      const unitPrice = materialCost + supportCost;
-      const totalPrice = unitPrice * quantity;
-
-      setCalcResult({
-        material_cost: materialCost,
-        machineTime_price: 0,
-        support_cost: supportCost,
-        labor_cost: 0,
-        margin_price: 0,
-        marginPercent: 0,
-        unit_price: unitPrice,
-        total_price: totalPrice,
-        shipping_price: 0,
-        calculatedPrice: unitPrice,
-        minimumApplied: false,
+      // Price on the server — single source of truth (DB-configured engine).
+      const pricing = await calculatePrice({
+        geometry: analysis.geometry,
+        slicer: analysis.slicer,
+        config: {
+          materialId: selectedMat?.name ?? materialId,
+          infillPercent,
+          precisionId: resolvedQualityType === 'normal' ? 'standard' : resolvedQualityType,
+          quantity,
+          processId: selectedProcessKey ?? undefined,
+        },
       });
 
-      onPriceCalculated?.(unitPrice, totalPrice);
+      setCalcResult(pricing);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
         e?.response?.data?.detail ??
         e?.message ??
-        'Calculation failed. Is the slicer service running on port 8003?';
+        'Calculation failed. Are the backend (8001) and slicer service (8002) running?';
       setCalcError(msg);
     } finally {
       setIsCalculating(false);

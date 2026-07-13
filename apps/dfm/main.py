@@ -97,6 +97,7 @@ async def analyze_full(
     thinWallLimit: float = Form(0.4, description="Minimum wall thickness limit in mm"),
     thinWallSamples: int = Form(1000, description="Number of surface samples for thin wall check"),
     autoOrient: bool = Form(False, description="Whether to run auto-orient analysis"),
+    useSlicerForOrient: bool = Form(False, description="Score top orientation candidates with real slices (slow: 1-5 min). Off = geometry-only scoring (seconds), which uses largest-face + stability heuristics."),
     printerId: str = Form("julia_basic", description="Printer ID for slicer (auto-orient only)"),
     layerHeight: float = Form(0.2, description="Layer height in mm (auto-orient only)"),
     infillPercent: int = Form(20, description="Infill percentage (auto-orient only)"),
@@ -106,6 +107,10 @@ async def analyze_full(
 
     Returns overhang detection, thin wall analysis, manifold check, and
     optionally auto-orient results with an overall printability score.
+
+    Auto-orient defaults to geometry-only scoring so this endpoint stays
+    fast enough for upload-time UX; pass useSlicerForOrient=true for the
+    slicer-verified ranking (internal/batch use).
     """
     temp_path = await _save_upload_to_temp(file)
     try:
@@ -123,7 +128,7 @@ async def analyze_full(
             thin_wall_limit_mm=thinWallLimit,
             thin_wall_samples=thinWallSamples,
             run_auto_orient=autoOrient,
-            slicer_service_url=SLICER_SERVICE_URL if autoOrient else None,
+            slicer_service_url=SLICER_SERVICE_URL if (autoOrient and useSlicerForOrient) else None,
             slicer_config=slicer_config,
         )
 

@@ -313,7 +313,9 @@ export const analyzeDFM = async (
   formData.append('autoOrient', String(autoOrient));
 
   const response = await dfmClient.post<DFMAnalysisResult>('/analyze', formData, {
-    timeout: 60000, // increased timeout for auto orient
+    // Auto-orient is geometry-only on this endpoint (seconds); the margin is
+    // for very large meshes where thin-wall ray casting dominates.
+    timeout: 120000,
   });
   return response.data;
 };
