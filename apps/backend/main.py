@@ -20,6 +20,7 @@ from app.api.routes import customer
 from app.api.routes import quotes
 from app.api.routes import auth
 from app.api.routes import pricing
+from app.api.routes import engine_config
 
 logger = logging.getLogger("uvicorn")
 
@@ -60,6 +61,7 @@ app.include_router(customer.router,         prefix="/api/customers",       tags=
 app.include_router(quotes.router,           prefix="/api/quotes",          tags=["quotes"])
 app.include_router(auth.router,             prefix="/api/auth",            tags=["auth"])
 app.include_router(pricing.router,          prefix="/api/pricing",         tags=["pricing"])
+app.include_router(engine_config.router,    prefix="/api/admin/engine",    tags=["engine-config"])
 
 def main():
     print("Hello from Backend")

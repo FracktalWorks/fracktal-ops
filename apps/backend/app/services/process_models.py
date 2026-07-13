@@ -154,10 +154,9 @@ def _bbox_volume_mm3(geometry: dict) -> float:
     return 0.0
 
 
-def _vat_model(family: str, geometry: dict, quantity: int, material: dict) -> dict:
+def _vat_model(family: str, geometry: dict, quantity: int, material: dict, p: dict) -> dict:
     """SLA and DLP share vat-photopolymerization structure; they differ in the
     per-layer time law (laser traces area; projector cures the whole layer)."""
-    p = PROCESS_PARAMS[family]
     volume_mm3 = float(geometry.get("volumeMm3") or 0.0)
     height_mm = _bbox_height_mm(geometry)
     layers = max(1, int(height_mm / p["layer_height_mm"])) if height_mm else 1
@@ -186,10 +185,9 @@ def _vat_model(family: str, geometry: dict, quantity: int, material: dict) -> di
     }
 
 
-def _powder_bed_model(family: str, geometry: dict, quantity: int, material: dict) -> dict:
+def _powder_bed_model(family: str, geometry: dict, quantity: int, material: dict, p: dict) -> dict:
     """SLS / MJF: no supports; machine time is per-build recoat over height,
     amortized by this part's share of a packed build; powder refresh economics."""
-    p = PROCESS_PARAMS[family]
     volume_mm3 = float(geometry.get("volumeMm3") or 0.0)
     height_mm = _bbox_height_mm(geometry)
     layers = max(1, int(height_mm / p["layer_height_mm"])) if height_mm else 1
@@ -214,8 +212,7 @@ def _powder_bed_model(family: str, geometry: dict, quantity: int, material: dict
     }
 
 
-def _polyjet_model(geometry: dict, quantity: int, material: dict) -> dict:
-    p = PROCESS_PARAMS["polyjet"]
+def _polyjet_model(geometry: dict, quantity: int, material: dict, p: dict) -> dict:
     volume_mm3 = float(geometry.get("volumeMm3") or 0.0)
     height_mm = _bbox_height_mm(geometry)
     layers = max(1, int(height_mm / p["layer_height_mm"])) if height_mm else 1
@@ -241,10 +238,9 @@ def _polyjet_model(geometry: dict, quantity: int, material: dict) -> dict:
     }
 
 
-def _vacuum_casting_model(geometry: dict, quantity: int, material: dict) -> dict:
+def _vacuum_casting_model(geometry: dict, quantity: int, material: dict, p: dict) -> dict:
     """Mold economics dominate: one silicone mold amortizes over min(quantity,
     lifespan) casts; each cast then costs PU + manual labor + chamber time."""
-    p = PROCESS_PARAMS["vacuum_casting"]
     volume_mm3 = float(geometry.get("volumeMm3") or 0.0)
     bbox_cm3 = _bbox_volume_mm3(geometry) / 1000.0
 
@@ -267,17 +263,31 @@ def _vacuum_casting_model(geometry: dict, quantity: int, material: dict) -> dict
     }
 
 
-def compute_process_costs(family: str, geometry: dict, quantity: int, material: dict) -> dict | None:
+def compute_process_costs(
+    family: str,
+    geometry: dict,
+    quantity: int,
+    material: dict,
+    params_override: dict | None = None,
+) -> dict | None:
     """Dispatch to the family's cost model. Returns None for unknown families
-    (and for 'fdm', which is priced from real slicer output in pricing_engine)."""
+    (and for 'fdm', which is priced from real slicer output in pricing_engine).
+
+    params_override: DB-configured ProcessParameter rows for this family,
+    merged over the code defaults — finance tunes these from the admin
+    portal without a deploy (docs/PRICING-ENGINE-V2-PROPOSAL.md P1).
+    """
     quantity = max(int(quantity or 1), 1)
     material = material or {}
+    if family not in PROCESS_PARAMS:
+        return None
+    p = {**PROCESS_PARAMS[family], **(params_override or {})}
     if family in ("sla", "dlp"):
-        return _vat_model(family, geometry, quantity, material)
+        return _vat_model(family, geometry, quantity, material, p)
     if family in ("sls", "mjf"):
-        return _powder_bed_model(family, geometry, quantity, material)
+        return _powder_bed_model(family, geometry, quantity, material, p)
     if family == "polyjet":
-        return _polyjet_model(geometry, quantity, material)
+        return _polyjet_model(geometry, quantity, material, p)
     if family == "vacuum_casting":
-        return _vacuum_casting_model(geometry, quantity, material)
+        return _vacuum_casting_model(geometry, quantity, material, p)
     return None

@@ -24,7 +24,7 @@ const adminNavItems = [
   { icon: Layers, label: 'Processes', path: '/admin/processes' },
   { icon: Gauge, label: 'Infill & Precision', path: '/admin/infill' },
   { icon: Printer, label: 'Printers', path: '/admin/printers' },
-  { icon: Code2, label: 'Pricing Engine', path: '/admin/pricing' },
+  { icon: Code2, label: 'Pricing Engine', path: '/admin/engine' },
   { icon: Settings, label: 'Settings', path: '/admin/settings' },
 ];
 

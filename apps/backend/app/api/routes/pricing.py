@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.services.pricing_engine import calculate_price
 from app.services.process_models import resolve_process_family
+from app.services import config as engine_config
 from typing import Optional
 
 router = APIRouter()
@@ -139,6 +140,9 @@ async def calculate_price_endpoint(request: PriceRequest):
         payload["resolvedPrinter"] = resolved_printer
     if resolved_process:
         payload["resolvedProcess"] = resolved_process
+    # DB-configured engine settings + process params (cached; falls back to
+    # the engine's code defaults if config is empty/unavailable).
+    payload["resolvedConfig"] = await engine_config.get_config()
 
     try:
         price_data = calculate_price(payload)

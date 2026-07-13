@@ -229,9 +229,18 @@ Phasio because its parametric equations "hallucinated" prices):
   slicer path. `Process.multiplier` (admin knob) scales the whole cost base.
 
 **Open follow-ups (next up when asked):**
-19. Tune `PROCESS_PARAMS` in `process_models.py` against real shop costs,
-    then migrate them into the DB (per-Process parameter table + admin UI)
-    so finance can adjust without deploys.
+19. ✅ **Phase 1 shipped 2026-07-10** (see docs/PRICING-ENGINE-V2-PROPOSAL.md):
+    config tables (`EngineSetting`/`ProcessParameter`/`DfmRule`/
+    `PostProcessingCharge`) live in DB (69 seeded rows matching the old
+    constants), `app/services/config.py` cache (TTL + write invalidation),
+    engine reads DB values with code-constant fallback, admin CRUD under
+    `/api/admin/engine/*` with min/max validation, and the Admin → Pricing
+    Engine page (4 tabs). Verified live: margin edit reflected in next quote
+    without restart. **Still open:** tuning the seeded process params against
+    real shop costs (they're engineering estimates); DfmRule/charge rows are
+    stored but *evaluation wiring* is Phase 2–3. NOTE: teammate's
+    `pricing_configurations` table (from the `backend` branch) overlaps in
+    intent — preserved in schema, needs reconciliation with its author.
 20. Author real per-variant quality profiles under
     `apps/slicer-service/profiles/quality/` for julia_basic/intermediate/
     advanced/plus/pro_single/snowflake/twin_dragon_600/volterra_dual —

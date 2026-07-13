@@ -313,6 +313,55 @@ class TestMultiProcessModels(unittest.TestCase):
         self.assertEqual(plain["unit_price"], explicit["unit_price"])
 
 
+class TestResolvedConfigOverrides(unittest.TestCase):
+    """
+    Phase 1 (Pricing Engine V2): DB-configured values arrive via
+    payload['resolvedConfig'] and override code constants; absent config
+    must leave behavior byte-identical to the constants.
+    """
+
+    def test_no_config_is_identical_to_defaults(self):
+        plain = calculate_price(make_payload())
+        empty = calculate_price(make_payload(resolvedConfig={"settings": {}, "processParams": {}}))
+        self.assertEqual(plain, empty)
+
+    def test_engine_setting_overrides_margin(self):
+        result = calculate_price(make_payload(
+            resolvedConfig={"settings": {"default_margin_percent": 60.0}}))
+        self.assertEqual(result["marginPercent"], 60.0)
+
+    def test_material_override_still_beats_engine_setting(self):
+        result = calculate_price(make_payload(
+            resolvedMaterial={"ratePerGram": 3.5, "marginPercent": 10.0},
+            resolvedConfig={"settings": {"default_margin_percent": 60.0}}))
+        self.assertEqual(result["marginPercent"], 10.0)
+
+    def test_minimum_price_floor_is_configurable(self):
+        tiny = make_payload(slicer={"filamentGrams": 0.1, "printTimeSeconds": 10.0, "supportVolumeMm3": 0.0},
+                            geometry={"surfaceAreaMm2": 10.0})
+        tiny["resolvedConfig"] = {"settings": {"minimum_unit_price": 500.0}}
+        result = calculate_price(tiny)
+        self.assertEqual(result["unit_price"], 500.0)
+        self.assertTrue(result["minimumApplied"])
+
+    def test_precision_factor_is_configurable(self):
+        base = calculate_price(make_payload())
+        doubled = calculate_price(make_payload(
+            resolvedConfig={"settings": {"precision_factor_standard": 2.0}}))
+        self.assertAlmostEqual(
+            doubled["break_down"]["machineTime_price"],
+            base["break_down"]["machineTime_price"] * 2.0, delta=0.01)
+
+    def test_process_param_override_changes_non_fdm_price(self):
+        base = calculate_price(make_process_payload("sls"))
+        tuned = make_process_payload("sls")
+        tuned["resolvedConfig"] = {"settings": {}, "processParams": {
+            "sls": {"machine_cost_per_hour": 4000.0}}}
+        result = calculate_price(tuned)
+        self.assertGreater(result["break_down"]["machineTime_price"],
+                           base["break_down"]["machineTime_price"] * 5)
+
+
 class TestProcessFamilyResolution(unittest.TestCase):
     def test_resolves_phasio_style_names(self):
         from app.services.process_models import resolve_process_family

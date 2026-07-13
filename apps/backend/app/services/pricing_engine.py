@@ -62,6 +62,15 @@ def calculate_price(payload: dict) -> dict:
     slicer   = payload["slicer"]
     config   = payload["config"]
 
+    # ── Engine settings: DB-configured values injected by the route (like
+    #    resolvedMaterial); code constants remain the fallback so this stays
+    #    a pure function and works without any config (tests, scripts).
+    engine = (payload.get("resolvedConfig") or {}).get("settings", {})
+
+    def _setting(key: str, default: float) -> float:
+        val = engine.get(key)
+        return float(val) if val is not None else default
+
     # ── Resolve lookups ────────────────────────────────────────────────────
     precision_id = config.get("precisionId", "standard")
     quantity     = max(int(config.get("quantity", 1)), 1)
@@ -69,14 +78,18 @@ def calculate_price(payload: dict) -> dict:
     material = payload.get("resolvedMaterial", {})
     printer  = payload.get("resolvedPrinter", {})
 
-    precision_mul = PRECISION_FACTORS.get(precision_id, 1.0)
+    precision_mul = _setting(
+        f"precision_factor_{precision_id}",
+        PRECISION_FACTORS.get(precision_id, 1.0),
+    )
 
-    # ── Pull per-material pricing variables (with safe defaults) ───────────
-    margin_pct         = _get(material, "marginPercent",      DEFAULT_MARGIN_PERCENT)
-    price_per_area     = _get(material, "pricePerArea",       DEFAULT_PRICE_PER_AREA)
-    startup_cost_base  = _get(material, "startupCostBase",    DEFAULT_STARTUP_COST_BASE)
-    rate_per_gram      = _get(material, "ratePerGram",        3.5)
-    density            = _get(material, "density",            1.24)
+    # ── Pull per-material pricing variables (material override → engine
+    #    setting → code default) ────────────────────────────────────────────
+    margin_pct         = _get(material, "marginPercent",      _setting("default_margin_percent", DEFAULT_MARGIN_PERCENT))
+    price_per_area     = _get(material, "pricePerArea",       _setting("price_per_area", DEFAULT_PRICE_PER_AREA))
+    startup_cost_base  = _get(material, "startupCostBase",    _setting("startup_cost_base", DEFAULT_STARTUP_COST_BASE))
+    rate_per_gram      = _get(material, "ratePerGram",        _setting("default_rate_per_gram", 3.5))
+    density            = _get(material, "density",            _setting("default_density", 1.24))
 
     # ── Machine hourly rate: the machine owns its economics ────────────────
     # Precedence: explicit per-material override (admin exception, e.g. a
@@ -88,7 +101,7 @@ def calculate_price(payload: dict) -> dict:
     elif printer.get("costPerHour") is not None:
         printer_cost_per_h = float(printer["costPerHour"])
     else:
-        printer_cost_per_h = DEFAULT_PRINTER_COST_PER_HR
+        printer_cost_per_h = _setting("default_printer_cost_per_hour", DEFAULT_PRINTER_COST_PER_HR)
 
     # ── Process dispatch ────────────────────────────────────────────────────
     # FDM (the default) prices from REAL slicer output. Every other family
@@ -100,7 +113,9 @@ def calculate_price(payload: dict) -> dict:
 
     if process_family != "fdm":
         from app.services.process_models import compute_process_costs
-        pc = compute_process_costs(process_family, geometry, quantity, material)
+        param_overrides = (payload.get("resolvedConfig") or {}).get("processParams", {}).get(process_family)
+        pc = compute_process_costs(process_family, geometry, quantity, material,
+                                   params_override=param_overrides)
     else:
         pc = None
 
@@ -132,7 +147,7 @@ def calculate_price(payload: dict) -> dict:
         # ── 3. Support material cost ───────────────────────────────────────
         support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)
         support_grams   = support_vol_mm3 * (density / 1000.0)
-        support_cost    = support_grams * rate_per_gram * SUPPORT_COST_FACTOR
+        support_cost    = support_grams * rate_per_gram * _setting("support_cost_factor", SUPPORT_COST_FACTOR)
 
         # ── 4. Labor cost (setup + surface finishing) ────────────────────────
         surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
@@ -157,8 +172,9 @@ def calculate_price(payload: dict) -> dict:
     calculated_unit = cost_price + margin_value
 
     # ── Enforce minimum price ──────────────────────────────────────────────
-    minimum_applied = calculated_unit < MINIMUM_UNIT_PRICE
-    unit_price = max(calculated_unit, MINIMUM_UNIT_PRICE)
+    min_unit_price = _setting("minimum_unit_price", MINIMUM_UNIT_PRICE)
+    minimum_applied = calculated_unit < min_unit_price
+    unit_price = max(calculated_unit, min_unit_price)
 
     # ── Recalculate margin after minimum floor ─────────────────────────────
     if minimum_applied:
@@ -169,8 +185,8 @@ def calculate_price(payload: dict) -> dict:
     total_price = unit_price * quantity
 
     # ── 5. Shipping price ──────────────────────────────────────────────────
-    gross_weight_kg  = (filament_grams * SHIPPING_WEIGHT_BUFFER * quantity) / 1000.0
-    shipping_price   = max(gross_weight_kg * SHIPPING_RATE_PER_KG, SHIPPING_MINIMUM)
+    gross_weight_kg  = (filament_grams * _setting("shipping_weight_buffer", SHIPPING_WEIGHT_BUFFER) * quantity) / 1000.0
+    shipping_price   = max(gross_weight_kg * _setting("shipping_rate_per_kg", SHIPPING_RATE_PER_KG), _setting("shipping_minimum", SHIPPING_MINIMUM))
 
     # ── Round all monetary values to 2 decimal places ─────────────────────
     return {
