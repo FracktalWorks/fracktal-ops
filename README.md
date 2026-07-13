@@ -9,47 +9,42 @@ A fully automated, ultra-accurate quoting system for Fracktal Works that generat
 ```
 fracktal-quotes/
 ├── apps/
-│   ├── frontend/          # React + Vite + Tailwind (ACTIVE)
-│   ├── backend/           # FastAPI (Python) - TODO
-│   ├── slicer-service/    # CuraEngine microservice - TODO
-│   └── pricing-engine/    # TypeScript pricing sandbox - TODO
-├── packages/
-│   ├── types/             # Shared TypeScript types - TODO
-│   └── utils/             # Shared utilities - TODO
-├── infra/
-│   └── docker/            # Docker configs - TODO
-└── scripts/               # Dev automation - TODO
+│   ├── frontend/          # React + Vite + Tailwind
+│   ├── backend/           # FastAPI (Python) + Prisma/Postgres
+│   ├── slicer-service/    # CuraEngine microservice
+│   └── dfm/               # Design-for-Manufacturing analysis service
+├── docs/                  # WORKFLOW.md
+└── docker-compose.yml     # wires backend + slicer-service
 ```
+
+Each app manages its own dependencies independently (no root npm workspace) —
+`apps/frontend` via npm, `apps/backend`/`apps/dfm`/`apps/slicer-service` via
+`uv`. See `CLAUDE.md` for per-app run/test commands.
 
 ## 🚀 Quick Start
 
 ### Prerequisites
 
-- Node.js >= 18
-- npm >= 9
+- Node.js >= 18, npm >= 9 (frontend)
+- Python >= 3.11, [uv](https://docs.astral.sh/uv/) (backend, dfm, slicer-service)
 
-### Development
+### Frontend
 
 ```bash
-# Install dependencies
+cd apps/frontend
 npm install
-
-# Start frontend dev server
-npm run dev
-
-# Build for production
-npm run build
+npm run dev      # dev server
+npm run build    # production build
 ```
 
-### Frontend Only
+### Backend / DFM / Slicer-service
+
+Each is a `uv`-managed Python project:
 
 ```bash
-# Navigate to frontend
-cd apps/frontend
-
-# Install and run
-npm install
-npm run dev
+cd apps/backend   # or apps/dfm, apps/slicer-service
+uv sync
+uv run uvicorn main:app --reload --port 8001   # port varies per service, see CLAUDE.md
 ```
 
 ## 🔧 Tech Stack
@@ -62,14 +57,12 @@ npm run dev
 | State | Zustand |
 | Routing | React Router v6 |
 
-## 📦 Workspaces
+## 📦 Apps
 
-This is a monorepo managed with npm workspaces.
-
-- `apps/frontend` - React frontend (active)
-- `apps/backend` - FastAPI backend (planned)
-- `apps/slicer-service` - Slicer microservice (planned)
-- `apps/pricing-engine` - Pricing sandbox (planned)
+- `apps/frontend` - React frontend
+- `apps/backend` - FastAPI backend
+- `apps/slicer-service` - CuraEngine slicer microservice
+- `apps/dfm` - Design-for-Manufacturing analysis service
 
 ## 📄 License
 

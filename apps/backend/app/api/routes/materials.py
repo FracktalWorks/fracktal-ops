@@ -18,6 +18,11 @@ class MaterialCreate(BaseModel):
     pricePerGram: int                # price in ₹ per gram
     description: Optional[str] = None
     isActive: bool = True
+    # Per-material pricing overrides — omit/null to fall back to pricing_engine's global defaults
+    marginPercent: Optional[float] = None
+    pricePerArea: Optional[float] = None
+    startupCostBase: Optional[float] = None
+    printerCostPerHour: Optional[float] = None
 
 
 class MaterialUpdate(BaseModel):
@@ -27,6 +32,10 @@ class MaterialUpdate(BaseModel):
     pricePerGram: Optional[int] = None
     description: Optional[str] = None
     isActive: Optional[bool] = None
+    marginPercent: Optional[float] = None
+    pricePerArea: Optional[float] = None
+    startupCostBase: Optional[float] = None
+    printerCostPerHour: Optional[float] = None
 
 
 # ──────────────────────────────────────────────
@@ -74,6 +83,10 @@ async def create_material(body: MaterialCreate):
                 "pricePerGram": body.pricePerGram,
                 "description": body.description,
                 "isActive": body.isActive,
+                "marginPercent": body.marginPercent,
+                "pricePerArea": body.pricePerArea,
+                "startupCostBase": body.startupCostBase,
+                "printerCostPerHour": body.printerCostPerHour,
             }
         )
         return {"message": "Material created successfully", "material": material}

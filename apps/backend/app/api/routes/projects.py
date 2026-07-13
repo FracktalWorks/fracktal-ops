@@ -1,7 +1,8 @@
 from typing import Optional, List
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
+from app.api.routes.auth import require_role
 
 router = APIRouter()
 
@@ -46,9 +47,15 @@ class ProjectUpdate(BaseModel):
 # GET  /  — List all projects (optionally filter by customerEmail)
 # ──────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def get_projects(customerEmail: Optional[str] = None):
-    """Return all projects, newest first. Optionally filter by customer email."""
+    """
+    Return all projects, newest first. Optionally filter by customer email.
+    Internal/admin only — unfiltered this would leak every customer's PII and
+    pricing. Per-project reads (GET /{project_id}) stay unauthenticated since
+    the guest checkout flow depends on unauthenticated project creation/access
+    scoped by an unguessable UUID.
+    """
     try:
         where = {}
         if customerEmail:

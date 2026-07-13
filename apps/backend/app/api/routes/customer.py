@@ -18,12 +18,14 @@ Additional CRUD:
    GET  /api/customers/orders/{id} — get a single order with its items
 """
 
+import logging
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn")
 
 
 # ──────────────────────────────────────────────
@@ -401,8 +403,13 @@ async def place_order(body: CheckoutRequest):
                     where={"id": resolved_project_id},
                     data={"status": "ordered"},
                 )
-            except Exception:
-                pass  # Non-fatal: order is placed even if project update fails
+            except Exception as e:
+                # Non-fatal: the order is placed either way, but a project stuck in its
+                # old status is confusing for internal staff — make it visible in logs.
+                logger.error(
+                    f"Order {order.orderNumber} placed, but failed to mark project "
+                    f"{resolved_project_id} as ordered: {e}"
+                )
 
         return {
             "message":     "Order placed successfully",

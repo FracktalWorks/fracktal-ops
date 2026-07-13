@@ -134,51 +134,55 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
         </div>
       </div>
 
-      {/* Debug Section */}
-      <button
-        onClick={() => setShowDebug(!showDebug)}
-        className="w-full flex items-center justify-between px-6 py-3 border-t border-border text-sm text-muted-foreground hover:bg-muted/30 transition-colors group"
-      >
-        <span className="flex items-center gap-2">
-          <span className="font-mono text-xs">{ }</span>
-          Slicer Debug
-        </span>
-        <ChevronDown className={cn(
-          'h-4 w-4 transition-transform duration-200',
-          showDebug && 'rotate-180'
-        )} />
-      </button>
-      
-      <div className={cn(
-        'overflow-hidden transition-all duration-300',
-        showDebug ? 'max-h-64 opacity-100' : 'max-h-0 opacity-0'
-      )}>
-        <div className="px-6 pb-4">
-          <div className="rounded-lg bg-muted/30 border border-border/50 p-4 font-mono text-xs space-y-2">
-            {(slicerData ? [
-              { key: 'print_time_s',       value: slicerData.slicer.printTimeSeconds.toFixed(0) },
-              { key: 'filament_grams',     value: slicerData.slicer.filamentGrams.toFixed(2) },
-              { key: 'filament_meters',    value: slicerData.slicer.filamentMeters.toFixed(2) },
-              { key: 'support_vol_mm3',    value: slicerData.slicer.supportVolumeMm3.toFixed(0) },
-              { key: 'infill_vol_mm3',     value: slicerData.slicer.infillVolumeMm3.toFixed(0) },
-              { key: 'layers',             value: String(slicerData.slicer.layers) },
-              { key: 'volume_mm3',         value: slicerData.geometry.volumeMm3.toFixed(0) },
-              { key: 'surface_area_mm2',   value: slicerData.geometry.surfaceAreaMm2.toFixed(0) },
-              { key: 'triangle_count',     value: String(slicerData.geometry.triangleCount) },
-            ] : [
-              { key: 'print_time_s',    value: '—' },
-              { key: 'filament_grams',  value: '—' },
-              { key: 'support_vol_mm3', value: '—' },
-              { key: 'layers',          value: '—' },
-            ]).map((item) => (
-              <div key={item.key} className="flex justify-between items-center">
-                <span className="text-muted-foreground">{item.key}</span>
-                <span className="text-primary">{item.value}</span>
+      {/* Debug Section — dev builds only; this component is customer-facing in production */}
+      {import.meta.env.DEV && (
+        <>
+          <button
+            onClick={() => setShowDebug(!showDebug)}
+            className="w-full flex items-center justify-between px-6 py-3 border-t border-border text-sm text-muted-foreground hover:bg-muted/30 transition-colors group"
+          >
+            <span className="flex items-center gap-2">
+              <span className="font-mono text-xs">{ }</span>
+              Slicer Debug
+            </span>
+            <ChevronDown className={cn(
+              'h-4 w-4 transition-transform duration-200',
+              showDebug && 'rotate-180'
+            )} />
+          </button>
+
+          <div className={cn(
+            'overflow-hidden transition-all duration-300',
+            showDebug ? 'max-h-64 opacity-100' : 'max-h-0 opacity-0'
+          )}>
+            <div className="px-6 pb-4">
+              <div className="rounded-lg bg-muted/30 border border-border/50 p-4 font-mono text-xs space-y-2">
+                {(slicerData ? [
+                  { key: 'print_time_s',       value: slicerData.slicer.printTimeSeconds.toFixed(0) },
+                  { key: 'filament_grams',     value: slicerData.slicer.filamentGrams.toFixed(2) },
+                  { key: 'filament_meters',    value: slicerData.slicer.filamentMeters.toFixed(2) },
+                  { key: 'support_vol_mm3',    value: slicerData.slicer.supportVolumeMm3.toFixed(0) },
+                  { key: 'infill_vol_mm3',     value: slicerData.slicer.infillVolumeMm3.toFixed(0) },
+                  { key: 'layers',             value: String(slicerData.slicer.layers) },
+                  { key: 'volume_mm3',         value: slicerData.geometry.volumeMm3.toFixed(0) },
+                  { key: 'surface_area_mm2',   value: slicerData.geometry.surfaceAreaMm2.toFixed(0) },
+                  { key: 'triangle_count',     value: String(slicerData.geometry.triangleCount) },
+                ] : [
+                  { key: 'print_time_s',    value: '—' },
+                  { key: 'filament_grams',  value: '—' },
+                  { key: 'support_vol_mm3', value: '—' },
+                  { key: 'layers',          value: '—' },
+                ]).map((item) => (
+                  <div key={item.key} className="flex justify-between items-center">
+                    <span className="text-muted-foreground">{item.key}</span>
+                    <span className="text-primary">{item.value}</span>
+                  </div>
+                ))}
               </div>
-            ))}
+            </div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 }

@@ -5,6 +5,7 @@ Tests for all 4 core DFM checks using synthetic trimesh primitives.
 """
 
 import unittest
+from unittest.mock import patch, AsyncMock, MagicMock
 import asyncio
 import tempfile
 import os
@@ -242,6 +243,51 @@ class TestAutoOrient(unittest.TestCase):
             )
 
             self.assertGreaterEqual(result.original_overhang_percentage, 0.0)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    def test_auto_orient_slicer_scoring_only_hits_top_k_concurrently(self):
+        """
+        With a slicer_service_url set, auto_orient should only call the slicer for
+        the top-K candidates by geometry-only overhang (not all ~36), and should
+        call them concurrently rather than one at a time.
+        """
+        mesh = trimesh.creation.icosphere(subdivisions=2, radius=10.0)
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+
+        concurrent_calls = {"current": 0, "max_seen": 0}
+
+        async def fake_post(self, url, files=None, data=None, timeout=None):
+            concurrent_calls["current"] += 1
+            concurrent_calls["max_seen"] = max(concurrent_calls["max_seen"], concurrent_calls["current"])
+            await asyncio.sleep(0.01)  # simulate network/slice latency
+            concurrent_calls["current"] -= 1
+
+            response = MagicMock()
+            response.status_code = 200
+            response.json.return_value = {
+                "slicer": {"printTimeSeconds": 1000.0, "supportVolumeMm3": 500.0}
+            }
+            return response
+
+        try:
+            with patch("httpx.AsyncClient.post", new=fake_post):
+                result = asyncio.get_event_loop().run_until_complete(
+                    auto_orient(
+                        tmp,
+                        threshold_angle_deg=45.0,
+                        slicer_service_url="http://fake-slicer:8002",
+                        slicer_config={"printerId": "julia_basic"},
+                    )
+                )
+
+            scored = [c for c in result.candidates if c.estimated_print_time_sec is not None]
+            self.assertEqual(len(scored), 5)  # SLICER_SCORE_TOP_K
+            self.assertGreater(concurrent_calls["max_seen"], 1)  # actually ran concurrently
+            self.assertLessEqual(concurrent_calls["max_seen"], 3)  # bounded by the semaphore
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)

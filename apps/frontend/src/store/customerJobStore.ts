@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useAdminStore } from './adminStore';
+import { calculatePrice } from '@/lib/api';
 import type {
   Job,
   JobItem,
@@ -45,7 +46,7 @@ interface CustomerJobActions {
   updateItemConfig: (itemId: string, config: Partial<JobItemConfig>) => void;
   updateItemViewer: (itemId: string, viewer: Partial<ViewerState>) => void;
   updateItemComments: (itemId: string, comments: string) => void;
-  calculateItemPricing: (itemId: string) => void;
+  calculateItemPricing: (itemId: string) => Promise<void>;
   /** Save the real slicer-calculated price into the item so addToCart uses it */
   updateItemPricing: (itemId: string, pricing: { unitPrice: number; totalPrice: number }) => void;
   /** Patch the file object on a job item (e.g. after background upload gives us a persistent URL) */
@@ -69,49 +70,41 @@ interface CustomerJobActions {
   rejectQuote: (quoteId: string) => void;
 }
 
-// Mock pricing calculation
-const calculateMockPricing = (file: AnalyzedFile, config: JobItemConfig): MockPricing => {
-  const volumeCm3 = file.volumeMm3 / 1000;
-  const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
-  const density = material?.density ?? 1.24;
-  const pricePerGram = material?.pricePerGram ?? 8;
-
-  const safeInfill = Math.min(100, Math.max(0, config.infillPercent || 0));
-  const infillFactor = 0.2 + (safeInfill / 100) * 0.8;
-  const massGrams = volumeCm3 * density * infillFactor;
-
-  const normalizedColor = (config.color || 'White').trim().toLowerCase();
-  let colorMult = 1.08;
-  if (normalizedColor === 'black' || normalizedColor === 'gray' || normalizedColor === 'grey') {
-    colorMult = 1.04;
-  } else if (normalizedColor === 'white' || normalizedColor === 'clear') {
-    colorMult = 1;
-  } else if (normalizedColor === 'red' || normalizedColor === 'blue' || normalizedColor === 'green') {
-    colorMult = 1.06;
+// Calls the real backend pricing engine (/pricing/calculate) and adapts its response
+// into the MockPricing shape consumers already expect. Requires the file to have gone
+// through the real slicer analysis (file.slicer) — returns null otherwise rather than
+// fabricating a number, so a stale/rough estimate never gets shown as if it were real.
+const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): Promise<MockPricing | null> => {
+  if (!file.slicer) {
+    console.warn(`Cannot price "${file.name}" yet — no slicer analysis available.`);
+    return null;
   }
 
-  const materialCost = massGrams * pricePerGram * colorMult;
+  const result = await calculatePrice({
+    geometry: {
+      volumeMm3: file.volumeMm3,
+      surfaceAreaMm2: file.surfaceAreaMm2,
+      boundingBox: file.boundingBox,
+      triangleCount: file.triangleCount,
+      isManifold: file.isManifold,
+    },
+    slicer: file.slicer,
+    config: {
+      materialId: config.materialId,
+      infillPercent: config.infillPercent,
+      precisionId: config.precisionId,
+      quantity: config.quantity,
+    },
+  });
 
-  // print hours cost ₹100.00/hr
-  const printTimeHours = volumeCm3 * 0.12 * (0.5 + safeInfill / 200);
-  const printingCost = printTimeHours * 100;
-
-  const finishingCost = 20;
-  const quantityEfficiency = Math.max(0.8, 1 - Math.log2(config.quantity + 1) * 0.025);
-  const setupFee = 18;
-
-  const rawUnitPrice = (materialCost + printingCost + finishingCost) * quantityEfficiency + setupFee;
-  // Minimum operational cost: ₹100.00
-  const unitPrice = Math.max(100, rawUnitPrice);
-  const totalPrice = unitPrice * config.quantity;
-
+  const volumeCm3 = file.volumeMm3 / 1000;
   return {
-    unitPrice: Math.round(unitPrice),
-    totalPrice: Math.round(totalPrice),
+    unitPrice: Math.round(result.unit_price),
+    totalPrice: Math.round(result.total_price),
     breakdown: {
-      materialCost: Math.round(materialCost),
-      printingCost: Math.round(printingCost),
-      finishingCost: Math.round(finishingCost),
+      materialCost: Math.round(result.material_cost),
+      printingCost: Math.round(result.machineTime_price),
+      finishingCost: Math.round(result.support_cost + result.labor_cost),
     },
     estimatedDays: Math.ceil(volumeCm3 / 50) + 2,
   };
@@ -290,19 +283,30 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         });
       },
 
-      calculateItemPricing: (itemId) => {
+      calculateItemPricing: async (itemId) => {
         const { currentJob } = get();
         if (!currentJob) return;
 
         const item = currentJob.items.find((i) => i.id === itemId);
         if (!item) return;
 
-        const pricing = calculateMockPricing(item.file, item.config);
+        let pricing: MockPricing | null;
+        try {
+          pricing = await calculateRealPricing(item.file, item.config);
+        } catch (err) {
+          console.error(`Failed to price "${item.file.name}":`, err);
+          return;
+        }
+        if (!pricing) return;
+
+        // Re-read state in case it changed while the request was in flight.
+        const latest = get().currentJob;
+        if (!latest) return;
 
         set({
           currentJob: {
-            ...currentJob,
-            items: currentJob.items.map((i) =>
+            ...latest,
+            items: latest.items.map((i) =>
               i.id === itemId ? { ...i, pricing } : i
             ),
             updatedAt: new Date(),
@@ -362,21 +366,31 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
 
         const itemsToAdd = currentJob.items.filter((item) => itemIds.includes(item.id));
 
-        const newCartItems: CartItem[] = itemsToAdd.map((item) => {
-          const pricing = item.pricing ?? calculateMockPricing(item.file, item.config);
-
-          return {
-            jobItemId: item.id,
-            jobItem: {
-              ...item,
-              pricing,
-            },
-            quantity: item.config.quantity,
-            unitPrice: pricing.unitPrice,
-            totalPrice: pricing.totalPrice,
-            addedToCartAt: new Date(),
-          };
-        });
+        // Pricing must already be computed (via calculateItemPricing) before an item can
+        // be added to cart — we can't await a real price lookup synchronously here, and we
+        // no longer fabricate one client-side.
+        const newCartItems: CartItem[] = itemsToAdd
+          .filter((item) => {
+            if (!item.pricing) {
+              console.warn(`Skipping "${item.file.name}" — not yet priced.`);
+              return false;
+            }
+            return true;
+          })
+          .map((item) => {
+            const pricing = item.pricing!;
+            return {
+              jobItemId: item.id,
+              jobItem: {
+                ...item,
+                pricing,
+              },
+              quantity: item.config.quantity,
+              unitPrice: pricing.unitPrice,
+              totalPrice: pricing.totalPrice,
+              addedToCartAt: new Date(),
+            };
+          });
 
         // Filter out duplicates
         const existingIds = cart.map((c) => c.jobItemId);

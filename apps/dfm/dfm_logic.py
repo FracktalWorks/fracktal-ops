@@ -14,10 +14,11 @@ Dependencies:
   - httpx: async HTTP client for slicer-service calls (auto-orient only)
 """
 
+import asyncio
 import math
 import tempfile
 import os
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 
 import numpy as np
 import trimesh
@@ -160,23 +161,60 @@ def _rotation_matrix(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray:
     return Rz @ Ry @ Rx
 
 
-def _generate_candidate_rotations() -> List[Dict[str, float]]:
+def _generate_candidate_rotations(mesh: trimesh.Trimesh) -> List[Dict[str, float]]:
     """
     Generate a set of candidate orientations to evaluate.
-
-    We test rotations around X and Y axes at key angles.
-    Z rotation doesn't affect overhang (build direction is Z),
-    so we fix rz=0.
-
-    Returns a list of dicts with rx, ry, rz in degrees.
+    
+    Instead of fixed angles, we find the largest planar surfaces on the mesh
+    and generate rotations that align them flat against the build plate (Z=0).
     """
-    angles = [0, 45, 90, 135, 180, 270]
-    candidates = []
-    seen = set()
+    import trimesh.transformations as tf
+    
+    candidates = [{"rx": 0.0, "ry": 0.0, "rz": 0.0}]
+    seen = {(0.0, 0.0, 0.0)}
+    
+    # 1. Group faces by rounded normal
+    normals = np.round(mesh.face_normals, decimals=3)
+    unique_normals, inverse_indices = np.unique(normals, axis=0, return_inverse=True)
+    
+    # 2. Sum areas for each unique normal
+    area_sums = np.zeros(len(unique_normals))
+    np.add.at(area_sums, inverse_indices, mesh.area_faces)
+    
+    # 3. Sort by area descending and take top N
+    top_n = 6
+    sorted_indices = np.argsort(area_sums)[::-1]
+    best_normals = unique_normals[sorted_indices[:top_n]]
+    
+    target_down = np.array([0.0, 0.0, -1.0])
+    
+    for n in best_normals:
+        norm = np.linalg.norm(n)
+        if norm < 1e-6:
+            continue
+        n_unit = n / norm
+        
+        # Matrix to align the face normal to point straight down
+        matrix = trimesh.geometry.align_vectors(n_unit, target_down)
+        
+        # Extract Euler angles
+        angles = tf.euler_from_matrix(matrix, 'sxyz')
+        rx, ry, rz = np.degrees(angles)
+        
+        rx_r = round(rx) % 360
+        ry_r = round(ry) % 360
+        rz_r = round(rz) % 360
+        
+        key = (rx_r, ry_r, rz_r)
+        if key not in seen:
+            seen.add(key)
+            candidates.append({"rx": float(rx_r), "ry": float(ry_r), "rz": float(rz_r)})
 
-    for rx in angles:
-        for ry in angles:
-            key = (rx % 360, ry % 360)
+    # Add the standard 45-degree incremental fallbacks to ensure organic shapes are also covered
+    fallback_angles = [0, 45, 90, 135, 180, 270]
+    for rx in fallback_angles:
+        for ry in fallback_angles:
+            key = (rx, ry, 0.0)
             if key not in seen:
                 seen.add(key)
                 candidates.append({"rx": float(rx), "ry": float(ry), "rz": 0.0})
@@ -236,68 +274,100 @@ async def auto_orient(
     original_result = analyze_overhangs(original_mesh.copy(), threshold_angle_deg)
     original_overhang = original_result.overhang_percentage
 
-    # Generate candidate rotations
-    rotation_defs = _generate_candidate_rotations()
-    candidates: List[OrientationCandidate] = []
+    # ── Pass 1: cheap, local, geometry-only overhang score for every candidate ──
+    # (rotation + overhang analysis is fast trimesh/numpy math — no slicer involved)
+    rotation_defs = _generate_candidate_rotations(original_mesh)
+    geo_results: List[Tuple[dict, "trimesh.Trimesh", float, float, float]] = []
 
     for rot in rotation_defs:
         rx, ry, rz = rot["rx"], rot["ry"], rot["rz"]
-
-        # Rotate a copy of the mesh
         rotated = original_mesh.copy()
-        rotation = _rotation_matrix(rx, ry, rz)
-        rotated.apply_transform(rotation)
+        rotated.apply_transform(_rotation_matrix(rx, ry, rz))
         _place_on_build_plate(rotated)
-
-        # Compute overhang for this orientation
         oh_result = analyze_overhangs(rotated, threshold_angle_deg)
+        
+        # Calculate Z height and footprint area for stability scoring
+        z_height = rotated.bounds[1][2] - rotated.bounds[0][2]
+        face_centroids = rotated.triangles_center
+        on_plate_mask = face_centroids[:, 2] < (rotated.bounds[0][2] + 0.1)
+        footprint_area = float(np.sum(rotated.area_faces[on_plate_mask]))
+        
+        geo_results.append((rot, rotated, oh_result.overhang_percentage, z_height, footprint_area))
 
-        # Optionally get slicer data
-        est_time = None
-        support_vol = None
+    # ── Pass 2: only slice-score the best few candidates by overhang, concurrently ──
+    # A full slice is the expensive part (each is a real CuraEngine invocation via the
+    # slicer-service); scoring all ~36 candidates sequentially is what made this take
+    # 1-6 minutes. Since the top-K by overhang are already the most likely to also win
+    # on the combined score, slicing only those (concurrently, bounded) preserves the
+    # recommendation quality while cutting both the number of slices and their latency.
+    SLICER_SCORE_TOP_K = 5
+    SLICER_MAX_CONCURRENCY = 3
 
-        if slicer_service_url:
-            try:
-                # Export rotated mesh to temp STL
-                fd, tmp_stl = tempfile.mkstemp(suffix=".stl")
-                os.close(fd)
-                rotated.export(tmp_stl, file_type="stl")
+    slicer_scores: Dict[int, Tuple[Optional[float], Optional[float]]] = {}
+    if slicer_service_url:
+        geo_results_sorted_idx = sorted(
+            range(len(geo_results)), key=lambda i: geo_results[i][2]
+        )[:SLICER_SCORE_TOP_K]
 
-                config = slicer_config or {}
-                async with httpx.AsyncClient() as client:
-                    with open(tmp_stl, "rb") as f:
-                        files = {"file": ("rotated.stl", f, "application/octet-stream")}
-                        data = {
-                            "printerId": config.get("printerId", "julia_basic"),
-                            "infillPercent": str(config.get("infillPercent", 20)),
-                            "layerHeight": str(config.get("layerHeight", 0.2)),
-                            "qualityType": config.get("qualityType", "normal"),
-                            "supportEnabled": str(config.get("supportEnabled", True)),
-                        }
-                        resp = await client.post(
-                            f"{slicer_service_url}/analyze",
-                            files=files,
-                            data=data,
-                            timeout=120.0,
-                        )
-                        if resp.status_code == 200:
-                            slicer_data = resp.json()
-                            est_time = slicer_data.get("slicer", {}).get("printTimeSeconds")
-                            support_vol = slicer_data.get("slicer", {}).get("supportVolumeMm3")
-            except Exception:
-                # Slicer call failed — continue with geometry-only scoring
-                pass
-            finally:
-                if os.path.exists(tmp_stl):
-                    os.remove(tmp_stl)
+        semaphore = asyncio.Semaphore(SLICER_MAX_CONCURRENCY)
+        config = slicer_config or {}
 
+        async def _score_with_slicer(idx: int) -> Tuple[int, Optional[float], Optional[float]]:
+            rotated = geo_results[idx][1]
+            tmp_stl = None
+            async with semaphore:
+                try:
+                    fd, tmp_stl = tempfile.mkstemp(suffix=".stl")
+                    os.close(fd)
+                    rotated.export(tmp_stl, file_type="stl")
+
+                    async with httpx.AsyncClient() as client:
+                        with open(tmp_stl, "rb") as f:
+                            files = {"file": ("rotated.stl", f, "application/octet-stream")}
+                            data = {
+                                "printerId": config.get("printerId", "julia_basic"),
+                                "infillPercent": str(config.get("infillPercent", 20)),
+                                "layerHeight": str(config.get("layerHeight", 0.2)),
+                                "qualityType": config.get("qualityType", "normal"),
+                                "supportEnabled": str(config.get("supportEnabled", True)),
+                            }
+                            resp = await client.post(
+                                f"{slicer_service_url}/analyze",
+                                files=files,
+                                data=data,
+                                timeout=120.0,
+                            )
+                            if resp.status_code == 200:
+                                slicer_data = resp.json()
+                                return (
+                                    idx,
+                                    slicer_data.get("slicer", {}).get("printTimeSeconds"),
+                                    slicer_data.get("slicer", {}).get("supportVolumeMm3"),
+                                )
+                except Exception:
+                    # Slicer call failed for this candidate — it falls back to
+                    # geometry-only scoring below.
+                    pass
+                finally:
+                    if tmp_stl and os.path.exists(tmp_stl):
+                        os.remove(tmp_stl)
+            return (idx, None, None)
+
+        results = await asyncio.gather(*(_score_with_slicer(i) for i in geo_results_sorted_idx))
+        slicer_scores = {idx: (est_time, support_vol) for idx, est_time, support_vol in results}
+
+    candidates: List[OrientationCandidate] = []
+    for i, (rot, _rotated, overhang_pct, z_height, footprint_area) in enumerate(geo_results):
+        est_time, support_vol = slicer_scores.get(i, (None, None))
         candidates.append(OrientationCandidate(
-            rotation_x_deg=rx,
-            rotation_y_deg=ry,
-            rotation_z_deg=rz,
-            overhang_percentage=oh_result.overhang_percentage,
+            rotation_x_deg=rot["rx"],
+            rotation_y_deg=rot["ry"],
+            rotation_z_deg=rot["rz"],
+            overhang_percentage=overhang_pct,
             estimated_print_time_sec=est_time,
             support_volume_mm3=support_vol,
+            z_height_mm=z_height,
+            footprint_area_mm2=footprint_area,
             composite_score=0.0,  # will be computed below
             is_recommended=False,
         ))
@@ -308,6 +378,13 @@ async def auto_orient(
     min_oh = min(overhangs) if overhangs else 0.0
     oh_range = max_oh - min_oh if max_oh > min_oh else 1.0
 
+    z_heights = [c.z_height_mm for c in candidates if c.z_height_mm is not None]
+    max_z_h = max(z_heights) if z_heights else 1.0
+    min_z_h = min(z_heights) if z_heights else 0.0
+    z_range = max_z_h - min_z_h if max_z_h > min_z_h else 1.0
+    
+    total_surface_area = float(original_mesh.area)
+
     times = [c.estimated_print_time_sec for c in candidates if c.estimated_print_time_sec is not None]
     has_times = len(times) > 0
     if has_times:
@@ -317,12 +394,20 @@ async def auto_orient(
 
     for c in candidates:
         normalized_oh = (c.overhang_percentage - min_oh) / oh_range
+        normalized_z = (c.z_height_mm - min_z_h) / z_range if c.z_height_mm is not None else 0.0
+        footprint_ratio = (c.footprint_area_mm2 / total_surface_area) if c.footprint_area_mm2 is not None and total_surface_area > 0 else 0.0
+        
+        # Massive penalty if the footprint is practically zero (e.g. balancing on an edge/vertex)
+        footprint_penalty = 2.0 if footprint_ratio < 0.005 else 0.0
+        
+        # Maximize footprint: 1.0 - footprint_ratio (since lower score is better)
+        normalized_footprint = 1.0 - min(footprint_ratio * 5.0, 1.0) # cap the benefit at 20% footprint
 
         if has_times and c.estimated_print_time_sec is not None:
             normalized_time = (c.estimated_print_time_sec - min_time) / time_range
-            c.composite_score = round(0.6 * normalized_oh + 0.4 * normalized_time, 4)
+            c.composite_score = round(0.5 * normalized_oh + 0.3 * normalized_time + 0.1 * normalized_z + 0.1 * normalized_footprint + footprint_penalty, 4)
         else:
-            c.composite_score = round(normalized_oh, 4)
+            c.composite_score = round(0.7 * normalized_oh + 0.2 * normalized_z + 0.1 * normalized_footprint + footprint_penalty, 4)
 
     # Sort by composite score (lower = better)
     candidates.sort(key=lambda c: c.composite_score)

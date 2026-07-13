@@ -15,10 +15,8 @@ interface ModelProps {
 function Model({ geometry, rotationDeg }: ModelProps) {
   const groupRef = useRef<THREE.Group>(null);
 
-  useFrame((state) => {
-    if (groupRef.current) {
-      groupRef.current.rotation.y = state.clock.elapsedTime * 0.2;
-    }
+  useFrame(() => {
+    // Removed auto-rotation so user can inspect the static real angle
   });
 
   const material = useMemo(() => new THREE.MeshStandardMaterial({
@@ -31,14 +29,9 @@ function Model({ geometry, rotationDeg }: ModelProps) {
   }), []);
 
   if (geometry) {
-    // Center and scale the loaded geometry for local display
+    // Show the loaded geometry at its real physical size
     geometry.computeBoundingBox();
     geometry.computeVertexNormals();
-    const box = geometry.boundingBox!;
-    const size = new THREE.Vector3();
-    box.getSize(size);
-    const maxDim = Math.max(size.x, size.y, size.z) || 1;
-    const scale = 2 / maxDim;
 
     const rotationRad: [number, number, number] = rotationDeg 
       ? [
@@ -49,18 +42,17 @@ function Model({ geometry, rotationDeg }: ModelProps) {
       : [0, 0, 0];
 
     return (
-      <group ref={groupRef}>
-        <Center>
+      <Center top>
+        <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
           <mesh
             geometry={geometry}
             material={material}
-            scale={[scale, scale, scale]}
             rotation={rotationRad}
             castShadow
             receiveShadow
           />
-        </Center>
-      </group>
+        </group>
+      </Center>
     );
   }
 
@@ -180,15 +172,15 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
 
       {/* Ground */}
       <Grid
-        position={[0, -1.05, 0]}
-        args={[10, 10]}
-        cellSize={0.5}
-        cellThickness={0.5}
+        position={[0, 0, 0]}
+        args={[500, 500]}
+        cellSize={10}
+        cellThickness={1}
         cellColor="#1e293b"
-        sectionSize={2}
-        sectionThickness={1}
+        sectionSize={50}
+        sectionThickness={1.5}
         sectionColor="#334155"
-        fadeDistance={12}
+        fadeDistance={400}
         fadeStrength={1}
         followCamera={false}
       />
@@ -325,8 +317,8 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
           volumeCm3: parseFloat(realVolumeCm3.toFixed(2)),
         };
 
-        // Save to global cache
-        modelCache.set(fileUrl, {
+        // Save to global cache — keyed by cleanUrl, matching the has()/get() checks above.
+        modelCache.set(cleanUrl, {
           geometry: loadedGeometry,
           stats: stats,
         });
