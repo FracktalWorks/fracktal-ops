@@ -1,6 +1,6 @@
 import { Suspense, useRef, useState, useEffect, useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Environment, Grid, Center } from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
@@ -186,6 +186,21 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       />
 
       <Environment preset="city" />
+
+      {/* 3D View Cube / Gizmo */}
+      <GizmoHelper
+        alignment="bottom-right"
+        margin={[60, 60]}
+      >
+        <GizmoViewcube
+          color="rgba(168, 85, 247, 0.2)"
+          strokeColor="#ff007f"
+          textColor="#ff007f"
+          hoverColor="rgba(34, 211, 238, 0.4)"
+          opacity={0.8}
+          font="900 24px sans-serif"
+        />
+      </GizmoHelper>
     </>
   );
 }

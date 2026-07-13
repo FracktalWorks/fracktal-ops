@@ -759,7 +759,7 @@ export function InlinePartCard({
 
                   {/* Auto Orient Check */}
                   {localDfm.auto_orient && (
-              <div className="flex flex-col gap-2 p-2 rounded-md bg-secondary/70 border border-border mt-2">
+                    <div className="flex flex-col gap-2 p-2 rounded-md bg-secondary/70 border border-border mt-2">
                       <div className="flex items-center gap-2">
                         <span className={cn('text-sm', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-emerald-400')}>
                           {localDfm.auto_orient.improvement_percent > 10 ? '💡' : '✓'}
@@ -800,12 +800,12 @@ export function InlinePartCard({
                                 className="w-16 h-16 rounded-lg shadow-[0_0_10px_rgba(20,184,166,0.15)]"
                               />
                             </div>
-                            />
                           </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   )}
+
                 </div>
 
                 {/* Recommendations */}
