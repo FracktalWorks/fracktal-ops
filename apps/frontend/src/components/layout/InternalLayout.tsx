@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/store/authStore';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 import { TopNavbar } from '@/components/layout/TopNavbar';
+import { Sheet, SheetContent } from '@/components/ui/sheet';
 import {
   LayoutDashboard,
   FileText,
@@ -27,20 +28,14 @@ const internalNavItems = [
 
 export function InternalLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const { isAuthenticated, user, logout } = useAuthStore();
 
-  return (
-    <div className="flex h-screen bg-transparent">
-      {/* Sidebar */}
-      <aside
-        className={cn(
-          'flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out',
-          collapsed ? 'w-[72px]' : 'w-64'
-        )}
-      >
-        {/* Clickable Logo to Toggle Collapse */}
+  const renderSidebarContent = () => (
+    <>
+      {/* Clickable Logo to Toggle Collapse */}
         <div
           onClick={() => setCollapsed(!collapsed)}
           title={collapsed ? "Click to expand sidebar" : "Click to collapse sidebar"}
@@ -174,11 +169,35 @@ export function InternalLayout() {
             </div>
           )}
         </div>
+    </>
+  );
+
+  return (
+    <div className="flex h-screen bg-transparent">
+      {/* Desktop Sidebar */}
+      <aside
+        className={cn(
+          'hidden md:flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out',
+          collapsed ? 'w-[72px]' : 'w-64'
+        )}
+      >
+        {renderSidebarContent()}
       </aside>
 
+      {/* Mobile Sidebar */}
+      <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
+        <SheetContent side="left" className="p-0 w-[280px] flex flex-col bg-sidebar border-r border-sidebar-border">
+          {renderSidebarContent()}
+        </SheetContent>
+      </Sheet>
+
       {/* Main Content */}
-      <main className="flex-1 flex flex-col overflow-auto bg-transparent">
-        <TopNavbar title="RapidTool Internal Ops" subtitle="Sales, BD & Order Processing Engine" />
+      <main className="flex-1 flex flex-col overflow-auto bg-transparent w-full max-w-full">
+        <TopNavbar 
+          title="RapidTool Internal Ops" 
+          subtitle="Sales, BD & Order Processing Engine" 
+          onMenuClick={() => setIsMobileMenuOpen(true)}
+        />
         <div className="flex-1 p-6 overflow-auto">
           <Outlet />
         </div>

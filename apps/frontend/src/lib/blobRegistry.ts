@@ -53,3 +53,57 @@ export function getCleanModelUrl(
 
   return url;
 }
+
+/**
+ * A lightweight IndexedDB cache to save raw File objects locally.
+ * This allows large 3D models to survive page refreshes even if the backend is down
+ * or the upload hasn't finished yet.
+ */
+export const LocalFileCache = {
+  dbName: 'fracktal_file_cache',
+  storeName: 'files',
+  
+  async init(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(this.dbName, 1);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains(this.storeName)) {
+          request.result.createObjectStore(this.storeName);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  },
+
+  async saveFile(id: string, file: File): Promise<void> {
+    try {
+      const db = await this.init();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, 'readwrite');
+        const store = tx.objectStore(this.storeName);
+        store.put(file, id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (e) {
+      console.warn('Failed to save file to IndexedDB', e);
+    }
+  },
+
+  async getFile(id: string): Promise<File | undefined> {
+    try {
+      const db = await this.init();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, 'readonly');
+        const store = tx.objectStore(this.storeName);
+        const request = store.get(id);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } catch (e) {
+      console.warn('Failed to get file from IndexedDB', e);
+      return undefined;
+    }
+  }
+};

@@ -37,6 +37,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Sheet, SheetContent } from '@/components/ui/sheet';
 
 const customerNavItems = [
   { icon: Upload, label: 'Upload', path: '/' },
@@ -47,6 +48,7 @@ const customerNavItems = [
 
 export function CustomerLayout() {
   const [collapsed, setCollapsed] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const { cart, removeFileFromJob } = useCustomerJobStore();
@@ -177,16 +179,9 @@ export function CustomerLayout() {
 
   const { isAuthenticated, user, logout } = useAuthStore();
 
-  return (
-    <div className="flex h-screen bg-transparent">
-      {/* Sidebar */}
-      <aside
-        className={cn(
-          'relative flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out overflow-visible',
-          collapsed ? 'w-[72px]' : 'w-64'
-        )}
-      >
-        {/* Clickable Logo to Toggle Collapse */}
+  const renderSidebarContent = () => (
+    <>
+      {/* Clickable Logo to Toggle Collapse */}
         <div
           onClick={() => setCollapsed(!collapsed)}
           title={collapsed ? "Click to expand sidebar" : "Click to collapse sidebar"}
@@ -620,12 +615,36 @@ export function CustomerLayout() {
             </div>
           )}
         </div>
+    </>
+  );
+
+  return (
+    <div className="flex h-screen bg-transparent">
+      {/* Desktop Sidebar */}
+      <aside
+        className={cn(
+          'hidden md:flex relative flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out overflow-visible',
+          collapsed ? 'w-[72px]' : 'w-64'
+        )}
+      >
+        {renderSidebarContent()}
       </aside>
 
+      {/* Mobile Sidebar */}
+      <Sheet open={isMobileMenuOpen} onOpenChange={setIsMobileMenuOpen}>
+        <SheetContent side="left" className="p-0 w-[280px] flex flex-col bg-sidebar border-r border-sidebar-border">
+          {renderSidebarContent()}
+        </SheetContent>
+      </Sheet>
+
       {/* Main Content */}
-      <main className="flex-1 flex flex-col overflow-hidden bg-transparent">
-        <TopNavbar title="RapidTool Studio" subtitle="Fixture Design & Manufacturing by Fracktal Works" />
-        <div className="flex-1 p-6 overflow-y-auto">
+      <main className="flex-1 flex flex-col overflow-hidden bg-transparent w-full max-w-full">
+        <TopNavbar 
+          title="RapidTool Studio" 
+          subtitle="Fixture Design & Manufacturing by Fracktal Works" 
+          onMenuClick={() => setIsMobileMenuOpen(true)}
+        />
+        <div className="flex-1 px-6 py-4 overflow-y-scroll overflow-x-hidden">
           <div key={location.pathname} className="animate-page-enter">
             <Outlet />
           </div>

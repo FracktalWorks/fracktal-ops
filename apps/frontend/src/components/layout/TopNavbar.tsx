@@ -1,5 +1,5 @@
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { Bell, ChevronRight, Home } from "lucide-react";
+import { Bell, ChevronRight, Home, Menu } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocation, Link } from "react-router-dom";
 
@@ -7,6 +7,7 @@ interface TopNavbarProps {
   title?: string;
   subtitle?: string;
   className?: string;
+  onMenuClick?: () => void;
 }
 
 const routeLabels: Record<string, string> = {
@@ -32,7 +33,7 @@ function getBreadcrumbs(pathname: string) {
   return crumbs;
 }
 
-export function TopNavbar({ className }: TopNavbarProps) {
+export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
   const location = useLocation();
   const crumbs = getBreadcrumbs(location.pathname);
   const pageTitle = routeLabels[location.pathname] || "Dashboard";
@@ -46,6 +47,15 @@ export function TopNavbar({ className }: TopNavbarProps) {
     >
       {/* Left section: Breadcrumbs */}
       <div className="flex items-center gap-2">
+        {onMenuClick && (
+          <button
+            onClick={onMenuClick}
+            className="md:hidden mr-2 flex h-8 w-8 items-center justify-center rounded-lg border border-border/60 bg-secondary/50 hover:bg-secondary/80 hover:border-primary/30 text-muted-foreground hover:text-foreground transition-all duration-200"
+            title="Open menu"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+        )}
         {/* Breadcrumb trail */}
         <nav className="flex items-center gap-1 text-xs">
           {crumbs.map((crumb, i) => {

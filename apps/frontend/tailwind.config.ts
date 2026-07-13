@@ -15,7 +15,7 @@ export default {
     },
     extend: {
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
+        sans: ['Montserrat', 'system-ui', 'sans-serif'],
         mono: ['JetBrains Mono', 'monospace'],
         thuast: ['Thuast', 'system-ui', 'sans-serif'],
         reality: ['RealityHyper', 'Thuast', 'system-ui', 'sans-serif'],

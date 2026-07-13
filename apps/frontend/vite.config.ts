@@ -11,19 +11,19 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       // Proxy /slicer-api → slicer-service on 8003
       "/slicer-api": {
-        target: "http://localhost:8003",
+        target: "http://127.0.0.1:8003",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/slicer-api/, ""),
       },
       // Proxy /pricing-api → pricing-engine on 8004
       "/pricing-api": {
-        target: "http://localhost:8004",
+        target: "http://127.0.0.1:8004",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/pricing-api/, ""),
       },
       // Proxy /dfm-api → DFM service on 8005
       "/dfm-api": {
-        target: "http://localhost:8005",
+        target: "http://127.0.0.1:8005",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/dfm-api/, ""),
       },

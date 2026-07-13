@@ -302,7 +302,7 @@ export default function CheckoutPage() {
       const checkoutProjectId = currentProject?.backendId || currentProject?.id || undefined;
 
       // 3. POST customer details + cart to backend
-      const BACKEND_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
+      const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
         const checkoutPayload = {
           orderId: orderId || undefined,
           customer,
