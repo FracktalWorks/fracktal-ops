@@ -110,9 +110,12 @@ export interface InlinePartCardProps {
   /** Get Help — save to projects page and notify team */
   onGetHelp: () => void;
   isHelpLoading?: boolean;
-  onCalculate?: (passed: boolean) => void;
+  onCalculate?: () => void;
   show3D?: boolean;
   onShow3DChange?: (show: boolean) => void;
+  onRetry?: () => void;
+  isSelectedForBulk?: boolean;
+  onSelectForBulk?: (selected: boolean) => void;
 }
 
 // ── Which selection step we're on ──────────────────────────────────
@@ -159,6 +162,9 @@ export function InlinePartCard({
   onCalculate,
   show3D,
   onShow3DChange,
+  onRetry,
+  isSelectedForBulk,
+  onSelectForBulk,
 }: InlinePartCardProps) {
   const [isHovered, setIsHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -227,6 +233,7 @@ export function InlinePartCard({
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
+  const [activeSection, setActiveSection] = useState<string>('process');
   const effectiveModelUrl = useMemo(() => {
     // Try the clean URL first (handles supabase proxy, live blobs, etc.)
     const clean = getCleanModelUrl(fileUrl || thumbnailUrl);
@@ -485,6 +492,18 @@ export function InlinePartCard({
     >
       {/* Header with thumbnail */}
       <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
+        {/* Bulk Selection Checkbox (absolute top-left) */}
+        {onSelectForBulk && (
+          <div className="absolute top-3 left-3 z-10">
+            <input 
+              type="checkbox"
+              checked={isSelectedForBulk}
+              onChange={(e) => onSelectForBulk(e.target.checked)}
+              className="w-5 h-5 rounded border-gray-400 bg-black/20 text-primary focus:ring-primary cursor-pointer hover:ring-2 hover:ring-primary/50"
+            />
+          </div>
+        )}
+
         {/* Remove button (absolute top-right) */}
         <div className="absolute top-3 right-3 z-10">
           <AlertDialog>
@@ -522,7 +541,17 @@ export function InlinePartCard({
           {status === 'analyzing' ? (
             <div className="w-full h-full flex items-center justify-center"><Loader2 className="h-8 w-8 text-primary animate-spin" /></div>
           ) : status === 'error' ? (
-            <div className="w-full h-full flex items-center justify-center"><AlertCircle className="h-8 w-8 text-red-400" /></div>
+            <div className="w-full h-full flex flex-col gap-2 items-center justify-center">
+              <AlertCircle className="h-8 w-8 text-red-400" />
+              {onRetry && (
+                <button 
+                  onClick={onRetry}
+                  className="text-xs bg-red-500/20 text-red-400 px-3 py-1.5 rounded-md hover:bg-red-500/30 transition-colors flex items-center gap-1"
+                >
+                  <RefreshCw className="h-3 w-3" /> Retry
+                </button>
+              )}
+            </div>
           ) : (
             <ModelThumbnail 
               modelUrl={thumbnailUrl} 
@@ -603,12 +632,12 @@ export function InlinePartCard({
       )}
 
       {/* Body */}
-      <div className="flex-1 flex flex-col">
+      <div className="flex flex-col">
 
 
         {/* Configuration Panel (shown when step === 'done') */}
         {step === 'done' && isReady && (
-          <div className="p-4 space-y-4 flex-1">
+          <div className="p-4 space-y-4">
 
             {/* Slicer estimates */}
             {slicerResult ? (
@@ -824,224 +853,271 @@ export function InlinePartCard({
 
               {/* ── Step 1: Process ── */}
               <div className={cn('rounded-lg border p-3 transition-all duration-300', isProcessSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]')}>
-                <div className="flex items-center gap-2 mb-2">
+                <div 
+                  className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                  onClick={() => setActiveSection('process')}
+                >
                   <div className={cn('step-number', isProcessSelected ? 'step-number-done' : 'step-number-active')}>
                     {isProcessSelected ? <Check className="h-3 w-3" /> : '1'}
                   </div>
-                  <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Process</label>
+                  <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
                   {isProcessSelected && (
                     <span className="ml-auto text-xs font-medium text-emerald-500">{activeProcessDef?.label}</span>
                   )}
                 </div>
-                <div className="grid grid-cols-5 gap-1.5">
-                  {PROCESS_DEFINITIONS.map((proc) => (
-                    <button
-                      key={proc.id}
-                      disabled={!proc.enabled}
-                      onClick={() => {
-                        if (!proc.enabled) return;
-                        setSelectedProcessId(proc.id);
-                        setSelectedProcessMaterialId(null);
-                        setMaterialSearchQuery('');
-                        onConfigChange({
-                          selectedProcessKey: proc.id,
-                          color: proc.colors[0] || 'White',
-                        });
-                        setCalcResult(null);
-                      }}
-                      className={cn(
-                        'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
-                        !proc.enabled
-                          ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
-                          : selectedProcessId === proc.id
-                            ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
-                            : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
-                      )}
-                    >
-                      {proc.label}
-                      {!proc.enabled && (
-                        <span className="absolute -top-1.5 -right-1 coming-soon-badge text-[7px] px-1 py-0">
-                          Soon
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
+                {activeSection === 'process' && (
+                  <div className="grid grid-cols-5 gap-1.5 animate-in fade-in slide-in-from-top-2 duration-300">
+                    {PROCESS_DEFINITIONS.map((proc) => (
+                      <button
+                        key={proc.id}
+                        disabled={!proc.enabled}
+                        onClick={() => {
+                          if (!proc.enabled) return;
+                          setSelectedProcessId(proc.id);
+                          setSelectedProcessMaterialId(null);
+                          setMaterialSearchQuery('');
+                          onConfigChange({
+                            selectedProcessKey: proc.id,
+                            color: proc.colors[0] || 'White',
+                          });
+                          setCalcResult(null);
+                          setActiveSection('material');
+                        }}
+                        className={cn(
+                          'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
+                          !proc.enabled
+                            ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
+                            : selectedProcessId === proc.id
+                              ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
+                              : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
+                        )}
+                      >
+                        <div className="flex flex-col items-center justify-center gap-0.5">
+                          <span>{proc.label}</span>
+                          {!proc.enabled && (
+                            <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
+                              Soon
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* ── Step 2: Material ── */}
               {isProcessSelected && processSteps.includes('material') && (
                 <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', isMaterialSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
-                  <div className="flex items-center gap-2 mb-2">
+                  <div 
+                    className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                    onClick={() => setActiveSection('material')}
+                  >
                     <div className={cn('step-number', isMaterialSelected ? 'step-number-done' : 'step-number-active')}>
                       {isMaterialSelected ? <Check className="h-3 w-3" /> : '2'}
                     </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Material</label>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Material</label>
                     {isMaterialSelected && (
                       <span className="ml-auto text-xs font-medium text-emerald-500">
                         {processMaterials.find(m => m.id === selectedProcessMaterialId)?.name}
                       </span>
                     )}
                   </div>
-                  {/* Search box for long material lists */}
-                  {processMaterials.length > 8 && (
-                    <div className="relative mb-2">
-                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                      <input
-                        type="text"
-                        placeholder="Search materials..."
-                        value={materialSearchQuery}
-                        onChange={(e) => setMaterialSearchQuery(e.target.value)}
-                        className="w-full pl-8 pr-3 py-1.5 bg-secondary/80 border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                      />
+                  {activeSection === 'material' && (
+                    <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                      {/* Search box for long material lists */}
+                      {processMaterials.length > 8 && (
+                        <div className="relative mb-2">
+                          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                          <input
+                            type="text"
+                            placeholder="Search materials..."
+                            value={materialSearchQuery}
+                            onChange={(e) => setMaterialSearchQuery(e.target.value)}
+                            className="w-full pl-8 pr-3 py-1.5 bg-secondary/80 border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                          />
+                        </div>
+                      )}
+                      <div className="max-h-40 overflow-y-auto space-y-1 pr-1 scrollbar-thin">
+                        {processMaterials
+                          .filter(m => !materialSearchQuery || m.name.toLowerCase().includes(materialSearchQuery.toLowerCase()))
+                          .map((mat) => (
+                            <button
+                              key={mat.id}
+                              onClick={() => {
+                                setSelectedProcessMaterialId(mat.id);
+                                // Map to the closest admin store material by name, or use the first one
+                                const adminMat = materials.find(m => m.name.toLowerCase() === mat.name.toLowerCase());
+                                onConfigChange({ materialId: adminMat?.id || materials[0]?.id || '1' });
+                                setCalcResult(null);
+                                setActiveSection('color');
+                              }}
+                              className={cn(
+                                'w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all duration-150',
+                                selectedProcessMaterialId === mat.id
+                                  ? 'bg-primary/15 text-primary border border-primary/30'
+                                  : 'bg-secondary/50 text-foreground border border-transparent hover:bg-secondary hover:border-border'
+                              )}
+                            >
+                              <span>{mat.name}</span>
+                              {selectedProcessMaterialId === mat.id && <Check className="h-3.5 w-3.5 text-primary" />}
+                            </button>
+                          ))}
+                      </div>
                     </div>
                   )}
-                  <div className="max-h-40 overflow-y-auto space-y-1 pr-1 scrollbar-thin">
-                    {processMaterials
-                      .filter(m => !materialSearchQuery || m.name.toLowerCase().includes(materialSearchQuery.toLowerCase()))
-                      .map((mat) => (
-                        <button
-                          key={mat.id}
-                          onClick={() => {
-                            setSelectedProcessMaterialId(mat.id);
-                            // Map to the closest admin store material by name, or use the first one
-                            const adminMat = materials.find(m => m.name.toLowerCase() === mat.name.toLowerCase());
-                            onConfigChange({ materialId: adminMat?.id || materials[0]?.id || '1' });
-                            setCalcResult(null);
-                          }}
-                          className={cn(
-                            'w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all duration-150',
-                            selectedProcessMaterialId === mat.id
-                              ? 'bg-primary/15 text-primary border border-primary/30'
-                              : 'bg-secondary/50 text-foreground border border-transparent hover:bg-secondary hover:border-border'
-                          )}
-                        >
-                          <span>{mat.name}</span>
-                          {selectedProcessMaterialId === mat.id && <Check className="h-3.5 w-3.5 text-primary" />}
-                        </button>
-                      ))}
-                  </div>
                 </div>
               )}
 
               {/* ── Step 3: Color ── */}
               {isMaterialSelected && processSteps.includes('color') && (
                 <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', isColorSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
-                  <div className="flex items-center gap-2 mb-2">
+                  <div 
+                    className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                    onClick={() => setActiveSection('color')}
+                  >
                     <div className={cn('step-number', isColorSelected ? 'step-number-done' : 'step-number-active')}>
                       {isColorSelected ? <Check className="h-3 w-3" /> : '3'}
                     </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Color</label>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Color</label>
                     {isColorSelected && (
                       <span className="ml-auto text-xs font-medium text-emerald-500">{color}</span>
                     )}
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {processColors.map((c) => (
-                      <button
-                        key={c}
-                        onClick={() => { onConfigChange({ color: c }); setCalcResult(null); }}
-                        className={cn(
-                          'w-8 h-8 rounded-full border-2 transition-all shadow-sm',
-                          color === c ? 'border-primary scale-110 ring-2 ring-primary/20' : 'border-border hover:border-foreground/50'
-                        )}
-                        style={{ backgroundColor: c.toLowerCase() === 'clear' ? 'transparent' : c.toLowerCase(), border: c.toLowerCase() === 'clear' ? '2px dashed hsl(var(--border))' : undefined }}
-                        title={c}
-                      />
-                    ))}
-                  </div>
+                  {activeSection === 'color' && (
+                    <div className="flex flex-wrap gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
+                      {processColors.map((c) => (
+                        <button
+                          key={c}
+                          onClick={() => { 
+                            onConfigChange({ color: c }); 
+                            setCalcResult(null); 
+                            setActiveSection(isFDM ? 'resolution' : 'quantity');
+                          }}
+                          className={cn(
+                            'w-8 h-8 rounded-full border-2 transition-all shadow-sm',
+                            color === c ? 'border-primary scale-110 ring-2 ring-primary/20' : 'border-border hover:border-foreground/50'
+                          )}
+                          style={{ backgroundColor: c.toLowerCase() === 'clear' ? 'transparent' : c.toLowerCase(), border: c.toLowerCase() === 'clear' ? '2px dashed hsl(var(--border))' : undefined }}
+                          title={c}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* ── Step 4: Resolution (FDM only) ── */}
               {isFDM && isColorSelected && processSteps.includes('resolution') && precisionOptions && precisionOptions.length > 0 && (
                 <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', isResolutionSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
-                  <div className="flex items-center gap-2 mb-2">
+                  <div 
+                    className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                    onClick={() => setActiveSection('resolution')}
+                  >
                     <div className={cn('step-number', isResolutionSelected ? 'step-number-done' : 'step-number-active')}>
                       {isResolutionSelected ? <Check className="h-3 w-3" /> : '4'}
                     </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Resolution</label>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Resolution</label>
                     {isResolutionSelected && precisionOptionId && (
                       <span className="ml-auto text-xs font-medium text-emerald-500">
                         {precisionOptions.find(o => o.id === precisionOptionId)?.name}
                       </span>
                     )}
                   </div>
-                  <select
-                    value={precisionOptionId || ''}
-                    onChange={(e) => {
-                      onConfigChange({ precisionOptionId: e.target.value });
-                      setCalcResult(null);
-                    }}
-                    className="w-full bg-secondary/80 border border-border rounded-lg p-2 text-sm text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
-                  >
-                    {precisionOptions.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.name} ({opt.layerHeight}mm)
-                      </option>
-                    ))}
-                  </select>
+                  {activeSection === 'resolution' && (
+                    <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                      <select
+                        value={precisionOptionId || ''}
+                        onChange={(e) => {
+                          onConfigChange({ precisionOptionId: e.target.value });
+                          setCalcResult(null);
+                          setActiveSection('density');
+                        }}
+                        className="w-full bg-secondary/80 border border-border rounded-lg p-2 text-sm text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                      >
+                        {precisionOptions.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.name} ({opt.layerHeight}mm)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* ── Step 5: Density / Infill (FDM only) ── */}
               {isFDM && isResolutionSelected && processSteps.includes('density') && infillOptions && infillOptions.length > 0 && (
                 <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', isDensitySelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
-                  <div className="flex items-center gap-2 mb-2">
+                  <div 
+                    className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                    onClick={() => setActiveSection('density')}
+                  >
                     <div className={cn('step-number', isDensitySelected ? 'step-number-done' : 'step-number-active')}>
                       {isDensitySelected ? <Check className="h-3 w-3" /> : '5'}
                     </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Density</label>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Density</label>
                     {isDensitySelected && (
                       <span className="ml-auto text-xs font-medium text-emerald-500">{infillPercent}%</span>
                     )}
                   </div>
-                  <select
-                    value={infillOptionId || 'custom'}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === 'custom') {
-                        onConfigChange({ infillOptionId: null });
-                      } else {
-                        const opt = infillOptions.find((o) => o.id === val);
-                        if (opt) {
-                          onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
-                        }
-                      }
-                      setCalcResult(null);
-                    }}
-                    className="w-full bg-secondary/80 border border-border rounded-lg p-2 text-sm text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
-                  >
-                    {infillOptions.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.name} ({opt.percent}%)
-                      </option>
-                    ))}
-                    <option value="custom">Custom Infill</option>
-                  </select>
-
-                  {!infillOptionId && (
-                    <div className="space-y-1.5 mt-2">
-                      <div className="flex justify-between text-xs text-muted-foreground">
-                        <span>Custom Infill:</span>
-                        <span className="font-semibold text-foreground">{infillPercent}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="10"
-                        max="100"
-                        step="5"
-                        value={infillPercent}
+                  {activeSection === 'density' && (
+                    <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                      <select
+                        value={infillOptionId || 'custom'}
                         onChange={(e) => {
-                          onConfigChange({ infillPercent: parseInt(e.target.value) });
+                          const val = e.target.value;
+                          if (val === 'custom') {
+                            onConfigChange({ infillOptionId: null });
+                          } else {
+                            const opt = infillOptions.find((o) => o.id === val);
+                            if (opt) {
+                              onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
+                            }
+                          }
                           setCalcResult(null);
+                          setActiveSection('quantity');
                         }}
-                        className="w-full h-2 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
-                      />
-                      <div className="flex justify-between text-xs text-muted-foreground mt-1">
-                        <span>Light</span>
-                        <span>Solid</span>
-                      </div>
+                        className="w-full bg-secondary/80 border border-border rounded-lg p-2 text-sm text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                      >
+                        {infillOptions.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.name} ({opt.percent}%)
+                          </option>
+                        ))}
+                        <option value="custom">Custom Infill</option>
+                      </select>
+
+                      {!infillOptionId && (
+                        <div className="space-y-1.5 mt-2">
+                          <div className="flex justify-between text-xs text-muted-foreground">
+                            <span>Custom Infill:</span>
+                            <span className="font-semibold text-foreground">{infillPercent}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min="10"
+                            max="100"
+                            step="5"
+                            value={infillPercent}
+                            onChange={(e) => {
+                              onConfigChange({ infillPercent: parseInt(e.target.value) });
+                              setCalcResult(null);
+                            }}
+                            className="w-full h-2 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
+                          />
+                          <div className="flex justify-between text-xs text-muted-foreground mt-1">
+                            <span>Light</span>
+                            <span>Solid</span>
+                          </div>
+                          <button 
+                            className="w-full py-1.5 mt-2 rounded bg-primary/10 text-primary text-xs font-medium hover:bg-primary/20 transition-colors"
+                            onClick={() => setActiveSection('quantity')}
+                          >
+                            Confirm Custom Density
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1050,40 +1126,45 @@ export function InlinePartCard({
               {/* ── Final Step: Quantity ── */}
               {((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
                 <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', 'border-emerald-500/30 bg-emerald-500/[0.03]')}>
-                  <div className="flex items-center gap-2 mb-2">
+                  <div 
+                    className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                    onClick={() => setActiveSection('quantity')}
+                  >
                     <div className={cn('step-number step-number-done')}>
                       <Check className="h-3 w-3" />
                     </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Quantity</label>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Quantity</label>
                     <span className="ml-auto text-xs font-medium text-emerald-500">×{quantity}</span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => quantity > 1 && onConfigChange({ quantity: quantity - 1 })}
-                      disabled={quantity <= 1}
-                      className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed text-foreground font-semibold"
-                    >
-                      -
-                    </button>
-                    <input
-                      type="number"
-                      min="1"
-                      max="999"
-                      value={quantity}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value) || 1;
-                        onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
-                        setCalcResult(null);
-                      }}
-                      className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
-                    />
-                    <button
-                      onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
-                      className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
-                    >
-                      +
-                    </button>
-                  </div>
+                  {activeSection === 'quantity' && (
+                    <div className="flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
+                      <button
+                        onClick={() => quantity > 1 && onConfigChange({ quantity: quantity - 1 })}
+                        disabled={quantity <= 1}
+                        className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed text-foreground font-semibold"
+                      >
+                        -
+                      </button>
+                      <input
+                        type="number"
+                        min="1"
+                        max="999"
+                        value={quantity}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value) || 1;
+                          onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
+                          setCalcResult(null);
+                        }}
+                        className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                      />
+                      <button
+                        onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
+                        className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
+                      >
+                        +
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1105,7 +1186,7 @@ export function InlinePartCard({
                     className={cn(
                       'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
                       !isCalculating
-                        ? 'btn-3d shadow-glow hover:scale-[1.02]'
+                        ? 'bg-primary hover:bg-primary/90 text-primary-foreground shadow-lg hover:shadow-[0_0_15px_rgba(239,68,68,0.4)]'
                         : 'bg-secondary border border-border text-muted-foreground cursor-not-allowed'
                     )}
                   >

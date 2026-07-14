@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FileText, Clock, CheckCircle, Send, Calendar,
-  ArrowRight, Loader2, AlertCircle, Package, RefreshCw, Info,
+  ArrowRight, Loader2, AlertCircle, Package, RefreshCw, Info, ChevronRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 

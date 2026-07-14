@@ -17,27 +17,45 @@ export function BrandLogo({ collapsed = false, portalTitle = "Customer Portal", 
     >
       {collapsed ? (
         <div className="flex flex-col items-center justify-center gap-1.5" title="Fracktal Works">
-          {/* Collapsed Mode: Angled polygon clipPath includes 100% of the red triangle while cutting around text */}
-          <div
-            className="h-7 w-8 flex items-center justify-start shrink-0"
-            style={{ clipPath: "polygon(0% 0%, 81% 0%, 100% 100%, 0% 100%)" }}
-          >
-            <img
-              src="/fracktal-logo.png"
-              alt="Fracktal Works Icon"
-              className="h-7 max-w-none object-left dark:invert dark:hue-rotate-180 transition-all duration-300"
-            />
+          <div className="h-7 flex items-center justify-center shrink-0">
+            {/* Light Mode: Angled polygon clipPath */}
+            <div
+              className="h-7 w-8 flex items-center justify-start shrink-0 block dark:hidden"
+              style={{ clipPath: "polygon(0% 0%, 81% 0%, 100% 100%, 0% 100%)" }}
+            >
+              <img
+                src="/fracktal-logo.png"
+                alt="Fracktal Works Icon"
+                className="h-7 max-w-none object-left transition-all duration-300"
+              />
+            </div>
+            {/* Dark Mode: Angled polygon clipPath */}
+            <div
+              className="h-7 w-8 flex items-center justify-start shrink-0 hidden dark:flex"
+              style={{ clipPath: "polygon(0% 0%, 81% 0%, 100% 100%, 0% 100%)" }}
+            >
+              <img
+                src="/fracktal-logo-dark.png"
+                alt="Fracktal Works Icon"
+                className="h-7 max-w-none object-left transition-all duration-300"
+              />
+            </div>
           </div>
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
         </div>
       ) : (
         <div className="flex flex-col justify-center gap-2 transition-all duration-300">
-          {/* Expanded Mode: Full official Fracktal Works logotype PNG */}
+          {/* Expanded Mode: Full official Fracktal Works logotype PNGs for light/dark */}
           <div className="flex items-center justify-start">
             <img
               src="/fracktal-logo.png"
               alt="Fracktal Works"
-              className="h-10 w-auto object-contain dark:invert dark:hue-rotate-180 transition-all duration-300"
+              className="h-10 w-auto object-contain block dark:hidden transition-all duration-300"
+            />
+            <img
+              src="/fracktal-logo-dark.png"
+              alt="Fracktal Works"
+              className="h-10 w-auto object-contain hidden dark:block transition-all duration-300"
             />
           </div>
 

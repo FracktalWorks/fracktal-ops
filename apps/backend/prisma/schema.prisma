@@ -3,17 +3,16 @@ generator client {
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
-}
+  provider = "sqlite"
+  url = "file:./dev.db"
+  }
 
 model Material {
-  id                 String          @id @default(uuid()) @db.Uuid
+  id                 String          @id @default(uuid())
   name               String          @unique
   description        String?
   pricePerGram       Float
-  colors             String[]
+  colors             String          @default("[]")
   isActive           Boolean         @default(true)
   createdAt          DateTime        @default(now())
   updatedAt          DateTime        @updatedAt
@@ -30,7 +29,7 @@ model Material {
 }
 
 model Process {
-  id             String          @id @default(uuid()) @db.Uuid
+  id             String          @id @default(uuid())
   name           String          @unique
   description    String?
   multiplier     Float           @default(1.0)
@@ -43,7 +42,7 @@ model Process {
 }
 
 model Printer {
-  id             String          @id @default(uuid()) @db.Uuid
+  id             String          @id @default(uuid())
   name           String
   model          String
   buildVolumeX   Float
@@ -60,7 +59,7 @@ model Printer {
 }
 
 model InfillOption {
-  id             String          @id @default(uuid()) @db.Uuid
+  id             String          @id @default(uuid())
   label          String          @unique
   description    String?
   percent        Int
@@ -73,7 +72,7 @@ model InfillOption {
 }
 
 model PrecisionOption {
-  id             String          @id @default(uuid()) @db.Uuid
+  id             String          @id @default(uuid())
   label          String          @unique
   layerHeightMm  Float
   multiplier     Float           @default(1.0)
@@ -86,13 +85,13 @@ model PrecisionOption {
 }
 
 model User {
-  id           String    @id @default(uuid()) @db.Uuid
+  id           String    @id @default(uuid())
   name         String
   email        String    @unique
   passwordHash String?
   phone        String?
   company      String?
-  role         UserRole  @default(user)
+  role         String  @default("user")
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   customer     Customer?
@@ -104,8 +103,8 @@ model User {
 }
 
 model Customer {
-  id             String          @id @default(uuid()) @db.Uuid
-  userId         String?         @db.Uuid @unique
+  id             String          @id @default(uuid())
+  userId         String?         @unique
   name           String
   email          String          @unique
   phone          String?
@@ -125,7 +124,7 @@ model Customer {
 }
 
 model UploadedFile {
-  id             String          @id @default(uuid()) @db.Uuid
+  id             String          @id @default(uuid())
   originalName   String
   fileUrl        String
   fileSizeBytes  Int
@@ -138,7 +137,7 @@ model UploadedFile {
   boundingBoxZ   Float?
   triangleCount  Int?
   isManifold     Boolean?
-  analysisStatus AnalysisStatus  @default(pending)
+  analysisStatus String  @default("pending")
   uploadedAt     DateTime        @default(now())
   jobItems       JobItem[]
 
@@ -146,9 +145,9 @@ model UploadedFile {
 }
 
 model Job {
-  id         String    @id @default(uuid()) @db.Uuid
-  customerId String?   @db.Uuid
-  userId     String?   @db.Uuid
+  id         String    @id @default(uuid())
+  customerId String?  
+  userId     String?  
   status     String    @default("active")
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
@@ -160,13 +159,13 @@ model Job {
 }
 
 model JobItem {
-  id                String          @id @default(uuid()) @db.Uuid
-  jobId             String          @db.Uuid
-  fileId            String          @db.Uuid
-  materialId        String          @db.Uuid
+  id                String          @id @default(uuid())
+  jobId             String         
+  fileId            String         
+  materialId        String         
   color             String
-  infillOptionId    String          @db.Uuid
-  precisionOptionId String          @db.Uuid
+  infillOptionId    String         
+  precisionOptionId String         
   quantity          Int             @default(1)
   unitPrice         Float
   totalPrice        Float
@@ -180,14 +179,14 @@ model JobItem {
   precisionOption   PrecisionOption @relation(fields: [precisionOptionId], references: [id])
   orderItems        OrderItem[]
   user              User?           @relation(fields: [userId], references: [id])
-  userId            String?         @db.Uuid
+  userId            String?        
 
   @@map("job_items")
 }
 
 model CartItem {
-  id         String   @id @default(uuid()) @db.Uuid
-  jobItemId  String   @db.Uuid
+  id         String   @id @default(uuid())
+  jobItemId  String  
   quantity   Int
   unitPrice  Float
   totalPrice Float
@@ -198,15 +197,15 @@ model CartItem {
 }
 
 model Order {
-  id                String         @id @default(uuid()) @db.Uuid
+  id                String         @id @default(uuid())
   orderNumber       String         @unique
-  customerId        String?        @db.Uuid
-  userId            String?        @db.Uuid
-  status            OrderStatus    @default(confirmed)
-  deliveryMethod    DeliveryMethod
+  customerId        String?       
+  userId            String?       
+  status            String         @default("confirmed")
+  deliveryMethod    String
   deliveryCost      Float
   estimatedDays     Int
-  paymentMethod     PaymentMethod
+  paymentMethod     String
   subtotal          Float
   taxAmount         Float
   totalAmount       Float
@@ -215,7 +214,7 @@ model Order {
   notes             String?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
-  projectId         String?        @db.Uuid
+  projectId         String?       
   customer          Customer?      @relation(fields: [customerId], references: [id])
   user              User?          @relation(fields: [userId], references: [id])
   project           Project?       @relation(fields: [projectId], references: [id])
@@ -227,9 +226,9 @@ model Order {
 }
 
 model OrderItem {
-  id                String   @id @default(uuid()) @db.Uuid
-  orderId           String   @db.Uuid
-  jobItemId         String?  @db.Uuid
+  id                String   @id @default(uuid())
+  orderId           String  
+  jobItemId         String? 
   quantity          Int
   unitPrice         Float
   totalPrice        Float
@@ -239,9 +238,9 @@ model OrderItem {
   color             String?
   processName       String?
   infillLabel       String?
-  infillOptionId    String?  @db.Uuid
+  infillOptionId    String? 
   precisionLabel    String?
-  precisionOptionId String?  @db.Uuid
+  precisionOptionId String? 
   jobItem           JobItem? @relation(fields: [jobItemId], references: [id])
   order             Order    @relation(fields: [orderId], references: [id])
 
@@ -249,15 +248,15 @@ model OrderItem {
 }
 
 model QuoteLineItem {
-  id               String       @id @default(uuid()) @db.Uuid
-  customerId       String?      @db.Uuid
-  orderId          String?      @db.Uuid
-  materialId       String?      @db.Uuid
-  processId        String?      @db.Uuid
-  printerId        String?      @db.Uuid
+  id               String       @id @default(uuid())
+  customerId       String?     
+  orderId          String?     
+  materialId       String?     
+  processId        String?     
+  printerId        String?     
   color            String?
   quantity         Int          @default(1)
-  supportType      SupportType  @default(none)
+  supportType      String  @default("none")
   supportDensity   Float?
   printTimeSeconds Int?
   filamentGrams    Float?
@@ -284,58 +283,14 @@ model QuoteLineItem {
   @@map("quote_line_items")
 }
 
-enum UserRole {
-  admin
-  user
-  customer
-  internal
-}
-
-enum OrderStatus {
-  placed
-  confirmed
-  in_production
-  quality_check
-  ready
-  shipped
-  delivered
-}
-
-enum DeliveryMethod {
-  standard
-  express
-  pickup
-}
-
-enum PaymentMethod {
-  pay_later
-  upi
-  card
-  bank_transfer
-}
-
-enum SupportType {
-  none
-  normal
-  tree
-  organic
-}
-
-enum AnalysisStatus {
-  pending
-  analyzing
-  ready
-  error
-}
-
 
 
 model Project {
-  id                  String        @id @default(uuid()) @db.Uuid
-  userId              String?       @db.Uuid
+  id                  String        @id @default(uuid())
+  userId              String?      
   name                String
   customerEmail       String?
-  status              ProjectStatus @default(needs_help)
+  status              String @default("needs_help")
   totalPrice          Float?
   notes               String?
   createdAt           DateTime      @default(now())
@@ -348,8 +303,8 @@ model Project {
 }
 
 model ProjectItem {
-  id                  String   @id @default(uuid()) @db.Uuid
-  projectId           String   @db.Uuid
+  id                  String   @id @default(uuid())
+  projectId           String  
   fileName            String
   fileUrl             String?
   materialName        String?
@@ -366,11 +321,4 @@ model ProjectItem {
 
   @@map("project_items")
 }
-
-enum ProjectStatus {
-  configuring
-  needs_help
-  in_review
-  quoted
-  ordered
-}
+

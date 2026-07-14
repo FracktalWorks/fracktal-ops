@@ -1,0 +1,376 @@
+generator client {
+  provider = "prisma-client-py"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Material {
+  id                 String          @id @default(uuid()) @db.Uuid
+  name               String          @unique
+  description        String?
+  pricePerGram       Float
+  colors             String[]
+  isActive           Boolean         @default(true)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  density            Float?
+  // Per-material pricing overrides for pricing_engine.calculate_price; null falls back to its global defaults.
+  marginPercent      Float?
+  pricePerArea       Float?
+  startupCostBase    Float?
+  printerCostPerHour Float?
+  jobItems           JobItem[]
+  quoteLineItems     QuoteLineItem[]
+
+  @@map("materials")
+}
+
+model Process {
+  id             String          @id @default(uuid()) @db.Uuid
+  name           String          @unique
+  description    String?
+  multiplier     Float           @default(1.0)
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  quoteLineItems QuoteLineItem[]
+
+  @@map("processes")
+}
+
+model Printer {
+  id             String          @id @default(uuid()) @db.Uuid
+  name           String
+  model          String
+  buildVolumeX   Float
+  buildVolumeY   Float
+  buildVolumeZ   Float
+  nozzleSizeMm   Float
+  costPerHour    Float
+  isAvailable    Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  quoteLineItems QuoteLineItem[]
+
+  @@map("printers")
+}
+
+model InfillOption {
+  id             String          @id @default(uuid()) @db.Uuid
+  label          String          @unique
+  description    String?
+  percent        Int
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  jobItems       JobItem[]
+
+  @@map("infill_options")
+}
+
+model PrecisionOption {
+  id             String          @id @default(uuid()) @db.Uuid
+  label          String          @unique
+  layerHeightMm  Float
+  multiplier     Float           @default(1.0)
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  jobItems       JobItem[]
+
+  @@map("precision_options")
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  name         String
+  email        String    @unique
+  passwordHash String?
+  phone        String?
+  company      String?
+  role         UserRole  @default(user)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  customer     Customer?
+  jobItems     JobItem[]
+  orders       Order[]
+  projects     Project[]
+  jobs         Job[]
+  @@map("users")
+}
+
+model Customer {
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String?         @db.Uuid @unique
+  name           String
+  email          String          @unique
+  phone          String?
+  company        String?
+  address        String?
+  city           String?
+  state          String?
+  pincode        String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  jobs           Job[]
+  orders         Order[]
+  user           User?           @relation(fields: [userId], references: [id])
+  quoteLineItems QuoteLineItem[]
+
+  @@map("customers")
+}
+
+model UploadedFile {
+  id             String          @id @default(uuid()) @db.Uuid
+  originalName   String
+  fileUrl        String
+  fileSizeBytes  Int
+  fileType       String
+  geometryHash   String
+  volumeMm3      Float?
+  surfaceAreaMm2 Float?
+  boundingBoxX   Float?
+  boundingBoxY   Float?
+  boundingBoxZ   Float?
+  triangleCount  Int?
+  isManifold     Boolean?
+  analysisStatus AnalysisStatus  @default(pending)
+  uploadedAt     DateTime        @default(now())
+  jobItems       JobItem[]
+
+  @@map("uploaded_files")
+}
+
+model Job {
+  id         String    @id @default(uuid()) @db.Uuid
+  customerId String?   @db.Uuid
+  userId     String?   @db.Uuid
+  status     String    @default("active")
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  items      JobItem[]
+  customer   Customer? @relation(fields: [customerId], references: [id])
+  user       User?     @relation(fields: [userId], references: [id])
+
+  @@map("jobs")
+}
+
+model JobItem {
+  id                String          @id @default(uuid()) @db.Uuid
+  jobId             String          @db.Uuid
+  fileId            String          @db.Uuid
+  materialId        String          @db.Uuid
+  color             String
+  infillOptionId    String          @db.Uuid
+  precisionOptionId String          @db.Uuid
+  quantity          Int             @default(1)
+  unitPrice         Float
+  totalPrice        Float
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  cartItems         CartItem[]
+  file              UploadedFile    @relation(fields: [fileId], references: [id])
+  infillOption      InfillOption    @relation(fields: [infillOptionId], references: [id])
+  job               Job             @relation(fields: [jobId], references: [id])
+  material          Material        @relation(fields: [materialId], references: [id])
+  precisionOption   PrecisionOption @relation(fields: [precisionOptionId], references: [id])
+  orderItems        OrderItem[]
+  user              User?           @relation(fields: [userId], references: [id])
+  userId            String?         @db.Uuid
+
+  @@map("job_items")
+}
+
+model CartItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  jobItemId  String   @db.Uuid
+  quantity   Int
+  unitPrice  Float
+  totalPrice Float
+  addedAt    DateTime @default(now())
+  jobItem    JobItem  @relation(fields: [jobItemId], references: [id])
+
+  @@map("cart_items")
+}
+
+model Order {
+  id                String         @id @default(uuid()) @db.Uuid
+  orderNumber       String         @unique
+  customerId        String?        @db.Uuid
+  userId            String?        @db.Uuid
+  status            OrderStatus    @default(confirmed)
+  deliveryMethod    DeliveryMethod
+  deliveryCost      Float
+  estimatedDays     Int
+  paymentMethod     PaymentMethod
+  subtotal          Float
+  taxAmount         Float
+  totalAmount       Float
+  estimatedDelivery DateTime?
+  trackingNumber    String?
+  notes             String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  projectId         String?        @db.Uuid
+  customer          Customer?      @relation(fields: [customerId], references: [id])
+  user              User?          @relation(fields: [userId], references: [id])
+  project           Project?       @relation(fields: [projectId], references: [id])
+  items             OrderItem[]
+  quoteLineItems    QuoteLineItem[]
+  projectName       String?
+
+  @@map("orders")
+}
+
+model OrderItem {
+  id                String   @id @default(uuid()) @db.Uuid
+  orderId           String   @db.Uuid
+  jobItemId         String?  @db.Uuid
+  quantity          Int
+  unitPrice         Float
+  totalPrice        Float
+  folderPath        String?
+  fileName          String?
+  materialName      String?
+  color             String?
+  processName       String?
+  infillLabel       String?
+  infillOptionId    String?  @db.Uuid
+  precisionLabel    String?
+  precisionOptionId String?  @db.Uuid
+  jobItem           JobItem? @relation(fields: [jobItemId], references: [id])
+  order             Order    @relation(fields: [orderId], references: [id])
+
+  @@map("order_items")
+}
+
+model QuoteLineItem {
+  id               String       @id @default(uuid()) @db.Uuid
+  customerId       String?      @db.Uuid
+  orderId          String?      @db.Uuid
+  materialId       String?      @db.Uuid
+  processId        String?      @db.Uuid
+  printerId        String?      @db.Uuid
+  color            String?
+  quantity         Int          @default(1)
+  supportType      SupportType  @default(none)
+  supportDensity   Float?
+  printTimeSeconds Int?
+  filamentGrams    Float?
+  layers           Int?
+  supportVolumeMm3 Float?
+  infillVolumeMm3  Float?
+  shellVolumeMm3   Float?
+  folderPath       String?
+  materialCost     Float?
+  machineTimeCost  Float?
+  supportCost      Float?
+  laborCost        Float?
+  calculatedPrice  Float
+  taxAmount        Float        @default(0)
+  shippingPrice    Float        @default(150)
+  internalNotes    String?
+  createdAt        DateTime     @default(now())
+  customer         Customer?    @relation(fields: [customerId], references: [id])
+  material         Material?    @relation(fields: [materialId], references: [id])
+  order            Order?       @relation(fields: [orderId], references: [id])
+  printer          Printer?     @relation(fields: [printerId], references: [id])
+  process          Process?     @relation(fields: [processId], references: [id])
+
+  @@map("quote_line_items")
+}
+
+enum UserRole {
+  admin
+  user
+  customer
+  internal
+}
+
+enum OrderStatus {
+  placed
+  confirmed
+  in_production
+  quality_check
+  ready
+  shipped
+  delivered
+}
+
+enum DeliveryMethod {
+  standard
+  express
+  pickup
+}
+
+enum PaymentMethod {
+  pay_later
+  upi
+  card
+  bank_transfer
+}
+
+enum SupportType {
+  none
+  normal
+  tree
+  organic
+}
+
+enum AnalysisStatus {
+  pending
+  analyzing
+  ready
+  error
+}
+
+
+
+model Project {
+  id                  String        @id @default(uuid()) @db.Uuid
+  userId              String?       @db.Uuid
+  name                String
+  customerEmail       String?
+  status              ProjectStatus @default(needs_help)
+  totalPrice          Float?
+  notes               String?
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+  items               ProjectItem[]
+  orders              Order[]
+  user                User?         @relation(fields: [userId], references: [id])
+
+  @@map("projects")
+}
+
+model ProjectItem {
+  id                  String   @id @default(uuid()) @db.Uuid
+  projectId           String   @db.Uuid
+  fileName            String
+  fileUrl             String?
+  materialName        String?
+  processName         String?
+  applicationCategory String?
+  subApplication      String?
+  color               String?
+  infillPercent       Int?
+  quantity            Int      @default(1)
+  unitPrice           Float?
+  totalPrice          Float?
+
+  project             Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("project_items")
+}
+
+enum ProjectStatus {
+  configuring
+  needs_help
+  in_review
+  quoted
+  ordered
+}
