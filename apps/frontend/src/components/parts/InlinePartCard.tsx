@@ -745,7 +745,6 @@ export function InlinePartCard({
                                 className="w-16 h-16 rounded-lg shadow-[0_0_10px_rgba(20,184,166,0.15)]"
                               />
                             </div>
-                            />
                           </div>
                         </div>
                       </div>

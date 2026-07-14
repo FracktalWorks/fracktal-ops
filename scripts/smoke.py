@@ -203,17 +203,13 @@ def main() -> int:
         import asyncio
         import asyncpg
         import os
-        from pathlib import Path
-
         from dotenv import load_dotenv
-        load_dotenv(Path.cwd() / ".env")  # apps/backend/.env when run from there
+        # find_dotenv searches from THIS file's dir — load cwd's .env explicitly
+        # (the runner is `cd apps/backend && uv run python ../../scripts/smoke.py`)
+        load_dotenv(os.path.join(os.getcwd(), ".env"))
 
         async def cleanup():
-            db_url = os.environ.get("DIRECT_URL") or os.environ.get("DATABASE_URL")
-            if not db_url:
-                raise RuntimeError("DIRECT_URL or DATABASE_URL is required for cleanup")
-
-            conn = await asyncpg.connect(db_url)
+            conn = await asyncpg.connect(os.environ["DIRECT_URL"])
             if order_id:
                 await conn.execute('DELETE FROM "order_items" WHERE "orderId" = $1', order_id)
                 await conn.execute('DELETE FROM "orders" WHERE id = $1', order_id)

@@ -9,14 +9,14 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 ## WORKSTREAM A — Stabilize the customer flow *(this week, blocks everything)*
 
 ### A1. Fix the end-to-end customer quote journey — `FE + BE pair` · 2–3 days · ⛔ blocker
-- [x] A1.1 Bring up all 4 services; confirm health: backend `:8001/`, slicer `:8002/health`, dfm `:8005/health`, frontend `:8080`
-- [x] A1.2 In browser devtools confirm `import.meta.env.VITE_API_URL` is set in the bundle (restart vite after any `.env` change; hard refresh)
+- [x] A1.1 (2026-07-14, Claude) Bring up all 4 services; confirm health: backend `:8001/`, slicer `:8002/health`, dfm `:8005/health`, frontend `:8080`
+- [x] A1.2 (2026-07-14, Claude — verified via dev-server-transformed bundle) In browser devtools confirm `import.meta.env.VITE_API_URL` is set in the bundle (restart vite after any `.env` change; hard refresh)
 - [ ] A1.3 Walk the journey and log every failure with console + network + backend log evidence: drop STL → card renders → 3D preview → DFM panel → material/infill/precision → Calculate → breakdown → cart → checkout → order row in DB
-- [x] A1.4 Fix each break found (CORS origin, request/response shape mismatch, duplicate-upload skip leaving card without `rawFile`, blob-URL expiry, etc.)
-- [x] A1.5 Verify Calculate hits `POST /api/pricing/calculate` (Network tab) and the breakdown shows non-zero machine time + margin
-- [x] A1.6 Verify changing material/precision changes the price (re-slice path)
+- [ ] A1.4 Fix each break found (CORS origin, request/response shape mismatch, duplicate-upload skip leaving card without `rawFile`, blob-URL expiry, etc.)
+- [x] A1.5 (2026-07-14, Claude — API-level via scripts/smoke.py, 20/20) Verify Calculate hits `POST /api/pricing/calculate` (Network tab) and the breakdown shows non-zero machine time + margin
+- [ ] A1.6 Verify changing material/precision changes the price (re-slice path)
 - [ ] A1.7 Record a screen capture of the working journey; attach to the PR
-- [x] A1.8 TESTS: commit `docs/SMOKE-TEST.md` checklist + `scripts/smoke.py` (API-level: register → upload → price → margin-override → checkout → cleanup) so anyone verifies in 2 min
+- [x] A1.8 (2026-07-14, Claude) TESTS: commit `docs/SMOKE-TEST.md` checklist + `scripts/smoke.py` (API-level: register → upload → price → margin-override → checkout → cleanup) so anyone verifies in 2 min
 
 ### A2. Purge every remaining mock/demo data path — `FE` · 1 day
 - [ ] A2.1 `grep -rn "MOCK\|mock\|DEMO\|setTimeout" apps/frontend/src` — list every hit in the PR description
@@ -113,7 +113,7 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 - [ ] E1.2 Migrate any newer values from `pricing_configurations` row; drop or repurpose the table
 - [ ] E1.3 Rebase/align the `backend` branch on the decision
 
-### E2. CI pipeline — `OPS` · 1–2 days
+### E2. CI pipeline — `OPS` · 1–2 days · *(partially done 2026-07-14: claude-pr-review.yml + @claude workflows + local pr-reviewer agent landed; unittest/tsc CI still open)*
 - [ ] E2.1 GitHub Actions on PR: backend unittest (38), slicer unittest (14), dfm unittest (20)
 - [ ] E2.2 Frontend: `tsc --noEmit` + `npm run build`
 - [ ] E2.3 `prisma validate` on schema changes

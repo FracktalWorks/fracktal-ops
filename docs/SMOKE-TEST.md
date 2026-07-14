@@ -1,61 +1,48 @@
-# Fracktal OPS Smoke Test
+# Smoke Test — Fracktal OPS
 
-Use this after pulling a branch, changing pricing/upload/DFM/slicer code, or restarting the local stack.
+Two layers: the **API smoke script** (2 minutes, automatable) and the
+**browser walkthrough** (5 minutes, human eyes). Run both before merging
+anything that touches the quote pipeline, and after every deploy.
 
-## Required Services
+## Layer 1 — API smoke script
 
-Confirm these are running before the smoke:
-
-| Service | URL |
-| --- | --- |
-| Frontend | `http://localhost:8080` |
-| Backend | `http://127.0.0.1:8001/` |
-| Slicer | `http://127.0.0.1:8002/health` |
-| DFM | `http://127.0.0.1:8005/health` |
-
-## API Smoke
-
-Run from the backend app so `uv` and `apps/backend/.env` are used:
-
-```powershell
+```bash
+# services required: backend :8001, slicer :8002 (docker), dfm :8005
 cd apps/backend
 uv run python ../../scripts/smoke.py
 ```
 
-Expected result:
+20 checks: service health · auth guards (401s) · upload → slicer + DFM +
+audit row · density-correct material slicing (CF-Nylon 1.14) · DFM
+auto-orient speed (<30 s) · pricing breakdown (machine time + margin) ·
+**live config edit changes the next quote with no restart** · SLS
+zero-support invariant · checkout math (GST + courier) · cleanup of all
+SMOKETEST data. Exit code 0 = pass.
 
-```text
-20/20 checks passed
-```
+## Layer 2 — browser walkthrough (http://localhost:8080)
 
-The script verifies:
+Pre-flight: `apps/frontend/.env` present (see `.env.example`), dev server
+restarted after any env change, hard refresh.
 
-- unauthenticated customer/admin guards return `401`
-- STL upload returns slicer analysis, DFM data, and an upload audit id
-- direct slicer request uses the same card payload shape, including `materialKey`
-- CF-Nylon mass uses density `1.140 g/cm3`
-- DFM auto-orient returns quickly without slicer-scoring timeout
-- `POST /api/pricing/calculate` returns non-zero unit price, machine time, and margin
-- Admin Pricing Engine margin edits affect the next quote without restart
-- SLS process pricing has zero support cost
-- checkout creates an order with GST and delivery
-- smoke-test customer/order/file rows are cleaned up
+1. **Upload** — drag a real STL → card appears, 3D preview loads, DFM
+   panel shows overhang %/manifold within ~30 s. No red console errors
+   (the `Skipping price … no slicer analysis yet` debug line is expected
+   before first Calculate).
+2. **Configure** — pick application → process (FDM) → material → color →
+   resolution → density. Each step reveals the next.
+3. **Calculate** — spinner → real breakdown (material + machine time +
+   support + labor + margin all non-zero). DevTools Network shows
+   `POST :8002/analyze` then `POST /api/pricing/calculate`.
+4. **Config sensitivity** — switch material (e.g. PLA → CF-Nylon) and
+   re-Calculate → price changes; switch precision → measured print time
+   changes (it re-slices).
+5. **Admin knob** — `/admin` → Pricing Engine → set
+   `default_margin_percent` to 60 → re-Calculate on the part → price
+   jumps. Set it back.
+6. **Order** — add to cart → checkout → order number appears; order
+   visible under `/orders` and in the internal portal.
+7. **Oversize/edge** (optional) — upload a >bed-size model: today this
+   quotes on defaults (fit-check lands with workstream C); note behavior.
 
-## Browser Smoke
-
-1. Open `http://localhost:8080` and hard refresh.
-2. In DevTools, confirm the served bundle includes:
-   - `VITE_API_URL=http://localhost:8001/api`
-   - `VITE_BACKEND_URL=http://localhost:8001`
-   - `VITE_SLICER_API=http://localhost:8002`
-   - `VITE_DFM_API=http://localhost:8005`
-3. Drop a real STL on the customer home page.
-4. Confirm the card renders a 3D preview, DFM panel, and slicer estimates.
-5. Select material, infill, precision, and quantity.
-6. Click Calculate.
-7. In Network, confirm Calculate hits `POST /api/pricing/calculate`.
-8. Confirm the breakdown shows non-zero material, machine time, margin, and total.
-9. Change material or precision and Calculate again; the price should change.
-10. Add to cart, checkout, and confirm an order row exists in the backend DB.
-
-Record a short screen capture of the browser pass and attach it to the PR.
+Failures: capture console + Network tab + `docker logs slicer-service`
+before fixing — evidence first, then patch.
