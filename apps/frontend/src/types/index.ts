@@ -19,6 +19,15 @@ export interface PricingBreakdown {
   shipping_price: number;
   calculatedPrice: number;
   minimumApplied: boolean;
+  /** Additional charges from the pricing engine */
+  charges?: Array<{
+    key: string;
+    label: string;
+    description?: string;
+    amount: number;
+  }>;
+  /** Sum of all additional charges */
+  totalCharges?: number;
 }
 
 /** Shape returned by the slicer-service /analyze endpoint */

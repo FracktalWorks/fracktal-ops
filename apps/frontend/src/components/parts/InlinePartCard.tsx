@@ -1,5 +1,6 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
-import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import {
@@ -29,6 +30,20 @@ import {
   getRecommendedProcesses,
 } from '@/lib/applicationMapping';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
+import {
+  PROCESS_DEFINITIONS,
+  type ProcessId,
+  type ConfigStepKey,
+  getProcessDefinition,
+  getMaterialsForProcess,
+  getColorsForProcess,
+  getStepsForProcess,
+  isFDMProcess,
+  getProcessMaterial,
+} from '@/lib/processConfig';
+// NOTE: pricing comes from the server (@/lib/api calculatePrice) — the local
+// '@/lib/pricingEngine' client-side calculator must not be used for customer
+// prices (no margin/machine rates there; server engine is the source of truth).
 
 /** Maps precision name → pricing-engine precisionId */
 const PRECISION_ID_MAP: Record<string, string> = {
@@ -89,7 +104,7 @@ export interface InlinePartCardProps {
     subApplicationId?: string | null;
     selectedProcessKey?: string | null;
   }) => void;
-  onPriceCalculated?: (unitPrice: number, totalPrice: number) => void;
+  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
   onSlicerAnalyzed?: (slicer: SlicerData) => void;
   /** Called with the persistent Supabase URL once the file has been uploaded */
@@ -150,8 +165,8 @@ export function InlinePartCard({
   show3D,
   onShow3DChange,
 }: InlinePartCardProps) {
+  const [isHovered, setIsHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-
 
 
   // ── Real pricing state ──────────────────────────────────────────
@@ -162,23 +177,37 @@ export function InlinePartCard({
   const localDfm = dfm;
 
   // ── Application selection local state ─────────────────────────
-  // Derive the current step from the stored values
   const deriveStep = (): SelectionStep => {
     return 'done';
   };
   const [localStep, setLocalStep] = useState<SelectionStep>(deriveStep);
 
-  // Local temporary selections (before confirming)
+  // Local temporary selections
   const [tempCategoryId, setTempCategoryId] = useState<string | null>(applicationCategoryId);
   const [tempSubAppId, setTempSubAppId] = useState<string | null>(subApplicationId);
-  const [tempProcessKey, setTempProcessKey] = useState<string | null>(selectedProcessKey || 'FDM');
+  const [tempProcessKey, setTempProcessKey] = useState<string | null>(selectedProcessKey || null);
 
-  // Sync default process key back to store if it is null
-  useEffect(() => {
-    if (!selectedProcessKey) {
-      onConfigChange({ selectedProcessKey: 'FDM' });
-    }
-  }, [selectedProcessKey, onConfigChange]);
+  // ── Sequential config step tracking ──────────────────────────
+  const [selectedProcessId, setSelectedProcessId] = useState<ProcessId | null>(
+    (selectedProcessKey as ProcessId) || null
+  );
+  const [selectedProcessMaterialId, setSelectedProcessMaterialId] = useState<string | null>(null);
+  const [materialSearchQuery, setMaterialSearchQuery] = useState('');
+
+  // The process definition for the currently selected process
+  const activeProcessDef = getProcessDefinition(selectedProcessId);
+  const processSteps = getStepsForProcess(selectedProcessId);
+  const processMaterials = getMaterialsForProcess(selectedProcessId);
+  const processColors = getColorsForProcess(selectedProcessId);
+  const isFDM = isFDMProcess(selectedProcessId);
+
+  // Determine which steps are "completed" for sequential reveal
+  const isProcessSelected = !!selectedProcessId && (activeProcessDef?.enabled ?? false);
+  const isMaterialSelected = isProcessSelected && !!selectedProcessMaterialId;
+  const isColorSelected = isMaterialSelected && !!color;
+  const isResolutionSelected = !isFDM || (isColorSelected && !!precisionOptionId);
+  const isDensitySelected = !isFDM || (isResolutionSelected && infillPercent > 0);
+  const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isResolutionSelected && isDensitySelected;
 
   // Sync default precision option from database if it is null
   useEffect(() => {
@@ -190,12 +219,7 @@ export function InlinePartCard({
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
   const selectedSubApp = selectedCategory?.subApplications.find((s) => s.id === tempSubAppId) ?? null;
-
-  // Effective step: if 'done' in store, show config directly (localStep === 'done')
   const step = localStep;
-
-  // Is FDM selected?
-  const isFDM = FDM_KEYS.some((k) => tempProcessKey?.toLowerCase().includes(k.toLowerCase()));
 
   // Displayed prices
   const displayUnit = calcResult?.unit_price ?? propUnitPrice ?? 0;
@@ -208,7 +232,41 @@ export function InlinePartCard({
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
-  const effectiveModelUrl = getCleanModelUrl(fileUrl || thumbnailUrl);
+  const effectiveModelUrl = useMemo(() => {
+    // Try the clean URL first (handles supabase proxy, live blobs, etc.)
+    const clean = getCleanModelUrl(fileUrl || thumbnailUrl);
+    if (clean) return clean;
+    // If blob was revoked but we still have the raw File, create a fresh blob URL
+    if (rawFile) return URL.createObjectURL(rawFile);
+    // Last resort: use thumbnailUrl directly (even if stale, ModelViewer will show fallback)
+    return thumbnailUrl || null;
+  }, [fileUrl, thumbnailUrl, rawFile]);
+
+  // Lock background scroll when 3D modal is open + Escape key to close
+  useEffect(() => {
+    if (is3DActive) {
+      // Lock body scroll
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+
+      const preventScroll = (e: WheelEvent | TouchEvent) => {
+        e.preventDefault();
+      };
+      const handleEscape = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setIs3DActive(false);
+      };
+      window.addEventListener('wheel', preventScroll, { passive: false, capture: true });
+      window.addEventListener('touchmove', preventScroll, { passive: false, capture: true });
+      window.addEventListener('keydown', handleEscape);
+      return () => {
+        document.body.style.overflow = prevOverflow;
+        window.removeEventListener('wheel', preventScroll, { capture: true } as any);
+        window.removeEventListener('touchmove', preventScroll, { capture: true } as any);
+        window.removeEventListener('keydown', handleEscape);
+      };
+    }
+  }, [is3DActive]);
+
 
   const selectedMaterial = materials.find((m) => m.id === materialId);
   const density = selectedMaterial?.density ?? 1.24;
@@ -329,6 +387,8 @@ export function InlinePartCard({
       onSlicerAnalyzed?.(analysis.slicer as SlicerData);
 
       // Price on the server — single source of truth (DB-configured engine).
+      // Do NOT reintroduce client-side price math here; margins/machine
+      // rates/floors live in the backend engine (see pricing_engine.py).
       const pricing = await calculatePrice({
         geometry: analysis.geometry,
         slicer: analysis.slicer,
@@ -342,7 +402,7 @@ export function InlinePartCard({
       });
 
       setCalcResult(pricing);
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
@@ -364,36 +424,36 @@ export function InlinePartCard({
     <div
       ref={cardRef}
       className={cn(
-        'relative rounded-xl border border-[#222] bg-[#181818] overflow-hidden flex flex-col',
+        'relative rounded-xl border border-border bg-card overflow-hidden flex flex-col shadow-card hover:border-primary/50 hover:shadow-elevated hover:-translate-y-1 hover:scale-[1.003] transition-all duration-500 dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)]',
         step !== 'done' && 'md:col-span-1',
       )}
     >
       {/* Header with thumbnail */}
-      <div className="relative bg-[#111] p-4 flex flex-col items-center">
+      <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
         {/* Remove button (absolute top-right) */}
-        <div className="absolute top-3 right-3">
+        <div className="absolute top-3 right-3 z-10">
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <button
-                className="p-1.5 rounded-lg hover:bg-[#222] text-gray-500 hover:text-red-400 transition-colors shrink-0"
+                className="p-1.5 rounded-lg bg-black/20 hover:bg-black/40 text-white/70 hover:text-red-400 backdrop-blur-sm transition-colors shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
             </AlertDialogTrigger>
-            <AlertDialogContent className="bg-[#111] border-[#222] text-white" onClick={(e) => e.stopPropagation()}>
+            <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl" onClick={(e) => e.stopPropagation()}>
               <AlertDialogHeader>
-                <AlertDialogTitle className="text-white">Remove part?</AlertDialogTitle>
-                <AlertDialogDescription className="text-gray-400">
-                  Are you sure you want to remove <strong className="text-gray-300">"{name}"</strong>? This will permanently delete the part and all configured settings.
+                <AlertDialogTitle className="text-foreground">Remove part?</AlertDialogTitle>
+                <AlertDialogDescription className="text-muted-foreground">
+                  Are you sure you want to remove <strong className="text-foreground">"{name}"</strong>? This will permanently delete the part and all configured settings.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel className="border-[#333] hover:bg-[#222] text-white bg-transparent">
+                <AlertDialogCancel className="border-border hover:bg-secondary text-foreground bg-transparent rounded-xl">
                   Cancel
                 </AlertDialogCancel>
                 <AlertDialogAction
                   onClick={onRemove}
-                  className="bg-destructive hover:bg-destructive/90 text-white"
+                  className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-xl shadow-sm"
                 >
                   Remove
                 </AlertDialogAction>
@@ -402,77 +462,79 @@ export function InlinePartCard({
           </AlertDialog>
         </div>
 
-        {/* Thumbnail centered */}
-        <div className="flex flex-col items-center justify-center gap-2 mt-2">
-          <div className="flex items-center justify-center h-20 w-20 shrink-0">
-            {status === 'analyzing' ? (
-              <Loader2 className="h-8 w-8 text-primary animate-spin" />
-            ) : status === 'error' ? (
-              <AlertCircle className="h-8 w-8 text-red-400" />
-            ) : (
-              <ModelThumbnail 
-                modelUrl={thumbnailUrl} 
-                className="w-20 h-20" 
-                onClick={() => setIs3DActive(true)}
-                rotationDeg={localDfm?.auto_orient?.best_orientation ? [
-                  localDfm.auto_orient.best_orientation.rotation_x_deg,
-                  localDfm.auto_orient.best_orientation.rotation_y_deg,
-                  localDfm.auto_orient.best_orientation.rotation_z_deg
-                ] : undefined}
-              />
-            )}
-          </div>
-
-          {/* Dimensions */}
-          {boundingBox && (
-            <div className="text-[10px] text-gray-500 font-mono mt-1">
-              {boundingBox[0].toFixed(1)} × {boundingBox[1].toFixed(1)} × {boundingBox[2].toFixed(1)} mm
-            </div>
+        {/* Full width Thumbnail */}
+        <div className="w-full h-44 bg-gradient-to-b from-[#1a1a1a] to-[#252525] relative">
+          {status === 'analyzing' ? (
+            <div className="w-full h-full flex items-center justify-center"><Loader2 className="h-8 w-8 text-primary animate-spin" /></div>
+          ) : status === 'error' ? (
+            <div className="w-full h-full flex items-center justify-center"><AlertCircle className="h-8 w-8 text-red-400" /></div>
+          ) : (
+            <ModelThumbnail 
+              modelUrl={thumbnailUrl} 
+              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden" 
+              onClick={() => setIs3DActive(true)} 
+              rotationDeg={localDfm?.auto_orient?.best_orientation ? [
+                localDfm.auto_orient.best_orientation.rotation_x_deg,
+                localDfm.auto_orient.best_orientation.rotation_y_deg,
+                localDfm.auto_orient.best_orientation.rotation_z_deg
+              ] : undefined}
+            />
           )}
         </div>
 
-        {/* Stats: Volume, Density, Mass */}
-        {status === 'ready' && (
-          <div className="w-full grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-[#222]/50 text-center text-xs">
-            <div className="flex flex-col items-center">
-              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Volume</span>
-              <span className="font-mono text-gray-300 font-medium">
-                {volumeCm3 > 0 ? `${volumeCm3.toFixed(2)} cm³` : '0.00 cm³'}
-              </span>
+        {/* Info below thumbnail */}
+        <div className="w-full p-4 flex flex-col items-center bg-card/60 backdrop-blur-md relative overflow-hidden">
+          {/* Subtle top glow */}
+          <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-primary/30 to-transparent"></div>
+
+          {/* Dimensions */}
+          {boundingBox && (
+            <div className="text-[11px] text-muted-foreground font-mono mb-4 tracking-wider">
+              {boundingBox[0].toFixed(1)} <span className="text-muted-foreground/50 mx-1">×</span> {boundingBox[1].toFixed(1)} <span className="text-muted-foreground/50 mx-1">×</span> {boundingBox[2].toFixed(1)} mm
             </div>
-            <div className="flex flex-col items-center border-x border-[#222]/50">
-              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Density</span>
-              <span className="font-mono text-gray-300 font-medium">
-                {density.toFixed(2)} g/cm³
-              </span>
+          )}
+
+          {/* Stats: Volume, Density, Mass */}
+          {status === 'ready' && (
+            <div className="w-full grid grid-cols-3 gap-0 text-center text-xs relative z-10 border-t border-b border-border/40 py-3">
+              <div className="flex flex-col items-center border-r border-border/40">
+                <span className="text-[9px] uppercase tracking-[0.2em] text-foreground mb-1.5 font-medium">Volume</span>
+                <span className="font-mono text-foreground font-bold text-sm tracking-tight flex items-baseline gap-1">
+                  {volumeCm3 > 0 ? volumeCm3.toFixed(2) : '0.00'} <span className="text-[10px] text-muted-foreground font-normal">cm³</span>
+                </span>
+              </div>
+              <div className="flex flex-col items-center border-r border-border/40">
+                <span className="text-[9px] uppercase tracking-[0.2em] text-foreground mb-1.5 font-medium">Density</span>
+                <span className="font-mono text-foreground font-bold text-sm tracking-tight flex items-baseline gap-1">
+                  {density.toFixed(2)} <span className="text-[10px] text-muted-foreground font-normal">g/cm³</span>
+                </span>
+              </div>
+              <div className="flex flex-col items-center">
+                <span className="text-[9px] uppercase tracking-[0.2em] text-foreground mb-1.5 font-medium">Mass</span>
+                <span className="font-mono text-primary font-bold text-sm tracking-tight flex items-baseline gap-1">
+                  {mass > 0 ? mass.toFixed(2) : '0.00'} <span className="text-[10px] text-primary/70 font-normal">g</span>
+                </span>
+              </div>
             </div>
-            <div className="flex flex-col items-center">
-              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold mb-0.5">Mass</span>
-              <span className="font-mono text-cyan-300 font-bold">
-                {mass > 0 ? `${mass.toFixed(2)} g` : '0.00 g'}
-              </span>
-            </div>
-          </div>
-        )}
+          )}
+        </div>
+      {/* End of Header */}
       </div>
 
-      {/* 3D Modal */}
-      {is3DActive && effectiveModelUrl && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <div
-            className="absolute inset-0 bg-black/60 backdrop-blur-md"
-            onClick={() => setIs3DActive(false)}
-          />
-          <div className="relative w-[95vw] md:w-[85vw] max-w-4xl h-[60vh] md:h-[80vh] max-h-[750px] bg-background rounded-xl border border-border shadow-2xl overflow-hidden">
+      {/* 3D Modal - Rendered via Portal to escape parent CSS transforms that break position:fixed */}
+      {is3DActive && createPortal(
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background">
+          <div className="relative w-full h-full flex flex-col">
             <button
               onClick={() => setIs3DActive(false)}
-              className="absolute top-6 right-6 z-40 p-2 rounded bg-background/80 backdrop-blur hover:bg-muted/70"
+              className="absolute top-6 right-6 z-40 p-2 rounded bg-muted/80 backdrop-blur hover:bg-muted text-foreground transition-colors"
             >
               <X className="h-5 w-5" />
             </button>
             <ModelViewer
               className="w-full h-full"
-              fileUrl={effectiveModelUrl}
+              fileUrl={effectiveModelUrl || thumbnailUrl}
+              fileName={name}
               materialDensity={density}
               rotationDeg={localDfm?.auto_orient?.best_orientation ? [
                 localDfm.auto_orient.best_orientation.rotation_x_deg,
@@ -481,7 +543,8 @@ export function InlinePartCard({
               ] : undefined}
             />
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Body */}
@@ -494,71 +557,71 @@ export function InlinePartCard({
 
             {/* Slicer estimates */}
             {slicerResult ? (
-              <div className="rounded-lg bg-[#111] border border-[#222] p-3 space-y-2 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-primary/90 uppercase tracking-wider text-[10px]">
-                  <Sparkles className="h-3.5 w-3.5 text-primary" />
+              <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
+                <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
+                  <Sparkles className="h-4 w-4 text-primary" />
                   Slicer Estimates
                 </div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1.5 border-t border-[#222]">
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Clock className="h-3.5 w-3.5 text-gray-500 shrink-0" />
-                    <span>Print Time:</span>
-                    <span className="text-white font-medium ml-auto font-mono">
+                <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-border/40">
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <Clock className="h-4 w-4 shrink-0 opacity-70" />
+                    <span className="font-medium">Print Time:</span>
+                    <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">
                       {Math.floor(slicerResult.slicer.printTimeSeconds / 3600)}h{' '}
                       {Math.floor((slicerResult.slicer.printTimeSeconds % 3600) / 60)}m
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Scale className="h-3.5 w-3.5 text-gray-500 shrink-0" />
-                    <span>Mass:</span>
-                    <span className="text-white font-medium ml-auto font-mono">{slicerResult.slicer.filamentGrams.toFixed(1)}g</span>
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <Scale className="h-4 w-4 shrink-0 opacity-70" />
+                    <span className="font-medium">Mass:</span>
+                    <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.filamentGrams.toFixed(1)}g</span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Ruler className="h-3.5 w-3.5 text-gray-500 shrink-0" />
-                    <span>Filament:</span>
-                    <span className="text-white font-medium ml-auto font-mono">{slicerResult.slicer.filamentMeters.toFixed(1)}m</span>
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <Ruler className="h-4 w-4 shrink-0 opacity-70" />
+                    <span className="font-medium">Filament:</span>
+                    <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.filamentMeters.toFixed(1)}m</span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Layers className="h-3.5 w-3.5 text-gray-500 shrink-0" />
-                    <span>Layers:</span>
-                    <span className="text-white font-medium ml-auto font-mono">{slicerResult.slicer.layers}</span>
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <Layers className="h-4 w-4 shrink-0 opacity-70" />
+                    <span className="font-medium">Layers:</span>
+                    <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.layers}</span>
                   </div>
                 </div>
               </div>
             ) : status === 'ready' && slicer ? (
-              <div className="rounded-lg bg-[#111] border border-[#222] p-3 space-y-2 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-primary/90 uppercase tracking-wider text-[10px]">
-                  <Sparkles className="h-3.5 w-3.5 text-primary" />
+              <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
+                <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
+                  <Sparkles className="h-4 w-4 text-primary" />
                   Slicer Estimates
                 </div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1.5 border-t border-[#222]">
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Clock className="h-3.5 w-3.5 text-gray-500 shrink-0" />
-                    <span>Print Time:</span>
-                    <span className="text-white font-medium ml-auto font-mono">
+                <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-border/40">
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <Clock className="h-4 w-4 shrink-0 opacity-70" />
+                    <span className="font-medium">Print Time:</span>
+                    <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">
                       {Math.floor(slicer.printTimeSeconds / 3600)}h {Math.floor((slicer.printTimeSeconds % 3600) / 60)}m
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-gray-400">
-                    <Scale className="h-3.5 w-3.5 text-gray-500 shrink-0" />
-                    <span>Mass:</span>
-                    <span className="text-white font-medium ml-auto font-mono">{slicer.filamentGrams}g</span>
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <Scale className="h-4 w-4 shrink-0 opacity-70" />
+                    <span className="font-medium">Mass:</span>
+                    <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicer.filamentGrams}g</span>
                   </div>
                 </div>
               </div>
             ) : status === 'ready' && !slicer && !slicerResult ? (
-              <div className="rounded-lg bg-[#111]/40 border border-[#222] p-3 text-xs text-gray-500 flex items-start gap-2">
-                <AlertCircle className="h-4 w-4 text-gray-600 shrink-0 mt-0.5" />
+              <div className="rounded-xl bg-secondary/20 border border-border/30 p-3 text-xs text-muted-foreground flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-medium text-gray-400">Slicer Estimates Unavailable</p>
-                  <p className="text-[10px] text-gray-600 mt-0.5">Only STL files support full slicer estimates.</p>
+                  <p className="font-medium text-foreground tracking-wide">Slicer Estimates Unavailable</p>
+                  <p className="text-[10px] text-muted-foreground/70 mt-1">Only STL files support full slicer estimates.</p>
                 </div>
               </div>
             ) : null}
 
             {/* DFM Analysis Results */}
             {localDfm && (
-              <div className="rounded-lg bg-[#111] border border-[#222] p-3 space-y-2 text-xs">
+              <div className="rounded-lg bg-secondary/50 border border-border p-3 space-y-2 text-xs">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 font-semibold uppercase tracking-wider text-[10px] text-orange-400">
                     <AlertCircle className="h-3.5 w-3.5" />
@@ -566,7 +629,7 @@ export function InlinePartCard({
                   </div>
                 </div>
 
-                <div className="space-y-1.5 pt-1.5 border-t border-[#222]">
+                <div className="space-y-1.5 pt-1.5 border-t border-border/50">
                   {/* Manifold Check */}
                   <div className={cn(
                     'flex items-center gap-2 px-2 py-1.5 rounded-md',
@@ -626,13 +689,13 @@ export function InlinePartCard({
                       {!localDfm.thin_wall.has_thin_walls ? '✓' : '⚠'}
                     </span>
                     <span className={cn('font-medium',
-                      !localDfm.thin_wall.has_thin_walls ? 'text-gray-300' :
+                      !localDfm.thin_wall.has_thin_walls ? 'text-foreground' :
                         localDfm.thin_wall.thin_wall_percentage < 10 ? 'text-amber-400' :
                           'text-red-400'
                     )}>
                       Thin Walls
                     </span>
-                    <span className="text-gray-500 ml-auto">
+                    <span className="text-muted-foreground ml-auto">
                       {localDfm.thin_wall.has_thin_walls
                         ? `Min ${localDfm.thin_wall.min_wall_thickness_mm.toFixed(2)}mm (limit: ${localDfm.thin_wall.limit_mm}mm)`
                         : 'No thin features'}
@@ -641,15 +704,15 @@ export function InlinePartCard({
 
                   {/* Auto Orient Check */}
                   {localDfm.auto_orient && (
-                    <div className="flex flex-col gap-2 p-2 rounded-md bg-[#161616] border border-[#333] mt-2">
+              <div className="flex flex-col gap-2 p-2 rounded-md bg-secondary/70 border border-border mt-2">
                       <div className="flex items-center gap-2">
                         <span className={cn('text-sm', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-emerald-400')}>
                           {localDfm.auto_orient.improvement_percent > 10 ? '💡' : '✓'}
                         </span>
-                        <span className={cn('font-medium', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-gray-300')}>
+                        <span className={cn('font-medium', localDfm.auto_orient.improvement_percent > 10 ? 'text-amber-400' : 'text-foreground')}>
                           Orientation
                         </span>
-                        <span className="text-gray-500 ml-auto">
+                        <span className="text-muted-foreground ml-auto">
                           {localDfm.auto_orient.improvement_percent > 10
                             ? `Rotated for ${localDfm.auto_orient.improvement_percent.toFixed(1)}% less overhang`
                             : 'Optimal orientation found'}
@@ -657,28 +720,31 @@ export function InlinePartCard({
                       </div>
 
                       {/* Before / After Visual */}
-                      <div className="flex gap-4 items-center justify-center pt-2 border-t border-[#222]">
-                        <div className="flex flex-col items-center gap-1.5">
-                          <span className="text-[10px] text-gray-500 font-medium uppercase tracking-wider">Original</span>
-                          <div className="relative pointer-events-none">
-                            <ModelThumbnail
-                              modelUrl={effectiveModelUrl || undefined}
-                              className="w-16 h-16 rounded-lg opacity-50 grayscale"
-                            />
+                      {localDfm.auto_orient.improvement_percent > 10 && (
+                        <div className="flex gap-4 items-center justify-center pt-2 border-t border-border/50">
+                          <div className="flex flex-col items-center gap-1.5">
+                            <span className="text-[10px] text-muted-foreground font-medium uppercase tracking-wider">Original</span>
+                            <div className="relative pointer-events-none">
+                              <ModelThumbnail
+                                modelUrl={effectiveModelUrl || undefined}
+                                className="w-16 h-16 rounded-lg opacity-50 grayscale"
+                              />
+                            </div>
                           </div>
-                        </div>
-                        <div className="text-gray-600 text-lg">→</div>
-                        <div className="flex flex-col items-center gap-1.5">
-                          <span className="text-[10px] text-primary font-medium uppercase tracking-wider">Optimized</span>
-                          <div className="relative pointer-events-none ring-1 ring-primary/30 rounded-lg">
-                            <ModelThumbnail
-                              modelUrl={effectiveModelUrl || undefined}
-                              rotationDeg={[
-                                localDfm.auto_orient.best_orientation.rotation_x_deg,
-                                localDfm.auto_orient.best_orientation.rotation_y_deg,
-                                localDfm.auto_orient.best_orientation.rotation_z_deg
-                              ]}
-                              className="w-16 h-16 rounded-lg shadow-[0_0_10px_rgba(20,184,166,0.15)]"
+                          <div className="text-muted-foreground text-lg">→</div>
+                          <div className="flex flex-col items-center gap-1.5">
+                            <span className="text-[10px] text-primary font-medium uppercase tracking-wider">Optimized</span>
+                            <div className="relative pointer-events-none ring-1 ring-primary/30 rounded-lg">
+                              <ModelThumbnail
+                                modelUrl={effectiveModelUrl || undefined}
+                                rotationDeg={[
+                                  localDfm.auto_orient.best_orientation.rotation_x_deg,
+                                  localDfm.auto_orient.best_orientation.rotation_y_deg,
+                                  localDfm.auto_orient.best_orientation.rotation_z_deg
+                                ]}
+                                className="w-16 h-16 rounded-lg shadow-[0_0_10px_rgba(20,184,166,0.15)]"
+                              />
+                            </div>
                             />
                           </div>
                         </div>
@@ -689,65 +755,170 @@ export function InlinePartCard({
 
                 {/* Recommendations */}
                 {localDfm.recommendations.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-[#222]">
+                  <div className="space-y-2 pt-2 border-t border-border/50">
                     {localDfm.recommendations.map((rec, i) => (
-                      <p key={i} className="text-[11px] text-gray-400 leading-relaxed">{rec}</p>
+                      <p key={i} className="text-[11px] text-muted-foreground leading-relaxed">{rec}</p>
                     ))}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Configuration controls */}
+            {/* ═══ Sequential Configuration Steps ═══ */}
             <div className="space-y-3">
 
-
-              {/* Material */}
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1.5">Material</label>
-                <select
-                  value={materialId}
-                  onChange={(e) => { onConfigChange({ materialId: e.target.value }); setCalcResult(null); }}
-                  className="w-full px-3 py-2 bg-[#111] border border-[#333] rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary"
-                >
-                  {materials.map((mat) => (
-                    <option key={mat.id} value={mat.id}>{mat.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              {/* Color */}
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1.5">Color</label>
-                <div className="flex flex-wrap gap-2">
-                  {colors.map((c) => (
+              {/* ── Step 1: Process ── */}
+              <div className={cn('rounded-lg border p-3 transition-all duration-300', isProcessSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]')}>
+                <div className="flex items-center gap-2 mb-2">
+                  <div className={cn('step-number', isProcessSelected ? 'step-number-done' : 'step-number-active')}>
+                    {isProcessSelected ? <Check className="h-3 w-3" /> : '1'}
+                  </div>
+                  <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Process</label>
+                  {isProcessSelected && (
+                    <span className="ml-auto text-xs font-medium text-emerald-500">{activeProcessDef?.label}</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {PROCESS_DEFINITIONS.map((proc) => (
                     <button
-                      key={c}
-                      onClick={() => onConfigChange({ color: c })}
+                      key={proc.id}
+                      disabled={!proc.enabled}
+                      onClick={() => {
+                        if (!proc.enabled) return;
+                        setSelectedProcessId(proc.id);
+                        setSelectedProcessMaterialId(null);
+                        setMaterialSearchQuery('');
+                        onConfigChange({
+                          selectedProcessKey: proc.id,
+                          color: proc.colors[0] || 'White',
+                        });
+                        setCalcResult(null);
+                      }}
                       className={cn(
-                        'w-7 h-7 rounded-full border-2 transition-all',
-                        color === c ? 'border-primary scale-110' : 'border-[#444] hover:border-[#555]'
+                        'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
+                        !proc.enabled
+                          ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
+                          : selectedProcessId === proc.id
+                            ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
+                            : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
                       )}
-                      style={{ backgroundColor: c.toLowerCase() }}
-                      title={c}
-                    />
+                    >
+                      {proc.label}
+                      {!proc.enabled && (
+                        <span className="absolute -top-1.5 -right-1 coming-soon-badge text-[7px] px-1 py-0">
+                          Soon
+                        </span>
+                      )}
+                    </button>
                   ))}
                 </div>
               </div>
 
-              {/* Precision (Layer Height) Selection */}
-              {precisionOptions && precisionOptions.length > 0 && (
-                <div>
-                  <label className="block text-xs font-medium text-gray-300 mb-1.5">
-                    Precision
-                  </label>
+              {/* ── Step 2: Material ── */}
+              {isProcessSelected && processSteps.includes('material') && (
+                <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', isMaterialSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className={cn('step-number', isMaterialSelected ? 'step-number-done' : 'step-number-active')}>
+                      {isMaterialSelected ? <Check className="h-3 w-3" /> : '2'}
+                    </div>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Material</label>
+                    {isMaterialSelected && (
+                      <span className="ml-auto text-xs font-medium text-emerald-500">
+                        {processMaterials.find(m => m.id === selectedProcessMaterialId)?.name}
+                      </span>
+                    )}
+                  </div>
+                  {/* Search box for long material lists */}
+                  {processMaterials.length > 8 && (
+                    <div className="relative mb-2">
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                      <input
+                        type="text"
+                        placeholder="Search materials..."
+                        value={materialSearchQuery}
+                        onChange={(e) => setMaterialSearchQuery(e.target.value)}
+                        className="w-full pl-8 pr-3 py-1.5 bg-secondary/80 border border-border rounded-lg text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
+                    </div>
+                  )}
+                  <div className="max-h-40 overflow-y-auto space-y-1 pr-1 scrollbar-thin">
+                    {processMaterials
+                      .filter(m => !materialSearchQuery || m.name.toLowerCase().includes(materialSearchQuery.toLowerCase()))
+                      .map((mat) => (
+                        <button
+                          key={mat.id}
+                          onClick={() => {
+                            setSelectedProcessMaterialId(mat.id);
+                            // Map to the closest admin store material by name, or use the first one
+                            const adminMat = materials.find(m => m.name.toLowerCase() === mat.name.toLowerCase());
+                            onConfigChange({ materialId: adminMat?.id || materials[0]?.id || '1' });
+                            setCalcResult(null);
+                          }}
+                          className={cn(
+                            'w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all duration-150',
+                            selectedProcessMaterialId === mat.id
+                              ? 'bg-primary/15 text-primary border border-primary/30'
+                              : 'bg-secondary/50 text-foreground border border-transparent hover:bg-secondary hover:border-border'
+                          )}
+                        >
+                          <span>{mat.name}</span>
+                          {selectedProcessMaterialId === mat.id && <Check className="h-3.5 w-3.5 text-primary" />}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ── Step 3: Color ── */}
+              {isMaterialSelected && processSteps.includes('color') && (
+                <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', isColorSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className={cn('step-number', isColorSelected ? 'step-number-done' : 'step-number-active')}>
+                      {isColorSelected ? <Check className="h-3 w-3" /> : '3'}
+                    </div>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Color</label>
+                    {isColorSelected && (
+                      <span className="ml-auto text-xs font-medium text-emerald-500">{color}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {processColors.map((c) => (
+                      <button
+                        key={c}
+                        onClick={() => { onConfigChange({ color: c }); setCalcResult(null); }}
+                        className={cn(
+                          'w-8 h-8 rounded-full border-2 transition-all shadow-sm',
+                          color === c ? 'border-primary scale-110 ring-2 ring-primary/20' : 'border-border hover:border-foreground/50'
+                        )}
+                        style={{ backgroundColor: c.toLowerCase() === 'clear' ? 'transparent' : c.toLowerCase(), border: c.toLowerCase() === 'clear' ? '2px dashed hsl(var(--border))' : undefined }}
+                        title={c}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* ── Step 4: Resolution (FDM only) ── */}
+              {isFDM && isColorSelected && processSteps.includes('resolution') && precisionOptions && precisionOptions.length > 0 && (
+                <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', isResolutionSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className={cn('step-number', isResolutionSelected ? 'step-number-done' : 'step-number-active')}>
+                      {isResolutionSelected ? <Check className="h-3 w-3" /> : '4'}
+                    </div>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Resolution</label>
+                    {isResolutionSelected && precisionOptionId && (
+                      <span className="ml-auto text-xs font-medium text-emerald-500">
+                        {precisionOptions.find(o => o.id === precisionOptionId)?.name}
+                      </span>
+                    )}
+                  </div>
                   <select
                     value={precisionOptionId || ''}
                     onChange={(e) => {
                       onConfigChange({ precisionOptionId: e.target.value });
                       setCalcResult(null);
                     }}
-                    className="w-full bg-[#111] border border-[#333] rounded-lg p-2 text-sm text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                    className="w-full bg-secondary/80 border border-border rounded-lg p-2 text-sm text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
                   >
                     {precisionOptions.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -758,43 +929,47 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* Infill Selection — only for FDM */}
-              {isFDM && infillOptions && infillOptions.length > 0 && (
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
-                      Infill Density
-                    </label>
-                    <select
-                      value={infillOptionId || 'custom'}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === 'custom') {
-                          onConfigChange({ infillOptionId: null });
-                        } else {
-                          const opt = infillOptions.find((o) => o.id === val);
-                          if (opt) {
-                            onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
-                          }
-                        }
-                        setCalcResult(null);
-                      }}
-                      className="w-full bg-[#111] border border-[#333] rounded-lg p-2 text-sm text-white focus:ring-1 focus:ring-primary focus:border-primary outline-none"
-                    >
-                      {infillOptions.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.name} ({opt.percent}%)
-                        </option>
-                      ))}
-                      <option value="custom">Custom Infill</option>
-                    </select>
+              {/* ── Step 5: Density / Infill (FDM only) ── */}
+              {isFDM && isResolutionSelected && processSteps.includes('density') && infillOptions && infillOptions.length > 0 && (
+                <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', isDensitySelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className={cn('step-number', isDensitySelected ? 'step-number-done' : 'step-number-active')}>
+                      {isDensitySelected ? <Check className="h-3 w-3" /> : '5'}
+                    </div>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Density</label>
+                    {isDensitySelected && (
+                      <span className="ml-auto text-xs font-medium text-emerald-500">{infillPercent}%</span>
+                    )}
                   </div>
+                  <select
+                    value={infillOptionId || 'custom'}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'custom') {
+                        onConfigChange({ infillOptionId: null });
+                      } else {
+                        const opt = infillOptions.find((o) => o.id === val);
+                        if (opt) {
+                          onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
+                        }
+                      }
+                      setCalcResult(null);
+                    }}
+                    className="w-full bg-secondary/80 border border-border rounded-lg p-2 text-sm text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                  >
+                    {infillOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.name} ({opt.percent}%)
+                      </option>
+                    ))}
+                    <option value="custom">Custom Infill</option>
+                  </select>
 
                   {!infillOptionId && (
-                    <div className="space-y-1.5">
-                      <div className="flex justify-between text-xs text-gray-400">
+                    <div className="space-y-1.5 mt-2">
+                      <div className="flex justify-between text-xs text-muted-foreground">
                         <span>Custom Infill:</span>
-                        <span className="font-semibold text-white">{infillPercent}%</span>
+                        <span className="font-semibold text-foreground">{infillPercent}%</span>
                       </div>
                       <input
                         type="range"
@@ -806,9 +981,9 @@ export function InlinePartCard({
                           onConfigChange({ infillPercent: parseInt(e.target.value) });
                           setCalcResult(null);
                         }}
-                        className="w-full h-2 bg-[#111] rounded-lg appearance-none cursor-pointer accent-primary"
+                        className="w-full h-2 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
                       />
-                      <div className="flex justify-between text-xs text-gray-400 mt-1">
+                      <div className="flex justify-between text-xs text-muted-foreground mt-1">
                         <span>Light</span>
                         <span>Solid</span>
                       </div>
@@ -817,37 +992,45 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* Quantity */}
-              <div>
-                <label className="block text-xs font-medium text-gray-300 mb-1.5">Quantity</label>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => quantity > 1 && onConfigChange({ quantity: quantity - 1 })}
-                    disabled={quantity <= 1}
-                    className="h-8 w-8 rounded-lg border border-[#333] flex items-center justify-center hover:bg-[#222] disabled:opacity-50 disabled:cursor-not-allowed text-white"
-                  >
-                    -
-                  </button>
-                  <input
-                    type="number"
-                    min="1"
-                    max="999"
-                    value={quantity}
-                    onChange={(e) => {
-                      const val = parseInt(e.target.value) || 1;
-                      onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
-                      setCalcResult(null);
-                    }}
-                    className="h-8 w-14 px-2 text-center border border-[#333] rounded-lg bg-[#111] text-white focus:outline-none focus:ring-2 focus:ring-primary"
-                  />
-                  <button
-                    onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
-                    className="h-8 w-8 rounded-lg border border-[#333] flex items-center justify-center hover:bg-[#222] text-white"
-                  >
-                    +
-                  </button>
+              {/* ── Final Step: Quantity ── */}
+              {((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
+                <div className={cn('step-reveal rounded-lg border p-3 transition-all duration-300', 'border-emerald-500/30 bg-emerald-500/[0.03]')}>
+                  <div className="flex items-center gap-2 mb-2">
+                    <div className={cn('step-number step-number-done')}>
+                      <Check className="h-3 w-3" />
+                    </div>
+                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider">Quantity</label>
+                    <span className="ml-auto text-xs font-medium text-emerald-500">×{quantity}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => quantity > 1 && onConfigChange({ quantity: quantity - 1 })}
+                      disabled={quantity <= 1}
+                      className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed text-foreground font-semibold"
+                    >
+                      -
+                    </button>
+                    <input
+                      type="number"
+                      min="1"
+                      max="999"
+                      value={quantity}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value) || 1;
+                        onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
+                        setCalcResult(null);
+                      }}
+                      className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                    />
+                    <button
+                      onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
+                      className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
+                    >
+                      +
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Calculate button */}
               {(!rawFile && !thumbnailUrl) ? (
@@ -865,10 +1048,10 @@ export function InlinePartCard({
                     onClick={handleCalculate}
                     disabled={isCalculating}
                     className={cn(
-                      'w-full flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all duration-200',
+                      'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
                       !isCalculating
-                        ? 'bg-primary/20 hover:bg-primary/30 border border-primary/40 text-primary hover:shadow-[0_0_12px_rgba(var(--primary-rgb),0.3)]'
-                        : 'bg-[#222] border border-[#333] text-gray-500 cursor-not-allowed'
+                        ? 'btn-3d shadow-glow hover:scale-[1.02]'
+                        : 'bg-secondary border border-border text-muted-foreground cursor-not-allowed'
                     )}
                   >
                     {isCalculating ? (
@@ -901,19 +1084,34 @@ export function InlinePartCard({
 
               {/* Price breakdown mini-panel */}
               {calcResult && (
-                <div className="rounded-lg bg-[#111] border border-[#222] p-3 text-xs space-y-1.5">
-                  <div className="text-[10px] uppercase tracking-wider text-gray-500 font-semibold mb-2">Price Breakdown</div>
-                  <div className="flex justify-between text-gray-400">
+                <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                  <div className="flex justify-between text-muted-foreground">
                     <span>Base Material</span>
-                    <span className="font-mono text-white">₹{calcResult.material_cost.toFixed(2)}</span>
+                    <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
                   </div>
                   {calcResult.support_cost > 0 && (
-                    <div className="flex justify-between text-gray-400">
+                    <div className="flex justify-between text-muted-foreground">
                       <span>Support Penalty</span>
-                      <span className="font-mono text-white">₹{calcResult.support_cost.toFixed(2)}</span>
+                      <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
                     </div>
                   )}
-                  <div className="flex justify-between text-emerald-400 font-semibold pt-1 border-t border-[#222]">
+                  {calcResult.machineTime_price > 0 && (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Printing Cost</span>
+                      <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {calcResult.charges?.map((charge, i) => (
+                    <div key={i} className="flex justify-between text-muted-foreground">
+                      <div className="flex flex-col">
+                        <span>{charge.label}</span>
+                        {charge.description && <span className="text-[10px] text-muted-foreground/70">{charge.description}</span>}
+                      </div>
+                      <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
                     <span>Unit Price</span>
                     <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                   </div>
@@ -929,11 +1127,11 @@ export function InlinePartCard({
             {status === 'analyzing' && (
               <>
                 <Loader2 className="h-8 w-8 text-primary animate-spin" />
-                <p className="text-sm text-gray-400">Analyzing file…</p>
+                <p className="text-sm text-muted-foreground">Analyzing file…</p>
               </>
             )}
             {status === 'error' && (
-              <p className="text-sm text-red-400">Failed to analyze file</p>
+              <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
             )}
           </div>
         )}
@@ -941,7 +1139,7 @@ export function InlinePartCard({
 
       {/* ── Footer: Price + Place Order / Get Help ─── */}
       {step === 'done' && isReady && (
-        <div className="mt-auto border-t border-[#333] bg-[#171717]">
+        <div className="mt-auto border-t border-border bg-card/90">
 
           {/* Price row */}
           {calcResult && (
@@ -949,16 +1147,16 @@ export function InlinePartCard({
               className={cn(
                 'px-4 py-2.5 transition-all duration-300',
                 isCalculating
-                  ? 'bg-cyan-500/10 shadow-[inset_0_0_0_1px_rgba(34,211,238,0.2),0_0_16px_rgba(34,211,238,0.28)]'
-                  : 'bg-[#181818]'
+                  ? 'bg-primary/10 shadow-[inset_0_0_0_1px_rgba(var(--primary-rgb),0.2)]'
+                  : 'bg-secondary/40'
               )}
             >
-              <span className="text-[10px] uppercase tracking-wide text-emerald-400">Calculated Price</span>
+              <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
               <div className="flex items-end gap-3 mt-0.5">
-                <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-cyan-300">
+                <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-foreground">
                   ₹{animatedTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
                 </span>
-                <span className="text-[11px] text-emerald-300/90 pb-1">
+                <span className="text-[11px] text-muted-foreground font-medium pb-1">
                   ₹{animatedUnit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / part
                 </span>
               </div>
@@ -966,16 +1164,16 @@ export function InlinePartCard({
           )}
 
           {/* Action buttons */}
-          <div className="grid grid-cols-2 border-t border-[#333]">
+          <div className="grid grid-cols-2 border-t border-border">
             {/* Confirm */}
             <button
               onClick={onPlaceOrder}
               disabled={!calcResult}
               className={cn(
-                'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-[#333]',
+                'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
                 calcResult
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                  : 'bg-[#1a1a1a] text-gray-600 cursor-not-allowed'
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                  : 'bg-secondary text-muted-foreground cursor-not-allowed'
               )}
             >
               <Check className="h-4 w-4" />

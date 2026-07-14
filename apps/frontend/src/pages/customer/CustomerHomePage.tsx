@@ -17,10 +17,12 @@ import {
   Calendar,
   Package,
   ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { uploadFiles, analyzeDFM } from '@/lib/api';
+import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import {
   Dialog,
@@ -32,7 +34,7 @@ import {
 
 const ACCEPTED_EXTENSIONS = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
-const MAX_FILE_SIZE = 40 * 1024 * 1024; // 40MB
+const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
 
 interface FileWithStatus {
   id: string;
@@ -89,11 +91,16 @@ export default function CustomerHomePage() {
   const [searchParams] = useSearchParams();
   const selectedItemId = searchParams.get('selectedItemId');
 
-  const [pendingFiles, setPendingFiles] = useState<AnalyzedFile[]>([]);
+  const [pendingUnanalyzedFiles, setPendingUnanalyzedFiles] = useState<File[]>([]);
   const [isUploadPromptOpen, setIsUploadPromptOpen] = useState(false);
   const [isLoadingProject, setIsLoadingProject] = useState(false);
   const [selectedPromptOption, setSelectedPromptOption] = useState<'existing' | 'new'>('existing');
   const [targetProjectId, setTargetProjectId] = useState<string>('');
+  const [newProjectName, setNewProjectName] = useState<string>('');
+
+  const [pendingRenameFiles, setPendingRenameFiles] = useState<File[]>([]);
+  const [isRenamePromptOpen, setIsRenamePromptOpen] = useState(false);
+  const [renameValues, setRenameValues] = useState<Record<string, string>>({});
 
   const [files, setFiles] = useState<FileWithStatus[]>([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -109,14 +116,15 @@ export default function CustomerHomePage() {
   // ── Set default target project ID when prompt opens ──────────
   useEffect(() => {
     if (isUploadPromptOpen) {
-      const activeProjExists = projects.some((p) => p.id === activeSessionProjectId);
-      if (activeSessionProjectId && activeProjExists) {
+      if (currentJob) {
+        setTargetProjectId(currentJob.id);
+      } else if (activeSessionProjectId) {
         setTargetProjectId(activeSessionProjectId);
       } else if (projects.length > 0) {
         setTargetProjectId(projects[0].id);
       }
     }
-  }, [isUploadPromptOpen, activeSessionProjectId, projects]);
+  }, [isUploadPromptOpen, activeSessionProjectId, projects, currentJob]);
 
   // ── Scroll to selected item if query param matches ───────────
   useEffect(() => {
@@ -234,7 +242,7 @@ export default function CustomerHomePage() {
   };
 
   // ── Add files to new project ─────────────────────────────────
-  const handleAddFilesToNewProject = (filesToAdd: AnalyzedFile[]) => {
+  const handleAddFilesToNewProject = (filesToAdd: AnalyzedFile[], projectName?: string) => {
     setActiveSessionProject(null);
 
     const newItems = filesToAdd.map((file) => ({
@@ -265,6 +273,7 @@ export default function CustomerHomePage() {
     useCustomerJobStore.setState({
       currentJob: {
         id: crypto.randomUUID(),
+        name: projectName || undefined,
         status: 'configuring',
         items: newItems,
         createdAt: new Date(),
@@ -342,7 +351,8 @@ export default function CustomerHomePage() {
         )
       );
 
-      // 3. Upload to Supabase silently in the background
+      // 3. Save to local IndexedDB cache and Upload to Supabase silently in the background
+      LocalFileCache.saveFile(fileWithStatus.id, fileWithStatus.file).catch(console.warn);
       uploadFiles([fileWithStatus.file])
         .then((uploadRes) => {
           const persistentUrl = uploadRes.files?.[0]?.url;
@@ -372,8 +382,13 @@ export default function CustomerHomePage() {
     }
   };
 
-  // ── Handle incoming files ────────────────────────────────────
-  const handleFiles = useCallback(async (fileList: FileList | File[]) => {
+  // ── Process files (After Rename & Project Selection) ───────────
+  type RoutingDecision = 
+    | { type: 'auto' }
+    | { type: 'existing', targetProjectId: string }
+    | { type: 'new', newProjectName: string };
+
+  const processFiles = async (fileList: FileList | File[], routing: RoutingDecision) => {
     const filesArray = Array.from(fileList);
 
     if (files.length + filesArray.length > MAX_FILES) {
@@ -392,6 +407,18 @@ export default function CustomerHomePage() {
       };
     });
 
+    const invalidFiles = newFiles.filter((f) => f.status === 'error');
+    if (invalidFiles.length > 0) {
+      toast({ 
+        title: 'Validation Error', 
+        description: invalidFiles[0].error || 'One or more files failed validation.',
+        variant: 'destructive'
+      });
+      if (invalidFiles.length === newFiles.length) {
+        return;
+      }
+    }
+
     setFiles((prev) => [...prev, ...newFiles]);
     setIsProcessing(true);
 
@@ -403,19 +430,70 @@ export default function CustomerHomePage() {
       if (analyzed) analyzedFiles.push(analyzed);
     }
 
-    // Add all analyzed cards to the job immediately (blob URLs, cards show instantly)
+    // Add all analyzed cards to the job immediately
     if (analyzedFiles.length > 0) {
-      if (projects.length === 0) {
-        addFilesToJob(analyzedFiles);
+      if (routing.type === 'existing') {
+        if (currentJob && currentJob.id === routing.targetProjectId) {
+          addFilesToJob(analyzedFiles);
+        } else {
+          handleAddFilesToExistingProject(analyzedFiles, routing.targetProjectId);
+        }
+      } else if (routing.type === 'new') {
+        handleAddFilesToNewProject(analyzedFiles, routing.newProjectName);
       } else {
-        setPendingFiles(analyzedFiles);
-        setIsUploadPromptOpen(true);
-        setSelectedPromptOption('existing');
+        addFilesToJob(analyzedFiles);
       }
     }
 
     setIsProcessing(false);
-  }, [files.length, addFilesToJob, addNotification, projects]);
+  };
+
+  // ── Handle incoming files (Intercept for Rename) ──────────────
+  const handleFiles = useCallback((fileList: FileList | File[]) => {
+    const filesArray = Array.from(fileList);
+    
+    if (files.length + filesArray.length > MAX_FILES) {
+      toast({ title: 'Upload Error', description: `Maximum ${MAX_FILES} files allowed`, variant: 'destructive' });
+      return;
+    }
+
+    const initialRenameValues: Record<string, string> = {};
+    filesArray.forEach((f) => {
+      const nameWithoutExt = f.name.replace(/\.[^/.]+$/, "");
+      initialRenameValues[f.name] = nameWithoutExt;
+    });
+
+    setRenameValues(initialRenameValues);
+    setPendingRenameFiles(filesArray);
+    setIsRenamePromptOpen(true);
+  }, [files.length]);
+
+  const handleConfirmRename = () => {
+    const renamedFiles = pendingRenameFiles.map((file) => {
+      const ext = file.name.split('.').pop();
+      const newName = renameValues[file.name]?.trim() || file.name.replace(/\.[^/.]+$/, "");
+      const fullNewName = `${newName}.${ext}`;
+      return new File([file], fullNewName, { type: file.type });
+    });
+
+    setIsRenamePromptOpen(false);
+    
+    if (projects.length === 0) {
+      setPendingRenameFiles([]);
+      setRenameValues({});
+      processFiles(renamedFiles, { type: 'auto' });
+    } else {
+      setPendingUnanalyzedFiles(renamedFiles);
+      setIsUploadPromptOpen(true);
+      setSelectedPromptOption('existing');
+    }
+  };
+
+  const handleCancelRename = () => {
+    setIsRenamePromptOpen(false);
+    setPendingRenameFiles([]);
+    setRenameValues({});
+  };
 
   // ── Drag / input handlers ────────────────────────────────────
   const handleDrop = useCallback((e: React.DragEvent) => {
@@ -452,14 +530,40 @@ export default function CustomerHomePage() {
   const handlePriceCalculated = async (
     itemId: string,
     unitPrice: number,
-    totalPrice: number
+    totalPrice: number,
+    slicerData?: any,
+    dfmData?: any
   ) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
 
-    // 1. Save the real slicer price into the store immediately so
-    //    addToCart (called by Place Order) picks it up.
-    updateItemPricing(itemId, { unitPrice, totalPrice });
+    // 1. Save the real slicer price and analysis data into the store immediately
+    useCustomerJobStore.setState((state) => {
+      if (!state.currentJob) return {};
+      return {
+        currentJob: {
+          ...state.currentJob,
+          items: state.currentJob.items.map((i) =>
+            i.id === itemId
+              ? {
+                  ...i,
+                  file: {
+                    ...i.file,
+                    ...(slicerData ? { slicer: slicerData } : {}),
+                    ...(dfmData ? { dfm: dfmData } : {}),
+                  },
+                  pricing: {
+                    unitPrice,
+                    totalPrice,
+                    breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 },
+                    estimatedDays: 2,
+                  },
+                }
+              : i
+          ),
+        },
+      };
+    });
 
     // 2. Upload file to Supabase storage in background
     if (item.file.rawFile) {
@@ -551,7 +655,7 @@ export default function CustomerHomePage() {
           totalPrice: item.pricing?.totalPrice || 0,
           materialName: selectedMat?.name || 'PLA',
           color: item.config.color || 'White',
-          processName: 'FDM',
+          processName: item.config.selectedProcessKey || 'FDM',
           folderPath: fileUrl,
           infillOptionId: item.config.infillOptionId || null,
           precisionOptionId: item.config.precisionOptionId || null,
@@ -724,31 +828,45 @@ export default function CustomerHomePage() {
       const localProj = projects.find((p) => p.id === activeSessionProjectId || p.backendId === activeSessionProjectId);
 
       // Helper to reconstruct items and update job store
-      const applyProjectToJobStore = (projData: any) => {
+      const applyProjectToJobStore = async (projData: any) => {
         const currentJob = useCustomerJobStore.getState().currentJob;
         const existingItems = currentJob?.id === activeSessionProjectId ? currentJob.items : [];
 
-        const reconstructedItems = projData.items.map((item: any) => {
+        const reconstructedItems = await Promise.all(projData.items.map(async (item: any) => {
           const existing = existingItems.find((i) => i.id === item.id || i.file.name.replace(/\.stl$/i, '') === item.fileName);
           if (existing) return existing;
-
           const mat = materials.find((m) => m.name === item.materialName);
+          
+          let rawFile: File | undefined = undefined;
+          let fileUrl = item.fileUrl || '';
+          
+          // Try to get from local IndexedDB cache
+          const targetFileId = item.fileId || item.id;
+          const cachedFile = await LocalFileCache.getFile(targetFileId);
+          if (cachedFile) {
+            rawFile = cachedFile;
+            fileUrl = URL.createObjectURL(cachedFile);
+          }
+          
           return {
             id: item.id || crypto.randomUUID(),
             file: {
-              id: item.id || crypto.randomUUID(),
+              id: item.fileId || item.id || crypto.randomUUID(),
               name: item.fileName + '.stl',
-              size: 0,
+              size: rawFile ? rawFile.size : 0,
               type: '.stl',
-              url: item.fileUrl || '',
+              url: fileUrl,
+              rawFile: rawFile,
               uploadedAt: new Date(projData?.savedAt || new Date()),
-              volumeMm3: 0,
-              surfaceAreaMm2: 0,
-              boundingBox: [0, 0, 0] as [number, number, number],
-              triangleCount: 0,
-              isManifold: true,
+              volumeMm3: item.volumeMm3 || 0,
+              surfaceAreaMm2: item.surfaceAreaMm2 || 0,
+              boundingBox: item.boundingBox || [0, 0, 0],
+              triangleCount: item.triangleCount || 0,
+              isManifold: item.isManifold ?? true,
               geometryHash: '',
               analysisStatus: 'ready' as const,
+              slicer: item.slicer,
+              dfm: item.dfm,
             },
             config: {
               materialId: mat?.id || (materials[0]?.id || '1'),
@@ -778,7 +896,7 @@ export default function CustomerHomePage() {
               estimatedDays: 2,
             } : undefined,
           };
-        });
+        }));
 
         // Set the state in job store
         useCustomerJobStore.setState({
@@ -809,7 +927,7 @@ export default function CustomerHomePage() {
         }
 
         if (activeProj) {
-          applyProjectToJobStore(activeProj);
+          await applyProjectToJobStore(activeProj);
         }
       } catch (err) {
         console.error('Error fetching project details from backend:', err);
@@ -853,6 +971,7 @@ export default function CustomerHomePage() {
 
       return {
         id: i.id,
+        fileId: i.file.id,
         fileName: i.file.name.replace(/\.[^/.]+$/, ''),
         materialName: mat?.name ?? 'PLA',
         processName: 'FDM',
@@ -864,11 +983,19 @@ export default function CustomerHomePage() {
         unitPrice: i.pricing?.unitPrice,
         totalPrice: i.pricing?.totalPrice,
         fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
+        volumeMm3: i.file.volumeMm3,
+        surfaceAreaMm2: i.file.surfaceAreaMm2,
+        boundingBox: i.file.boundingBox,
+        isManifold: i.file.isManifold,
+        triangleCount: i.file.triangleCount,
+        slicer: i.file.slicer,
+        dfm: i.file.dfm,
       };
     });
 
     if (!sessionProjectId || !projectExists) {
       const newId = addProject({
+        name: currentJob?.name,
         status: 'configuring',
         items: projectItems,
         totalPrice: projectTotalPrice,
@@ -886,106 +1013,122 @@ export default function CustomerHomePage() {
   }, [currentJob, materials, addProject, updateProject, setActiveSessionProject, removeProject]);
 
   return (
-    <div className="min-h-screen bg-[#0a0a0a] pb-32">
+    <div className="min-h-screen bg-transparent pb-32 transition-colors duration-300">
 
-      {/* Header */}
-      <div className="bg-[#111] border-b border-[#222] sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 py-4">
-          {activeSessionProjectId && projects.some((p) => p.id === activeSessionProjectId) ? (
-            (() => {
-              const activeProj = projects.find((p) => p.id === activeSessionProjectId)!;
-              return (
-                <div>
-                  <button
-                    onClick={() => {
-                      setActiveSessionProject(null);
-                      useCustomerJobStore.getState().clearJob();
-                    }}
-                    className="flex items-center gap-1 text-xs text-gray-400 hover:text-white transition-colors mb-2"
-                  >
-                    <ChevronLeft className="h-3 w-3" />
-                    Back to Projects
-                  </button>
-                  <div className="flex items-center justify-between gap-4">
-                    <div>
-                      <div className="flex items-center gap-3">
-                        <h1 className="text-2xl font-bold text-white tracking-tight">
-                          {activeProj.name}
-                        </h1>
-                        {activeProj.status && (
-                          <span className={cn(
-                            "text-[9px] font-semibold px-2 py-0.5 rounded-full border shrink-0",
-                            {
-                              ordered: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
-                              quoted: 'text-violet-400 bg-violet-500/10 border-violet-500/20',
-                              in_review: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
-                              needs_help: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
-                            }[activeProj.status]
-                          )}>
-                            {
+      {/* Floating Glassmorphic Header Card */}
+      <div className="relative z-30 max-w-7xl mx-auto px-4 pt-4 mb-8 transition-all duration-300">
+        <div className="group relative rounded-2xl bg-gradient-to-r from-card/95 via-card/90 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/70 p-6 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_10px_35px_rgba(0,0,0,0.25)] transition-all duration-500 hover:border-primary/60 hover:shadow-[0_12px_35px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_35px_hsl(var(--primary)/0.25)] hover:-translate-y-0.5 overflow-hidden">
+          {/* Ambient light effects inside card */}
+          <div className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full bg-primary/15 blur-[70px] transition-all duration-500 group-hover:bg-primary/25 group-hover:scale-125 opacity-70" />
+          <div className="pointer-events-none absolute -left-20 -bottom-20 h-52 w-52 rounded-full bg-accent/15 blur-[70px] transition-all duration-500 group-hover:bg-accent/25 group-hover:scale-125 opacity-50" />
+          
+          <div className="relative z-10">
+            {activeSessionProjectId && projects.some((p) => p.id === activeSessionProjectId) ? (
+              (() => {
+                const activeProj = projects.find((p) => p.id === activeSessionProjectId)!;
+                return (
+                  <div>
+                    <button
+                      onClick={() => {
+                        setActiveSessionProject(null);
+                        useCustomerJobStore.getState().clearJob();
+                      }}
+                      className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors mb-2"
+                    >
+                      <ChevronLeft className="h-3 w-3" />
+                      Back to Projects
+                    </button>
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-3">
+                          <h1 className="text-2xl font-bold text-foreground tracking-tight">
+                            {activeProj.name}
+                          </h1>
+                          {activeProj.status && (
+                            <span className={cn(
+                              "text-[9px] font-semibold px-2 py-0.5 rounded-full border shrink-0",
                               {
-                                ordered: 'Ordered',
-                                quoted: 'Quoted',
-                                in_review: 'In Review',
-                                needs_help: 'Needs Help',
+                                ordered: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
+                                quoted: 'text-violet-400 bg-violet-500/10 border-violet-500/20',
+                                in_review: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
+                                needs_help: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
                               }[activeProj.status]
-                            }
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-400 mt-1">
-                        <div className="flex items-center gap-1">
-                          <Calendar className="h-3.5 w-3.5" />
-                          {new Date(activeProj.savedAt).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
+                            )}>
+                              {
+                                {
+                                  ordered: 'Ordered',
+                                  quoted: 'Quoted',
+                                  in_review: 'In Review',
+                                  needs_help: 'Needs Help',
+                                }[activeProj.status]
+                              }
+                            </span>
+                          )}
                         </div>
-                        <div className="w-1.5 h-1.5 rounded-full bg-neutral-700" />
-                        <div className="flex items-center gap-1">
-                          <Package className="h-3.5 w-3.5" />
-                          {activeProj.items?.length || 0} Parts
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground mt-1">
+                          <div className="flex items-center gap-1">
+                            <Calendar className="h-3.5 w-3.5" />
+                            {new Date(activeProj.savedAt).toLocaleDateString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </div>
+                          <div className="w-1.5 h-1.5 rounded-full bg-border" />
+                          <div className="flex items-center gap-1">
+                            <Package className="h-3.5 w-3.5" />
+                            {activeProj.items?.length || 0} Parts
+                          </div>
                         </div>
                       </div>
                     </div>
                   </div>
+                );
+              })()
+            ) : (
+              <div className="flex items-center justify-between">
+                <div>
+                  <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+                    Get Instant Quote
+                  </h1>
+                  <p className="text-sm text-muted-foreground mt-1 font-sans flex items-center gap-2">
+                    Upload your 3D files, configure parameters, and order directly
+                  </p>
                 </div>
-              );
-            })()
-          ) : (
-            <div className="flex items-center justify-between">
-              <div>
-                <h1 className="text-2xl font-bold text-white">Get Instant Quote</h1>
-                <p className="text-sm text-gray-400 mt-1">
-                  Upload your 3D files, configure, and order
-                </p>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 py-8">
+      <div className="max-w-7xl mx-auto px-4 pb-6">
         {isLoadingProject ? (
-          <div className="flex flex-col items-center justify-center py-32 gap-3 text-gray-400">
+          <div className="flex flex-col items-center justify-center py-32 gap-3 text-muted-foreground">
             <Loader2 className="h-10 w-10 text-primary animate-spin" />
-            <p className="text-sm font-medium animate-pulse text-gray-400">Loading project details...</p>
+            <p className="text-sm font-medium animate-pulse text-muted-foreground">Loading project details...</p>
           </div>
         ) : (
           <>
-            {/* Drop zone */}
+            {/* Ultra-Premium Glassmorphic Launchpad Drop Zone */}
             <div
               onDrop={handleDrop}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               className={cn(
-                'border-2 border-dashed rounded-xl p-8 text-center transition-all mb-8',
-                isDragging
-                  ? 'border-primary bg-primary/10'
-                  : 'border-[#333] bg-[#1a1a1a] hover:border-[#444]'
+                'group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-6 sm:p-8 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_12px_40px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden mb-5',
+                isDragging && 'border-primary bg-primary/15 shadow-[0_0_50px_hsl(var(--primary)/0.4)] scale-[1.01]'
               )}
             >
+              {/* Background ambient neon orbs */}
+              <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
+              <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-accent/20 blur-[80px] transition-all duration-700 group-hover:bg-accent/30 group-hover:scale-125 opacity-40" />
+
+              {/* Laser Scan Line when processing CAD files */}
+              {isProcessing && <div className="scan-laser" />}
+
+              {/* Glowing decorative grid pattern */}
+              <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none opacity-50" />
+
               <input
                 ref={fileInputRef}
                 type="file"
@@ -995,26 +1138,32 @@ export default function CustomerHomePage() {
                 className="hidden"
               />
 
-              <div className="flex flex-col items-center gap-4">
-                <div className="w-16 h-16 rounded-full bg-primary/20 flex items-center justify-center">
-                  <Upload className="h-8 w-8 text-primary" />
+              <div className="relative z-10 flex flex-col items-center">
+                {/* Neon pulsing icon container */}
+                <div className="relative mb-4">
+                  <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
+                  <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
+                    <Upload className="h-7 w-7 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
+                  </div>
                 </div>
 
-                <div>
-                  <p className="text-lg font-semibold text-white mb-1">
+                <div className="mb-5">
+                  <h2 className="text-lg sm:text-xl font-extrabold text-foreground tracking-tight mb-1 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
                     Drag and drop files or Click to upload
-                  </p>
-                  <p className="text-sm text-gray-400">
+                  </h2>
+                  <p className="text-xs text-muted-foreground max-w-2xl mx-auto leading-relaxed font-sans mb-1">
                     Supported file formats: {ACCEPTED_EXTENSIONS.join(', ')}
                   </p>
-                  <p className="text-xs text-gray-500 mt-1">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
+                  <p className="text-xs text-primary/80 font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
                 </div>
 
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-6 py-2.5 bg-primary text-primary-foreground rounded-lg font-medium hover:opacity-90 transition-all"
+                  className="btn-3d group/btn relative inline-flex items-center gap-2 px-6 py-2.5 rounded-2xl font-semibold text-sm transition-all duration-300 shadow-[0_0_25px_hsl(var(--primary)/0.3)] hover:shadow-[0_0_35px_hsl(var(--primary)/0.5)] hover:scale-105 active:scale-95 overflow-hidden border border-primary/40 bg-gradient-to-r from-primary via-primary to-primary/90 text-primary-foreground"
                 >
-                  Choose Files
+                  <Upload className="h-4 w-4 transition-transform duration-300 group-hover/btn:-translate-y-0.5" />
+                  <span>Choose Files</span>
+                  <ChevronRight className="h-4 w-4 transition-transform duration-300 group-hover/btn:translate-x-1" />
                 </button>
               </div>
             </div>
@@ -1023,7 +1172,7 @@ export default function CustomerHomePage() {
             {jobItems.length > 0 && (
               <div>
                 <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold text-white">
+                  <h2 className="text-lg font-semibold text-foreground tracking-wide">
                     Configure Your Parts ({jobItems.length})
                   </h2>
                   {isProcessing && (
@@ -1034,92 +1183,174 @@ export default function CustomerHomePage() {
                   )}
                 </div>
 
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-              {jobItems.map((item) => {
-                const isSelected = item.id === selectedItemId;
-                return (
-                  <div
-                    key={item.id}
-                    id={`part-card-${item.id}`}
-                    className={cn(
-                      'transition-all duration-500 rounded-xl',
-                      enteringCardIds.has(item.id) && 'animate-part-card-enter',
-                      isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
-                    )}
-                  >
-                    <InlinePartCard
-                      id={item.id}
-                      name={item.file.name.replace(/\.[^/.]+$/, '')}
-                      thumbnailUrl={item.file.url}
-                      fileUrl={item.config.fileUrl}
-                      rawFile={item.file.rawFile}
-                      status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
-                      boundingBox={item.file.boundingBox}
-                      volumeMm3={item.file.volumeMm3}
-                      isManifold={item.file.isManifold}
-                      slicer={item.file.slicer}
-                      dfm={item.file.dfm}
-                      materialId={item.config.materialId}
-                      materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
-                      materials={materials}
-                      color={item.config.color}
-                      colors={colors}
-                      infillPercent={item.config.infillPercent}
-                      infillOptionId={item.config.infillOptionId ?? null}
-                      infillOptions={infillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent }))}
-                      precisionId={item.config.precisionId}
-                      precisionOptionId={item.config.precisionOptionId ?? null}
-                      precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
-                      quantity={item.config.quantity}
-                      processes={processes}
-                      applicationCategoryId={item.config.applicationCategoryId ?? null}
-                      subApplicationId={item.config.subApplicationId ?? null}
-                      selectedProcessKey={item.config.selectedProcessKey ?? null}
-                      unitPrice={item.pricing?.unitPrice}
-                      totalPrice={item.pricing?.totalPrice}
-                      onRemove={() => handleRemoveFile(item.file.id)}
-                      onConfigChange={(config) => handleConfigChange(item.id, config)}
-                      onPriceCalculated={(u, t) => handlePriceCalculated(item.id, u, t)}
-                      onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
-                      onPlaceOrder={() => handlePlaceOrder(item.id)}
-                      onGetHelp={() => handleGetHelp(item.id)}
-                      isHelpLoading={submittingHelpId === item.id}
-                      show3D={active3DId === item.id}
-                      onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
-                    />
-                  </div>
-                );
-              })}
+            <div className="max-h-[calc(100vh-320px)] overflow-y-auto pr-2 pb-6">
+              <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+                {jobItems.map((item) => {
+                  const isSelected = item.id === selectedItemId;
+                  return (
+                    <div
+                      key={item.id}
+                      id={`part-card-${item.id}`}
+                      className={cn(
+                        'transition-all duration-500 rounded-xl',
+                        enteringCardIds.has(item.id) && 'animate-part-card-enter',
+                        isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
+                      )}
+                    >
+                      <InlinePartCard
+                        id={item.id}
+                        name={item.file.name.replace(/\.[^/.]+$/, '')}
+                        thumbnailUrl={item.file.url}
+                        fileUrl={item.config.fileUrl}
+                        rawFile={item.file.rawFile}
+                        status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
+                        boundingBox={item.file.boundingBox}
+                        volumeMm3={item.file.volumeMm3}
+                        isManifold={item.file.isManifold}
+                        slicer={item.file.slicer}
+                        dfm={item.file.dfm}
+                        materialId={item.config.materialId}
+                        materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
+                        materials={materials}
+                        color={item.config.color}
+                        colors={colors}
+                        infillPercent={item.config.infillPercent}
+                        infillOptionId={item.config.infillOptionId ?? null}
+                        infillOptions={infillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent }))}
+                        precisionId={item.config.precisionId}
+                        precisionOptionId={item.config.precisionOptionId ?? null}
+                        precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
+                        quantity={item.config.quantity}
+                        processes={processes}
+                        applicationCategoryId={item.config.applicationCategoryId ?? null}
+                        subApplicationId={item.config.subApplicationId ?? null}
+                        selectedProcessKey={item.config.selectedProcessKey ?? null}
+                        unitPrice={item.pricing?.unitPrice}
+                        totalPrice={item.pricing?.totalPrice}
+                        onRemove={() => handleRemoveFile(item.file.id)}
+                        onConfigChange={(config) => handleConfigChange(item.id, config)}
+                        onPriceCalculated={(u, t, s, d) => handlePriceCalculated(item.id, u, t, s, d)}
+                        onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
+                        onPlaceOrder={() => handlePlaceOrder(item.id)}
+                        onGetHelp={() => handleGetHelp(item.id)}
+                        isHelpLoading={submittingHelpId === item.id}
+                        show3D={active3DId === item.id}
+                        onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
 
-            {/* Empty State */}
+            {/* Ultra-Premium Glassmorphic Launchpad Empty State */}
             {jobItems.length === 0 && !isProcessing && (
-              <div className="text-center py-16">
-                <div className="w-20 h-20 mx-auto bg-[#1a1a1a] rounded-full flex items-center justify-center mb-4">
-                  <FileText className="h-10 w-10 text-gray-600" />
+              <div>
+                <div className="group relative max-w-2xl mx-auto rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-6 sm:p-8 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_12px_40px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
+                  {/* Background ambient neon orbs */}
+                  <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
+                  <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-accent/20 blur-[80px] transition-all duration-700 group-hover:bg-accent/30 group-hover:scale-125 opacity-40" />
+
+                  {/* Glowing decorative grid pattern */}
+                  <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none opacity-50" />
+
+                  <div className="relative z-10 flex flex-col items-center">
+                    {/* Neon pulsing icon container */}
+                    <div className="relative mb-4">
+                      <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
+                      <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
+                        <FileText className="h-7 w-7 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
+                      </div>
+                    </div>
+
+                    {/* Typography */}
+                    <h3 className="text-lg font-extrabold text-foreground tracking-tight mb-1 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+                      No Files Uploaded Yet
+                    </h3>
+                    <p className="text-xs text-muted-foreground max-w-sm leading-relaxed font-sans">
+                      Upload your 3D CAD files above to begin instant AI manufacturing analysis and pricing.
+                    </p>
+                  </div>
                 </div>
-                <h3 className="text-lg font-semibold text-white mb-2">No files uploaded yet</h3>
-                <p className="text-sm text-gray-500">Upload your 3D files to get started</p>
               </div>
             )}
           </>
         )}
       </div>
+      {/* File Rename Dialog */}
+      <Dialog open={isRenamePromptOpen} onOpenChange={(open) => {
+        if (!open) handleCancelRename();
+      }}>
+        <DialogContent className="bg-card border-border text-foreground max-w-md rounded-2xl shadow-elevated">
+          <DialogHeader className="space-y-2">
+            <DialogTitle className="text-xl font-bold text-foreground tracking-tight">
+              Name Your Files
+            </DialogTitle>
+            <DialogDescription className="text-muted-foreground text-sm">
+              Please confirm or update the names for the files you are uploading.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-4 max-h-[60vh] overflow-y-auto pr-2">
+            {pendingRenameFiles.map((file, idx) => {
+              const ext = file.name.split('.').pop();
+              return (
+                <div key={idx} className="space-y-1.5">
+                  <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                    File {idx + 1}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={renameValues[file.name] || ''}
+                      onChange={(e) => setRenameValues(prev => ({ ...prev, [file.name]: e.target.value }))}
+                      className="flex-1 px-3.5 py-2.5 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent font-medium"
+                      placeholder="Enter file name"
+                      autoFocus={idx === 0}
+                    />
+                    <span className="text-sm font-medium text-muted-foreground bg-secondary px-3 py-2.5 rounded-xl border border-border">
+                      .{ext}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-end gap-3 pt-4 border-t border-border">
+            <button
+              type="button"
+              onClick={handleCancelRename}
+              className="px-4 py-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmRename}
+              className="flex items-center gap-1.5 px-5 py-2.5 btn-3d rounded-xl font-semibold text-sm transition-all shadow-glow"
+            >
+              Continue
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Upload project selection dialog */}
       <Dialog open={isUploadPromptOpen} onOpenChange={(open) => {
         setIsUploadPromptOpen(open);
-        if (!open) setPendingFiles([]);
+        if (!open) setPendingUnanalyzedFiles([]);
       }}>
-        <DialogContent className="bg-[#111] border-[#222] text-white max-w-lg rounded-xl shadow-[0_0_30px_rgba(0,0,0,0.6)]">
+        <DialogContent className="bg-card border-border text-foreground max-w-lg rounded-2xl shadow-elevated">
           <DialogHeader className="space-y-3">
-            <DialogTitle className="text-xl font-bold text-white tracking-tight">
+            <DialogTitle className="text-xl font-bold text-foreground tracking-tight">
               Do you want to add this product to an existing project or create a new project?
             </DialogTitle>
-            <DialogDescription className="text-gray-400 text-sm">
-              You have previously created projects. Choose how you would like to organize your newly uploaded {pendingFiles.length === 1 ? 'part' : 'parts'}.
+            <DialogDescription className="text-muted-foreground text-sm">
+              You have previously created projects. Choose how you would like to organize your newly uploaded {pendingUnanalyzedFiles.length === 1 ? 'part' : 'parts'}.
             </DialogDescription>
           </DialogHeader>
 
@@ -1129,22 +1360,22 @@ export default function CustomerHomePage() {
               type="button"
               onClick={() => setSelectedPromptOption('existing')}
               className={cn(
-                'flex flex-col text-left p-4 rounded-xl border transition-all duration-300 relative group overflow-hidden bg-[#181818]',
+                'flex flex-col text-left p-4 rounded-xl border transition-all duration-300 relative group overflow-hidden bg-secondary/60',
                 selectedPromptOption === 'existing'
-                  ? 'border-primary bg-primary/5 shadow-glow'
-                  : 'border-[#222] hover:border-[#333] hover:bg-[#1f1f1f]'
+                  ? 'border-primary bg-primary/10 shadow-glow'
+                  : 'border-border hover:border-primary/40 hover:bg-secondary'
               )}
             >
               <div className="flex items-center gap-3 mb-2">
                 <div className={cn(
                   'w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors',
-                  selectedPromptOption === 'existing' ? 'bg-primary/20 text-primary' : 'bg-neutral-800 text-neutral-400'
+                  selectedPromptOption === 'existing' ? 'bg-primary/20 text-primary' : 'bg-secondary text-muted-foreground'
                 )}>
                   <FolderOpen className="h-4 w-4" />
                 </div>
-                <span className="font-semibold text-sm text-white">Existing Project</span>
+                <span className="font-semibold text-sm text-foreground">Existing Project</span>
               </div>
-              <p className="text-xs text-gray-500 leading-relaxed">
+              <p className="text-xs text-muted-foreground leading-relaxed">
                 Add the uploaded product to an existing project and see it alongside other parts.
               </p>
             </button>
@@ -1154,22 +1385,22 @@ export default function CustomerHomePage() {
               type="button"
               onClick={() => setSelectedPromptOption('new')}
               className={cn(
-                'flex flex-col text-left p-4 rounded-xl border transition-all duration-300 relative group overflow-hidden bg-[#181818]',
+                'flex flex-col text-left p-4 rounded-xl border transition-all duration-300 relative group overflow-hidden bg-secondary/60',
                 selectedPromptOption === 'new'
-                  ? 'border-primary bg-primary/5 shadow-glow'
-                  : 'border-[#222] hover:border-[#333] hover:bg-[#1f1f1f]'
+                  ? 'border-primary bg-primary/10 shadow-glow'
+                  : 'border-border hover:border-primary/40 hover:bg-secondary'
               )}
             >
               <div className="flex items-center gap-3 mb-2">
                 <div className={cn(
                   'w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors',
-                  selectedPromptOption === 'new' ? 'bg-primary/20 text-primary' : 'bg-neutral-800 text-neutral-400'
+                  selectedPromptOption === 'new' ? 'bg-primary/20 text-primary' : 'bg-secondary text-muted-foreground'
                 )}>
                   <FolderPlus className="h-4 w-4" />
                 </div>
-                <span className="font-semibold text-sm text-white">New Project</span>
+                <span className="font-semibold text-sm text-foreground">New Project</span>
               </div>
-              <p className="text-xs text-gray-500 leading-relaxed">
+              <p className="text-xs text-muted-foreground leading-relaxed">
                 Create a fresh new project and only associate the newly uploaded product with it.
               </p>
             </button>
@@ -1178,14 +1409,19 @@ export default function CustomerHomePage() {
           {/* Conditional Dropdown for Existing Projects */}
           {selectedPromptOption === 'existing' && (
             <div className="space-y-2 py-2 animate-in fade-in slide-in-from-top-1 duration-200">
-              <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider">
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                 Select Project
               </label>
               <select
                 value={targetProjectId}
                 onChange={(e) => setTargetProjectId(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-[#181818] border border-[#333] rounded-lg text-sm text-white focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent cursor-pointer font-medium"
+                className="w-full px-3.5 py-2.5 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent cursor-pointer font-medium"
               >
+                {currentJob && !projects.some((p) => p.id === currentJob.id) && (
+                  <option key={currentJob.id} value={currentJob.id}>
+                    {currentJob.name || 'Current Project'} ({currentJob.items?.length || 0} {currentJob.items?.length === 1 ? 'part' : 'parts'})
+                  </option>
+                )}
                 {projects.map((proj) => (
                   <option key={proj.id} value={proj.id}>
                     {proj.name} ({proj.items?.length || 0} {proj.items?.length === 1 ? 'part' : 'parts'})
@@ -1195,30 +1431,50 @@ export default function CustomerHomePage() {
             </div>
           )}
 
+          {/* Conditional Input for New Project */}
+          {selectedPromptOption === 'new' && (
+            <div className="space-y-2 py-2 animate-in fade-in slide-in-from-top-1 duration-200">
+              <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                New Project Name
+              </label>
+              <input
+                type="text"
+                value={newProjectName}
+                onChange={(e) => setNewProjectName(e.target.value)}
+                placeholder="(Optional) e.g. Mechanical Parts V2"
+                className="w-full px-3.5 py-2.5 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent font-medium"
+              />
+            </div>
+          )}
+
           {/* Dialog Footer Actions */}
-          <div className="flex items-center justify-end gap-3 mt-4 pt-4 border-t border-[#222]">
+          <div className="flex items-center justify-end gap-3 mt-4 pt-4 border-t border-border">
             <button
               type="button"
               onClick={() => {
                 setIsUploadPromptOpen(false);
-                setPendingFiles([]);
+                setPendingUnanalyzedFiles([]);
               }}
-              className="px-4 py-2 text-sm text-gray-400 hover:text-white transition-colors"
+              className="px-4 py-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={() => {
-                if (selectedPromptOption === 'existing') {
-                  handleAddFilesToExistingProject(pendingFiles, targetProjectId);
-                } else {
-                  handleAddFilesToNewProject(pendingFiles);
-                }
+                const routing = selectedPromptOption === 'existing'
+                  ? { type: 'existing' as const, targetProjectId }
+                  : { type: 'new' as const, newProjectName };
+                  
+                processFiles(pendingUnanalyzedFiles, routing);
+                
                 setIsUploadPromptOpen(false);
-                setPendingFiles([]);
+                setPendingUnanalyzedFiles([]);
+                setPendingRenameFiles([]);
+                setRenameValues({});
+                setNewProjectName('');
               }}
-              className="flex items-center gap-1.5 px-5 py-2.5 bg-primary text-primary-foreground font-semibold text-sm rounded-lg hover:opacity-90 transition-opacity shadow-glow"
+              className="flex items-center gap-1.5 px-5 py-2.5 btn-3d rounded-xl font-semibold text-sm transition-all shadow-glow"
             >
               Confirm
               <ArrowRight className="h-4 w-4" />

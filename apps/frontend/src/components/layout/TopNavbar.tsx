@@ -1,0 +1,107 @@
+import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { Bell, ChevronRight, Home, Menu } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { useLocation, Link } from "react-router-dom";
+
+interface TopNavbarProps {
+  title?: string;
+  subtitle?: string;
+  className?: string;
+  onMenuClick?: () => void;
+}
+
+const routeLabels: Record<string, string> = {
+  "/": "Upload Parts",
+  "/projects": "My Projects",
+  "/quotes": "My Quotes",
+  "/orders": "My Orders",
+  "/checkout": "Checkout",
+  "/login": "Login",
+  "/register": "Register",
+};
+
+function getBreadcrumbs(pathname: string) {
+  const crumbs: { label: string; path: string }[] = [
+    { label: "Home", path: "/" },
+  ];
+
+  if (pathname !== "/") {
+    const label = routeLabels[pathname] || pathname.split("/").filter(Boolean).pop() || "";
+    crumbs.push({ label, path: pathname });
+  }
+
+  return crumbs;
+}
+
+export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
+  const location = useLocation();
+  const crumbs = getBreadcrumbs(location.pathname);
+  const pageTitle = routeLabels[location.pathname] || "Dashboard";
+
+  return (
+    <header
+      className={cn(
+        "sticky top-0 z-40 flex h-14 w-full items-center justify-between bg-card/60 dark:bg-card/40 backdrop-blur-xl border-b border-border/50 px-6 transition-all duration-300",
+        className
+      )}
+    >
+      {/* Left section: Breadcrumbs */}
+      <div className="flex items-center gap-2">
+        {onMenuClick && (
+          <button
+            onClick={onMenuClick}
+            className="md:hidden mr-2 flex h-8 w-8 items-center justify-center rounded-lg border border-border/60 bg-secondary/50 hover:bg-secondary/80 hover:border-primary/30 text-muted-foreground hover:text-foreground transition-all duration-200"
+            title="Open menu"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+        )}
+        {/* Breadcrumb trail */}
+        <nav className="flex items-center gap-1 text-xs">
+          {crumbs.map((crumb, i) => {
+            const isLast = i === crumbs.length - 1;
+            return (
+              <div key={crumb.path} className="flex items-center gap-1">
+                {i > 0 && (
+                  <ChevronRight className="h-3 w-3 text-muted-foreground/40" />
+                )}
+                {isLast ? (
+                  <span className="font-semibold text-foreground tracking-tight">
+                    {crumb.label}
+                  </span>
+                ) : (
+                  <Link
+                    to={crumb.path}
+                    className="text-muted-foreground hover:text-foreground transition-colors font-medium flex items-center gap-1"
+                  >
+                    {i === 0 && <Home className="h-3 w-3" />}
+                    {crumb.label}
+                  </Link>
+                )}
+              </div>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Right section: Controls */}
+      <div className="flex items-center gap-2">
+        {/* Notification bell */}
+        <button
+          className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-border/60 bg-secondary/50 hover:bg-secondary/80 hover:border-primary/30 text-muted-foreground hover:text-foreground transition-all duration-200"
+          title="Notifications"
+        >
+          <Bell className="h-3.5 w-3.5" />
+          {/* Notification dot — hidden by default, show when there are unread */}
+          {/* <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-primary animate-pulse" /> */}
+        </button>
+
+        {/* Divider */}
+        <div className="h-5 w-px bg-border/60" />
+
+        {/* Theme Toggle */}
+        <ThemeToggle />
+      </div>
+    </header>
+  );
+}

@@ -4,8 +4,8 @@ import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 
 // ── Base URLs ──────────────────────────────────────────────────────────────
 // Backend: use env var or relative /api (proxied by Vite or same origin in prod)
-const BACKEND_BASE_URL = import.meta.env.VITE_API_URL;
-const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API;
+const BACKEND_BASE_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
+const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || (import.meta.env.DEV ? '/slicer-api' : '/slicer-api');
 
 // Slicer & Pricing: use Vite proxy paths so the browser makes same-origin
 // requests (no CORS). The proxy rewrites /slicer-api → :8003 and

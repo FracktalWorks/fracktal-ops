@@ -95,9 +95,11 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
     const size = box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z);
 
-    // Calculate aspect ratio and adapt framing to prevent model from overflowing horizontally on narrow screens
+    // The Model component scales the mesh so its maximum dimension is always 2.
+    // So we calculate framing for a maxDim of 2.
+    const scaledMaxDim = 2;
     const aspect = canvasSize.width / canvasSize.height;
-    const fitDimension = maxDim / Math.min(1, aspect);
+    const fitDimension = scaledMaxDim / Math.min(1, aspect);
     const distance = Math.max(1.5, fitDimension * 1.8);
 
     // Keep the camera at a natural angle to keep the model centered and visible
@@ -146,6 +148,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
     <>
       <PerspectiveCamera makeDefault position={[3, 2, 3]} fov={50} />
       <OrbitControls
+        makeDefault
         ref={controlsRef}
         enableDamping
         dampingFactor={0.05}
