@@ -115,7 +115,7 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 
 ### E2. CI pipeline — `OPS` · 1–2 days · *(partially done 2026-07-14: claude-pr-review.yml + @claude workflows + local pr-reviewer agent landed; unittest/tsc CI still open)*
 - [ ] E2.1 GitHub Actions on PR: backend unittest (38), slicer unittest (14), dfm unittest (20)
-- [ ] E2.2 Frontend: `tsc --noEmit` + `npm run build`
+- [ ] E2.2 Frontend: `npx tsc -b` (NOT --noEmit: vacuous with this tsconfig) + `npm run build`
 - [ ] E2.3 `prisma validate` on schema changes
 - [ ] E2.4 Branch protection: merge blocked on red (would have caught the ₹50.42 mock and the missing `materials.py`)
 

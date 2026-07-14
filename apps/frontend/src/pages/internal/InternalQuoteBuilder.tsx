@@ -5,6 +5,7 @@ import { useAdminStore } from '@/store/adminStore';
 import { useAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import type { AnalyzedFile } from '@/types/customer';
+import type { InternalPricing } from '@/types/internal';
 import {
   FileText,
   Plus,

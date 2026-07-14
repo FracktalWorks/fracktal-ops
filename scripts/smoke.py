@@ -209,7 +209,11 @@ def main() -> int:
         load_dotenv(os.path.join(os.getcwd(), ".env"))
 
         async def cleanup():
-            conn = await asyncpg.connect(os.environ["DIRECT_URL"])
+            db_url = os.environ.get("DIRECT_URL") or os.environ.get("DATABASE_URL")
+            if not db_url:
+                raise RuntimeError("DIRECT_URL or DATABASE_URL is required for cleanup")
+
+            conn = await asyncpg.connect(db_url)
             if order_id:
                 await conn.execute('DELETE FROM "order_items" WHERE "orderId" = $1', order_id)
                 await conn.execute('DELETE FROM "orders" WHERE id = $1', order_id)

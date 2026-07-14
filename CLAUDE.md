@@ -9,7 +9,7 @@ each app is its own project with its own package manager.
 
 | App | Stack | Package manager | Run | Test |
 |---|---|---|---|---|
-| `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | no test suite; `npx tsc --noEmit` for type-check |
+| `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | no test suite; `npx tsc -b` for type-check (NOT `tsc --noEmit` — tsconfig.json has files:[] + references, so --noEmit checks NOTHING and always exits 0) |
 | `apps/backend` | FastAPI, Prisma (async) → Postgres, JWT auth | `uv` | `uv run uvicorn main:app --reload --port 8001` | `uv run python -m unittest test_pricing_engine.py` (pricing_engine only — no DB-backed route tests yet) |
 | `apps/dfm` | FastAPI, trimesh geometry checks | `uv` | `uv run uvicorn main:app --port 8005` | `uv run python -m unittest test_dfm.py` |
 | `apps/slicer-service` | FastAPI wrapper around vendored CuraEngine binary | `uv` | `uv run uvicorn main:app --port 8002` (needs `bin/` unpacked, see Dockerfile) | `uv run python -m unittest test_geometry.py` (geometry.py only — no CuraEngine-dependent tests yet) |

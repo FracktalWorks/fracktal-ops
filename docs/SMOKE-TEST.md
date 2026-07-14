@@ -21,7 +21,7 @@ SMOKETEST data. Exit code 0 = pass.
 
 ## Layer 2 — browser walkthrough (http://localhost:8080)
 
-Pre-flight: `apps/frontend/.env` present (see `.env.example`), dev server
+Pre-flight: type-check with `npx tsc -b` (never `--noEmit`: it checks nothing here); `apps/frontend/.env` present (see `.env.example`), dev server
 restarted after any env change, hard refresh.
 
 1. **Upload** — drag a real STL → card appears, 3D preview loads, DFM
