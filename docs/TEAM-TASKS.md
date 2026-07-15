@@ -127,13 +127,32 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 - [ ] E1.2 Migrate any newer values from `pricing_configurations` row; drop or repurpose the table
 - [ ] E1.3 Rebase/align the `backend` branch on the decision
 
-### E2. CI pipeline — `OPS` · 1–2 days · *(partially done 2026-07-14: claude-pr-review.yml + @claude workflows + local pr-reviewer agent landed; unittest/tsc CI still open)*
-- [ ] E2.1 GitHub Actions on PR: backend unittest (38), slicer unittest (14), dfm unittest (20)
+### E2. CI pipeline — `OPS` · 1–2 days · *(mostly done 2026-07-15: claude-pr-review.yml + @claude workflows + local pr-reviewer agent landed; unittest-on-PR now covered via the deploy-*.yml workflows below; tsc/build CI still open)*
+- [x] E2.1 (2026-07-15, Claude) GitHub Actions on PR: backend unittest (`deploy-backend.yml`,
+      pre-existing), slicer unittest (`deploy-slicer.yml`, new — `test_geometry.py`), dfm unittest
+      (`deploy-dfm.yml`, new — `test_dfm.py`, 20/20 passing). All three trigger on `pull_request` to
+      main with a path filter, deploy job only runs on push to main after tests pass.
 - [ ] E2.2 Frontend: `npx tsc -b` (NOT --noEmit: vacuous with this tsconfig) + `npm run build`
 - [ ] E2.3 `prisma validate` on schema changes
 - [ ] E2.4 Branch protection: merge blocked on red (would have caught the ₹50.42 mock and the missing `materials.py`)
 
 ### E3. Staging deploy + secret hygiene — `OPS` · 1 day
+- [ ] E3.0 (2026-07-15, Claude, repo-side prep only — needs a human with Railway dashboard access
+      for the actual cleanup) Added `apps/dfm/Dockerfile` (didn't exist — dfm couldn't be
+      containerized at all), `apps/dfm/railway.json`, `apps/slicer-service/railway.json`, fixed
+      slicer-service's dockerfile to bind `${PORT:-8002}` instead of a hardcoded 8002 (Railway assigns
+      `$PORT` dynamically), and added `deploy-slicer.yml`/`deploy-dfm.yml` CI workflows mirroring
+      `deploy-backend.yml`. **Found a real inconsistency worth checking before the dashboard cleanup**:
+      root-level `railway.json` (`dockerfilePath: apps/backend/Dockerfile`, implies repo-root build
+      context — matches how `apps/backend/Dockerfile`'s `COPY apps/backend/...` lines are actually
+      written) vs `apps/backend/railway.json` (`dockerfilePath: Dockerfile`, relative — implies
+      apps/backend-scoped context) directly contradict each other. Only one can be the config Railway
+      is actually using for the working backend service; the other is likely a leftover from an earlier
+      failed/duplicate service. Worth confirming which one is live (Railway dashboard → backend service
+      → Settings → Build) before deleting anything, since it tells you which pattern actually works on
+      this Railway account. New slicer-service/dfm configs deliberately match slicer-service's existing
+      dockerfile convention (apps/&lt;service&gt;-scoped context, Root Directory = `apps/<service>` in
+      the dashboard) rather than backend's, since that's the one that hasn't shown a contradiction.
 - [ ] E3.1 Railway env: fresh `JWT_SECRET_KEY`, `CORS_ALLOWED_ORIGINS`=frontend URL, `SLICER_SERVICE_URL`, `DFM_SERVICE_URL`
 - [ ] E3.2 Deploy branch; run `seed_config.py` once against prod DB (idempotent)
 - [ ] E3.3 Run `scripts/smoke.py` against staging
