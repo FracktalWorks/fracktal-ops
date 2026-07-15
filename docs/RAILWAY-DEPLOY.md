@@ -9,46 +9,44 @@ it's Railway or Vercel/Netlify).
 
 ## 0. Before touching anything — audit what exists
 
-For every service currently in the Railway project, note down:
-- Name, and which app it's actually supposed to be (some may be
-  duplicates/dead attempts)
-- Settings → Build: Root Directory + Dockerfile Path it's configured with
-- Settings → Variables: full env var list (copy these out — you'll need
-  them again)
-- Whether it has a live deployment / custom domain actually receiving
-  traffic, or if it's stale (check the deploy log timestamp)
+Nothing has actually been deployed successfully yet — this is a genuine
+fresh start, not a live-traffic cutover. So there's no need to protect an
+existing working service; just clear out whatever half-finished services
+already exist in the Railway project and set up the three below cleanly.
 
-**Known landmine on `backend` specifically**: the repo has two conflicting
-`railway.json` files —
+For each existing service (if any), it's still worth a quick glance before
+deleting — Settings → Build (Root Directory / Dockerfile Path) and
+Settings → Variables — in case any env var value (a real `DATABASE_URL`,
+a generated `JWT_SECRET_KEY`) is worth carrying over rather than
+regenerating. Otherwise, delete freely.
 
-- root `railway.json`: `dockerfilePath: apps/backend/Dockerfile` (assumes
-  build context = repo root — matches how `apps/backend/Dockerfile`'s
-  `COPY apps/backend/pyproject.toml ...` lines are actually written)
-- `apps/backend/railway.json`: `dockerfilePath: Dockerfile` (relative —
-  assumes build context = `apps/backend` itself)
+**Root cause of why backend never actually deployed**: the repo had two
+conflicting configs — a root-level `railway.json` (`dockerfilePath:
+apps/backend/Dockerfile`, assumed repo-root build context) and
+`apps/backend/railway.json` (`dockerfilePath: Dockerfile`, assumed
+`apps/backend`-scoped context) — while `apps/backend/Dockerfile` itself
+was written for repo-root context (`COPY apps/backend/pyproject.toml
+...`) and both `docker-compose.yml` and `deploy-backend.yml`'s
+`--root-directory apps/backend` actually build with `apps/backend`-scoped
+context. Confirmed locally: `docker build -f apps/backend/Dockerfile
+./apps/backend` failed with `COPY apps/backend/pyproject.toml: not
+found` — this would have failed on Railway too, every time.
 
-These can't both be the config actually in effect. Before deleting
-anything, check the **live** backend service's Settings → Build to see
-which one it's resolving (Root Directory value tells you). Whichever one
-is live is the pattern that actually works on this account — trust that
-one, and the other file's stale JSON explains why a second/broken backend
-service may exist. Don't need to fix the repo files themselves unless you
-find the live one is actually broken.
+**Fixed (2026-07-15)**: `apps/backend/Dockerfile` rewritten for
+`apps/backend`-scoped context (no more `apps/backend/` prefixes), the
+stale root-level `railway.json` deleted. All three services now use the
+same convention — Root Directory = `apps/<service>` in the Railway
+dashboard, one `railway.json` inside that folder, Dockerfile paths
+relative to it. Verified: `docker build` succeeds for all three
+(`backend`, `slicer-service`, `dfm`), and the `dfm` image boots and
+answers `GET /health` with 200.
 
-`slicer-service` and `dfm` don't have this conflict — they were set up
-fresh with one `railway.json` each, using the `apps/<service>`-scoped
-build context (Root Directory = `apps/slicer-service` / `apps/dfm`,
-`dockerfilePath` relative to that).
+## 1. Clear out the existing services
 
-## 1. Capture, then delete stale services
-
-For each service you're deleting: copy its env vars somewhere safe first
-(a scratch note, not committed anywhere) in case a value only existed
-there. Then delete via Settings → Danger Zone.
-
-Do **not** delete a service that currently has live traffic / a working
-custom domain until its replacement is confirmed healthy — deploy the
-replacement first, verify `/health` or `/`, then cut over.
+Since nothing is live yet, there's no cutover to sequence — copy out any
+env var worth keeping (a real `DATABASE_URL`/`DIRECT_URL` you don't want
+to re-type), then delete every existing service via Settings → Danger
+Zone and start the three below from scratch.
 
 ## 2. Create/reconfigure the three services
 
@@ -56,7 +54,7 @@ For each of `backend`, `slicer-service`, `dfm`:
 
 | | Root Directory | Dockerfile Path | Health check |
 |---|---|---|---|
-| backend | *(whatever step 0 found live — likely repo root)* | matches | `GET /` |
+| backend | `apps/backend` | `Dockerfile` | `GET /` |
 | slicer-service | `apps/slicer-service` | `dockerfile` | `GET /health` |
 | dfm | `apps/dfm` | `Dockerfile` | `GET /health` |
 

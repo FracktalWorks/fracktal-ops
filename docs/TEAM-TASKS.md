@@ -137,22 +137,21 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 - [ ] E2.4 Branch protection: merge blocked on red (would have caught the ₹50.42 mock and the missing `materials.py`)
 
 ### E3. Staging deploy + secret hygiene — `OPS` · 1 day
-- [ ] E3.0 (2026-07-15, Claude, repo-side prep only — needs a human with Railway dashboard access
-      for the actual cleanup) Added `apps/dfm/Dockerfile` (didn't exist — dfm couldn't be
-      containerized at all), `apps/dfm/railway.json`, `apps/slicer-service/railway.json`, fixed
-      slicer-service's dockerfile to bind `${PORT:-8002}` instead of a hardcoded 8002 (Railway assigns
-      `$PORT` dynamically), and added `deploy-slicer.yml`/`deploy-dfm.yml` CI workflows mirroring
-      `deploy-backend.yml`. **Found a real inconsistency worth checking before the dashboard cleanup**:
-      root-level `railway.json` (`dockerfilePath: apps/backend/Dockerfile`, implies repo-root build
-      context — matches how `apps/backend/Dockerfile`'s `COPY apps/backend/...` lines are actually
-      written) vs `apps/backend/railway.json` (`dockerfilePath: Dockerfile`, relative — implies
-      apps/backend-scoped context) directly contradict each other. Only one can be the config Railway
-      is actually using for the working backend service; the other is likely a leftover from an earlier
-      failed/duplicate service. Worth confirming which one is live (Railway dashboard → backend service
-      → Settings → Build) before deleting anything, since it tells you which pattern actually works on
-      this Railway account. New slicer-service/dfm configs deliberately match slicer-service's existing
-      dockerfile convention (apps/&lt;service&gt;-scoped context, Root Directory = `apps/<service>` in
-      the dashboard) rather than backend's, since that's the one that hasn't shown a contradiction.
+- [x] E3.0 (2026-07-15, Claude) Fresh start — nothing had actually deployed successfully yet.
+      Found and fixed the real reason: `apps/backend/Dockerfile` assumed repo-root build context
+      (`COPY apps/backend/pyproject.toml ...`) while `docker-compose.yml` and `deploy-backend.yml`'s
+      `--root-directory apps/backend` both actually build with `apps/backend`-scoped context —
+      confirmed locally with `docker build -f apps/backend/Dockerfile ./apps/backend`, which failed
+      with exactly that COPY error. Rewrote the Dockerfile for `apps/backend`-scoped context and
+      deleted the stale, contradictory root-level `railway.json`. Also added `apps/dfm/Dockerfile`
+      (didn't exist — dfm couldn't be containerized at all), `apps/dfm/railway.json`,
+      `apps/slicer-service/railway.json`, fixed slicer-service's dockerfile to bind `${PORT:-8002}`
+      instead of a hardcoded 8002, and added `deploy-slicer.yml`/`deploy-dfm.yml` CI workflows
+      mirroring `deploy-backend.yml`. Verified: `docker build` succeeds for all three services now
+      (`backend`, `slicer-service`, `dfm`); booted the `dfm` image and confirmed `GET /health` → 200.
+      All three use the same convention — Root Directory = `apps/<service>` in the Railway dashboard,
+      one `railway.json` per service, Dockerfile paths relative to it. Still open: actually creating
+      the Railway services and deploying — see `docs/RAILWAY-DEPLOY.md`.
 - [ ] E3.1 Railway env: fresh `JWT_SECRET_KEY`, `CORS_ALLOWED_ORIGINS`=frontend URL, `SLICER_SERVICE_URL`, `DFM_SERVICE_URL`
 - [ ] E3.2 Deploy branch; run `seed_config.py` once against prod DB (idempotent)
 - [ ] E3.3 Run `scripts/smoke.py` against staging
