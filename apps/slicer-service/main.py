@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
 from slicer import slice_object
 from geometry import analyze_geometry, parse_print_statistics
+from materials import load_material
 
 app = FastAPI()
 
@@ -28,18 +29,25 @@ async def analyze_file(
     qualityType: str = Form("normal"),   # e.g. 'normal', 'fast', 'draft', 'high'
     speedPrint: float = Form(None),      # mm/s — overrides quality profile speed
     supportEnabled: bool = Form(False),  # whether to enable support structures
+    materialKey: str = Form(None),       # e.g. 'pla', 'abs', 'cf-nylon' — resolves density/diameter/temps from profiles/materials
+    materialDensity: float = Form(None), # g/cm³ — explicit override for materials outside the library
 ):
     if not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
-        
+
     fd, temp_path = tempfile.mkstemp(suffix=".stl")
     try:
         with os.fdopen(fd, 'wb') as f:
             while chunk := await file.read(1024 * 1024):
                 f.write(chunk)
-                
+
         geometry_data = analyze_geometry(temp_path)
-        
+
+        # Resolve the material's physical profile (density, diameter, temps).
+        # Falls back to PLA defaults when no key given — same as legacy behavior.
+        material = load_material(materialKey)
+        density = materialDensity if materialDensity else material.density_g_cm3
+
         config = {
             "printerId": printerId,
             "infillPercent": infillPercent,
@@ -47,6 +55,8 @@ async def analyze_file(
             "qualityType": qualityType,
             "speedPrint": speedPrint,
             "supportEnabled": supportEnabled,
+            "printTemperature": material.print_temperature_c,
+            "bedTemperature": material.bed_temperature_c,
         }
 
         # Slice the object (returns gcode path + raw logs)
@@ -55,7 +65,12 @@ async def analyze_file(
 
         try:
             # Parse print statistics from logs and generated G-code
-            slicer_data = parse_print_statistics(slice_result["logOutput"], gcode_path)
+            slicer_data = parse_print_statistics(
+                slice_result["logOutput"],
+                gcode_path,
+                material_density_g_cm3=density,
+                filament_diameter_mm=material.diameter_mm,
+            )
         finally:
             # Clean up the temporary G-code file
             if os.path.exists(gcode_path):

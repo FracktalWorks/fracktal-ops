@@ -20,11 +20,16 @@ def analyze_geometry(stl_path: str) -> dict:
         "surfaceAreaMm2": float(mesh.area),
         "boundingBox": mesh.extents.tolist(),
         "triangleCount": len(mesh.faces),
-        "isManifold": bool(mesh.is_watertight)
+        "isManifold": bool(mesh.is_watertight) #
     }
 
 
-def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
+def parse_print_statistics(
+    log_output: str,
+    gcode_path: str,
+    material_density_g_cm3: float = 1.24,
+    filament_diameter_mm: float = 1.75,
+) -> dict:
     """
     Parses CuraEngine log output and the generated G-code file to extract
     print statistics such as time, filament usage, layers, and extrusion
@@ -32,9 +37,16 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
 
     Mass calculation:
       CuraEngine reports total extruded filament volume in mm³ (stdout log).
-      massGrams = filament_volume_mm³ × PLA density (0.00124 g/mm³)
+      massGrams = filament_volume_mm³ × material density (g/mm³)
       This is the definitive mass of material consumed to print the object.
       A G-code header fallback is used if stdout does not contain the volume.
+
+    Args:
+      material_density_g_cm3: density of the actual material being quoted
+        (PLA 1.24, ABS 1.04, CF-Nylon 1.14, ...). Defaults to PLA for
+        backward compatibility with callers that don't pass a material.
+      filament_diameter_mm: filament stock diameter — drives both the
+        volume↔length conversion and the per-type extrusion volumes.
     """
     # --- Parse from CuraEngine stdout logs ---
     print_time_seconds = 0
@@ -48,10 +60,10 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
     if filament_match:
         filament_volume_mm3 = float(filament_match.group(1))
 
-    # --- Material constants ---
-    PLA_DENSITY_G_PER_MM3 = 0.00124  # g/mm³  (PLA: 1.24 g/cm³)
-    FILAMENT_RADIUS_MM = 0.875        # mm  (1.75 mm diameter filament)
-    cross_section_area = math.pi * (FILAMENT_RADIUS_MM ** 2)
+    # --- Material physics (parameterized, not assumed) ---
+    density_g_per_mm3 = material_density_g_cm3 / 1000.0   # g/cm³ → g/mm³
+    filament_radius_mm = filament_diameter_mm / 2.0
+    cross_section_area = math.pi * (filament_radius_mm ** 2)
 
     # --- Filament length ---
     if cross_section_area > 0:
@@ -79,7 +91,7 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
             filament_volume_mm3 = (gcode_filament_match * 1000.0) * cross_section_area
 
     # massGrams = volume of extruded filament (mm³) × material density (g/mm³)
-    mass_grams = filament_volume_mm3 * PLA_DENSITY_G_PER_MM3
+    mass_grams = filament_volume_mm3 * density_g_per_mm3
     filament_grams = mass_grams  # kept for backward compatibility
 
     # --- Parse G-code for layer count and extrusion breakdown ---
@@ -141,6 +153,7 @@ def parse_print_statistics(log_output: str, gcode_path: str) -> dict:
         "printTimeSeconds": print_time_seconds,
         "filamentGrams": float(filament_grams),
         "filamentMeters": float(filament_meters),
+        "filamentVolumeMm3": float(filament_volume_mm3),  # density-independent — lets the pricing engine re-mass for any material
         "massGrams": float(mass_grams),   # mass of material used to print, in grams
         "layers": int(layers),
         "supportVolumeMm3": float(support_volume_mm3),

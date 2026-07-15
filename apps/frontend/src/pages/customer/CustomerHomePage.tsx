@@ -1315,6 +1315,7 @@ export default function CustomerHomePage() {
                         onRemove={() => handleRemoveFile(item.file.id)}
                         onConfigChange={(config) => handleConfigChange(item.id, config)}
                         onPriceCalculated={(u, t, s, d) => handlePriceCalculated(item.id, u, t, s, d)}
+                        onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                         onPlaceOrder={() => handlePlaceOrder(item.id)}
                         onGetHelp={() => handleGetHelp(item.id)}
                         isHelpLoading={submittingHelpId === item.id}

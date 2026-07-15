@@ -1,0 +1,158 @@
+# Fracktal OPS — Team Task Breakdown
+
+**Status:** ready to assign · 2026-07-10
+**Rule for every task:** done = subtasks checked + tests green (`unittest` / `tsc`) + verified live on the running stack + PR reviewed by one teammate.
+Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine author) · **OPS** devops-leaning dev · **PM** you.
+
+---
+
+## WORKSTREAM A — Stabilize the customer flow *(this week, blocks everything)*
+
+### A1. Fix the end-to-end customer quote journey — `FE + BE pair` · 2–3 days · ⛔ blocker
+- [x] A1.1 (2026-07-14, Claude) Bring up all 4 services; confirm health: backend `:8001/`, slicer `:8002/health`, dfm `:8005/health`, frontend `:8080`
+- [x] A1.2 (2026-07-14, Claude — verified via dev-server-transformed bundle) In browser devtools confirm `import.meta.env.VITE_API_URL` is set in the bundle (restart vite after any `.env` change; hard refresh)
+- [ ] A1.3 Walk the journey and log every failure with console + network + backend log evidence: drop STL → card renders → 3D preview → DFM panel → material/infill/precision → Calculate → breakdown → cart → checkout → order row in DB
+- [ ] A1.4 Fix each break found (CORS origin, request/response shape mismatch, duplicate-upload skip leaving card without `rawFile`, blob-URL expiry, etc.)
+- [x] A1.5 (2026-07-14, Claude — API-level via scripts/smoke.py, 20/20) Verify Calculate hits `POST /api/pricing/calculate` (Network tab) and the breakdown shows non-zero machine time + margin
+- [ ] A1.6 Verify changing material/precision changes the price (re-slice path)
+- [ ] A1.7 Record a screen capture of the working journey; attach to the PR
+- [x] A1.8 (2026-07-14, Claude) TESTS: commit `docs/SMOKE-TEST.md` checklist + `scripts/smoke.py` (API-level: register → upload → price → margin-override → checkout → cleanup) so anyone verifies in 2 min
+
+### A2. Purge every remaining mock/demo data path — `FE` · 1 day
+- [ ] A2.1 `grep -rn "MOCK\|mock\|DEMO\|setTimeout" apps/frontend/src` — list every hit in the PR description
+- [ ] A2.2 Delete dead mocks; keep only justified ones with a code comment (e.g. `generateMockSlicerOutput` = pre-slice estimator)
+- [ ] A2.3 Verify internal portal Analyze button hits the real slicer (Network tab)
+- [ ] A2.4 Verify no UI path can show a price that didn't come from `/pricing/calculate`
+- [ ] A2.5 TESTS: `tsc --noEmit` green; manual matrix in PR
+
+### A3. One-command local dev environment — `OPS` · 1–2 days
+- [ ] A3.1 `scripts/dev.ps1` (or compose profile): starts backend + dfm locally, slicer via docker, prints health matrix
+- [ ] A3.2 Helper to kill stale port holders (8001/8002/8005/8080) before start
+- [ ] A3.3 Commit `apps/frontend/.env.example` documenting `VITE_API_URL`, `VITE_BACKEND_URL`, `VITE_SLICER_API`, `VITE_DFM_API`
+- [ ] A3.4 README "Local development" section: prerequisites, the one command, common failures (Docker down, zombie vite, missing .env)
+- [ ] A3.5 VERIFY: fresh-clone simulation → stack up in <10 min → `scripts/smoke.py` passes
+
+---
+
+## WORKSTREAM B — FDM quoting accuracy
+
+### B1. Slice-result cache + estimate→measured UX — `BE + FE` · 3 days · needs A1
+- [ ] B1.1 Prisma: `SliceCache` table (cacheKey unique, result Json, createdAt) — additive push
+- [ ] B1.2 Cache key = sha256(geometryHash|orientation|materialKey|infill|layerHeight|printerId|quality)
+- [ ] B1.3 Card Calculate consults cache before slicing (backend endpoint or direct)
+- [ ] B1.4 FE: price badge `estimate` (upload defaults) vs `measured` (config slice); spinner "refining price…" while slicing; debounce double-clicks
+- [ ] B1.5 TESTS: cache key construction unit tests; hit/miss behavior; smoke: repeat Calculate <1 s
+
+### B2. Per-TYPE time split from G-code — `BE or AM` · 2–3 days
+- [ ] B2.1 `parse_print_statistics`: track modal feedrate (F on G0/G1); integrate distance/feedrate per `;TYPE:` section
+- [ ] B2.2 Add `wallTimeS/infillTimeS/supportTimeS` to SlicerOutput (additive) + frontend types
+- [ ] B2.3 pricing_engine FDM path: support machine-time as explicit cost line
+- [ ] B2.4 TESTS: synthetic G-code fixtures with known F/distances → exact seconds; no-F fallback; per-type sum within 15% of Cura total on the reference box
+
+### B3. Orientation persisted quote → production — `FE + BE` · 2 days · needs B1
+- [ ] B3.1 Slicer `/analyze`: optional `rotationX/Y/Z` form fields; apply trimesh rotation to temp STL pre-slice
+- [ ] B3.2 Store DFM best-orientation (or user override) on item config; include in cache key; pass to Calculate slice
+- [ ] B3.3 Persist orientation on OrderItem; show on internal order detail
+- [ ] B3.4 TESTS: mocked-subprocess slicer test asserting transformed STL; cone point-up vs base-down → different support g + price
+
+### B4. Real per-variant quality profiles — `AM + shop floor` · ~1 wk elapsed
+- [ ] B4.1 Measure/confirm real speeds per variant: julia_basic, intermediate, advanced, plus, pro_single, snowflake, twin_dragon_600, volterra_dual
+- [ ] B4.2 Author `profiles/quality/<variant>/<variant>_global_{draft,normal,fast,high,coarse}.inst.cfg` per variant
+- [ ] B4.3 Remove each variant's shim entry from `slicer.py::_PRINTER_QUALITY_DIR` as its dir lands
+- [ ] B4.4 TESTS: parametrized slice of reference box across ALL printerIds → 200 + plausible time (catches profile syntax errors)
+
+---
+
+## WORKSTREAM C — Fit-check, split plan, DFM rules & charges (Pricing V2 Phase 2)
+
+### C1. Machine-fit analyzer + split plan — `BE` · 2–3 days
+- [ ] C1.1 Prisma `Printer` += `processFamily` (default "fdm"), `slicerId`, `bedMarginMm` (additive); seed julia variants with real build volumes + slicer ids
+- [ ] C1.2 `app/services/machine_fit.py`: 6-permutation bbox fit vs usable bed; sorted fits by costPerHour
+- [ ] C1.3 Split plan: best-permutation ceil-division per axis → segments, seams, reference printer
+- [ ] C1.4 TESTS: pure-function suite — permutations, margins, exact-fit edge, degenerate bbox, multi-axis split counts
+
+### C2. Wire DfmRule actions + charges into quoting — `BE + FE` · 3 days · needs C1
+- [ ] C2.1 `app/services/dfm_policy.py`: measurements → configured action (pass/warn/surcharge/consult/block); `*` family fallback
+- [ ] C2.2 `/pricing/calculate` response += `dfmVerdict`, `fitReport`, `charges[]`; charges enter cost before margin
+- [ ] C2.3 `support_burn` rule evaluated post-slice (supportVol/partVol vs threshold)
+- [ ] C2.4 FE: verdict banners; split-plan notice ("printed in N sections — joining ₹X"); `consult` → project `needs_help`
+- [ ] C2.5 VERIFY live: flip oversize rule consult→surcharge in admin → behavior changes with no deploy
+- [ ] C2.6 TESTS: rule→action matrix; charge math per chargeType (flat/per_seam); pricing suite extended
+
+---
+
+## WORKSTREAM D — Calibration + multi-process hardening
+
+### D1. Actuals capture + quoted-vs-actual report — `BE + FE` · 3–4 days
+- [ ] D1.1 Prisma `OrderItem` += actualMachineMinutes, actualMaterialGrams, actualLaborMinutes, actualsRecordedAt/By (additive)
+- [ ] D1.2 `POST /api/internal/orders/:id/actuals` (internal role)
+- [ ] D1.3 Internal order-detail mini-form, visible from status `quality_check`
+- [ ] D1.4 `GET /api/admin/calibration/report?from&to` → per process/material: mean & P90 error, quoted vs actual
+- [ ] D1.5 Admin Calibration tab: report table + deep links to the parameter rows
+- [ ] D1.6 TESTS: report math on fixtures → exact percentages; role guards
+
+### D2. Tune process parameters with real shop numbers — `AM + finance` · first pass 2–3 days
+- [ ] D2.1 Fill a source sheet per parameter: resin/powder ₹/g from invoices; machine ₹/hr from utilization + depreciation; SLA/SLS recoat s/layer measured; VC mold costs from casting bench
+- [ ] D2.2 Enter values via Admin → Pricing Engine (validation ranges will catch typos)
+- [ ] D2.3 Back-test: 2–3 known past jobs per process re-quoted → within ±20% of what was actually charged; record deltas
+- [ ] D2.4 Set `Process.multiplier` per process only AFTER parameters are honest (it's the last-resort knob)
+
+### D3. Per-process DFM rules — `AM` · 4–5 days
+- [ ] D3.1 SLA/DLP: min-wall threshold per DfmRule row; suction-cup / trapped-volume detection (layer sweep over Z)
+- [ ] D3.2 SLS/MJF: powder-escape-hole check for hollow parts; min clearance between features
+- [ ] D3.3 PolyJet: min feature size
+- [ ] D3.4 Thresholds read from `DfmRule` (processFamily-keyed — table ready)
+- [ ] D3.5 TESTS: synthetic failure meshes (hollow cube w/o escape hole, 0.1 mm wall, bowl suction cup) → correct flags; existing 20 dfm tests stay green
+
+---
+
+## WORKSTREAM E — Hygiene, CI, deployment *(parallel, start now)*
+
+### E1. Reconcile `pricing_configurations` vs `EngineSetting` — `BE (backend-branch author) + PM` · 1 day · ⚠ before `backend` branch merges
+- [ ] E1.1 30-min decision: canonical config store (recommendation: `EngineSetting` — validated, cached, admin UI live)
+- [ ] E1.2 Migrate any newer values from `pricing_configurations` row; drop or repurpose the table
+- [ ] E1.3 Rebase/align the `backend` branch on the decision
+
+### E2. CI pipeline — `OPS` · 1–2 days · *(partially done 2026-07-14: claude-pr-review.yml + @claude workflows + local pr-reviewer agent landed; unittest/tsc CI still open)*
+- [ ] E2.1 GitHub Actions on PR: backend unittest (38), slicer unittest (14), dfm unittest (20)
+- [ ] E2.2 Frontend: `npx tsc -b` (NOT --noEmit: vacuous with this tsconfig) + `npm run build`
+- [ ] E2.3 `prisma validate` on schema changes
+- [ ] E2.4 Branch protection: merge blocked on red (would have caught the ₹50.42 mock and the missing `materials.py`)
+
+### E3. Staging deploy + secret hygiene — `OPS` · 1 day
+- [ ] E3.1 Railway env: fresh `JWT_SECRET_KEY`, `CORS_ALLOWED_ORIGINS`=frontend URL, `SLICER_SERVICE_URL`, `DFM_SERVICE_URL`
+- [ ] E3.2 Deploy branch; run `seed_config.py` once against prod DB (idempotent)
+- [ ] E3.3 Run `scripts/smoke.py` against staging
+- [ ] E3.4 **Rotate the Supabase service_role key** (it transited a chat); update Railway + all local `.env`s
+- [ ] E3.5 Confirm slicer image includes `materials.py` (fixed in dockerfile — verify built image)
+
+### E4. Frontend test foundation — `FE` · 2–3 days
+- [ ] E4.1 Vitest + React Testing Library setup; `npm test` script
+- [ ] E4.2 Tests: `calculateRealPricing` adapter (mocked `calculatePrice`); `addToCart` skips unpriced items; InlinePartCard Calculate calls real endpoints (regression for the mock bug)
+- [ ] E4.3 Add `npm test` to CI (E2)
+- [ ] E4.4 Target: ≥10 meaningful tests on the money path
+
+### E5. DFM-failure UX decision — `PM + FE` · ½ day meeting + 1 day build
+- [ ] E5.1 Decide: on `dfmError`/`analysisError`/low printability → block Calculate? banner? auto-`needs_help`?
+- [ ] E5.2 Record decision in `docs/PRICING-ENGINE-V2-PROPOSAL.md` §B10
+- [ ] E5.3 Implement (fields already reach the FE); add to smoke checklist
+
+---
+
+## Suggested schedule
+
+| Week | Tasks |
+|---|---|
+| 1 | A1 (pair) · A2 · A3 · E1 (talk) · E2 |
+| 2 | B1 · B2 · C1 · E3 · E5 |
+| 3 | B3 · C2 · D1 · E4 · start B4 + D2 (measurement-bound, run alongside) |
+| 4 | D3 · finish B4/D2 · buffer + staging hardening |
+
+## Dependency map
+
+```
+A1 ──► B1 ──► B3          C1 ──► C2
+A1 ──► everything FE-visible
+E1 ──► backend-branch merge      E2 ──► protects all merges
+D2 requires admin Engine page (done) · D1 independent
+```

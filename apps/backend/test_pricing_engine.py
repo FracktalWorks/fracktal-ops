@@ -161,5 +161,229 @@ class TestShipping(unittest.TestCase):
         self.assertLess(light["shipping_price"], heavy["shipping_price"])
 
 
+class TestPrinterResolution(unittest.TestCase):
+    """
+    Machine cost belongs to the machine: resolvedPrinter.costPerHour drives
+    machine time cost, with a per-material printerCostPerHour kept only as an
+    explicit admin exception, and the global default as last resort.
+    """
+
+    def test_printer_cost_per_hour_drives_machine_cost(self):
+        cheap = calculate_price(make_payload(resolvedPrinter={"costPerHour": 50.0}))
+        pricey = calculate_price(make_payload(resolvedPrinter={"costPerHour": 500.0}))
+        # 2h print: machine cost 100 vs 1000
+        self.assertAlmostEqual(
+            pricey["break_down"]["machineTime_price"] - cheap["break_down"]["machineTime_price"],
+            2.0 * 450.0, delta=0.01,
+        )
+
+    def test_material_override_beats_printer_rate(self):
+        result = calculate_price(make_payload(
+            resolvedMaterial={"ratePerGram": 3.5, "printerCostPerHour": 999.0},
+            resolvedPrinter={"costPerHour": 50.0},
+        ))
+        self.assertAlmostEqual(result["break_down"]["machineTime_price"], 2.0 * 999.0, delta=0.01)
+
+    def test_no_printer_no_override_falls_back_to_default(self):
+        with_default = calculate_price(make_payload())
+        explicit_default = calculate_price(make_payload(resolvedPrinter={"costPerHour": 100.0}))
+        self.assertEqual(
+            with_default["break_down"]["machineTime_price"],
+            explicit_default["break_down"]["machineTime_price"],
+        )
+
+
+class TestDensityCorrectMass(unittest.TestCase):
+    """
+    Mass must come from extruded VOLUME × the selected material's density —
+    not from the slicer's PLA-normalized grams. Same part, denser material
+    → more grams → higher material cost.
+    """
+
+    def test_mass_recomputed_from_volume_and_density(self):
+        # 40,322.6 mm³ of extruded PLA ≈ 50 g; as TPU-95A (1.23) it's ~49.6g... use ABS 1.04 vs PLA 1.24
+        base_slicer = {
+            "filamentGrams": 50.0,            # legacy PLA-normalized value (should be ignored)
+            "filamentVolumeMm3": 40322.58,    # the density-independent truth
+            "printTimeSeconds": 7200.0,
+            "supportVolumeMm3": 0.0,
+        }
+        pla = calculate_price(make_payload(
+            slicer=base_slicer, resolvedMaterial={"ratePerGram": 1.0, "density": 1.24}))
+        abs_ = calculate_price(make_payload(
+            slicer=base_slicer, resolvedMaterial={"ratePerGram": 1.0, "density": 1.04}))
+        # material_cost == grams here (rate 1.0): PLA ≈ 50g, ABS ≈ 41.9g
+        self.assertAlmostEqual(pla["break_down"]["material_cost"], 50.0, delta=0.1)
+        self.assertAlmostEqual(abs_["break_down"]["material_cost"], 41.94, delta=0.1)
+        self.assertGreater(pla["break_down"]["material_cost"], abs_["break_down"]["material_cost"])
+
+    def test_falls_back_to_filament_grams_when_volume_missing(self):
+        result = calculate_price(make_payload(
+            slicer={"filamentGrams": 50.0, "printTimeSeconds": 7200.0, "supportVolumeMm3": 0.0},
+            resolvedMaterial={"ratePerGram": 1.0, "density": 1.04},
+        ))
+        # No volume field → legacy grams used as-is
+        self.assertAlmostEqual(result["break_down"]["material_cost"], 50.0, delta=0.01)
+
+
+def make_process_payload(family, multiplier=1.0, quantity=1, geometry=None, material=None):
+    """Payload for a non-FDM process — geometry-driven, no slicer output."""
+    payload = {
+        "geometry": geometry or {
+            "volumeMm3": 20000.0,           # 20 cm³ part
+            "surfaceAreaMm2": 6000.0,
+            "boundingBox": [40.0, 30.0, 50.0],
+        },
+        "slicer": {"filamentGrams": 0.0, "printTimeSeconds": 0.0, "supportVolumeMm3": 0.0},
+        "config": {"precisionId": "standard", "quantity": quantity},
+        "resolvedProcess": {"family": family, "multiplier": multiplier},
+    }
+    if material:
+        payload["resolvedMaterial"] = material
+    return payload
+
+
+class TestMultiProcessModels(unittest.TestCase):
+    """Each process family must exhibit its own cost physics — these pin the
+    distinctive behavior, not exact rupee values (params are shop-tunable)."""
+
+    def test_all_families_produce_positive_price(self):
+        for family in ("sla", "dlp", "sls", "mjf", "polyjet", "vacuum_casting"):
+            result = calculate_price(make_process_payload(family))
+            self.assertGreater(result["unit_price"], 0, family)
+            self.assertGreaterEqual(result["shipping_price"], 40.0, family)
+
+    def test_powder_bed_has_no_support_cost(self):
+        """The powder bed IS the support — SLS/MJF must never charge for supports."""
+        for family in ("sls", "mjf"):
+            result = calculate_price(make_process_payload(family))
+            self.assertEqual(result["break_down"]["support_cost"], 0.0, family)
+
+    def test_vat_processes_do_charge_supports(self):
+        for family in ("sla", "dlp"):
+            result = calculate_price(make_process_payload(family))
+            self.assertGreater(result["break_down"]["support_cost"], 0.0, family)
+
+    def test_dlp_time_depends_on_height_not_footprint(self):
+        """A projector cures the whole layer at once: same height, 4x the XY
+        footprint → machine cost must be identical for DLP."""
+        tall_thin = make_process_payload("dlp", geometry={
+            "volumeMm3": 10000.0, "surfaceAreaMm2": 4000.0, "boundingBox": [20.0, 20.0, 50.0]})
+        tall_wide = make_process_payload("dlp", geometry={
+            "volumeMm3": 40000.0, "surfaceAreaMm2": 4000.0, "boundingBox": [40.0, 40.0, 50.0]})
+        a = calculate_price(tall_thin)["break_down"]["machineTime_price"]
+        b = calculate_price(tall_wide)["break_down"]["machineTime_price"]
+        self.assertAlmostEqual(a, b, delta=0.01)
+
+    def test_sla_time_grows_with_layer_area(self):
+        """A laser must trace each layer: bigger average layer area → more time."""
+        small = make_process_payload("sla", geometry={
+            "volumeMm3": 10000.0, "surfaceAreaMm2": 4000.0, "boundingBox": [20.0, 20.0, 50.0]})
+        big = make_process_payload("sla", geometry={
+            "volumeMm3": 40000.0, "surfaceAreaMm2": 4000.0, "boundingBox": [40.0, 40.0, 50.0]})
+        self.assertGreater(
+            calculate_price(big)["break_down"]["machineTime_price"],
+            calculate_price(small)["break_down"]["machineTime_price"],
+        )
+
+    def test_vacuum_casting_unit_price_drops_with_mold_amortization(self):
+        """One silicone mold serves ~20 casts: 10 units amortize the mold far
+        better than 1, so unit price must fall sharply."""
+        one = calculate_price(make_process_payload("vacuum_casting", quantity=1))
+        ten = calculate_price(make_process_payload("vacuum_casting", quantity=10))
+        self.assertLess(ten["unit_price"], one["unit_price"] * 0.5)
+
+    def test_process_multiplier_scales_price(self):
+        base = calculate_price(make_process_payload("sls", multiplier=1.0))
+        scaled = calculate_price(make_process_payload("sls", multiplier=2.0))
+        self.assertGreater(scaled["unit_price"], base["unit_price"] * 1.5)
+
+    def test_db_material_overrides_process_defaults(self):
+        cheap = calculate_price(make_process_payload("sla", material={"ratePerGram": 1.0, "density": 1.12}))
+        pricey = calculate_price(make_process_payload("sla", material={"ratePerGram": 20.0, "density": 1.12}))
+        self.assertGreater(
+            pricey["break_down"]["material_cost"],
+            cheap["break_down"]["material_cost"] * 10,
+        )
+
+    def test_fdm_unaffected_by_dispatch(self):
+        """resolvedProcess family 'fdm' must take the slicer-backed path."""
+        plain = calculate_price(make_payload())
+        explicit = calculate_price(make_payload(resolvedProcess={"family": "fdm", "multiplier": 1.0}))
+        self.assertEqual(plain["unit_price"], explicit["unit_price"])
+
+
+class TestResolvedConfigOverrides(unittest.TestCase):
+    """
+    Phase 1 (Pricing Engine V2): DB-configured values arrive via
+    payload['resolvedConfig'] and override code constants; absent config
+    must leave behavior byte-identical to the constants.
+    """
+
+    def test_no_config_is_identical_to_defaults(self):
+        plain = calculate_price(make_payload())
+        empty = calculate_price(make_payload(resolvedConfig={"settings": {}, "processParams": {}}))
+        self.assertEqual(plain, empty)
+
+    def test_engine_setting_overrides_margin(self):
+        result = calculate_price(make_payload(
+            resolvedConfig={"settings": {"default_margin_percent": 60.0}}))
+        self.assertEqual(result["marginPercent"], 60.0)
+
+    def test_material_override_still_beats_engine_setting(self):
+        result = calculate_price(make_payload(
+            resolvedMaterial={"ratePerGram": 3.5, "marginPercent": 10.0},
+            resolvedConfig={"settings": {"default_margin_percent": 60.0}}))
+        self.assertEqual(result["marginPercent"], 10.0)
+
+    def test_minimum_price_floor_is_configurable(self):
+        tiny = make_payload(slicer={"filamentGrams": 0.1, "printTimeSeconds": 10.0, "supportVolumeMm3": 0.0},
+                            geometry={"surfaceAreaMm2": 10.0})
+        tiny["resolvedConfig"] = {"settings": {"minimum_unit_price": 500.0}}
+        result = calculate_price(tiny)
+        self.assertEqual(result["unit_price"], 500.0)
+        self.assertTrue(result["minimumApplied"])
+
+    def test_precision_factor_is_configurable(self):
+        base = calculate_price(make_payload())
+        doubled = calculate_price(make_payload(
+            resolvedConfig={"settings": {"precision_factor_standard": 2.0}}))
+        self.assertAlmostEqual(
+            doubled["break_down"]["machineTime_price"],
+            base["break_down"]["machineTime_price"] * 2.0, delta=0.01)
+
+    def test_process_param_override_changes_non_fdm_price(self):
+        base = calculate_price(make_process_payload("sls"))
+        tuned = make_process_payload("sls")
+        tuned["resolvedConfig"] = {"settings": {}, "processParams": {
+            "sls": {"machine_cost_per_hour": 4000.0}}}
+        result = calculate_price(tuned)
+        self.assertGreater(result["break_down"]["machineTime_price"],
+                           base["break_down"]["machineTime_price"] * 5)
+
+
+class TestProcessFamilyResolution(unittest.TestCase):
+    def test_resolves_phasio_style_names(self):
+        from app.services.process_models import resolve_process_family
+        cases = {
+            "Fused Deposition Modeling (FDM)": "fdm",
+            "Stereolithography (SLA)": "sla",
+            "Digital Light Processing (DLP)": "dlp",
+            "Multi Jet Fusion (MJF)": "mjf",
+            "Selective Laser Sintering (SLS)": "sls",
+            "PolyJet Printing (PolyJet)": "polyjet",
+            "Vacuum Casting": "vacuum_casting",
+            "SLA": "sla",
+            "mjf": "mjf",
+        }
+        for text, want in cases.items():
+            self.assertEqual(resolve_process_family(text), want, text)
+
+    def test_unknown_returns_none(self):
+        from app.services.process_models import resolve_process_family
+        self.assertIsNone(resolve_process_family("CNC Machining"))
+        self.assertIsNone(resolve_process_family(None))
+
+
 if __name__ == "__main__":
     unittest.main()

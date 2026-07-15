@@ -3,16 +3,17 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url = "file:./dev.db"
-  }
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
 
 model Material {
-  id                 String          @id @default(uuid())
+  id                 String          @id @default(uuid()) @db.Uuid
   name               String          @unique
   description        String?
   pricePerGram       Float
-  colors             String          @default("[]")
+  colors             String[]
   isActive           Boolean         @default(true)
   createdAt          DateTime        @default(now())
   updatedAt          DateTime        @updatedAt
@@ -29,7 +30,7 @@ model Material {
 }
 
 model Process {
-  id             String          @id @default(uuid())
+  id             String          @id @default(uuid()) @db.Uuid
   name           String          @unique
   description    String?
   multiplier     Float           @default(1.0)
@@ -41,8 +42,84 @@ model Process {
   @@map("processes")
 }
 
+// NOTE (2026-07-10): created directly in the DB from the `backend` branch —
+// preserved here so prisma db push doesn't drop it. Overlaps in intent with
+// EngineSetting below; the two should be reconciled with its author before
+// either is considered canonical. See docs/PRICING-ENGINE-V2-PROPOSAL.md B10.
+model PricingConfiguration {
+  id                String   @id @default(uuid()) @db.Uuid
+  machineTime_price Float
+  labor_cost        Float
+  margin_price      Float
+  marginPercent     Float
+  updatedAt         DateTime @updatedAt
+
+  @@map("pricing_configurations")
+}
+
+// ── Pricing Engine V2 config layer (see docs/PRICING-ENGINE-V2-PROPOSAL.md) ──
+// Physics lives in code; every business policy number lives in these tables.
+// Seeded with the engine's previous hardcoded constants so behavior is
+// identical until an admin deliberately changes a value.
+
+model EngineSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique // e.g. "default_margin_percent"
+  value       Float
+  unit        String? // "%", "inr", "inr_per_kg", "ratio", ...
+  minValue    Float? // admin-input validation range
+  maxValue    Float?
+  description String
+  updatedAt   DateTime @updatedAt
+
+  @@map("engine_settings")
+}
+
+model ProcessParameter {
+  id            String   @id @default(uuid()) @db.Uuid
+  processFamily String // "sla" | "dlp" | "sls" | "mjf" | "polyjet" | "vacuum_casting"
+  key           String // e.g. "recoat_s_per_layer"
+  value         Float
+  unit          String?
+  minValue      Float?
+  maxValue      Float?
+  description   String
+  updatedAt     DateTime @updatedAt
+
+  @@unique([processFamily, key])
+  @@map("process_parameters")
+}
+
+model DfmRule {
+  id            String   @id @default(uuid()) @db.Uuid
+  processFamily String // "fdm" | "sla" | ... | "*" (all processes)
+  check         String // "thin_wall" | "manifold" | "overhang" | "support_burn" | "oversize"
+  threshold     Float? // meaning depends on check (mm, %, ratio); null = boolean checks
+  severity      String // "info" | "warning" | "critical"
+  action        String // "pass" | "warn" | "surcharge" | "consult" | "block"
+  surchargeId   String?  @db.Uuid // → PostProcessingCharge when action = "surcharge"
+  isActive      Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+
+  @@unique([processFamily, check])
+  @@map("dfm_rules")
+}
+
+model PostProcessingCharge {
+  id            String  @id @default(uuid()) @db.Uuid
+  name          String // "Section joining", "Heavy support removal"
+  processFamily String // "fdm" | "*"
+  trigger       String // "oversize_split" | "dfm_rule" | "manual"
+  chargeType    String // "flat" | "per_seam" | "per_cm2" | "per_hour"
+  amount        Float // INR per unit of chargeType
+  description   String?
+  isActive      Boolean @default(true)
+
+  @@map("post_processing_charges")
+}
+
 model Printer {
-  id             String          @id @default(uuid())
+  id             String          @id @default(uuid()) @db.Uuid
   name           String
   model          String
   buildVolumeX   Float
@@ -59,7 +136,7 @@ model Printer {
 }
 
 model InfillOption {
-  id             String          @id @default(uuid())
+  id             String          @id @default(uuid()) @db.Uuid
   label          String          @unique
   description    String?
   percent        Int
@@ -72,7 +149,7 @@ model InfillOption {
 }
 
 model PrecisionOption {
-  id             String          @id @default(uuid())
+  id             String          @id @default(uuid()) @db.Uuid
   label          String          @unique
   layerHeightMm  Float
   multiplier     Float           @default(1.0)
@@ -85,13 +162,13 @@ model PrecisionOption {
 }
 
 model User {
-  id           String    @id @default(uuid())
+  id           String    @id @default(uuid()) @db.Uuid
   name         String
   email        String    @unique
   passwordHash String?
   phone        String?
   company      String?
-  role         String  @default("user")
+  role         UserRole  @default(user)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   customer     Customer?
@@ -103,8 +180,8 @@ model User {
 }
 
 model Customer {
-  id             String          @id @default(uuid())
-  userId         String?         @unique
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String?         @db.Uuid @unique
   name           String
   email          String          @unique
   phone          String?
@@ -124,7 +201,7 @@ model Customer {
 }
 
 model UploadedFile {
-  id             String          @id @default(uuid())
+  id             String          @id @default(uuid()) @db.Uuid
   originalName   String
   fileUrl        String
   fileSizeBytes  Int
@@ -137,7 +214,7 @@ model UploadedFile {
   boundingBoxZ   Float?
   triangleCount  Int?
   isManifold     Boolean?
-  analysisStatus String  @default("pending")
+  analysisStatus AnalysisStatus  @default(pending)
   uploadedAt     DateTime        @default(now())
   jobItems       JobItem[]
 
@@ -145,9 +222,9 @@ model UploadedFile {
 }
 
 model Job {
-  id         String    @id @default(uuid())
-  customerId String?  
-  userId     String?  
+  id         String    @id @default(uuid()) @db.Uuid
+  customerId String?   @db.Uuid
+  userId     String?   @db.Uuid
   status     String    @default("active")
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
@@ -159,13 +236,13 @@ model Job {
 }
 
 model JobItem {
-  id                String          @id @default(uuid())
-  jobId             String         
-  fileId            String         
-  materialId        String         
+  id                String          @id @default(uuid()) @db.Uuid
+  jobId             String          @db.Uuid
+  fileId            String          @db.Uuid
+  materialId        String          @db.Uuid
   color             String
-  infillOptionId    String         
-  precisionOptionId String         
+  infillOptionId    String          @db.Uuid
+  precisionOptionId String          @db.Uuid
   quantity          Int             @default(1)
   unitPrice         Float
   totalPrice        Float
@@ -179,14 +256,14 @@ model JobItem {
   precisionOption   PrecisionOption @relation(fields: [precisionOptionId], references: [id])
   orderItems        OrderItem[]
   user              User?           @relation(fields: [userId], references: [id])
-  userId            String?        
+  userId            String?         @db.Uuid
 
   @@map("job_items")
 }
 
 model CartItem {
-  id         String   @id @default(uuid())
-  jobItemId  String  
+  id         String   @id @default(uuid()) @db.Uuid
+  jobItemId  String   @db.Uuid
   quantity   Int
   unitPrice  Float
   totalPrice Float
@@ -197,15 +274,15 @@ model CartItem {
 }
 
 model Order {
-  id                String         @id @default(uuid())
+  id                String         @id @default(uuid()) @db.Uuid
   orderNumber       String         @unique
-  customerId        String?       
-  userId            String?       
-  status            String         @default("confirmed")
-  deliveryMethod    String
+  customerId        String?        @db.Uuid
+  userId            String?        @db.Uuid
+  status            OrderStatus    @default(confirmed)
+  deliveryMethod    DeliveryMethod
   deliveryCost      Float
   estimatedDays     Int
-  paymentMethod     String
+  paymentMethod     PaymentMethod
   subtotal          Float
   taxAmount         Float
   totalAmount       Float
@@ -214,7 +291,7 @@ model Order {
   notes             String?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
-  projectId         String?       
+  projectId         String?        @db.Uuid
   customer          Customer?      @relation(fields: [customerId], references: [id])
   user              User?          @relation(fields: [userId], references: [id])
   project           Project?       @relation(fields: [projectId], references: [id])
@@ -226,9 +303,9 @@ model Order {
 }
 
 model OrderItem {
-  id                String   @id @default(uuid())
-  orderId           String  
-  jobItemId         String? 
+  id                String   @id @default(uuid()) @db.Uuid
+  orderId           String   @db.Uuid
+  jobItemId         String?  @db.Uuid
   quantity          Int
   unitPrice         Float
   totalPrice        Float
@@ -238,9 +315,9 @@ model OrderItem {
   color             String?
   processName       String?
   infillLabel       String?
-  infillOptionId    String? 
+  infillOptionId    String?  @db.Uuid
   precisionLabel    String?
-  precisionOptionId String? 
+  precisionOptionId String?  @db.Uuid
   jobItem           JobItem? @relation(fields: [jobItemId], references: [id])
   order             Order    @relation(fields: [orderId], references: [id])
 
@@ -248,15 +325,15 @@ model OrderItem {
 }
 
 model QuoteLineItem {
-  id               String       @id @default(uuid())
-  customerId       String?     
-  orderId          String?     
-  materialId       String?     
-  processId        String?     
-  printerId        String?     
+  id               String       @id @default(uuid()) @db.Uuid
+  customerId       String?      @db.Uuid
+  orderId          String?      @db.Uuid
+  materialId       String?      @db.Uuid
+  processId        String?      @db.Uuid
+  printerId        String?      @db.Uuid
   color            String?
   quantity         Int          @default(1)
-  supportType      String  @default("none")
+  supportType      SupportType  @default(none)
   supportDensity   Float?
   printTimeSeconds Int?
   filamentGrams    Float?
@@ -283,14 +360,58 @@ model QuoteLineItem {
   @@map("quote_line_items")
 }
 
+enum UserRole {
+  admin
+  user
+  customer
+  internal
+}
+
+enum OrderStatus {
+  placed
+  confirmed
+  in_production
+  quality_check
+  ready
+  shipped
+  delivered
+}
+
+enum DeliveryMethod {
+  standard
+  express
+  pickup
+}
+
+enum PaymentMethod {
+  pay_later
+  upi
+  card
+  bank_transfer
+}
+
+enum SupportType {
+  none
+  normal
+  tree
+  organic
+}
+
+enum AnalysisStatus {
+  pending
+  analyzing
+  ready
+  error
+}
+
 
 
 model Project {
-  id                  String        @id @default(uuid())
-  userId              String?      
+  id                  String        @id @default(uuid()) @db.Uuid
+  userId              String?       @db.Uuid
   name                String
   customerEmail       String?
-  status              String @default("needs_help")
+  status              ProjectStatus @default(needs_help)
   totalPrice          Float?
   notes               String?
   createdAt           DateTime      @default(now())
@@ -303,8 +424,8 @@ model Project {
 }
 
 model ProjectItem {
-  id                  String   @id @default(uuid())
-  projectId           String  
+  id                  String   @id @default(uuid()) @db.Uuid
+  projectId           String   @db.Uuid
   fileName            String
   fileUrl             String?
   materialName        String?
@@ -321,4 +442,11 @@ model ProjectItem {
 
   @@map("project_items")
 }
-
+
+enum ProjectStatus {
+  configuring
+  needs_help
+  in_review
+  quoted
+  ordered
+}

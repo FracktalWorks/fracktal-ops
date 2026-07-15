@@ -20,6 +20,7 @@ from app.api.routes import customer
 from app.api.routes import quotes
 from app.api.routes import auth
 from app.api.routes import pricing
+from app.api.routes import engine_config
 
 logger = logging.getLogger("uvicorn")
 
@@ -37,7 +38,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 _cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "")
-_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["http://localhost:5173"]
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["http://localhost:8080"]
 
 app.add_middleware(
     CORSMiddleware,
@@ -60,6 +61,7 @@ app.include_router(customer.router,         prefix="/api/customers",       tags=
 app.include_router(quotes.router,           prefix="/api/quotes",          tags=["quotes"])
 app.include_router(auth.router,             prefix="/api/auth",            tags=["auth"])
 app.include_router(pricing.router,          prefix="/api/pricing",         tags=["pricing"])
+app.include_router(engine_config.router,    prefix="/api/admin/engine",    tags=["engine-config"])
 
 def main():
     print("Hello from Backend")
