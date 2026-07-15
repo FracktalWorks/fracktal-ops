@@ -66,7 +66,7 @@ interface ProjectActions {
    * Add a brand-new project to the store and optionally sync to backend.
    * Returns the created project's local ID.
    */
-  addProject: (input: Omit<SavedProject, 'id' | 'savedAt'> & { name?: string }) => string;
+  addProject: (input: Omit<SavedProject, 'id' | 'savedAt' | 'name'> & { name?: string }) => string;
   /**
    * Update an existing project in-store and optionally sync to backend.
    */

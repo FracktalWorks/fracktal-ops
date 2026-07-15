@@ -1,0 +1,16 @@
+# Prevent local virtual environments from polluting Docker images
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Local environment files (contain secrets)
+.env
+.env.*
+
+# Git
+.git
+.gitignore
+
+# IDE / project configs
+README.md

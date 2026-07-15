@@ -42,6 +42,82 @@ model Process {
   @@map("processes")
 }
 
+// NOTE (2026-07-10): created directly in the DB from the `backend` branch —
+// preserved here so prisma db push doesn't drop it. Overlaps in intent with
+// EngineSetting below; the two should be reconciled with its author before
+// either is considered canonical. See docs/PRICING-ENGINE-V2-PROPOSAL.md B10.
+model PricingConfiguration {
+  id                String   @id @default(uuid()) @db.Uuid
+  machineTime_price Float
+  labor_cost        Float
+  margin_price      Float
+  marginPercent     Float
+  updatedAt         DateTime @updatedAt
+
+  @@map("pricing_configurations")
+}
+
+// ── Pricing Engine V2 config layer (see docs/PRICING-ENGINE-V2-PROPOSAL.md) ──
+// Physics lives in code; every business policy number lives in these tables.
+// Seeded with the engine's previous hardcoded constants so behavior is
+// identical until an admin deliberately changes a value.
+
+model EngineSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique // e.g. "default_margin_percent"
+  value       Float
+  unit        String? // "%", "inr", "inr_per_kg", "ratio", ...
+  minValue    Float? // admin-input validation range
+  maxValue    Float?
+  description String
+  updatedAt   DateTime @updatedAt
+
+  @@map("engine_settings")
+}
+
+model ProcessParameter {
+  id            String   @id @default(uuid()) @db.Uuid
+  processFamily String // "sla" | "dlp" | "sls" | "mjf" | "polyjet" | "vacuum_casting"
+  key           String // e.g. "recoat_s_per_layer"
+  value         Float
+  unit          String?
+  minValue      Float?
+  maxValue      Float?
+  description   String
+  updatedAt     DateTime @updatedAt
+
+  @@unique([processFamily, key])
+  @@map("process_parameters")
+}
+
+model DfmRule {
+  id            String   @id @default(uuid()) @db.Uuid
+  processFamily String // "fdm" | "sla" | ... | "*" (all processes)
+  check         String // "thin_wall" | "manifold" | "overhang" | "support_burn" | "oversize"
+  threshold     Float? // meaning depends on check (mm, %, ratio); null = boolean checks
+  severity      String // "info" | "warning" | "critical"
+  action        String // "pass" | "warn" | "surcharge" | "consult" | "block"
+  surchargeId   String?  @db.Uuid // → PostProcessingCharge when action = "surcharge"
+  isActive      Boolean  @default(true)
+  updatedAt     DateTime @updatedAt
+
+  @@unique([processFamily, check])
+  @@map("dfm_rules")
+}
+
+model PostProcessingCharge {
+  id            String  @id @default(uuid()) @db.Uuid
+  name          String // "Section joining", "Heavy support removal"
+  processFamily String // "fdm" | "*"
+  trigger       String // "oversize_split" | "dfm_rule" | "manual"
+  chargeType    String // "flat" | "per_seam" | "per_cm2" | "per_hour"
+  amount        Float // INR per unit of chargeType
+  description   String?
+  isActive      Boolean @default(true)
+
+  @@map("post_processing_charges")
+}
+
 model Printer {
   id             String          @id @default(uuid()) @db.Uuid
   name           String

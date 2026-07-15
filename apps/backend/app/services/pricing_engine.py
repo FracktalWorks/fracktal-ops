@@ -51,7 +51,8 @@ def calculate_price(payload: dict) -> dict:
     ----------
     payload : dict
         Must contain keys: geometry, slicer, config.
-        Optionally contains resolvedMaterial (injected by main.py).
+        Optionally contains resolvedMaterial and resolvedPrinter
+        (injected by the /pricing/calculate route).
 
     Returns
     -------
@@ -61,48 +62,108 @@ def calculate_price(payload: dict) -> dict:
     slicer   = payload["slicer"]
     config   = payload["config"]
 
+    # ── Engine settings: DB-configured values injected by the route (like
+    #    resolvedMaterial); code constants remain the fallback so this stays
+    #    a pure function and works without any config (tests, scripts).
+    engine = (payload.get("resolvedConfig") or {}).get("settings", {})
+
+    def _setting(key: str, default: float) -> float:
+        val = engine.get(key)
+        return float(val) if val is not None else default
+
     # ── Resolve lookups ────────────────────────────────────────────────────
     precision_id = config.get("precisionId", "standard")
     quantity     = max(int(config.get("quantity", 1)), 1)
 
     material = payload.get("resolvedMaterial", {})
+    printer  = payload.get("resolvedPrinter", {})
 
-    precision_mul = PRECISION_FACTORS.get(precision_id, 1.0)
+    precision_mul = _setting(
+        f"precision_factor_{precision_id}",
+        PRECISION_FACTORS.get(precision_id, 1.0),
+    )
 
-    # ── Pull per-material pricing variables (with safe defaults) ───────────
-    margin_pct         = _get(material, "marginPercent",      DEFAULT_MARGIN_PERCENT)
-    price_per_area     = _get(material, "pricePerArea",       DEFAULT_PRICE_PER_AREA)
-    startup_cost_base  = _get(material, "startupCostBase",    DEFAULT_STARTUP_COST_BASE)
-    printer_cost_per_h = _get(material, "printerCostPerHour", DEFAULT_PRINTER_COST_PER_HR)
-    rate_per_gram      = _get(material, "ratePerGram",        3.5)
-    density            = _get(material, "density",            1.24)
+    # ── Pull per-material pricing variables (material override → engine
+    #    setting → code default) ────────────────────────────────────────────
+    margin_pct         = _get(material, "marginPercent",      _setting("default_margin_percent", DEFAULT_MARGIN_PERCENT))
+    price_per_area     = _get(material, "pricePerArea",       _setting("price_per_area", DEFAULT_PRICE_PER_AREA))
+    startup_cost_base  = _get(material, "startupCostBase",    _setting("startup_cost_base", DEFAULT_STARTUP_COST_BASE))
+    rate_per_gram      = _get(material, "ratePerGram",        _setting("default_rate_per_gram", 3.5))
+    density            = _get(material, "density",            _setting("default_density", 1.24))
 
-    # ── 1. Material cost ───────────────────────────────────────────────────
-    filament_grams = slicer.get("filamentGrams", 0.0)
-    material_cost  = filament_grams * rate_per_gram
+    # ── Machine hourly rate: the machine owns its economics ────────────────
+    # Precedence: explicit per-material override (admin exception, e.g. a
+    # material that requires a hardened-nozzle machine) → the selected
+    # printer's costPerHour (the normal case — each Julia variant has its
+    # own rate) → global default.
+    if material.get("printerCostPerHour") is not None:
+        printer_cost_per_h = float(material["printerCostPerHour"])
+    elif printer.get("costPerHour") is not None:
+        printer_cost_per_h = float(printer["costPerHour"])
+    else:
+        printer_cost_per_h = _setting("default_printer_cost_per_hour", DEFAULT_PRINTER_COST_PER_HR)
 
-    # ── 2. Machine time cost ───────────────────────────────────────────────
-    print_time_hrs = slicer.get("printTimeSeconds", 0.0) / 3600.0
-    machine_cost   = print_time_hrs * printer_cost_per_h * precision_mul
+    # ── Process dispatch ────────────────────────────────────────────────────
+    # FDM (the default) prices from REAL slicer output. Every other family
+    # (SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting) has its own first-principles
+    # cost model in process_models.py, since no slicer exists for them.
+    resolved_process = payload.get("resolvedProcess") or {}
+    process_family = resolved_process.get("family") or "fdm"
+    process_multiplier = float(resolved_process.get("multiplier") or 1.0)
 
-    # ── 3. Support material cost ───────────────────────────────────────────
-    support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)
-    support_grams   = support_vol_mm3 * (density / 1000.0)
-    support_cost    = support_grams * rate_per_gram * SUPPORT_COST_FACTOR
+    if process_family != "fdm":
+        from app.services.process_models import compute_process_costs
+        param_overrides = (payload.get("resolvedConfig") or {}).get("processParams", {}).get(process_family)
+        pc = compute_process_costs(process_family, geometry, quantity, material,
+                                   params_override=param_overrides)
+    else:
+        pc = None
 
-    # ── 4. Labor cost (setup + surface finishing) ──────────────────────────
-    surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
-    surface_area_cost = surface_area_mm2 * price_per_area
-    startup_cost      = (startup_cost_base * precision_mul) / quantity
-    labor_cost        = (surface_area_cost + startup_cost) * LABOR_COST_FACTOR
+    if pc is not None:
+        material_cost  = pc["material_cost"]
+        machine_cost   = pc["machine_cost"] * precision_mul
+        support_cost   = pc["support_cost"]
+        # Surface-area finishing + amortized startup apply across processes.
+        surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
+        startup_cost      = (startup_cost_base * precision_mul) / quantity
+        labor_cost        = (pc["labor_cost"] + surface_area_mm2 * price_per_area + startup_cost) * LABOR_COST_FACTOR
+        filament_grams    = pc["mass_grams"]   # feeds shipping weight below
+    else:
+        # ── 1. Material cost — mass from extruded VOLUME × the chosen material's
+        #       density. filamentVolumeMm3 is density-independent slicer output;
+        #       filamentGrams (legacy, PLA-normalized) is only a fallback for old
+        #       slicer responses that lack the volume field.
+        filament_volume_mm3 = slicer.get("filamentVolumeMm3") or 0.0
+        if filament_volume_mm3 > 0:
+            filament_grams = filament_volume_mm3 * (density / 1000.0)
+        else:
+            filament_grams = slicer.get("filamentGrams", 0.0)
+        material_cost = filament_grams * rate_per_gram
+
+        # ── 2. Machine time cost ───────────────────────────────────────────
+        print_time_hrs = slicer.get("printTimeSeconds", 0.0) / 3600.0
+        machine_cost   = print_time_hrs * printer_cost_per_h * precision_mul
+
+        # ── 3. Support material cost ───────────────────────────────────────
+        support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)
+        support_grams   = support_vol_mm3 * (density / 1000.0)
+        support_cost    = support_grams * rate_per_gram * _setting("support_cost_factor", SUPPORT_COST_FACTOR)
+
+        # ── 4. Labor cost (setup + surface finishing) ────────────────────────
+        surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
+        surface_area_cost = surface_area_mm2 * price_per_area
+        startup_cost      = (startup_cost_base * precision_mul) / quantity
+        labor_cost        = (surface_area_cost + startup_cost) * LABOR_COST_FACTOR
 
     # ── Subtotal (cost price) ──────────────────────────────────────────────
+    # The admin-configured Process.multiplier scales the whole cost base —
+    # a shop-level knob for a process running hotter/cooler than its model.
     cost_price = (
         material_cost
         + machine_cost
         + support_cost
         + labor_cost
-    )
+    ) * process_multiplier
 
     # ── Margin ─────────────────────────────────────────────────────────────
     margin_value = cost_price * (margin_pct / 100.0)
@@ -111,8 +172,9 @@ def calculate_price(payload: dict) -> dict:
     calculated_unit = cost_price + margin_value
 
     # ── Enforce minimum price ──────────────────────────────────────────────
-    minimum_applied = calculated_unit < MINIMUM_UNIT_PRICE
-    unit_price = max(calculated_unit, MINIMUM_UNIT_PRICE)
+    min_unit_price = _setting("minimum_unit_price", MINIMUM_UNIT_PRICE)
+    minimum_applied = calculated_unit < min_unit_price
+    unit_price = max(calculated_unit, min_unit_price)
 
     # ── Recalculate margin after minimum floor ─────────────────────────────
     if minimum_applied:
@@ -123,8 +185,8 @@ def calculate_price(payload: dict) -> dict:
     total_price = unit_price * quantity
 
     # ── 5. Shipping price ──────────────────────────────────────────────────
-    gross_weight_kg  = (filament_grams * SHIPPING_WEIGHT_BUFFER * quantity) / 1000.0
-    shipping_price   = max(gross_weight_kg * SHIPPING_RATE_PER_KG, SHIPPING_MINIMUM)
+    gross_weight_kg  = (filament_grams * _setting("shipping_weight_buffer", SHIPPING_WEIGHT_BUFFER) * quantity) / 1000.0
+    shipping_price   = max(gross_weight_kg * _setting("shipping_rate_per_kg", SHIPPING_RATE_PER_KG), _setting("shipping_minimum", SHIPPING_MINIMUM))
 
     # ── Round all monetary values to 2 decimal places ─────────────────────
     return {

@@ -17,6 +17,8 @@ export interface SlicerData {
   printTimeSeconds: number;
   filamentGrams: number;
   filamentMeters: number;
+  /** Density-independent extruded volume — pricing recomputes mass per material from this */
+  filamentVolumeMm3?: number;
   massGrams: number;
   layers: number;
   supportVolumeMm3: number;

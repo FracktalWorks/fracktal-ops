@@ -20,7 +20,7 @@ The DFM (Design for Manufacturing) Service analyzes uploaded 3D models (STL file
 
 ### What This Service Does
 
-| # | Problem | Result |
+| # | Problem | Result |`
 |---|---------|--------|
 | 1 | **Overhang Detection** | Finds overhanging surfaces → gives **% of surface area** that needs support |
 | 2 | **Auto-Orient** | Tests multiple orientations → recommends the one that **reduces overhangs and print time** |

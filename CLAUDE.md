@@ -9,7 +9,7 @@ each app is its own project with its own package manager.
 
 | App | Stack | Package manager | Run | Test |
 |---|---|---|---|---|
-| `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | no test suite; `npx tsc --noEmit` for type-check |
+| `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | no test suite; `npx tsc -b` for type-check (NOT `tsc --noEmit` — tsconfig.json has files:[] + references, so --noEmit checks NOTHING and always exits 0) |
 | `apps/backend` | FastAPI, Prisma (async) → Postgres, JWT auth | `uv` | `uv run uvicorn main:app --reload --port 8001` | `uv run python -m unittest test_pricing_engine.py` (pricing_engine only — no DB-backed route tests yet) |
 | `apps/dfm` | FastAPI, trimesh geometry checks | `uv` | `uv run uvicorn main:app --port 8005` | `uv run python -m unittest test_dfm.py` |
 | `apps/slicer-service` | FastAPI wrapper around vendored CuraEngine binary | `uv` | `uv run uvicorn main:app --port 8002` (needs `bin/` unpacked, see Dockerfile) | `uv run python -m unittest test_geometry.py` (geometry.py only — no CuraEngine-dependent tests yet) |
@@ -198,3 +198,59 @@ resets. Ordered by priority — fix top-down.
 
 Working cadence on this backlog is **on-demand** — no autonomous/scheduled
 agent runs against it; pick items up when asked.
+
+## Pricing & process architecture (added 2026-07-09)
+
+Domain decisions made with the user (they MANUFACTURE the Julia printers —
+in-house FDM machines with several industry-specific variants; they left
+Phasio because its parametric equations "hallucinated" prices):
+
+- **FDM quotes are slicer-backed** (real CuraEngine slice = measured time/
+  mass) — never replace this with parametric time formulas.
+- **Mass = extruded volume × material density.** The slicer returns
+  density-independent `filamentVolumeMm3`; `pricing_engine.py` re-masses it
+  with the chosen DB material's density. `filamentGrams` is a PLA-normalized
+  legacy fallback only.
+- **The machine owns its economics**: machine cost resolves
+  material-override → `Printer.costPerHour` (via `config.printerId`) →
+  global default. Material-level `printerCostPerHour` is an explicit
+  admin exception, not the norm.
+- **Material physics come from `profiles/materials/*.xml.fdm_material`**
+  (Fracktal-branded library) via `slicer-service/materials.py` — density,
+  filament diameter, print/bed temps (pass `materialKey` to /analyze).
+  Temps feed CuraEngine's cooling model, so engineering materials
+  (CF-Nylon 260°C) get honest print times.
+- **Multi-process quoting** lives in
+  `apps/backend/app/services/process_models.py`: first-principles cost
+  models for SLA, DLP, SLS, MJF, PolyJet, Vacuum Casting (each with its own
+  physics — e.g. DLP time ∝ height only; powder-bed has zero support cost;
+  vacuum casting amortizes mold over ~20 casts). Dispatched via
+  `config.processId` (DB Process id/name or raw keyword); FDM stays on the
+  slicer path. `Process.multiplier` (admin knob) scales the whole cost base.
+
+**Open follow-ups (next up when asked):**
+19. ✅ **Phase 1 shipped 2026-07-10** (see docs/PRICING-ENGINE-V2-PROPOSAL.md):
+    config tables (`EngineSetting`/`ProcessParameter`/`DfmRule`/
+    `PostProcessingCharge`) live in DB (69 seeded rows matching the old
+    constants), `app/services/config.py` cache (TTL + write invalidation),
+    engine reads DB values with code-constant fallback, admin CRUD under
+    `/api/admin/engine/*` with min/max validation, and the Admin → Pricing
+    Engine page (4 tabs). Verified live: margin edit reflected in next quote
+    without restart. **Still open:** tuning the seeded process params against
+    real shop costs (they're engineering estimates); DfmRule/charge rows are
+    stored but *evaluation wiring* is Phase 2–3. NOTE: teammate's
+    `pricing_configurations` table (from the `backend` branch) overlaps in
+    intent — preserved in schema, needs reconciliation with its author.
+20. Author real per-variant quality profiles under
+    `apps/slicer-service/profiles/quality/` for julia_basic/intermediate/
+    advanced/plus/pro_single/snowflake/twin_dragon_600/volterra_dual —
+    all currently borrow julia_extended (or pro_dual) speeds via the shim
+    map in `slicer.py`.
+21. Auto printer selection: pick the cheapest available Printer whose
+    buildVolume fits the part bbox (internal portal override allowed);
+    wire a printer picker (customer side is auto-only).
+22. Wire `materialKey` into the live analyze calls (InternalQuoteBuilder
+    knows the selected material; customer flow re-analyzes on material
+    change) so slicer temps/density match the chosen material.
+23. Per-process DFM rules (SLS/SLA/MJF have different min-wall/clearance
+    constraints than FDM) — extends backlog item 8.

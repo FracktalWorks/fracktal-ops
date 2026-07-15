@@ -18,6 +18,7 @@ import {
   Package,
   ChevronLeft,
   ChevronRight,
+  X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
@@ -108,6 +109,9 @@ export default function CustomerHomePage() {
   const [enteringCardIds, setEnteringCardIds] = useState<Set<string>>(new Set());
   const [active3DId, setActive3DId] = useState<string | null>(null);
   const [submittingHelpId, setSubmittingHelpId] = useState<string | null>(null);
+  const [selectedForBulk, setSelectedForBulk] = useState<Set<string>>(new Set());
+  const [currentPage, setCurrentPage] = useState(1);
+  const ITEMS_PER_PAGE = 10;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const geometryHashes = useRef<Set<string>>(new Set());
@@ -519,6 +523,39 @@ export default function CustomerHomePage() {
   const handleRemoveFile = (fileId: string) => {
     setFiles((prev) => prev.filter((f) => f.id !== fileId));
     removeFileFromJob(fileId);
+  };
+
+  const handleRetryAnalysis = (fileId: string) => {
+    const fileWithStatus = files.find(f => f.id === fileId);
+    if (!fileWithStatus) return;
+    setFiles(prev => prev.map(f => f.id === fileId ? { ...f, status: 'analyzing', error: undefined } : f));
+    analyzeFile(fileWithStatus);
+  };
+
+  const handleToggleBulkSelect = (id: string, selected: boolean) => {
+    setSelectedForBulk(prev => {
+      const next = new Set(prev);
+      if (selected) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const handleSelectAll = (selected: boolean) => {
+    if (selected) setSelectedForBulk(new Set(jobItems.map(i => i.id)));
+    else setSelectedForBulk(new Set());
+  };
+
+  const handleBulkApplyMaterial = (materialId: string) => {
+    selectedForBulk.forEach(id => {
+      handleConfigChange(id, { materialId });
+    });
+  };
+
+  const handleBulkApplyInfill = (infillPercent: number) => {
+    selectedForBulk.forEach(id => {
+      handleConfigChange(id, { infillPercent });
+    });
   };
 
   const handleConfigChange = (itemId: string, config: any) => {
@@ -1171,10 +1208,58 @@ export default function CustomerHomePage() {
             {/* Parts Grid */}
             {jobItems.length > 0 && (
               <div>
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold text-foreground tracking-wide">
-                    Configure Your Parts ({jobItems.length})
-                  </h2>
+                <div className="flex items-center justify-between mb-4 flex-wrap gap-4">
+                  <div className="flex items-center gap-4 flex-wrap">
+                    <label className="flex items-center gap-2 cursor-pointer bg-card px-3 py-1.5 rounded-lg border border-border shadow-sm hover:border-primary/50 transition-colors">
+                      <input 
+                        type="checkbox" 
+                        checked={selectedForBulk.size === jobItems.length && jobItems.length > 0}
+                        onChange={(e) => handleSelectAll(e.target.checked)}
+                        className="w-4 h-4 rounded border-gray-400 bg-black/20 text-primary focus:ring-primary cursor-pointer"
+                      />
+                      <span className="text-sm font-medium text-muted-foreground">Select All</span>
+                    </label>
+                    <h2 className="text-lg font-semibold text-foreground tracking-wide">
+                      Configure Your Parts ({jobItems.length})
+                    </h2>
+                    
+                    {selectedForBulk.size > 0 && (
+                      <div className="flex items-center gap-3 bg-primary/10 px-4 py-2 rounded-xl border border-primary/20">
+                        <span className="text-sm font-medium text-primary">{selectedForBulk.size} selected</span>
+                        
+                        <div className="h-4 w-px bg-primary/20" />
+                        
+                        <select 
+                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer max-w-[150px] truncate"
+                          onChange={(e) => handleBulkApplyMaterial(e.target.value)}
+                          value=""
+                        >
+                          <option value="" disabled>Apply Material...</option>
+                          {materials.map(m => (
+                            <option key={m.id} value={m.id}>{m.name}</option>
+                          ))}
+                        </select>
+                        
+                        <select 
+                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer max-w-[150px] truncate"
+                          onChange={(e) => handleBulkApplyInfill(Number(e.target.value))}
+                          value=""
+                        >
+                          <option value="" disabled>Apply Infill...</option>
+                          {infillOptions.map(o => (
+                            <option key={o.id} value={o.percent}>{o.percent}%</option>
+                          ))}
+                        </select>
+                        
+                        <button 
+                          onClick={() => setSelectedForBulk(new Set())}
+                          className="p-1 hover:bg-primary/20 rounded-md transition-colors text-primary"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   {isProcessing && (
                     <div className="flex items-center gap-2 text-sm text-gray-400">
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -1185,7 +1270,7 @@ export default function CustomerHomePage() {
 
             <div className="max-h-[calc(100vh-320px)] overflow-y-auto pr-2 pb-6">
               <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-                {jobItems.map((item) => {
+                {jobItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((item) => {
                   const isSelected = item.id === selectedItemId;
                   return (
                     <div
@@ -1230,16 +1315,41 @@ export default function CustomerHomePage() {
                         onRemove={() => handleRemoveFile(item.file.id)}
                         onConfigChange={(config) => handleConfigChange(item.id, config)}
                         onPriceCalculated={(u, t, s, d) => handlePriceCalculated(item.id, u, t, s, d)}
+                        onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                         onPlaceOrder={() => handlePlaceOrder(item.id)}
                         onGetHelp={() => handleGetHelp(item.id)}
                         isHelpLoading={submittingHelpId === item.id}
                         show3D={active3DId === item.id}
                         onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
+                        onRetry={() => handleRetryAnalysis(item.id)}
+                        isSelectedForBulk={selectedForBulk.has(item.id)}
+                        onSelectForBulk={(selected) => handleToggleBulkSelect(item.id, selected)}
                       />
                     </div>
                   );
                 })}
               </div>
+              {jobItems.length > ITEMS_PER_PAGE && (
+                <div className="flex items-center justify-center gap-4 mt-8 pb-4">
+                  <button
+                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                    className="p-2 rounded-lg border border-border bg-card disabled:opacity-50 hover:bg-secondary transition-colors"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <span className="text-sm font-medium text-foreground">
+                    Page {currentPage} of {Math.ceil(jobItems.length / ITEMS_PER_PAGE)}
+                  </span>
+                  <button
+                    onClick={() => setCurrentPage(p => Math.min(Math.ceil(jobItems.length / ITEMS_PER_PAGE), p + 1))}
+                    disabled={currentPage === Math.ceil(jobItems.length / ITEMS_PER_PAGE)}
+                    className="p-2 rounded-lg border border-border bg-card disabled:opacity-50 hover:bg-secondary transition-colors"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
