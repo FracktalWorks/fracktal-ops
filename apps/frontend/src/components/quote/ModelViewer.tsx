@@ -1,6 +1,6 @@
 import { Suspense, useRef, useState, useEffect, useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube } from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
@@ -200,6 +200,10 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
           opacity={0.8}
           font="900 24px sans-serif"
         />
+        {/* Offset the viewport so it doesn't overlap the cube's text */}
+        <group position={[-1.5, -1.5, 0]} scale={0.6}>
+          <GizmoViewport axisColors={['#ff3366', '#33ff66', '#3366ff']} labelColor="white" />
+        </group>
       </GizmoHelper>
     </>
   );
