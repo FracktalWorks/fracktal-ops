@@ -19,11 +19,25 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 - [x] A1.8 (2026-07-14, Claude) TESTS: commit `docs/SMOKE-TEST.md` checklist + `scripts/smoke.py` (API-level: register → upload → price → margin-override → checkout → cleanup) so anyone verifies in 2 min
 
 ### A2. Purge every remaining mock/demo data path — `FE` · 1 day
-- [ ] A2.1 `grep -rn "MOCK\|mock\|DEMO\|setTimeout" apps/frontend/src` — list every hit in the PR description
-- [ ] A2.2 Delete dead mocks; keep only justified ones with a code comment (e.g. `generateMockSlicerOutput` = pre-slice estimator)
-- [ ] A2.3 Verify internal portal Analyze button hits the real slicer (Network tab)
-- [ ] A2.4 Verify no UI path can show a price that didn't come from `/pricing/calculate`
-- [ ] A2.5 TESTS: `tsc --noEmit` green; manual matrix in PR
+- [x] A2.1 (2026-07-15, Claude) `grep -rn "MOCK\|mock\|DEMO\|setTimeout" apps/frontend/src` — 13 files hit;
+      real dead-mock cases were `InternalDashboard.tsx` (`mockPendingQuotes`/`mockRecentOrders` +
+      hardcoded stat numbers, real store data destructured but unused) and `QuoteDetailPage.tsx`
+      (fell back to a fabricated `mockQuotes` quote when a real quote id wasn't found). Every other
+      hit was a legitimate `setTimeout` debounce/timer (`use-toast`, `projectStore` patch debounce,
+      splash screen, thumbnail render queue, etc.) or the guard comment in `InlinePartCard.tsx`.
+- [x] A2.2 (2026-07-15, Claude) `InternalDashboard.tsx` rewired to fetch real data
+      (`GET /api/quotes/`, `GET /api/customers/orders/all`) — pending quotes = quote line items with
+      no `orderId` yet, pipeline value/active-orders/quotes-this-week all derived from real rows, empty
+      states added. `QuoteDetailPage.tsx`'s `mockQuotes` fallback deleted outright — unknown quote id
+      now always shows "Quote Not Found" instead of a fake ₹11,770 quote. `generateMockSlicerOutput`
+      kept (justified, pre-slice estimator, already commented).
+- [x] A2.3 (2026-07-15, Claude, code-level only) `InternalQuoteBuilder.tsx::handleAnalyzeItem` calls
+      `analyzeFile()` (`@/lib/api` → real slicer-service `/analyze`) — confirmed by reading the call
+      site, **not yet watched in a live Network tab** (needs a human browser pass, same gap as A1.3/A1.7).
+- [x] A2.4 (2026-07-15, Claude) grepped for `calculateMockPricing`/`calculateInternalPricing`/
+      `pricingEngine` client calculator — zero live call sites; only the `generateMockSlicerOutput`
+      pre-slice estimator and the `InlinePartCard.tsx` guard comment remain.
+- [x] A2.5 (2026-07-15, Claude) `npx tsc -b --force` → 0 errors (NOT `--noEmit`, which is vacuous here).
 
 ### A3. One-command local dev environment — `OPS` · 1–2 days
 - [ ] A3.1 `scripts/dev.ps1` (or compose profile): starts backend + dfm locally, slicer via docker, prints health matrix
