@@ -72,12 +72,27 @@ results through the desktop GUI) to confirm the right way to pass fully-resolved
 **This means every FDM quote today is likely NOT actually reflecting the customer's/internal
 user's selected infill, layer height, or quality tier** — a bigger accuracy gap than B1-B4
 below. Fix this before investing further in B1-B4.
+
+**Scope narrowed (2026-07-16)**: `supportEnabled` verified working correctly and is NOT
+part of this bug — sliced a T-shaped overhang STL (genuine unsupported cantilever) with
+`supportEnabled=false` vs `true`: 0mm³ support / 6260s vs 2505.76mm³ support / 12713s. Real,
+geometry-responsive, roughly doubles time as expected. So DFM/overhang/support-consumption
+is sound; the bug is isolated to `infill_sparse_density` and `layer_height` specifically —
+narrower than originally feared, but support_enable (a boolean) responding correctly while
+layer_height (a plain float, not a percentage) doesn't means the `-g`-scope theory alone
+doesn't fully explain it either — some settings clearly resolve fine regardless of
+extruder/global scope, others don't. Needs someone to actually check each setting's
+`settable_per_extruder`/`settable_per_mesh` metadata in the printer/extruder `.def.json`
+files against what CuraEngine's CLI is being given.
 - [ ] B0.1 Reproduce with a real (non-CLI-only) Cura Python session or `cura_project.py` to
       get a known-correct resolved settings dump for one config, diff against what our `-s`
       flags produce
-- [ ] B0.2 Confirm whether other overridden settings (support_enable, material temps) are
-      *actually* taking effect or only appeared to in earlier spot checks — re-verify each
-      individually the same way (direct CuraEngine invocation, diff G-code)
+- [x] B0.2 (2026-07-16, Claude) `support_enable` confirmed genuinely working (see scope-narrowed
+      note above). Material temps (`material_print_temperature`/`material_bed_temperature`)
+      still unverified against a geometry sensitive to them (the flat-box test used for B0's
+      main repro can't show a temperature-driven time difference even if it worked — see B0's
+      note on why a solid box doesn't trigger Cura's cooling/min-layer-time logic; needs a
+      thin-wall/small-cross-section STL to test properly).
 - [ ] B0.3 Fix `slice_object`'s settings-scope handling once root cause is confirmed
 - [ ] B0.4 TEST: extend `test_geometry.py` or add an integration test that slices the same
       geometry at two different infill/layer-height values and asserts the outputs differ —
