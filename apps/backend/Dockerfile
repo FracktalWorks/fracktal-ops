@@ -9,13 +9,13 @@ RUN apt-get update && apt-get install -y libatomic1 ca-certificates && rm -rf /v
 WORKDIR /app
 
 # Copy dependency files first for Docker layer caching
-COPY apps/backend/pyproject.toml apps/backend/uv.lock ./
+COPY pyproject.toml uv.lock ./
 
 # Install dependencies (frozen = exact versions from uv.lock)
 RUN uv sync --frozen
 
-# Copy source code (build context = repo root, so paths are prefixed)
-COPY apps/backend/ .
+# Copy source code (build context = apps/backend, see railway.json rootDirectory)
+COPY . .
 
 # Generate Prisma Client
 RUN uv run prisma generate

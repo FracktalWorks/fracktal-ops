@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-ssr/
+
+# Local environment files (contain secrets / dev-only URLs)
+.env
+.env.local
+.env.*.local
+
+# Git / IDE
+.git
+.gitignore
+.vscode/

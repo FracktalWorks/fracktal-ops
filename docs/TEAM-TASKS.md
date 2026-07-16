@@ -50,6 +50,39 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 
 ## WORKSTREAM B — FDM quoting accuracy
 
+### B0. ⛔ CRITICAL — CuraEngine is silently ignoring infill/layer-height overrides — `BE + AM` · found 2026-07-16, unfixed
+Confirmed live against a real slicer-service container (not a theory): sliced the same box
+STL with `infillPercent=5` vs `infillPercent=80` (everything else equal) — **byte-identical
+G-code** (`diff` = 0 lines, same `Print time (s): 4755`, same `Filament (mm^3): 2031`). Same
+result for `layerHeight` 0.1 vs 0.2 vs 0.3mm and `qualityType` draft/normal/high — all
+produced the exact same `printTimeSeconds`. Ran CuraEngine directly (bypassing our Python
+G-code parser entirely) to rule out a parsing bug — confirmed the **engine itself** produces
+identical output; our settings overrides aren't reaching it.
+Partial lead: adding a `-g` (global scope reset) flag before the infill/layer-height `-s`
+overrides in `apps/slicer-service/slicer.py::slice_object` DID change the output (proving
+`-e0` scope from the earlier nozzle-size override was leaking into later settings — those
+were never being applied at all) — but infill specifically was **still** insensitive even
+with `-g` (2638s/2199mm³ regardless of 5% vs 80%). Leading theory: CuraEngine's standalone
+CLI expects fully-resolved settings (e.g. `infill_line_distance`) rather than the
+GUI-computed `infill_sparse_density` percentage — the percentage→distance conversion
+normally happens in Cura's Python frontend (SettingFunction/value-function layer), which
+headless CuraEngine CLI calls don't get. Needs an engineer who's driven CuraEngine CLI
+directly (or the Fracktool/Fracktory team, who presumably get correct infill-sensitive
+results through the desktop GUI) to confirm the right way to pass fully-resolved settings.
+**This means every FDM quote today is likely NOT actually reflecting the customer's/internal
+user's selected infill, layer height, or quality tier** — a bigger accuracy gap than B1-B4
+below. Fix this before investing further in B1-B4.
+- [ ] B0.1 Reproduce with a real (non-CLI-only) Cura Python session or `cura_project.py` to
+      get a known-correct resolved settings dump for one config, diff against what our `-s`
+      flags produce
+- [ ] B0.2 Confirm whether other overridden settings (support_enable, material temps) are
+      *actually* taking effect or only appeared to in earlier spot checks — re-verify each
+      individually the same way (direct CuraEngine invocation, diff G-code)
+- [ ] B0.3 Fix `slice_object`'s settings-scope handling once root cause is confirmed
+- [ ] B0.4 TEST: extend `test_geometry.py` or add an integration test that slices the same
+      geometry at two different infill/layer-height values and asserts the outputs differ —
+      this class of bug had zero test coverage because no existing test compares two configs
+
 ### B1. Slice-result cache + estimate→measured UX — `BE + FE` · 3 days · needs A1
 - [ ] B1.1 Prisma: `SliceCache` table (cacheKey unique, result Json, createdAt) — additive push
 - [ ] B1.2 Cache key = sha256(geometryHash|orientation|materialKey|infill|layerHeight|printerId|quality)
@@ -127,13 +160,43 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 - [ ] E1.2 Migrate any newer values from `pricing_configurations` row; drop or repurpose the table
 - [ ] E1.3 Rebase/align the `backend` branch on the decision
 
-### E2. CI pipeline — `OPS` · 1–2 days · *(partially done 2026-07-14: claude-pr-review.yml + @claude workflows + local pr-reviewer agent landed; unittest/tsc CI still open)*
-- [ ] E2.1 GitHub Actions on PR: backend unittest (38), slicer unittest (14), dfm unittest (20)
+### E2. CI pipeline — `OPS` · 1–2 days · *(mostly done 2026-07-15: claude-pr-review.yml + @claude workflows + local pr-reviewer agent landed; unittest-on-PR now covered via the deploy-*.yml workflows below; tsc/build CI still open)*
+- [x] E2.1 (2026-07-15, Claude) GitHub Actions on PR: backend unittest (`deploy-backend.yml`,
+      pre-existing), slicer unittest (`deploy-slicer.yml`, new — `test_geometry.py`), dfm unittest
+      (`deploy-dfm.yml`, new — `test_dfm.py`, 20/20 passing). All three trigger on `pull_request` to
+      main with a path filter, deploy job only runs on push to main after tests pass.
 - [ ] E2.2 Frontend: `npx tsc -b` (NOT --noEmit: vacuous with this tsconfig) + `npm run build`
 - [ ] E2.3 `prisma validate` on schema changes
 - [ ] E2.4 Branch protection: merge blocked on red (would have caught the ₹50.42 mock and the missing `materials.py`)
 
 ### E3. Staging deploy + secret hygiene — `OPS` · 1 day
+- [x] E3.0 (2026-07-15, Claude) Fresh start — nothing had actually deployed successfully yet.
+      Found and fixed the real reason: `apps/backend/Dockerfile` assumed repo-root build context
+      (`COPY apps/backend/pyproject.toml ...`) while `docker-compose.yml` and `deploy-backend.yml`'s
+      `--root-directory apps/backend` both actually build with `apps/backend`-scoped context —
+      confirmed locally with `docker build -f apps/backend/Dockerfile ./apps/backend`, which failed
+      with exactly that COPY error. Rewrote the Dockerfile for `apps/backend`-scoped context and
+      deleted the stale, contradictory root-level `railway.json`. Also added `apps/dfm/Dockerfile`
+      (didn't exist — dfm couldn't be containerized at all), `apps/dfm/railway.json`,
+      `apps/slicer-service/railway.json`, fixed slicer-service's dockerfile to bind `${PORT:-8002}`
+      instead of a hardcoded 8002, and added `deploy-slicer.yml`/`deploy-dfm.yml` CI workflows
+      mirroring `deploy-backend.yml`. Verified: `docker build` succeeds for all three services now
+      (`backend`, `slicer-service`, `dfm`); booted the `dfm` image and confirmed `GET /health` → 200.
+      All three use the same convention — Root Directory = `apps/<service>` in the Railway dashboard,
+      one `railway.json` per service, Dockerfile paths relative to it.
+      (2026-07-16) Added `frontend` too, not containerized before: multi-stage
+      `apps/frontend/Dockerfile` (Node build → nginx serve static `dist/`), `nginx.conf` with SPA
+      fallback for React Router, `.dockerignore`, `railway.json`, `.env.example` (didn't exist —
+      documents the 4 `VITE_*` vars), and `deploy-frontend.yml` (typecheck via `tsc -b`, not the
+      vacuous `--noEmit`). Found a real gotcha: the frontend calls slicer-service/dfm *directly* from
+      the browser (`src/lib/api.ts`), not proxied through backend, so `VITE_SLICER_API`/`VITE_DFM_API`
+      must be **public** Railway domains, not private-networking ones, and — since Vite bakes
+      `VITE_*` at build time — they have to be known before frontend's first build. Verified locally:
+      `docker build` succeeds for all four services now; booted `dfm` (`GET /health` → 200) and
+      `frontend` (root → 200, deep client route `/internal/quotes` → 200 via SPA fallback, confirmed
+      build-arg URLs are actually baked into the served JS). Deploy order + the backend↔frontend CORS
+      bootstrapping step are written up in `docs/RAILWAY-DEPLOY.md` §2. Still open: actually creating
+      the Railway services and deploying — needs a human with dashboard access.
 - [ ] E3.1 Railway env: fresh `JWT_SECRET_KEY`, `CORS_ALLOWED_ORIGINS`=frontend URL, `SLICER_SERVICE_URL`, `DFM_SERVICE_URL`
 - [ ] E3.2 Deploy branch; run `seed_config.py` once against prod DB (idempotent)
 - [ ] E3.3 Run `scripts/smoke.py` against staging
