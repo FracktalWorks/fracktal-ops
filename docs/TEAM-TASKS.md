@@ -50,6 +50,39 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 
 ## WORKSTREAM B — FDM quoting accuracy
 
+### B0. ⛔ CRITICAL — CuraEngine is silently ignoring infill/layer-height overrides — `BE + AM` · found 2026-07-16, unfixed
+Confirmed live against a real slicer-service container (not a theory): sliced the same box
+STL with `infillPercent=5` vs `infillPercent=80` (everything else equal) — **byte-identical
+G-code** (`diff` = 0 lines, same `Print time (s): 4755`, same `Filament (mm^3): 2031`). Same
+result for `layerHeight` 0.1 vs 0.2 vs 0.3mm and `qualityType` draft/normal/high — all
+produced the exact same `printTimeSeconds`. Ran CuraEngine directly (bypassing our Python
+G-code parser entirely) to rule out a parsing bug — confirmed the **engine itself** produces
+identical output; our settings overrides aren't reaching it.
+Partial lead: adding a `-g` (global scope reset) flag before the infill/layer-height `-s`
+overrides in `apps/slicer-service/slicer.py::slice_object` DID change the output (proving
+`-e0` scope from the earlier nozzle-size override was leaking into later settings — those
+were never being applied at all) — but infill specifically was **still** insensitive even
+with `-g` (2638s/2199mm³ regardless of 5% vs 80%). Leading theory: CuraEngine's standalone
+CLI expects fully-resolved settings (e.g. `infill_line_distance`) rather than the
+GUI-computed `infill_sparse_density` percentage — the percentage→distance conversion
+normally happens in Cura's Python frontend (SettingFunction/value-function layer), which
+headless CuraEngine CLI calls don't get. Needs an engineer who's driven CuraEngine CLI
+directly (or the Fracktool/Fracktory team, who presumably get correct infill-sensitive
+results through the desktop GUI) to confirm the right way to pass fully-resolved settings.
+**This means every FDM quote today is likely NOT actually reflecting the customer's/internal
+user's selected infill, layer height, or quality tier** — a bigger accuracy gap than B1-B4
+below. Fix this before investing further in B1-B4.
+- [ ] B0.1 Reproduce with a real (non-CLI-only) Cura Python session or `cura_project.py` to
+      get a known-correct resolved settings dump for one config, diff against what our `-s`
+      flags produce
+- [ ] B0.2 Confirm whether other overridden settings (support_enable, material temps) are
+      *actually* taking effect or only appeared to in earlier spot checks — re-verify each
+      individually the same way (direct CuraEngine invocation, diff G-code)
+- [ ] B0.3 Fix `slice_object`'s settings-scope handling once root cause is confirmed
+- [ ] B0.4 TEST: extend `test_geometry.py` or add an integration test that slices the same
+      geometry at two different infill/layer-height values and asserts the outputs differ —
+      this class of bug had zero test coverage because no existing test compares two configs
+
 ### B1. Slice-result cache + estimate→measured UX — `BE + FE` · 3 days · needs A1
 - [ ] B1.1 Prisma: `SliceCache` table (cacheKey unique, result Json, createdAt) — additive push
 - [ ] B1.2 Cache key = sha256(geometryHash|orientation|materialKey|infill|layerHeight|printerId|quality)
