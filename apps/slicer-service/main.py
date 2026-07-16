@@ -57,6 +57,7 @@ async def analyze_file(
             "supportEnabled": supportEnabled,
             "printTemperature": material.print_temperature_c,
             "bedTemperature": material.bed_temperature_c,
+            "materialSettings": material.extra_settings,
         }
 
         # Slice the object (returns gcode path + raw logs)

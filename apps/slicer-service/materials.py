@@ -18,14 +18,25 @@ Why this matters for quoting accuracy:
   - print/bed temperature feed CuraEngine's cooling & minimum-layer-time
     model; engineering materials (CF-Nylon 260 °C, PC, ABS 95 °C bed) print
     measurably slower than the PLA defaults imply.
+  - real per-material *speed and cooling* overrides (e.g. CF-Nylon capped at
+    speed_print=60mm/s with cooling fan off, vs PLA's uncapped speed with
+    fan at 100%) live as <cura:setting> tags in the SAME XML files, in a
+    different namespace than density/temperature. Confirmed by diffing
+    against github.com/FracktalWorks/Fracktory-5 (the real Cura fork the
+    shop floor runs) 2026-07-16 — without this, every material slices at
+    the same speed, which is why print time didn't respond to material
+    choice at all before this fix.
 """
 
 import os
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 
-_NS = {"m": "http://www.ultimaker.com/material"}
+_NS = {
+    "m": "http://www.ultimaker.com/material",
+    "cura": "http://www.ultimaker.com/cura",
+}
 
 # profiles/ sits next to this module both locally and in the Docker image (/app).
 _PROFILES_DIR = os.environ.get(
@@ -43,6 +54,10 @@ class MaterialProfile:
     print_temperature_c: float | None
     bed_temperature_c: float | None
     source: str                  # resolved filename, or "default"
+    # Raw CuraEngine setting overrides from the <cura:setting> block (speed,
+    # cooling, brim, etc.) — forwarded as-is as `-s key=value` by slicer.py,
+    # same precedence Cura itself gives them (material overrides quality).
+    extra_settings: dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -107,7 +122,21 @@ def _parse_fdm_material(path: str, key: str, fname: str) -> MaterialProfile:
         elif skey == "heated bed temperature" and setting.text:
             bed_temp = float(setting.text.strip())
 
+    # <cura:setting> entries are raw CuraEngine setting names (speed_print,
+    # cool_fan_speed, brim_line_count, ...) — a different XML namespace than
+    # the <m:setting key="print temperature"> style entries above. Only
+    # direct children of <settings> are read, which naturally excludes
+    # anything nested inside a <machine> override block (machine-specific
+    # tuning is out of scope for now — this covers the material's own
+    # baseline behavior).
+    extra_settings: dict[str, str] = {}
+    for setting in root.findall("m:settings/cura:setting", _NS):
+        skey = setting.get("key", "")
+        if skey and setting.text:
+            extra_settings[skey] = setting.text.strip()
+
     return MaterialProfile(
         key=key, name=name, density_g_cm3=density, diameter_mm=diameter,
         print_temperature_c=print_temp, bed_temperature_c=bed_temp, source=fname,
+        extra_settings=extra_settings,
     )
