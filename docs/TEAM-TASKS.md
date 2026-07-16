@@ -84,19 +84,58 @@ doesn't fully explain it either — some settings clearly resolve fine regardles
 extruder/global scope, others don't. Needs someone to actually check each setting's
 `settable_per_extruder`/`settable_per_mesh` metadata in the printer/extruder `.def.json`
 files against what CuraEngine's CLI is being given.
-- [ ] B0.1 Reproduce with a real (non-CLI-only) Cura Python session or `cura_project.py` to
-      get a known-correct resolved settings dump for one config, diff against what our `-s`
-      flags produce
+- [x] B0.1 (2026-07-16, Claude) Got the real reference: cloned
+      `github.com/FracktalWorks/Fracktory-5` — the actual full Cura desktop app the shop floor
+      uses (a branded fork), not just a profile export. Confirmed:
+      - Printer inheritance: `julia_extended.def.json` (and presumably the other Julia variants)
+        `inherits`/`quality_definition` → `base_fracktal_printer`, not itself. Real quality
+        profiles live under `resources/quality/base_fracktal_printer/`, not per-variant dirs.
+      - Real global quality tiers (`base_fracktal_printer_global_normal.inst.cfg` etc.) are tiny
+        — `layer_height` only. Our ported `julia_extended_global_normal.inst.cfg` has
+        `speed_print`/`brim_width`/retraction settings baked into the *global* tier that
+        shouldn't be there (someone flattened/merged layers when porting).
+      - Real per-material *quality* files (`PLA/Model 0.4 mm/..._normal.inst.cfg` etc.) are
+        essentially empty at most tiers — **not** where per-material speed differences live,
+        contrary to my first hypothesis.
+      - **Actual root cause of "material has no effect on print time" found**: per-material
+        speed/cooling overrides live as `<cura:setting>` tags directly inside the
+        `.xml.fdm_material` files we already vendor (e.g. `fracktal_cf-nylon_175.xml.fdm_material`
+        has `<cura:setting key="speed_print">60</cura:setting>` and
+        `<cura:setting key="cool_fan_speed">0</cura:setting>`, both real, deliberate,
+        materially different from PLA's `cool_fan_speed=100` / no `speed_print` override).
+        `apps/slicer-service/materials.py::_parse_fdm_material` only queries the `m:` (base
+        Ultimaker) XML namespace for `print temperature`/`heated bed temperature` — it never
+        looks at the `cura:` namespace at all, so `speed_print`/`cool_fan_speed`/
+        `cool_fan_speed_max`/`support_fan_enable`/`brim_line_count` are silently dropped. This
+        is why CF-Nylon and PLA sliced to the identical time in the earlier repro — the one
+        setting that would have actually slowed CF-Nylon down never reached CuraEngine.
+      - Separate from the above: `infill_sparse_density`/`layer_height` insensitivity (the
+        original repro) is still unexplained by this — likely still the CLI settings-scope issue
+        noted below, needs its own fix.
+      - Naming mismatch also found: Fracktory-5's real printer ids are `julia_200`/`julia_250`/
+        `julia_advanced`/`julia_extended`/`julia_intermediate`/`julia_plus`/`julia_pro_dual`/
+        `julia_pro_single` — no `julia_basic`. Needs reconciling against the `Printer` table's
+        ids (`julia_basic` is used throughout our backend/tests today).
+- [ ] B0.1b Fix `materials.py` to also parse the `cura:` namespace's `<setting>` entries into
+      `MaterialProfile` (as a generic extra-settings dict) and have `slicer.py::slice_object`
+      forward them as `-s key=value` *after* the quality profile so material overrides win —
+      matching real Cura's precedence (material > quality > definition). Re-run the PLA vs
+      CF-Nylon comparison from B0's repro afterward to confirm print time actually diverges now.
 - [x] B0.2 (2026-07-16, Claude) `support_enable` confirmed genuinely working (see scope-narrowed
       note above). Material temps (`material_print_temperature`/`material_bed_temperature`)
       still unverified against a geometry sensitive to them (the flat-box test used for B0's
       main repro can't show a temperature-driven time difference even if it worked — see B0's
       note on why a solid box doesn't trigger Cura's cooling/min-layer-time logic; needs a
       thin-wall/small-cross-section STL to test properly).
-- [ ] B0.3 Fix `slice_object`'s settings-scope handling once root cause is confirmed
+- [ ] B0.3 Fix `slice_object`'s settings-scope handling for `infill_sparse_density`/`layer_height`
+      once root cause is confirmed (separate from B0.1b's material-settings gap)
 - [ ] B0.4 TEST: extend `test_geometry.py` or add an integration test that slices the same
-      geometry at two different infill/layer-height values and asserts the outputs differ —
-      this class of bug had zero test coverage because no existing test compares two configs
+      geometry at two different infill/layer-height/material values and asserts the outputs
+      differ — this class of bug had zero test coverage because no existing test compares two
+      configs
+- [ ] B0.5 Reconcile `julia_basic` (used throughout our DB/tests) against Fracktory-5's real
+      printer ids (`julia_200`/`julia_250`/etc.) — confirm which real machine `julia_basic` is
+      supposed to represent, or whether it's a placeholder that needs replacing
 
 ### B1. Slice-result cache + estimate→measured UX — `BE + FE` · 3 days · needs A1
 - [ ] B1.1 Prisma: `SliceCache` table (cacheKey unique, result Json, createdAt) — additive push
