@@ -13,11 +13,13 @@ binary or a live slicer-service process.
 import unittest
 import tempfile
 import os
+from unittest.mock import patch
 
 import trimesh
 
 from geometry import analyze_geometry, parse_print_statistics
 from materials import load_material, normalize_key, PLA_DEFAULT
+from slicer import slice_object
 
 
 class TestAnalyzeGeometry(unittest.TestCase):
@@ -202,6 +204,51 @@ class TestMaterialLoader(unittest.TestCase):
 
     def test_none_key_returns_default(self):
         self.assertEqual(load_material(None).source, "default")
+
+
+class TestSliceObjectSettingScope(unittest.TestCase):
+    """
+    CuraEngine's CLI attaches every `-s` to "the last supplied object" (its
+    own `help` text) — a setting given after `-e0` lands in that extruder's
+    settings, not the general/scene settings. layer_height and
+    material_bed_temperature are settable_per_extruder:false,
+    settable_per_mesh:false in fdmprinter.def.json (genuinely global-only),
+    so slice_object() must emit them BEFORE the first `-e0`/`-l` flag.
+    Confirmed live 2026-07-16 that violating this produced byte-identical
+    G-code across layerHeight 0.1/0.2/0.3 — this had zero coverage before,
+    which is exactly how it shipped unnoticed.
+    """
+
+    def _captured_command(self, config: dict) -> list[str]:
+        with patch("slicer.subprocess.run") as mock_run:
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = ""
+            slice_object("/tmp/fake.stl", config)
+            return mock_run.call_args[0][0]
+
+    def _index(self, cmd: list[str], flag: str) -> int:
+        return next(i for i, tok in enumerate(cmd) if tok.startswith(flag))
+
+    def test_layer_height_is_general_scope(self):
+        cmd = self._captured_command({
+            "printerId": "julia_basic", "infillPercent": 20, "layerHeight": 0.12,
+            "qualityType": "normal", "supportEnabled": False,
+        })
+        layer_height_idx = cmd.index("layer_height=0.12") - 1  # the preceding "-s"
+        first_e_idx = self._index(cmd, "-e")
+        self.assertLess(
+            layer_height_idx, first_e_idx,
+            "layer_height must be set before the first -e0, or CuraEngine silently ignores it",
+        )
+
+    def test_material_bed_temperature_is_general_scope(self):
+        cmd = self._captured_command({
+            "printerId": "julia_basic", "infillPercent": 20, "layerHeight": 0.2,
+            "qualityType": "normal", "supportEnabled": False, "bedTemperature": 77.0,
+        })
+        bed_temp_idx = cmd.index("material_bed_temperature=77.0") - 1
+        first_e_idx = self._index(cmd, "-e")
+        self.assertLess(bed_temp_idx, first_e_idx)
 
 
 if __name__ == "__main__":

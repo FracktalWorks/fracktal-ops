@@ -50,7 +50,7 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 
 ## WORKSTREAM B — FDM quoting accuracy
 
-### B0. ⛔ CRITICAL — CuraEngine is silently ignoring infill/layer-height overrides — `BE + AM` · found 2026-07-16, unfixed
+### B0. layer_height/precision now fixed; infill_sparse_density/speed_print still open — `BE + AM` · found + partially fixed 2026-07-16
 Confirmed live against a real slicer-service container (not a theory): sliced the same box
 STL with `infillPercent=5` vs `infillPercent=80` (everything else equal) — **byte-identical
 G-code** (`diff` = 0 lines, same `Print time (s): 4755`, same `Filament (mm^3): 2031`). Same
@@ -178,6 +178,37 @@ files against what CuraEngine's CLI is being given.
       already-cloned Fracktory-5 source in a proper Linux+conan build environment, (c) try
       upstream Ultimaker CuraEngine 5.9.1 as a stand-in and re-run this repro — closer than 5.5.0
       but not guaranteed identical to Fracktal's fork.
+
+      **Actually resolved (2026-07-16, same session, no new binary needed)** — the version
+      mismatch was a real finding but a red herring for *this* specific bug. `CuraEngine help`
+      spells out the real rule: `-s` attaches to "the last supplied object" — `-g` is NOT a
+      "reset to global scope" flag (it means "switch to the current MESH GROUP, for
+      one-at-a-time sequential printing"), it just happened to redirect settings somewhere
+      *different*, which is why earlier `-g` experiments changed behavior without fixing it.
+      True general/global settings are whatever comes **before any `-e`/`-g`/`-l` flag at all**.
+      `slice_object()` was putting every setting (including `layer_height`) *after* `-e0` (added
+      for nozzle size), so `layer_height` was landing in extruder-0's settings container instead
+      of general/scene settings — and per `fdmprinter.def.json`, `layer_height` is
+      `settable_per_extruder:false, settable_per_mesh:false` (global-only), so CuraEngine never
+      saw the override. Verified directly: `layer_height` at 0.1mm vs 0.3mm, placed before `-e0`,
+      now gives 4755s vs 1947s (was byte-identical before). **Fixed in `slicer.py::slice_object`**
+      — `layer_height` and `material_bed_temperature` (also settable_per_extruder:false,
+      settable_per_mesh:false) now emitted before the extruder-loading block. Re-verified through
+      the real `/analyze` endpoint (not just raw CLI): `layerHeight=0.1` → 4736s vs
+      `layerHeight=0.3` → 1928s, mass also correctly differs. Added
+      `TestSliceObjectSettingScope` (mocked-subprocess, asserts command ordering) so this can't
+      silently regress again. Full suite green, 17/17.
+
+      **`infill_sparse_density` and `speed_print` remain genuinely unresolved** — tested
+      exhaustively (general/scene scope, `-e0` scope, per-mesh scope after `-l`, with and without
+      explicit `infill_extruder_nr=0`) and none of them made a difference, even though
+      `support_enable` (also `settable_per_mesh:true`, same as `infill_sparse_density`) responds
+      correctly from plain `-e0` scope. So "settable_per_mesh" isn't the differentiator either —
+      this is a real, still-open mystery specific to these two settings, not explained by
+      anything found so far. Left in their original (extruder) scope since moving them didn't
+      help and didn't hurt. Next step if picked back up: probably needs actual CuraEngine source
+      debugging or the Fracktory team directly, not more CLI experimentation from our side —
+      diminishing returns on that path tonight.
 - [x] B0.2 (2026-07-16, Claude) `support_enable` confirmed genuinely working (see scope-narrowed
       note above). Material temps (`material_print_temperature`/`material_bed_temperature`)
       still unverified against a geometry sensitive to them (the flat-box test used for B0's
