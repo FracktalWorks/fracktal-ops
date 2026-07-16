@@ -150,8 +150,20 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
       mirroring `deploy-backend.yml`. Verified: `docker build` succeeds for all three services now
       (`backend`, `slicer-service`, `dfm`); booted the `dfm` image and confirmed `GET /health` → 200.
       All three use the same convention — Root Directory = `apps/<service>` in the Railway dashboard,
-      one `railway.json` per service, Dockerfile paths relative to it. Still open: actually creating
-      the Railway services and deploying — see `docs/RAILWAY-DEPLOY.md`.
+      one `railway.json` per service, Dockerfile paths relative to it.
+      (2026-07-16) Added `frontend` too, not containerized before: multi-stage
+      `apps/frontend/Dockerfile` (Node build → nginx serve static `dist/`), `nginx.conf` with SPA
+      fallback for React Router, `.dockerignore`, `railway.json`, `.env.example` (didn't exist —
+      documents the 4 `VITE_*` vars), and `deploy-frontend.yml` (typecheck via `tsc -b`, not the
+      vacuous `--noEmit`). Found a real gotcha: the frontend calls slicer-service/dfm *directly* from
+      the browser (`src/lib/api.ts`), not proxied through backend, so `VITE_SLICER_API`/`VITE_DFM_API`
+      must be **public** Railway domains, not private-networking ones, and — since Vite bakes
+      `VITE_*` at build time — they have to be known before frontend's first build. Verified locally:
+      `docker build` succeeds for all four services now; booted `dfm` (`GET /health` → 200) and
+      `frontend` (root → 200, deep client route `/internal/quotes` → 200 via SPA fallback, confirmed
+      build-arg URLs are actually baked into the served JS). Deploy order + the backend↔frontend CORS
+      bootstrapping step are written up in `docs/RAILWAY-DEPLOY.md` §2. Still open: actually creating
+      the Railway services and deploying — needs a human with dashboard access.
 - [ ] E3.1 Railway env: fresh `JWT_SECRET_KEY`, `CORS_ALLOWED_ORIGINS`=frontend URL, `SLICER_SERVICE_URL`, `DFM_SERVICE_URL`
 - [ ] E3.2 Deploy branch; run `seed_config.py` once against prod DB (idempotent)
 - [ ] E3.3 Run `scripts/smoke.py` against staging
