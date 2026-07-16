@@ -157,6 +157,27 @@ files against what CuraEngine's CLI is being given.
       step: try the same repro against a different/known-good CuraEngine build (or ask the
       Fracktory team to run the equivalent slice in their desktop app and compare) before
       spending more time on our own CLI invocation code.
+      **Root cause found (2026-07-16, same session)**: our vendored binary is
+      `Cura_SteamEngine 5.5.0` (confirmed via `CuraEngine --version` inside the running
+      container). Fracktory-5's release notes (`RELEASE_NOTES_5.9.10.md`) state production runs
+      `CuraEngine 5.9.2`; their own `latest.json` even has a `cura-beta` channel pinned to
+      `5.5.0-beta.1` — **we are running their old beta engine, not the production one.** Also
+      confirmed `fdmprinter.def.json`'s `setting_version` is stale (22 vs Fracktory-5's real 24)
+      — same "vendored data quietly drifted" pattern as B0.1b's materials, just for the engine
+      binary itself this time. This is a strong, well-evidenced candidate for explaining the
+      `speed_print`/`layer_height`/`infill_sparse_density` insensitivity — a 4-minor-version-old
+      engine build paired with newer-schema JSON definitions.
+      **Not yet fixed — needs a decision**: `curaengine/5.9.2` isn't on upstream Ultimaker's
+      public releases (closest is `5.9.1`) — Fracktory-5's version is almost certainly their own
+      fork/build (they vendor the full Cura source + their own `CMakeLists.txt`/`conandata.yml`),
+      so grabbing a generic upstream AppImage risks swapping in a *different* mismatch, not
+      necessarily the exact engine on the shop's machines. No C++ build toolchain (cmake/conan/
+      gcc) available in this environment to build Fracktory-5's actual fork from source. Options
+      to get a real fix, in order of confidence: (a) get a genuine Linux build of Fracktal's
+      CuraEngine 5.9.2 from the Fracktory team/their CI, (b) build it from the
+      already-cloned Fracktory-5 source in a proper Linux+conan build environment, (c) try
+      upstream Ultimaker CuraEngine 5.9.1 as a stand-in and re-run this repro — closer than 5.5.0
+      but not guaranteed identical to Fracktal's fork.
 - [x] B0.2 (2026-07-16, Claude) `support_enable` confirmed genuinely working (see scope-narrowed
       note above). Material temps (`material_print_temperature`/`material_bed_temperature`)
       still unverified against a geometry sensitive to them (the flat-box test used for B0's
