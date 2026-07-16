@@ -106,6 +106,16 @@ def slice_object(stl_path: str, config: dict) -> dict:
             for key, val in cfg['values'].items():
                 cmd += ["-s", f"{key}={val}"]
 
+    # Material overrides (speed_print, cool_fan_speed, brim_line_count, ...)
+    # come from the material's <cura:setting> XML entries — applied AFTER
+    # the quality profile so material wins, matching real Cura's precedence
+    # (material > quality). E.g. CF-Nylon caps speed_print and disables
+    # cooling; PLA runs the fan at 100% with no speed cap. Without this,
+    # every material slices at the quality profile's speed regardless of
+    # what's actually loaded.
+    for key, val in (config.get('materialSettings') or {}).items():
+        cmd += ["-s", f"{key}={val}"]
+
     # Material temperatures feed CuraEngine's cooling / minimum-layer-time model,
     # so engineering materials (CF-Nylon 260°C, ABS 95°C bed) get honest print
     # times instead of PLA-shaped ones. Defaults preserve legacy behavior.

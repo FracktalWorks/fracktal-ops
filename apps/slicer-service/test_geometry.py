@@ -168,14 +168,26 @@ class TestMaterialLoader(unittest.TestCase):
         self.assertEqual(m.source, "fracktal_pla_175.xml.fdm_material")
         self.assertAlmostEqual(m.density_g_cm3, 1.24)
         self.assertAlmostEqual(m.diameter_mm, 1.75)
-        self.assertEqual(m.print_temperature_c, 205)
+        self.assertEqual(m.print_temperature_c, 190)
         self.assertEqual(m.bed_temperature_c, 60)
 
     def test_loads_engineering_material_with_real_temps(self):
         m = load_material("cf-nylon")
         self.assertAlmostEqual(m.density_g_cm3, 1.14)
         self.assertEqual(m.print_temperature_c, 260)
-        self.assertEqual(m.bed_temperature_c, 95)
+        self.assertEqual(m.bed_temperature_c, 90)
+
+    def test_cura_namespace_settings_are_parsed(self):
+        """CF-Nylon caps print speed and disables cooling; PLA runs the fan
+        at 100% with no speed cap — these live in <cura:setting>, a
+        different XML namespace than density/temperature."""
+        cf_nylon = load_material("cf-nylon")
+        self.assertEqual(cf_nylon.extra_settings.get("speed_print"), "60")
+        self.assertEqual(cf_nylon.extra_settings.get("cool_fan_speed"), "0")
+
+        pla = load_material("pla")
+        self.assertEqual(pla.extra_settings.get("cool_fan_speed"), "100")
+        self.assertNotIn("speed_print", pla.extra_settings)
 
     def test_key_normalization(self):
         self.assertEqual(normalize_key("CF Nylon"), "cf-nylon")

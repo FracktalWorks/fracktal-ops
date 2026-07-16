@@ -116,11 +116,47 @@ files against what CuraEngine's CLI is being given.
         `julia_advanced`/`julia_extended`/`julia_intermediate`/`julia_plus`/`julia_pro_dual`/
         `julia_pro_single` — no `julia_basic`. Needs reconciling against the `Printer` table's
         ids (`julia_basic` is used throughout our backend/tests today).
-- [ ] B0.1b Fix `materials.py` to also parse the `cura:` namespace's `<setting>` entries into
-      `MaterialProfile` (as a generic extra-settings dict) and have `slicer.py::slice_object`
-      forward them as `-s key=value` *after* the quality profile so material overrides win —
-      matching real Cura's precedence (material > quality > definition). Re-run the PLA vs
-      CF-Nylon comparison from B0's repro afterward to confirm print time actually diverges now.
+- [x] B0.1b (2026-07-16, Claude) Fixed `materials.py` to parse the `cura:` namespace (added it
+      to `_NS`, added `MaterialProfile.extra_settings`), and `slicer.py::slice_object` forwards
+      them as `-s key=value` after the quality profile so material wins (matches real Cura's
+      material > quality precedence). Also re-synced 11 of our vendored `.xml.fdm_material`
+      files from Fracktory-5 verbatim (PLA/ABS/CF-Nylon/HIPS/Nylon/PC/PETG/PVA/TPU85A/TPU95A/
+      Breakaway — exact filename matches only; the divergent ones are B0.6) — **ours had quietly
+      drifted from the real data**: our CF-Nylon file had no `<cura:setting>` block at all, and
+      temps were off (PLA print temp 205 vs real 190; CF-Nylon bed 95 vs real 90). Added
+      `test_cura_namespace_settings_are_parsed` + fixed the two temp assertions that encoded the
+      stale values. Full suite green (15/15, `apps/slicer-service`).
+      **Re-ran the PLA vs CF-Nylon repro after the fix**: confirmed live (command-line inspection)
+      that material overrides now correctly reach CuraEngine — CF-Nylon's command shows
+      `cool_fan_speed=0 cool_fan_speed_max=30 support_fan_enable=true speed_print=60`, PLA's shows
+      `cool_fan_speed=100 cool_fan_speed_max=100`, genuinely different. Mass now correctly differs
+      too (2.305g PLA vs 2.143g CF-Nylon, same volume, different density — was already working).
+      **printTimeSeconds is still identical between the two** — but for a *different*, narrower
+      reason than before: our current quality profiles (all borrowed/unmeasured, B4) already
+      cap speed_print at 50-60mm/s at every tier, and CF-Nylon's real cap is also 60, so on
+      today's data the cap never actually binds. This is now a real "not enough differentiated
+      quality data yet" situation, not a code bug — B4's real per-variant profiles matter more
+      than I'd ranked them.
+- [ ] B0.6 Reconcile the divergent/missing vendored materials against Fracktory-5's real set:
+      ours has `fracktal_aquatek-bvoh_175` (theirs: `fracktal_bvoh_175` — renamed?) and
+      `fracktal_cpe_175` (not in their set at all); theirs has `abs+`, `cf-abs`, `cf-pc`,
+      `cf-petg`, `peek`, `plapluss`, `ultem9085` that we don't carry. Needs a decision on
+      whether to add these to the DB `Material` table, not just sync files.
+- [ ] B0.7 ⛔ Deeper CuraEngine issue found while testing B0.1b, separate from B0.1b and
+      possibly from the original infill/layer-height repro too: ran multiple direct CuraEngine
+      invocations tonight varying `speed_print` alone (150 vs 60, with and without `-g`, with
+      and without a quality profile loaded) — **print time came back byte-for-bit identical in
+      every variation**, even though `speed_wall`/`speed_infill`/`speed_topbottom` all have
+      correct `value` formulas deriving from `speed_print` in `fdmprinter.def.json` (confirmed
+      by reading the definition directly — this isn't a missing-formula problem). `support_enable`
+      and the `cura:setting` material overrides (B0.1b) both visibly changed behavior in their
+      own tests, so this isn't "nothing works" — specifically `speed_print`/`layer_height`/
+      `infill_sparse_density` (the three settings a customer's infill/precision selection would
+      actually change) appear inert regardless of scope handling. This now looks less like our
+      CLI scope bug and more like something specific to this compiled CuraEngine binary. Next
+      step: try the same repro against a different/known-good CuraEngine build (or ask the
+      Fracktory team to run the equivalent slice in their desktop app and compare) before
+      spending more time on our own CLI invocation code.
 - [x] B0.2 (2026-07-16, Claude) `support_enable` confirmed genuinely working (see scope-narrowed
       note above). Material temps (`material_print_temperature`/`material_bed_temperature`)
       still unverified against a geometry sensitive to them (the flat-box test used for B0's
