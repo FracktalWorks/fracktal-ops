@@ -457,7 +457,7 @@ export function InlinePartCard({
         totalCharges: pricingOutput.totalCharges,
       });
 
-      onPriceCalculated?.(pricingOutput.unitPrice, pricingOutput.totalPrice, analysis.slicer, dfmResult);
+      onPriceCalculated?.(pricingOutput.unitPrice, pricingOutput.totalPrice, analysis.slicer, localDfm);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
@@ -800,10 +800,9 @@ export function InlinePartCard({
                                 className="w-16 h-16 rounded-lg shadow-[0_0_10px_rgba(20,184,166,0.15)]"
                               />
                             </div>
-                            />
                           </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   )}
                 </div>
