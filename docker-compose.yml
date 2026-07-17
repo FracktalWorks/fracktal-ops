@@ -26,8 +26,10 @@ services:
     container_name: slicer-service
     ports:
       - "8002:8002"
-    volumes:
-      - ./apps/slicer-service:/app
+    # NOTE: no ./apps/slicer-service:/app volume mount here — it would shadow
+    # /app/bin (the CuraEngine binaries unpacked+patchelf'd during the image
+    # build) with the host directory, breaking /analyze with
+    # "No such file or directory: /app/bin/CuraEngine".
     networks:
       - fracktal_net
 

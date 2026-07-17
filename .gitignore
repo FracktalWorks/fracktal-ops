@@ -55,8 +55,9 @@ temp/
 # package-lock.json
 # bun.lockb
 
-.claude/
-.codegraph/
-.github/
-.mcp.json
-codegraph.json
+# NOTE: .github/ must NOT be ignored — GitHub Actions (deploy + PR review
+# agent) only run from committed workflow files. It was ignored here briefly,
+# which silently disabled deploy-backend.yml.
+
+# TypeScript incremental build info
+*.tsbuildinfo

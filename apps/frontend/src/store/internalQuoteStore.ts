@@ -137,6 +137,10 @@ const calculateRealInternalPricing = async (
       infillPercent: config.infillPercent,
       precisionId: config.precisionId,
       quantity: config.quantity,
+      // Internal staff assign a specific machine + process; both feed pricing —
+      // machine cost comes from the printer's own costPerHour.
+      printerId: config.printerId ?? undefined,
+      processId: config.processId ?? undefined,
     },
   });
 

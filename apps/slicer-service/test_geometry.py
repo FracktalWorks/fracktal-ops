@@ -17,6 +17,7 @@ import os
 import trimesh
 
 from geometry import analyze_geometry, parse_print_statistics
+from materials import load_material, normalize_key, PLA_DEFAULT
 
 
 class TestAnalyzeGeometry(unittest.TestCase):
@@ -127,6 +128,80 @@ class TestParsePrintStatistics(unittest.TestCase):
         result = parse_print_statistics(log, "/nonexistent/path.gcode")
         self.assertEqual(result["layers"], 0)
         self.assertGreater(result["massGrams"], 0)  # still comes from stdout log
+
+    def test_mass_scales_with_material_density(self):
+        """The same extruded volume must weigh differently per material:
+        ABS (1.04) lighter than PLA (1.24), TPU-85A heavier volume-for-volume
+        is the whole point of density-correct pricing."""
+        log = "Print time (s): 100\nFilament (mm^3): 1000.0\n"
+        gcode_path = self._write_gcode([])
+        try:
+            pla = parse_print_statistics(log, gcode_path, material_density_g_cm3=1.24)
+            abs_ = parse_print_statistics(log, gcode_path, material_density_g_cm3=1.04)
+            self.assertAlmostEqual(pla["massGrams"], 1.24, places=4)
+            self.assertAlmostEqual(abs_["massGrams"], 1.04, places=4)
+            # Volume is density-independent and must be identical
+            self.assertEqual(pla["filamentVolumeMm3"], abs_["filamentVolumeMm3"])
+            self.assertAlmostEqual(pla["filamentVolumeMm3"], 1000.0, places=2)
+        finally:
+            os.remove(gcode_path)
+
+    def test_filament_diameter_changes_length_not_mass(self):
+        """2.85mm filament carries ~2.65x the volume per mm of length vs 1.75mm —
+        meters drop, grams stay (mass = volume x density regardless of stock)."""
+        log = "Print time (s): 100\nFilament (mm^3): 1000.0\n"
+        gcode_path = self._write_gcode([])
+        try:
+            d175 = parse_print_statistics(log, gcode_path, filament_diameter_mm=1.75)
+            d285 = parse_print_statistics(log, gcode_path, filament_diameter_mm=2.85)
+            self.assertGreater(d175["filamentMeters"], d285["filamentMeters"])
+            self.assertAlmostEqual(d175["massGrams"], d285["massGrams"], places=6)
+        finally:
+            os.remove(gcode_path)
+
+
+class TestMaterialLoader(unittest.TestCase):
+    """Loads the real vendored .xml.fdm_material files under profiles/materials."""
+
+    def test_loads_fracktal_pla(self):
+        m = load_material("pla")
+        self.assertEqual(m.source, "fracktal_pla_175.xml.fdm_material")
+        self.assertAlmostEqual(m.density_g_cm3, 1.24)
+        self.assertAlmostEqual(m.diameter_mm, 1.75)
+        self.assertEqual(m.print_temperature_c, 190)
+        self.assertEqual(m.bed_temperature_c, 60)
+
+    def test_loads_engineering_material_with_real_temps(self):
+        m = load_material("cf-nylon")
+        self.assertAlmostEqual(m.density_g_cm3, 1.14)
+        self.assertEqual(m.print_temperature_c, 260)
+        self.assertEqual(m.bed_temperature_c, 90)
+
+    def test_cura_namespace_settings_are_parsed(self):
+        """CF-Nylon caps print speed and disables cooling; PLA runs the fan
+        at 100% with no speed cap — these live in <cura:setting>, a
+        different XML namespace than density/temperature."""
+        cf_nylon = load_material("cf-nylon")
+        self.assertEqual(cf_nylon.extra_settings.get("speed_print"), "60")
+        self.assertEqual(cf_nylon.extra_settings.get("cool_fan_speed"), "0")
+
+        pla = load_material("pla")
+        self.assertEqual(pla.extra_settings.get("cool_fan_speed"), "100")
+        self.assertNotIn("speed_print", pla.extra_settings)
+
+    def test_key_normalization(self):
+        self.assertEqual(normalize_key("CF Nylon"), "cf-nylon")
+        self.assertEqual(normalize_key("  TPU_95A "), "tpu-95a")
+        # Loader should resolve the human-typed form too
+        self.assertEqual(load_material("CF Nylon").density_g_cm3, 1.14)
+
+    def test_unknown_material_falls_back_to_pla_default(self):
+        m = load_material("unobtainium")
+        self.assertEqual(m.source, "default")
+        self.assertAlmostEqual(m.density_g_cm3, PLA_DEFAULT.density_g_cm3)
+
+    def test_none_key_returns_default(self):
+        self.assertEqual(load_material(None).source, "default")
 
 
 if __name__ == "__main__":

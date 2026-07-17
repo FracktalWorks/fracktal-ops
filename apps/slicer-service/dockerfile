@@ -32,8 +32,9 @@ COPY profiles/ /app/profiles/
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen   
 
-COPY main.py models.py slicer.py geometry.py ./
+COPY main.py models.py slicer.py geometry.py materials.py ./
 
 EXPOSE 8002
 
-CMD ["uv", "run", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8002"]
+# Entrypoint — reads $PORT (Railway) with a fallback to 8002
+CMD uv run uvicorn main:app --host 0.0.0.0 --port ${PORT:-8002}

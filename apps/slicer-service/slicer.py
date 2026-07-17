@@ -15,6 +15,11 @@ _PRINTER_QUALITY_DIR = {
     "julia_pro_single":   "julia_extended",
     "julia_pro_dual":     "julia_pro_dual",
     "snowflake":          "julia_extended",
+    # Interim: these machines have definitions but no dedicated quality dir yet,
+    # so they borrow julia_extended speeds. Print-time accuracy for them improves
+    # only when real per-variant quality profiles are authored (see CLAUDE.md backlog).
+    "twin_dragon_600":    "julia_extended",
+    "volterra_dual":      "julia_pro_dual",
 }
 
 
@@ -44,6 +49,8 @@ def slice_object(stl_path: str, config: dict) -> dict:
                        Loads the matching global quality profile so that speed
                        settings match the GUI. Defaults to 'normal'.
       speedPrint     - optional explicit print speed override (mm/s)
+      printTemperature - optional material print temp °C (default 200)
+      bedTemperature   - optional bed temp °C (default 60)
     """
     fd, gcode_path = tempfile.mkstemp(suffix='.gcode')
     os.close(fd)
@@ -99,11 +106,26 @@ def slice_object(stl_path: str, config: dict) -> dict:
             for key, val in cfg['values'].items():
                 cmd += ["-s", f"{key}={val}"]
 
+    # Material overrides (speed_print, cool_fan_speed, brim_line_count, ...)
+    # come from the material's <cura:setting> XML entries — applied AFTER
+    # the quality profile so material wins, matching real Cura's precedence
+    # (material > quality). E.g. CF-Nylon caps speed_print and disables
+    # cooling; PLA runs the fan at 100% with no speed cap. Without this,
+    # every material slices at the quality profile's speed regardless of
+    # what's actually loaded.
+    for key, val in (config.get('materialSettings') or {}).items():
+        cmd += ["-s", f"{key}={val}"]
+
+    # Material temperatures feed CuraEngine's cooling / minimum-layer-time model,
+    # so engineering materials (CF-Nylon 260°C, ABS 95°C bed) get honest print
+    # times instead of PLA-shaped ones. Defaults preserve legacy behavior.
+    print_temp = config.get('printTemperature') or 200
+    bed_temp = config.get('bedTemperature') or 60
     cmd += [
         "-s", f"infill_sparse_density={config['infillPercent']}",
         "-s", f"layer_height={config['layerHeight']}",
-        "-s", "material_print_temperature=200",
-        "-s", "material_bed_temperature=60",
+        "-s", f"material_print_temperature={print_temp}",
+        "-s", f"material_bed_temperature={bed_temp}",
     ]
     
     if 'supportEnabled' in config and config['supportEnabled']:

@@ -1,0 +1,65 @@
+name: Deploy Slicer Service to Railway
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "apps/slicer-service/**"
+      - ".github/workflows/deploy-slicer.yml"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "apps/slicer-service/**"
+  workflow_dispatch:
+
+env:
+  RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
+  RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+  SERVICE_NAME: slicer-service
+
+jobs:
+  test:
+    name: Test Slicer Service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/slicer-service
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run tests
+        run: uv run python -m unittest test_geometry.py -v
+
+  deploy:
+    name: Deploy to Railway
+    needs: test
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Deploy slicer-service
+        run: |
+          railway up --service ${{ env.SERVICE_NAME }} --ci \
+            --environment production \
+            --root-directory apps/slicer-service
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}

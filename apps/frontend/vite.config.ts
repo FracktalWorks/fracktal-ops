@@ -9,9 +9,9 @@ export default defineConfig(({ mode }) => ({
     host: "::",
     port: 8080,
     proxy: {
-      // Proxy /slicer-api → slicer-service on 8003
+      // Proxy /slicer-api → slicer-service (port 8002, matching Dockerfile/compose)
       "/slicer-api": {
-        target: "http://127.0.0.1:8003",
+        target: "http://127.0.0.1:8002",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/slicer-api/, ""),
       },

@@ -71,7 +71,9 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
                         "file": (file.filename, content, file.content_type or "application/octet-stream")
                     }
                     data = {
-                        "printerId": "fdmprinter",
+                        # julia_basic: generic "fdmprinter" lacks values the vendored
+                        # quality profiles need (fails with roofing_layer_count error)
+                        "printerId": os.environ.get("SLICER_DEFAULT_PRINTER_ID", "julia_basic"),
                         "infillPercent": "20",
                         "layerHeight": "0.2"
                     }
