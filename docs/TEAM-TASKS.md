@@ -358,6 +358,79 @@ files against what CuraEngine's CLI is being given.
 
 ---
 
+## WORKSTREAM F — DFM Checker (new, standalone public product)
+
+Full plan: `C:\Users\ADMIN\.claude\plans\squishy-conjuring-thimble.md`. Isolated from
+`apps/dfm` deliberately — see the plan's "isolation trade-off" note. `apps/dfm` is
+untouched and keeps driving all live pricing/`DfmRule` actions; this is a new,
+separate, public-facing product plus (later) an optional richer report inside the
+existing quote flow.
+
+### F1. `apps/dfm-v2` backend — checks + report + service scaffold — `AM/BE`
+- [x] F1.1 (2026-07-17, Claude) Scaffolded `apps/dfm-v2` (pyproject.toml, uv.lock,
+      Dockerfile, railway.json, `.dockerignore`) following the same per-service
+      pattern as every other service this repo got tonight.
+- [x] F1.2 (2026-07-17, Claude) Ported mesh integrity (M1 watertight, M2 non-manifold/
+      inverted normals, M4 degenerate faces), wall thickness (W1, ray-cast), and
+      overhang (O1, face-normal-vs-Z) — same proven algorithms as `apps/dfm/dfm_logic.py`,
+      reimplemented (not imported) to keep the two services genuinely independently
+      deployable. Added M8 (format validation) — new, `checks/mesh_integrity.py` now
+      owns the initial STL parse so a garbage upload fails fast with a clear message.
+- [x] F1.3 (2026-07-17, Claude) Ported the auto-orient engine (`checks/orientation.py`)
+      — geometry-only candidate search (largest-face alignment + 45° grid fallback),
+      same weighted composite scoring as `apps/dfm`. Deliberately drops `apps/dfm`'s
+      optional slicer-verified scoring pass — would require calling slicer-service,
+      which breaks isolation and has no place in a public anonymous-upload endpoint.
+- [x] F1.4 (2026-07-17, Claude) Built the two genuinely new checks:
+      **cavity/trapped-volume** (`checks/cavity.py` — `mesh.split(only_watertight=False)`
+      connected-component decomposition + bounding-box/convex-hull containment between
+      component pairs; found live that trimesh's `split()` needs a graph backend —
+      added `scipy` as a dependency, not networkx, keeping it a math library not
+      infrastructure) and **build-volume-fit** (`checks/build_volume.py` — tries all 6
+      axis permutations of the part's bounding box against a supplied bed size).
+- [x] F1.5 (2026-07-17, Claude) `scoring.py` — composite 0-100 score (rescaled from
+      `apps/dfm`'s 0.0-1.0), Pass/Warn/Fail verdict per check, recommendation text.
+      `main.py` wires it all into `POST /analyze` (full report) plus individual
+      per-check endpoints mirroring `apps/dfm`'s pattern. Public-endpoint abuse
+      guard: 50MB upload cap enforced during the chunked read, before anything
+      touches trimesh.
+- [x] F1.6 (2026-07-17, Claude) `test_dfm_v2.py` — 15 tests, synthetic trimesh
+      fixtures per check (including a genuine nested-sphere cavity fixture and an
+      oversized-part-fits-only-after-axis-swap build-volume fixture). All green.
+      Verified live end-to-end twice: natively (`uv run uvicorn`) and via a real
+      `docker build` + boot + `/analyze` call against the actual container — not
+      just "the tests pass."
+- [ ] F1.7 Rate limiting for the public endpoint (file-size cap is done; per-IP
+      request rate limiting is not — needed before this is publicly linked anywhere)
+
+### F2. Public `/dfm-check` frontend route — `FE`
+- [ ] F2.1 New top-level route in `App.tsx`, outside the authenticated customer/
+      internal/admin route groups
+- [ ] F2.2 Reuse the existing upload flow + `ModelViewer.tsx` 3D viewer
+- [ ] F2.3 Results panel: score + Pass/Warn/Fail per check + recommendations
+- [ ] F2.4 `VITE_DFM_V2_API` env var, `.env.example` update
+- [ ] F2.5 (stretch, fast-follow) Highlight flagged faces on the 3D model —
+      needs `apps/dfm-v2` to return face-index lists per issue first
+
+### F3. Per-material DFM thresholds — `BE`
+- [ ] F3.1 `prisma/schema.prisma`: additive `materialId String? @db.Uuid` on `DfmRule`
+- [ ] F3.2 `app/services/dfm_policy.py` (already named in backlog item C2.1):
+      resolution precedence material → process-family → global `"*"`, mirroring
+      `pricing_engine.py`'s existing override-cascade pattern
+- [ ] F3.3 `AdminEngine.tsx` DFM Rules table: optional material column/filter
+- [ ] F3.4 Seed reasonable engineering defaults per material, explicitly flagged as
+      needing real shop calibration later (same pattern as `seed_config.py`)
+
+### F4. Quote-flow integration — `FE + BE` · needs F1-F3
+- [ ] F4.1 `InlinePartCard.tsx`: call `apps/dfm-v2` alongside the existing `apps/dfm`
+      call, surfaced as a visible, optional "Full DFM Report" — does NOT gate
+      pricing/`DfmRule` actions yet
+- [ ] F4.2 Promote specific `apps/dfm-v2` checks into the live `DfmRule` pipeline —
+      deliberately deferred until its verdicts have been compared against enough
+      real orders to trust (not part of the initial build)
+
+---
+
 ## Suggested schedule
 
 | Week | Tasks |
