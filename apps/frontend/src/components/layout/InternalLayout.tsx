@@ -94,7 +94,7 @@ export function InternalLayout() {
               Quick Links
             </p>
             <NavLink
-              to="/admin/pricing"
+              to="/admin"
               className={cn(
                 'nav-item group relative text-muted-foreground',
                 collapsed && 'justify-center px-2'

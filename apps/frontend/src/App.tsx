@@ -39,7 +39,6 @@ import AdminMaterials from "@/pages/admin/AdminMaterials";
 import AdminProcesses from "@/pages/admin/AdminProcesses";
 import AdminPrinters from "@/pages/admin/AdminPrinters";
 import AdminInfill from "@/pages/admin/AdminInfill";
-import AdminPricing from "@/pages/admin/AdminPricing";
 import AdminEngine from "@/pages/admin/AdminEngine";
 import AdminSettings from "@/pages/admin/AdminSettings";
 
@@ -109,7 +108,6 @@ const router = createBrowserRouter(
         { path: "processes", element: <AdminProcesses /> },
         { path: "printers", element: <AdminPrinters /> },
         { path: "infill", element: <AdminInfill /> },
-        { path: "pricing", element: <AdminPricing /> },
         { path: "engine", element: <AdminEngine /> },
         { path: "settings", element: <AdminSettings /> },
       ],
