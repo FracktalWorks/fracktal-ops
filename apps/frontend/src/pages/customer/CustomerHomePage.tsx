@@ -1152,7 +1152,7 @@ export default function CustomerHomePage() {
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               className={cn(
-                'group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-6 sm:p-8 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_12px_40px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden mb-5',
+                'group relative w-full rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-4 sm:p-6 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_12px_40px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden mb-5',
                 isDragging && 'border-primary bg-primary/15 shadow-[0_0_50px_hsl(var(--primary)/0.4)] scale-[1.01]'
               )}
             >
@@ -1177,26 +1177,26 @@ export default function CustomerHomePage() {
 
               <div className="relative z-10 flex flex-col items-center">
                 {/* Neon pulsing icon container */}
-                <div className="relative mb-4">
-                  <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
-                  <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
-                    <Upload className="h-7 w-7 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
+                <div className="relative mb-3">
+                  <div className="absolute inset-0 rounded-xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
+                  <div className="relative flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
+                    <Upload className="h-6 w-6 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
                   </div>
                 </div>
 
-                <div className="mb-5">
-                  <h2 className="text-lg sm:text-xl font-extrabold text-foreground tracking-tight mb-1 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+                <div className="mb-4">
+                  <h2 className="text-base sm:text-lg font-extrabold text-foreground tracking-tight mb-1 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
                     Drag and drop files or Click to upload
                   </h2>
-                  <p className="text-xs text-muted-foreground max-w-2xl mx-auto leading-relaxed font-sans mb-1">
+                  <p className="text-[11px] sm:text-xs text-muted-foreground max-w-2xl mx-auto leading-relaxed font-sans mb-1">
                     Supported file formats: {ACCEPTED_EXTENSIONS.join(', ')}
                   </p>
-                  <p className="text-xs text-primary/80 font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
+                  <p className="text-[10px] sm:text-[11px] text-primary/80 font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
                 </div>
 
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  className="btn-3d group/btn relative inline-flex items-center gap-2 px-6 py-2.5 rounded-2xl font-semibold text-sm transition-all duration-300 shadow-[0_0_25px_hsl(var(--primary)/0.3)] hover:shadow-[0_0_35px_hsl(var(--primary)/0.5)] hover:scale-105 active:scale-95 overflow-hidden border border-primary/40 bg-gradient-to-r from-primary via-primary to-primary/90 text-primary-foreground"
+                  className="btn-3d group/btn relative inline-flex items-center gap-2 px-5 py-2 rounded-xl font-semibold text-sm transition-all duration-300 shadow-[0_0_25px_hsl(var(--primary)/0.3)] hover:shadow-[0_0_35px_hsl(var(--primary)/0.5)] hover:scale-105 active:scale-95 overflow-hidden border border-primary/40 bg-gradient-to-r from-primary via-primary to-primary/90 text-primary-foreground"
                 >
                   <Upload className="h-4 w-4 transition-transform duration-300 group-hover/btn:-translate-y-0.5" />
                   <span>Choose Files</span>
@@ -1268,7 +1268,7 @@ export default function CustomerHomePage() {
                   )}
                 </div>
 
-            <div className="max-h-[calc(100vh-320px)] overflow-y-auto pr-2 pb-6">
+            <div className="pr-2 pb-6">
               <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
                 {jobItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((item) => {
                   const isSelected = item.id === selectedItemId;
@@ -1402,11 +1402,11 @@ export default function CustomerHomePage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-4 max-h-[60vh] overflow-y-auto pr-2">
+          <div className="space-y-4 py-4 max-h-[60vh] overflow-y-auto px-1 pr-2 -mx-1">
             {pendingRenameFiles.map((file, idx) => {
               const ext = file.name.split('.').pop();
               return (
-                <div key={idx} className="space-y-1.5">
+                <div key={idx} className="space-y-1.5 px-1">
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     File {idx + 1}
                   </label>
@@ -1419,7 +1419,7 @@ export default function CustomerHomePage() {
                       placeholder="Enter file name"
                       autoFocus={idx === 0}
                     />
-                    <span className="text-sm font-medium text-muted-foreground bg-secondary px-3 py-2.5 rounded-xl border border-border">
+                    <span className="shrink-0 text-sm font-medium text-muted-foreground bg-secondary px-3 py-2.5 rounded-xl border border-border">
                       .{ext}
                     </span>
                   </div>

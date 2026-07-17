@@ -43,12 +43,12 @@ function getOrCreateRenderer(): THREE.WebGLRenderer {
     sharedRenderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true, // Enable for super smooth curves and edges
-      alpha: false,
+      alpha: true,
       preserveDrawingBuffer: true,
       powerPreference: 'low-power',
     });
     sharedRenderer.setSize(256, 192);
-    sharedRenderer.setClearColor(0x1e1e1e, 1);
+    sharedRenderer.setClearColor(0x000000, 0); // Transparent
   }
   return sharedRenderer;
 }
@@ -97,7 +97,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
           try {
             // Setup scene
             const scene = new THREE.Scene();
-            scene.background = new THREE.Color(0x1e1e1e);
+            scene.background = null;
             const camera = new THREE.PerspectiveCamera(45, 256 / 192, 0.1, 1000);
 
             // Center and scale geometry
@@ -219,7 +219,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             <img
               src={thumbnailUrl}
               alt="Model preview"
-              className="absolute inset-0 w-full h-full object-cover group-hover:scale-110 group-hover:rotate-2 transition-transform duration-500"
+              className="absolute inset-0 w-full h-full object-contain group-hover:scale-110 group-hover:rotate-2 transition-transform duration-500"
             />
           ) : (
             <Box className="h-12 w-12 text-gray-500 group-hover:text-primary/70 transition-colors" />
@@ -227,7 +227,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
 
           {/* 3D View Mini Badge Overlay */}
           {modelUrl && (
-            <div className="absolute bottom-0 left-0 right-0 bg-[#0B342B]/90 backdrop-blur-xs py-1 flex items-center justify-center gap-1.5 border-t border-emerald-500/20 transition-all duration-300 group-hover:bg-[#0B342B] group-hover:border-emerald-500/40">
+            <div className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-[#0B342B]/90 backdrop-blur-xs px-3 py-1 flex items-center justify-center gap-1.5 border border-emerald-500/20 transition-all duration-300 group-hover:bg-[#0B342B] group-hover:border-emerald-500/40">
               <Eye className="h-3 w-3 text-emerald-400 group-hover:scale-110 transition-transform shadow-[0_0_8px_rgba(52,211,153,0.5)]" />
               <span className="text-[10px] font-mono font-bold tracking-[0.2em] text-emerald-400 uppercase drop-shadow-[0_0_8px_rgba(52,211,153,0.5)]">3D View</span>
             </div>

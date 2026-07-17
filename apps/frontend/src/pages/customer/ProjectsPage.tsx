@@ -420,7 +420,7 @@ export default function ProjectsPage() {
   return (
     <div className="min-h-screen bg-transparent pb-16">
       {/* Floating Glassmorphic Header Card */}
-      <div className="sticky top-4 z-30 max-w-7xl mx-auto px-4 pt-4 transition-all duration-300">
+      <div className="relative z-30 max-w-7xl mx-auto px-4 pt-4 transition-all duration-300">
         <div className="group relative rounded-2xl bg-gradient-to-r from-card/95 via-card/90 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/70 p-6 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_10px_35px_rgba(0,0,0,0.25)] transition-all duration-500 hover:border-primary/60 hover:shadow-[0_12px_35px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_35px_hsl(var(--primary)/0.25)] hover:-translate-y-0.5 overflow-hidden">
           {/* Ambient light effects inside card */}
           <div className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full bg-primary/15 blur-[70px] transition-all duration-500 group-hover:bg-primary/25 group-hover:scale-125 opacity-70" />

@@ -9,6 +9,8 @@ import {
   ArrowRight,
   DollarSign,
   Loader2,
+  TrendingUp,
+  IndianRupee,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
@@ -116,7 +118,8 @@ export default function InternalDashboard() {
           <>
             {/* Stats */}
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="card-industrial p-5 animate-fade-in">
+              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-amber-500/5 relative overflow-hidden">
+                <div className="absolute -right-4 -top-4 w-24 h-24 bg-amber-500/10 rounded-full blur-2xl pointer-events-none"></div>
                 <div className="flex items-start justify-between">
                   <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-500">
                     <Clock className="h-5 w-5" />
@@ -128,10 +131,11 @@ export default function InternalDashboard() {
                 </div>
               </div>
 
-              <div className="card-industrial p-5 animate-fade-in" style={{ animationDelay: '50ms' }}>
+              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-success/5 relative overflow-hidden" style={{ animationDelay: '50ms' }}>
+                <div className="absolute -right-4 -top-4 w-24 h-24 bg-success/10 rounded-full blur-2xl pointer-events-none"></div>
                 <div className="flex items-start justify-between">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500">
-                    <FileText className="h-5 w-5" />
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-success/10 text-success">
+                    <CheckCircle className="h-5 w-5" />
                   </div>
                 </div>
                 <div className="mt-4">
@@ -140,7 +144,8 @@ export default function InternalDashboard() {
                 </div>
               </div>
 
-              <div className="card-industrial p-5 animate-fade-in" style={{ animationDelay: '100ms' }}>
+              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-primary/5 relative overflow-hidden" style={{ animationDelay: '100ms' }}>
+                <div className="absolute -right-4 -top-4 w-24 h-24 bg-primary/10 rounded-full blur-2xl pointer-events-none"></div>
                 <div className="flex items-start justify-between">
                   <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
                     <DollarSign className="h-5 w-5" />
@@ -154,7 +159,8 @@ export default function InternalDashboard() {
                 </div>
               </div>
 
-              <div className="card-industrial p-5 animate-fade-in" style={{ animationDelay: '150ms' }}>
+              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-blue-500/5 relative overflow-hidden" style={{ animationDelay: '150ms' }}>
+                <div className="absolute -right-4 -top-4 w-24 h-24 bg-blue-500/10 rounded-full blur-2xl pointer-events-none"></div>
                 <div className="flex items-start justify-between">
                   <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500">
                     <Package className="h-5 w-5" />
@@ -229,10 +235,10 @@ export default function InternalDashboard() {
                         <div className="flex items-center gap-2">
                           <p className="font-mono text-sm font-medium text-foreground">{order.orderNumber}</p>
                           <span className={cn(
-                            'px-2 py-0.5 rounded-full text-[10px] font-medium capitalize',
-                            orderStatusColors[order.status] || 'bg-muted text-muted-foreground'
+                            "px-2 py-0.5 rounded-full text-[10px] font-medium capitalize",
+                            orderStatusColors[order.status] || "bg-muted text-muted-foreground"
                           )}>
-                            {order.status.replace('_', ' ')}
+                            {order.status.replace("_", " ")}
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">

@@ -644,7 +644,7 @@ export function CustomerLayout() {
           subtitle="Fixture Design & Manufacturing by Fracktal Works" 
           onMenuClick={() => setIsMobileMenuOpen(true)}
         />
-        <div className="flex-1 px-6 py-4 overflow-y-scroll overflow-x-hidden">
+        <div className="flex-1 px-6 py-4 overflow-y-auto overflow-x-hidden">
           <div key={location.pathname} className="animate-page-enter">
             <Outlet />
           </div>

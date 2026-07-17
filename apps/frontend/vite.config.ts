@@ -9,9 +9,9 @@ export default defineConfig(({ mode }) => ({
     host: "::",
     port: 8080,
     proxy: {
-      // Proxy /slicer-api → slicer-service (port 8002, matching Dockerfile/compose)
+      // Proxy /slicer-api → slicer-service
       "/slicer-api": {
-        target: "http://127.0.0.1:8002",
+        target: "http://127.0.0.1:8003",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/slicer-api/, ""),
       },
@@ -26,6 +26,11 @@ export default defineConfig(({ mode }) => ({
         target: "http://127.0.0.1:8005",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/dfm-api/, ""),
+      },
+      // Proxy /api → FastAPI Backend on 8001
+      "/api": {
+        target: "http://127.0.0.1:8001",
+        changeOrigin: true,
       },
     },
   },

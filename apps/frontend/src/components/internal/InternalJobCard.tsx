@@ -10,7 +10,7 @@ import {
   ChevronUp,
   Clock,
   Layers,
-  DollarSign,
+  IndianRupee,
   Ruler,
   Edit3,
   AlertTriangle,
@@ -156,7 +156,7 @@ export function InternalJobCard({
               onClick={() => setShowPricingDebug(!showPricingDebug)}
               className="btn-secondary text-xs px-2"
             >
-              <DollarSign className="h-3 w-3" />
+              <IndianRupee className="h-3 w-3" />
             </button>
             <button onClick={onRemove} className="btn-secondary text-xs px-2 text-destructive">
               <Trash2 className="h-3 w-3" />

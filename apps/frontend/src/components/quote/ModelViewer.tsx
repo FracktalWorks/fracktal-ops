@@ -424,23 +424,11 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         </div>
 
         {/* Stats Block */}
-        <div className="border-t border-border/40 bg-card px-4 pt-4 pb-5 flex flex-wrap gap-3 items-center shrink-0 z-10">
-          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
+        <div className="border-t border-border/40 bg-card px-4 pt-4 pb-5 flex flex-wrap justify-center gap-3 items-center shrink-0 z-10">
+          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2 text-center">
             <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Volume</div>
             <div className="text-sm font-mono text-foreground whitespace-nowrap">
               {modelStats ? modelStats.volumeCm3.toFixed(2) : '—'} cm³
-            </div>
-          </div>
-          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Density</div>
-            <div className="text-sm font-mono text-foreground whitespace-nowrap">
-              {materialDensity.toFixed(2)} g/cm³
-            </div>
-          </div>
-          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Mass</div>
-            <div className="text-sm font-mono text-foreground whitespace-nowrap">
-              {modelStats ? (modelStats.volumeCm3 * materialDensity).toFixed(2) : '—'} g
             </div>
           </div>
         </div>
