@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { Gauge, Layers, Check, Loader2 } from 'lucide-react';
+import { Gauge, Layers, Check, Loader2, Plus, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/store/authStore';
+import { useAdminStore } from '@/store/adminStore';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 const engineApi = axios.create({ baseURL: `${API_BASE_URL}/admin/engine` });
@@ -24,6 +25,7 @@ interface ProcessParameter {
 interface DfmRule {
   id: string; processFamily: string; check: string; threshold?: number | null;
   severity: string; action: string; isActive: boolean;
+  materialId?: string | null; material?: { id: string; name: string } | null;
 }
 interface Charge {
   id: string; name: string; processFamily: string; trigger: string;
@@ -176,6 +178,41 @@ export default function AdminEngine() {
     rules.filter((r) => r.processFamily === processId || r.processFamily === '*');
   const chargesFor = (processId: string) =>
     charges.filter((c) => c.processFamily === processId || c.processFamily === '*');
+
+  const materials = useAdminStore((s) => s.materials);
+
+  // ── Add-rule form (creates a material-specific or material-agnostic rule
+  // for the currently-viewed process) ──────────────────────────────────────
+  const [addingRuleFor, setAddingRuleFor] = useState<string | null>(null);
+  const [newRule, setNewRule] = useState({ check: '', threshold: '', severity: 'warning', action: 'warn', materialId: '' });
+  const [addRuleError, setAddRuleError] = useState<string | null>(null);
+  const [addingRuleSaving, setAddingRuleSaving] = useState(false);
+
+  const submitNewRule = async (processId: string) => {
+    if (!newRule.check.trim()) {
+      setAddRuleError('Check name is required (e.g. thin_wall, overhang).');
+      return;
+    }
+    setAddingRuleSaving(true);
+    setAddRuleError(null);
+    try {
+      const res = await engineApi.post('/dfm-rules', {
+        processFamily: processId,
+        check: newRule.check.trim(),
+        threshold: newRule.threshold ? parseFloat(newRule.threshold) : null,
+        severity: newRule.severity,
+        action: newRule.action,
+        materialId: newRule.materialId || null,
+      });
+      setRules((prev) => [...prev, res.data.rule]);
+      setAddingRuleFor(null);
+      setNewRule({ check: '', threshold: '', severity: 'warning', action: 'warn', materialId: '' });
+    } catch (err: any) {
+      setAddRuleError(err?.response?.data?.detail || 'Failed to create rule.');
+    } finally {
+      setAddingRuleSaving(false);
+    }
+  };
 
   const topTabs: { id: TopTab; label: string; icon: any }[] = [
     { id: 'global', label: 'Global Settings', icon: Gauge },
@@ -333,11 +370,12 @@ export default function AdminEngine() {
             </SectionCard>
           )}
 
-          <SectionCard title="DFM rules" note="Manufacturability checks for this process, plus any rule that applies to all processes (badged below).">
+          <SectionCard title="DFM rules" note="Manufacturability checks for this process, plus any rule that applies to all processes (badged below). A check can have one rule for all materials plus separate overrides per material — the material-specific one wins.">
             <table className="w-full">
               <thead>
                 <tr className="border-b border-border bg-muted/50 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
                   <th className="px-6 py-3">Check</th>
+                  <th className="px-6 py-3">Material</th>
                   <th className="px-6 py-3">Threshold</th>
                   <th className="px-6 py-3">Action</th>
                   <th className="px-6 py-3">Scope</th>
@@ -348,6 +386,13 @@ export default function AdminEngine() {
                 {rulesFor(tab).map((r) => (
                   <tr key={r.id} className={cn('hover:bg-muted/30', !r.isActive && 'opacity-50')}>
                     <td className="px-6 py-3 font-mono text-sm text-foreground">{r.check}</td>
+                    <td className="px-6 py-3">
+                      {r.material ? (
+                        <span className="text-sm text-foreground">{r.material.name}</span>
+                      ) : (
+                        <span className="text-xs text-muted-foreground italic">All materials</span>
+                      )}
+                    </td>
                     <td className="px-6 py-3">
                       {r.threshold != null ? (
                         <ValueCell
@@ -392,10 +437,79 @@ export default function AdminEngine() {
                   </tr>
                 ))}
                 {rulesFor(tab).length === 0 && (
-                  <tr><td colSpan={5} className="px-6 py-6 text-center text-sm text-muted-foreground">No DFM rules for this process yet.</td></tr>
+                  <tr><td colSpan={6} className="px-6 py-6 text-center text-sm text-muted-foreground">No DFM rules for this process yet.</td></tr>
                 )}
               </tbody>
             </table>
+
+            {addingRuleFor === tab ? (
+              <div className="p-4 border-t border-border space-y-3 bg-muted/20">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <input
+                    placeholder="check (e.g. thin_wall)"
+                    value={newRule.check}
+                    onChange={(e) => setNewRule((p) => ({ ...p, check: e.target.value }))}
+                    className="input-field text-sm"
+                  />
+                  <input
+                    placeholder="threshold (optional)"
+                    type="number" step="any"
+                    value={newRule.threshold}
+                    onChange={(e) => setNewRule((p) => ({ ...p, threshold: e.target.value }))}
+                    className="input-field text-sm"
+                  />
+                  <select
+                    value={newRule.severity}
+                    onChange={(e) => setNewRule((p) => ({ ...p, severity: e.target.value }))}
+                    className="input-field text-sm"
+                  >
+                    {['info', 'warning', 'critical'].map((s) => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                  <select
+                    value={newRule.action}
+                    onChange={(e) => setNewRule((p) => ({ ...p, action: e.target.value }))}
+                    className="input-field text-sm"
+                  >
+                    {['pass', 'warn', 'surcharge', 'consult', 'block'].map((a) => <option key={a} value={a}>{a}</option>)}
+                  </select>
+                  <select
+                    value={newRule.materialId}
+                    onChange={(e) => setNewRule((p) => ({ ...p, materialId: e.target.value }))}
+                    className="input-field text-sm"
+                  >
+                    <option value="">All materials</option>
+                    {materials.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                </div>
+                {addRuleError && <p className="text-xs text-destructive">{addRuleError}</p>}
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => submitNewRule(tab)}
+                    disabled={addingRuleSaving}
+                    className="btn-primary text-sm py-1.5 px-3"
+                  >
+                    {addingRuleSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                    Save rule
+                  </button>
+                  <button
+                    onClick={() => { setAddingRuleFor(null); setAddRuleError(null); }}
+                    className="btn-secondary text-sm py-1.5 px-3"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                onClick={() => setAddingRuleFor(tab)}
+                className="w-full flex items-center justify-center gap-2 p-3 border-t border-border text-sm text-primary hover:bg-muted/30 transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add rule for this process
+              </button>
+            )}
+
             <p className="px-6 py-3 text-xs text-muted-foreground border-t border-border">
               Actions: <b>warn</b> shows a banner · <b>surcharge</b> adds a charge · <b>consult</b> routes to internal review · <b>block</b> rejects the upload.
               Rule evaluation wiring lands in Phase 2–3; thresholds and actions configured here take effect then.
