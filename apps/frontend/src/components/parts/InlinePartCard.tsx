@@ -461,7 +461,7 @@ export function InlinePartCard({
       const analysis = {
         geometry: { volume_mm3: 25020, bounding_box: [34.7, 120.0, 21.7] },
         slicer: mockSlicer
-      };
+      } as any;
 
       setSlicerResult(analysis);
       onSlicerAnalyzed?.(mockSlicer);
@@ -479,7 +479,7 @@ export function InlinePartCard({
         calculatedPrice: 600.00,
         minimumApplied: false,
         charges: [
-          { label: 'Handling Fee', description: 'Standard handling & packaging', amount: 50.00 }
+          { key: 'handling', label: 'Handling Fee', description: 'Standard handling & packaging', amount: 50.00 }
         ]
       };
       // ------------------------------------------

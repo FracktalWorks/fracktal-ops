@@ -11,6 +11,7 @@ import {
   Loader2,
   TrendingUp,
   IndianRupee,
+  CheckCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
