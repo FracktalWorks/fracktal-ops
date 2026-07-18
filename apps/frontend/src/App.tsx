@@ -42,6 +42,9 @@ import AdminInfill from "@/pages/admin/AdminInfill";
 import AdminEngine from "@/pages/admin/AdminEngine";
 import AdminSettings from "@/pages/admin/AdminSettings";
 
+// Standalone public tools (no auth, no portal layout)
+import DfmCheckPage from "@/pages/DfmCheckPage";
+
 // Auth pages
 import NotFound from "@/pages/NotFound";
 import LoginPage from "@/pages/auth/LoginPage";
@@ -71,6 +74,8 @@ const router = createBrowserRouter(
         { path: "/projects", element: <ProjectsPage /> },
       ],
     },
+    // Standalone public tools (no auth, no portal layout)
+    { path: "/dfm-check", element: <DfmCheckPage /> },
     // Internal auth pages (no layout, standalone)
     { path: "/internal/login", element: <InternalLoginPage /> },
     { path: "/internal/register", element: <InternalRegister /> },

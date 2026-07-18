@@ -27,6 +27,12 @@ export default defineConfig(({ mode }) => ({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/dfm-api/, ""),
       },
+      // Proxy /dfm-v2-api → the standalone DFM Checker service on 8006
+      "/dfm-v2-api": {
+        target: "http://127.0.0.1:8006",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/dfm-v2-api/, ""),
+      },
     },
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),
