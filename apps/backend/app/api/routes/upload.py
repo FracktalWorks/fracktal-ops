@@ -4,9 +4,10 @@ import hashlib
 import logging
 from typing import List
 import httpx
-from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
+from fastapi import APIRouter, BackgroundTasks, UploadFile, File, HTTPException, status, Request
 from app.api.core.supabase import supabase
 from app.api.core.db import db
+from app.services.dfm_shadow import run_shadow_analysis
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -15,8 +16,14 @@ ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 MAX_FILE_SIZE = 40 * 1024 * 1024  # 40MB
 MAX_FILES_PER_UPLOAD = 50
 
+# Shared with the apps/dfm-v2 shadow call below so the two engines are compared
+# on identical thresholds — a mismatch here would look like a real engine
+# disagreement when it's actually just an apples-to-oranges parameter diff.
+DFM_OVERHANG_THRESHOLD_DEG = 45.0
+DFM_THIN_WALL_LIMIT_MM = 2.0
+
 @router.post("/upload")
-async def upload_files(request: Request, files: List[UploadFile] = File(...)):
+async def upload_files(request: Request, background_tasks: BackgroundTasks, files: List[UploadFile] = File(...)):
     if not supabase:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -100,8 +107,8 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
                             "file": (file.filename, content, file.content_type or "application/octet-stream")
                         }
                         dfm_data = {
-                            "overhangThreshold": "45",
-                            "thinWallLimit": "2",
+                            "overhangThreshold": str(DFM_OVERHANG_THRESHOLD_DEG),
+                            "thinWallLimit": str(DFM_THIN_WALL_LIMIT_MM),
                             "autoOrient": "true",
                         }
                         dfm_response = await client.post(
@@ -142,6 +149,14 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
                 uploaded_file_id = record.id
             except Exception as e:
                 logger.error(f"Failed to persist UploadedFile record for {file.filename}: {str(e)}")
+
+            # Shadow-mode: compare apps/dfm-v2 against the live apps/dfm result above,
+            # after the response is sent. Never affects analysis_result/dfm_result/pricing.
+            if ext == ".stl":
+                background_tasks.add_task(
+                    run_shadow_analysis, content, file.filename, uploaded_file_id, dfm_result,
+                    DFM_OVERHANG_THRESHOLD_DEG, DFM_THIN_WALL_LIMIT_MM,
+                )
 
             uploaded_files_info.append({
                 "original_name": file.filename,

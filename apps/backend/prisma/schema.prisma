@@ -232,8 +232,29 @@ model UploadedFile {
   analysisStatus AnalysisStatus  @default(pending)
   uploadedAt     DateTime        @default(now())
   jobItems       JobItem[]
+  dfmShadowResults DfmShadowResult[]
 
   @@map("uploaded_files")
+}
+
+// Shadow-mode observation: every STL upload additionally gets analyzed by
+// apps/dfm-v2 (the standalone DFM Checker) purely for comparison against the
+// live apps/dfm result already gating pricing/DfmRule actions. Never read by
+// any pricing/quoting code path — this is data collection to build confidence
+// before dfm-v2 is ever promoted to replace apps/dfm as the live engine.
+model DfmShadowResult {
+  id             String        @id @default(uuid()) @db.Uuid
+  uploadedFileId String?       @db.Uuid
+  uploadedFile   UploadedFile? @relation(fields: [uploadedFileId], references: [id])
+  verdict        String // "pass" | "warn" | "fail" — dfm-v2's worst-of-checks verdict
+  score          Int // dfm-v2's composite 0-100 score
+  checksJson     Json // dfm-v2's full CheckSummary[] list, verbatim
+  agreesWithLive Boolean // manifold + overhang(<10%) + thin-wall verdicts match the live apps/dfm result
+  liveDfmJson    Json? // the live apps/dfm result this was compared against, for later audit
+  error          String? // set if the dfm-v2 call itself failed (agreesWithLive is meaningless then)
+  createdAt      DateTime      @default(now())
+
+  @@map("dfm_shadow_results")
 }
 
 model Job {
