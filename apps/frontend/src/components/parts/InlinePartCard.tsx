@@ -19,6 +19,7 @@ import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
 import { analyzeFile as slicerAnalyze, uploadFiles, calculatePrice } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
+import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
 import {
   APPLICATION_CATEGORIES,
@@ -175,6 +176,29 @@ export function InlinePartCard({
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
   const localDfm = dfm;
+
+  // ── Full DFM Report (apps/dfm-v2) — visible, optional, does NOT affect
+  // pricing/DfmRule actions. Deliberately opt-in (not fetched automatically)
+  // since it's a separate service call the customer doesn't need by default.
+  const [dfmV2Requested, setDfmV2Requested] = useState(false);
+  const [dfmV2Loading, setDfmV2Loading] = useState(false);
+  const [dfmV2Report, setDfmV2Report] = useState<DFMReport | null>(null);
+  const [dfmV2Error, setDfmV2Error] = useState<string | null>(null);
+
+  const runFullDfmReport = async () => {
+    if (!rawFile) return;
+    setDfmV2Requested(true);
+    setDfmV2Loading(true);
+    setDfmV2Error(null);
+    try {
+      const report = await analyzeDfm({ file: rawFile, autoOrient: false });
+      setDfmV2Report(report);
+    } catch (err: any) {
+      setDfmV2Error(err?.response?.data?.detail || 'Full DFM report failed — try again.');
+    } finally {
+      setDfmV2Loading(false);
+    }
+  };
 
   // ── Application selection local state ─────────────────────────
   const deriveStep = (): SelectionStep => {
@@ -760,6 +784,53 @@ export function InlinePartCard({
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Full DFM Report (apps/dfm-v2) — optional, visible, does not affect pricing */}
+            {rawFile && (
+              <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
+                {!dfmV2Requested ? (
+                  <button
+                    type="button"
+                    onClick={runFullDfmReport}
+                    className="w-full flex items-center justify-center gap-1.5 text-primary hover:underline"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Get full DFM report (score, cavities, build-volume fit)
+                  </button>
+                ) : dfmV2Loading ? (
+                  <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Running full DFM report…
+                  </div>
+                ) : dfmV2Error ? (
+                  <p className="text-red-400">{dfmV2Error}</p>
+                ) : dfmV2Report ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold uppercase tracking-wider text-[10px] text-primary">Full DFM Report</span>
+                      <span className={cn(
+                        'font-mono font-bold',
+                        dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 50 ? 'text-amber-400' : 'text-red-400',
+                      )}>
+                        {dfmV2Report.score}/100
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {dfmV2Report.checks.map((c) => (
+                        <div key={c.name} className="flex items-center justify-between text-muted-foreground">
+                          <span>{c.name}</span>
+                          <span className={cn(
+                            c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
+                          )}>
+                            {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             )}
 
