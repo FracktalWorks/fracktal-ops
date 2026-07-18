@@ -51,6 +51,19 @@ interface PendingDialogState {
   incomingAnalyzed: AnalyzedFile[];
 }
 
+// Defensive guard against duplicate ids reaching currentJob.items — e.g. from
+// project data saved before the projects.py PATCH race fix, or stale local
+// project storage. Keeps the first occurrence so an already-hydrated item
+// (with rawFile/pricing) isn't dropped in favor of a bare reconstruction.
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
+}
+
 export default function CustomerHomePage() {
   const navigate = useNavigate();
   const {
@@ -227,7 +240,7 @@ export default function CustomerHomePage() {
       currentJob: {
         id: selectedProjId,
         status: 'configuring',
-        items: [...reconstructedItems, ...newItems],
+        items: dedupeById([...reconstructedItems, ...newItems]),
         createdAt: new Date(proj.savedAt),
         updatedAt: new Date(),
       },
@@ -903,7 +916,7 @@ export default function CustomerHomePage() {
           currentJob: {
             id: activeSessionProjectId,
             status: projData.status || 'configuring',
-            items: reconstructedItems,
+            items: dedupeById(reconstructedItems),
             createdAt: new Date(projData.savedAt || new Date()),
             updatedAt: new Date(),
           }
