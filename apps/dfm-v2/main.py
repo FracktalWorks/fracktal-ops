@@ -31,12 +31,17 @@ from checks.build_volume import check_build_volume
 from checks.orientation import auto_orient
 from models import DFMReport
 from scoring import build_report_summary
+from rate_limit import RateLimitMiddleware
 
 app = FastAPI(
     title="Fracktal DFM Checker",
     description="Standalone public Design-for-Manufacturing printability analysis for FDM 3D printing.",
     version="1.0.0",
 )
+
+# Public, unauthenticated, anonymous-upload endpoints — rate limit before CORS
+# so an over-limit caller gets a fast 429 without doing any real work.
+app.add_middleware(RateLimitMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
