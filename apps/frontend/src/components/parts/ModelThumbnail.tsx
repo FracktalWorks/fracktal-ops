@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { Box, Eye } from 'lucide-react';
+import { Box, RotateCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -222,14 +222,14 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
               className="absolute inset-0 w-full h-full object-contain group-hover:scale-110 group-hover:rotate-2 transition-transform duration-500"
             />
           ) : (
-            <Box className="h-12 w-12 text-gray-500 group-hover:text-primary/70 transition-colors" />
+            <Box className="h-12 w-12 text-purple-500 group-hover:text-primary/70 transition-colors" />
           )}
 
           {/* 3D View Mini Badge Overlay */}
           {modelUrl && (
-            <div className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-[#0B342B]/90 backdrop-blur-xs px-3 py-1 flex items-center justify-center gap-1.5 border border-emerald-500/20 transition-all duration-300 group-hover:bg-[#0B342B] group-hover:border-emerald-500/40">
-              <Eye className="h-3 w-3 text-emerald-400 group-hover:scale-110 transition-transform shadow-[0_0_8px_rgba(52,211,153,0.5)]" />
-              <span className="text-[10px] font-mono font-bold tracking-[0.2em] text-emerald-400 uppercase drop-shadow-[0_0_8px_rgba(52,211,153,0.5)]">3D View</span>
+            <div className="absolute bottom-1 right-1 rounded-full bg-[#0B342B]/90 backdrop-blur-xs px-2 py-0.5 flex items-center justify-center gap-1 border border-emerald-500/20 transition-all duration-300 group-hover:bg-[#0B342B] group-hover:border-emerald-500/40 shadow-sm">
+              <RotateCcw className="h-2.5 w-2.5 text-emerald-400 group-hover:scale-110 transition-transform shadow-[0_0_8px_rgba(52,211,153,0.5)]" />
+              <span className="text-[8px] font-mono font-bold tracking-[0.1em] text-emerald-400 uppercase drop-shadow-[0_0_8px_rgba(52,211,153,0.5)]">Flip Card</span>
             </div>
           )}
         </>

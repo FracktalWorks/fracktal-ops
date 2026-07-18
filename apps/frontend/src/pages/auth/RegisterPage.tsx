@@ -5,7 +5,7 @@ import { registerUser } from '@/lib/api';
 import { useUIStore } from '@/store/uiStore';
 import { User, Building2, Mail, Lock, ArrowRight, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-
+import { BrandLogo } from '@/components/layout/BrandLogo';
 export default function RegisterPage() {
   const navigate = useNavigate();
   const setCredentials = useAuthStore((state) => state.setCredentials);
@@ -62,6 +62,9 @@ export default function RegisterPage() {
   return (
     <div className="flex min-h-[calc(100vh-64px)] flex-col justify-center py-12 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
+        <div className="flex justify-center mb-6">
+          <BrandLogo />
+        </div>
         <h2 className="mt-6 text-center text-3xl font-bold tracking-tight text-foreground">
           Create an account
         </h2>

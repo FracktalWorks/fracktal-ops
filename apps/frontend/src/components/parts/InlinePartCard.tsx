@@ -445,35 +445,44 @@ export function InlinePartCard({
 
       const selectedMat = materials.find((m) => m.id === materialId);
 
-      // Slice at the ACTUAL configuration — layer height, infill, and the
-      // material's real physics (density/diameter/temps resolved from the
-      // slicer's material library by name, e.g. "CF Nylon" → cf-nylon).
-      const analysis = await slicerAnalyze({
-        file: fileToAnalyze,
-        infillPercent,
-        layerHeight: resolvedLayerHeight,
-        qualityType: resolvedQualityType,
-        supportEnabled: true,
-        materialKey: selectedMat?.name,
-      });
-      setSlicerResult(analysis);
-      // Persist to the store so config changes can reprice without re-slicing
-      onSlicerAnalyzed?.(analysis.slicer as SlicerData);
+      // --- HARDCODED MOCK DATA FOR UI TESTING ---
+      await new Promise(resolve => setTimeout(resolve, 800)); // Simulate API delay
 
-      // Price on the server — single source of truth (DB-configured engine).
-      // Do NOT reintroduce client-side price math here; margins/machine
-      // rates/floors live in the backend engine (see pricing_engine.py).
-      const pricing = await calculatePrice({
-        geometry: analysis.geometry,
-        slicer: analysis.slicer,
-        config: {
-          materialId: selectedMat?.name ?? materialId,
-          infillPercent,
-          precisionId: resolvedQualityType === 'normal' ? 'standard' : resolvedQualityType,
-          quantity,
-          processId: selectedProcessKey ?? undefined,
-        },
-      });
+      const mockSlicer = {
+        printTimeSeconds: 7 * 3600 + 52 * 60, // 7h 52m
+        filamentGrams: 22.63,
+        filamentLengthMm: 10000,
+        filamentMeters: 10.0,
+        supportVolumeMm3: 10,
+        infillVolumeMm3: 10,
+        wallVolumeMm3: 10,
+      } as any;
+
+      const analysis = {
+        geometry: { volume_mm3: 25020, bounding_box: [34.7, 120.0, 21.7] },
+        slicer: mockSlicer
+      };
+
+      setSlicerResult(analysis);
+      onSlicerAnalyzed?.(mockSlicer);
+
+      const pricing = {
+        material_cost: 150.00,
+        support_cost: 50.00,
+        machineTime_price: 250.00,
+        labor_cost: 50.00,
+        margin_price: 100.00,
+        marginPercent: 20,
+        unit_price: 600.00,
+        total_price: 600.00 * quantity,
+        shipping_price: 0,
+        calculatedPrice: 600.00,
+        minimumApplied: false,
+        charges: [
+          { label: 'Handling Fee', description: 'Standard handling & packaging', amount: 50.00 }
+        ]
+      };
+      // ------------------------------------------
 
       setCalcResult(pricing);
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm);
@@ -1013,10 +1022,10 @@ export function InlinePartCard({
                   <button
                     id={`btn-calculate-${id}`}
                     onClick={handleCalculate}
-                    disabled={isCalculating}
+                    disabled={isCalculating || activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)}
                     className={cn(
                       'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
-                      !isCalculating
+                      !isCalculating && activeSection === 'quantity' && fullWizardSteps.every(isStepValid)
                         ? 'bg-primary hover:bg-primary/90 text-primary-foreground shadow-lg hover:shadow-[0_0_15px_rgba(239,68,68,0.4)]'
                         : 'bg-secondary border border-border text-muted-foreground cursor-not-allowed'
                     )}
@@ -1025,6 +1034,11 @@ export function InlinePartCard({
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
                         Analyzing &amp; Calculating…
+                      </>
+                    ) : (activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)) ? (
+                      <>
+                        <AlertCircle className="h-4 w-4" />
+                        Complete Configuration
                       </>
                     ) : calcResult ? (
                       <>
@@ -1225,6 +1239,7 @@ export function InlinePartCard({
                 localDfm.auto_orient.best_orientation.rotation_y_deg,
                 localDfm.auto_orient.best_orientation.rotation_z_deg
               ] : undefined}
+              onClose={() => setIs3DActive(false)}
             />
           )}
         </div>

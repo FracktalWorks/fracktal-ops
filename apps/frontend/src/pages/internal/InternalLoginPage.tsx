@@ -3,8 +3,9 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
 import { loginInternalUser } from '@/lib/api';
 import { useUIStore } from '@/store/uiStore';
-import { Mail, Lock, ArrowRight, Loader2, Hexagon } from 'lucide-react';
+import { Mail, Lock, ArrowRight, Loader2, Shield } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { BrandLogo } from '@/components/layout/BrandLogo';
 
 export default function InternalLoginPage() {
   const navigate = useNavigate();
@@ -50,9 +51,11 @@ export default function InternalLoginPage() {
       <div className="w-full max-w-md space-y-8">
         {/* Header */}
         <div className="text-center">
-          <div className="mx-auto flex h-16 w-16 items-center justify-center">
-            <img src="/fracktal-icon.png" alt="Fracktal" className="h-full w-full object-contain block dark:hidden" />
-            <img src="/fracktal-icon-dark.png" alt="Fracktal" className="h-full w-full object-contain hidden dark:block" />
+          <div className="flex justify-center mb-6">
+            <BrandLogo />
+          </div>
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-xl bg-primary/10">
+            <Shield className="h-8 w-8 text-amber-500" />
           </div>
           <h2 className="mt-6 text-3xl font-bold tracking-tight text-foreground">
             Internal Portal

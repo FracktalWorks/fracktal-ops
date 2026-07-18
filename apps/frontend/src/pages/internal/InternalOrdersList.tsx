@@ -32,7 +32,7 @@ interface Order {
 }
 
 const statusConfig: Record<string, { label: string; color: string; icon: any }> = {
-  placed:         { label: 'Placed',        color: 'bg-amber-500/10 text-amber-500',      icon: Clock },
+  placed:         { label: 'Placed',        color: 'bg-success/10 text-success',          icon: CheckCircle },
   confirmed:      { label: 'Confirmed',     color: 'bg-blue-500/10 text-blue-500',        icon: CheckCircle },
   in_production:  { label: 'In Production', color: 'bg-cyan-500/10 text-cyan-500',        icon: Factory },
   quality_check:  { label: 'Quality Check', color: 'bg-purple-500/10 text-purple-500',    icon: CheckCircle },

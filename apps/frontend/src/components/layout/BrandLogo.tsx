@@ -41,7 +41,6 @@ export function BrandLogo({ collapsed = false, portalTitle = "Customer Portal", 
               />
             </div>
           </div>
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
         </div>
       ) : (
         <div className="flex flex-col justify-center gap-2 transition-all duration-300">
@@ -59,16 +58,6 @@ export function BrandLogo({ collapsed = false, portalTitle = "Customer Portal", 
             />
           </div>
 
-          {/* Subtitle / Telemetry Badge */}
-          <div className="flex items-center gap-2 mt-1">
-            <span className="relative flex h-1.5 w-1.5 shrink-0">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500 shadow-[0_0_6px_#10b981]" />
-            </span>
-            <span className="text-[10px] font-mono font-bold uppercase tracking-[0.28em] text-muted-foreground/85 transition-colors duration-300 group-hover:text-primary">
-              {portalTitle}
-            </span>
-          </div>
         </div>
       )}
     </div>
