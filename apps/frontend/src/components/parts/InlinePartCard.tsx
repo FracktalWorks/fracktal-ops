@@ -191,7 +191,10 @@ export function InlinePartCard({
     setDfmV2Loading(true);
     setDfmV2Error(null);
     try {
-      const report = await analyzeDfm({ file: rawFile, autoOrient: false });
+      // Match the live apps/dfm panel's thresholds (analyzeDFM in lib/api.ts)
+      // so the two panels are comparable — dfm-v2's own defaults (0.4mm/45deg)
+      // differ and made an identical part look like a genuine disagreement.
+      const report = await analyzeDfm({ file: rawFile, autoOrient: false, thinWallLimit: 2, overhangThreshold: 45 });
       setDfmV2Report(report);
     } catch (err: any) {
       setDfmV2Error(err?.response?.data?.detail || 'Full DFM report failed — try again.');
