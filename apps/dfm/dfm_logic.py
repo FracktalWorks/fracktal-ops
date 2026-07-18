@@ -33,6 +33,19 @@ from models import (
 )
 
 
+def ensure_nonempty_mesh(mesh: trimesh.Trimesh, context: str = "uploaded file") -> None:
+    """trimesh.load() can succeed but return a mesh with zero vertices (e.g. a
+    corrupted/empty STL export) — mesh.bounds is then None, and every check
+    below subscripts it directly (mesh.bounds[0][2] etc.), which crashes with
+    a raw 'NoneType' object is not subscriptable instead of a clear error.
+    Call this right after loading any mesh from user input."""
+    if mesh.bounds is None or len(mesh.vertices) == 0:
+        raise ValueError(
+            f"The {context} has no valid geometry (empty or corrupted mesh) — "
+            "re-export the STL and try again."
+        )
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 1. OVERHANG DETECTION
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -269,6 +282,7 @@ async def auto_orient(
     import httpx
 
     original_mesh = trimesh.load(stl_path, force="mesh")
+    ensure_nonempty_mesh(original_mesh, "STL file")
 
     # Compute original overhang
     original_result = analyze_overhangs(original_mesh.copy(), threshold_angle_deg)
@@ -688,6 +702,7 @@ async def run_full_analysis(
         printability_score, recommendations.
     """
     mesh = trimesh.load(stl_path, force="mesh")
+    ensure_nonempty_mesh(mesh, "STL file")
 
     # Run the 3 geometry-only checks
     overhang_result = analyze_overhangs(mesh, overhang_threshold_deg)

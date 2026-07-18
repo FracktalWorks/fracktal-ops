@@ -12,6 +12,7 @@ Provides 5 endpoints:
   GET  /health        — Health check
 """
 
+import logging
 import os
 import tempfile
 
@@ -32,6 +33,7 @@ from dfm_logic import (
     check_thin_walls,
     check_manifold,
     run_full_analysis,
+    ensure_nonempty_mesh,
 )
 
 app = FastAPI(
@@ -43,6 +45,8 @@ app = FastAPI(
     ),
     version="2.0.0",
 )
+
+logger = logging.getLogger("uvicorn")
 
 # CORS Setup
 app.add_middleware(
@@ -79,6 +83,10 @@ def _load_mesh(stl_path: str) -> trimesh.Trimesh:
         mesh = trimesh.load(stl_path, force="mesh")
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to parse STL file: {e}")
+    try:
+        ensure_nonempty_mesh(mesh)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     return mesh
 
 
@@ -135,7 +143,11 @@ async def analyze_full(
         return DFMAnalysisResponse(**result)
     except HTTPException:
         raise
+    except ValueError as e:
+        # Bad input geometry (e.g. empty/corrupted mesh) — not a service bug.
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
+        logger.exception(f"DFM analysis failed unexpectedly for {file.filename}")
         raise HTTPException(status_code=500, detail=f"DFM analysis failed: {e}")
     finally:
         if os.path.exists(temp_path):
@@ -196,6 +208,8 @@ async def analyze_auto_orient(
             slicer_service_url=slicer_url,
             slicer_config=slicer_config,
         )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
