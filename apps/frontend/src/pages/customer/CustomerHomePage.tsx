@@ -1171,8 +1171,6 @@ export default function CustomerHomePage() {
                     <Upload className="h-6 w-6 text-muted-foreground transition-colors group-hover:text-primary" />
                   </div>
                 </div>
-                  </div>
-                </div>
 
                 <div className="mb-4">
                   <h2 className="text-base sm:text-lg font-bold text-foreground tracking-tight mb-1">
@@ -1351,7 +1349,6 @@ export default function CustomerHomePage() {
                   <div className="flex flex-col items-center">
                     <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-secondary border border-border transition-all duration-300 group-hover:scale-105 group-hover:border-primary/30 group-hover:bg-primary/5">
                       <FileText className="h-8 w-8 text-muted-foreground transition-colors duration-300 group-hover:text-primary" />
-                    </div>
                     </div>
 
                     <h3 className="text-xl font-semibold text-foreground mb-2">
