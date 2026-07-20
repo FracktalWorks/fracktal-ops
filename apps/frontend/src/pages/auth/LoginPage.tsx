@@ -5,7 +5,7 @@ import { loginUser } from '@/lib/api';
 import { useUIStore } from '@/store/uiStore';
 import { Mail, Lock, ArrowRight, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-
+import { BrandLogo } from '@/components/layout/BrandLogo';
 export default function LoginPage() {
   const navigate = useNavigate();
   const setCredentials = useAuthStore((state) => state.setCredentials);
@@ -52,6 +52,9 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-[calc(100vh-64px)] flex-col justify-center py-12 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
+        <div className="flex justify-center mb-6">
+          <BrandLogo />
+        </div>
         <h2 className="mt-6 text-center text-3xl font-bold tracking-tight text-foreground">
           Sign in to your account
         </h2>
@@ -103,7 +106,7 @@ export default function LoginPage() {
             <Button
               type="submit"
               disabled={isLoading}
-              className="w-full rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground py-6 flex items-center justify-center gap-2 transition-all shadow-lg hover:shadow-primary/25"
+              className="w-full rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground py-6 flex items-center justify-center gap-2 transition-all shadow-lg hover:shadow-[0_0_15px_rgba(239,68,68,0.4)] hover:-translate-y-0.5"
             >
               {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Sign in'}
               {!isLoading && <ArrowRight className="w-5 h-5" />}

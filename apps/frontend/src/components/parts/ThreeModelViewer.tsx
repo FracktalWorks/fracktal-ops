@@ -1,6 +1,6 @@
 import { Suspense, useRef, useState, useEffect } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
-import { OrbitControls, GizmoHelper, GizmoViewcube, Center, Environment } from '@react-three/drei';
+import { OrbitControls, GizmoHelper, GizmoViewcube, GizmoViewport, Center, Environment } from '@react-three/drei';
 import { Box, Circle, Info } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { STLModel, PlaceholderModel } from './STLModel';
@@ -129,6 +129,9 @@ export function ThreeModelViewer({
                 strokeColor="#555"
                 hoverColor="#10b981"
               />
+              <group position={[-1.5, -1.5, 0]} scale={0.6}>
+                <GizmoViewport axisColors={['#ff3366', '#33ff66', '#3366ff']} labelColor="white" />
+              </group>
             </GizmoHelper>
 
             {/* Camera controller for orientation */}

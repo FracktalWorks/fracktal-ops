@@ -10,7 +10,7 @@ import {
   Clock,
   ArrowLeft,
   Calendar,
-  DollarSign,
+  IndianRupee,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 

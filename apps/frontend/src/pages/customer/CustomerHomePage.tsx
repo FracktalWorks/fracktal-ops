@@ -18,6 +18,7 @@ import {
   Package,
   ChevronLeft,
   ChevronRight,
+  X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
@@ -121,6 +122,9 @@ export default function CustomerHomePage() {
   const [enteringCardIds, setEnteringCardIds] = useState<Set<string>>(new Set());
   const [active3DId, setActive3DId] = useState<string | null>(null);
   const [submittingHelpId, setSubmittingHelpId] = useState<string | null>(null);
+  const [selectedForBulk, setSelectedForBulk] = useState<Set<string>>(new Set());
+  const [currentPage, setCurrentPage] = useState(1);
+  const ITEMS_PER_PAGE = 10;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const geometryHashes = useRef<Set<string>>(new Set());
@@ -532,6 +536,39 @@ export default function CustomerHomePage() {
   const handleRemoveFile = (fileId: string) => {
     setFiles((prev) => prev.filter((f) => f.id !== fileId));
     removeFileFromJob(fileId);
+  };
+
+  const handleRetryAnalysis = (fileId: string) => {
+    const fileWithStatus = files.find(f => f.id === fileId);
+    if (!fileWithStatus) return;
+    setFiles(prev => prev.map(f => f.id === fileId ? { ...f, status: 'analyzing', error: undefined } : f));
+    analyzeFile(fileWithStatus);
+  };
+
+  const handleToggleBulkSelect = (id: string, selected: boolean) => {
+    setSelectedForBulk(prev => {
+      const next = new Set(prev);
+      if (selected) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const handleSelectAll = (selected: boolean) => {
+    if (selected) setSelectedForBulk(new Set(jobItems.map(i => i.id)));
+    else setSelectedForBulk(new Set());
+  };
+
+  const handleBulkApplyMaterial = (materialId: string) => {
+    selectedForBulk.forEach(id => {
+      handleConfigChange(id, { materialId });
+    });
+  };
+
+  const handleBulkApplyInfill = (infillPercent: number) => {
+    selectedForBulk.forEach(id => {
+      handleConfigChange(id, { infillPercent });
+    });
   };
 
   const handleConfigChange = (itemId: string, config: any) => {
@@ -1028,12 +1065,9 @@ export default function CustomerHomePage() {
   return (
     <div className="min-h-screen bg-transparent pb-32 transition-colors duration-300">
 
-      {/* Floating Glassmorphic Header Card */}
-      <div className="relative z-30 max-w-7xl mx-auto px-4 pt-4 mb-8 transition-all duration-300">
-        <div className="group relative rounded-2xl bg-gradient-to-r from-card/95 via-card/90 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/70 p-6 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_10px_35px_rgba(0,0,0,0.25)] transition-all duration-500 hover:border-primary/60 hover:shadow-[0_12px_35px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_35px_hsl(var(--primary)/0.25)] hover:-translate-y-0.5 overflow-hidden">
-          {/* Ambient light effects inside card */}
-          <div className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full bg-primary/15 blur-[70px] transition-all duration-500 group-hover:bg-primary/25 group-hover:scale-125 opacity-70" />
-          <div className="pointer-events-none absolute -left-20 -bottom-20 h-52 w-52 rounded-full bg-accent/15 blur-[70px] transition-all duration-500 group-hover:bg-accent/25 group-hover:scale-125 opacity-50" />
+      {/* Header Card */}
+      <div className="relative z-30 max-w-7xl mx-auto px-4 pt-4 mb-8">
+        <div className="rounded-2xl bg-card border border-border p-6 transition-colors hover:border-primary">
           
           <div className="relative z-10">
             {activeSessionProjectId && projects.some((p) => p.id === activeSessionProjectId) ? (
@@ -1128,19 +1162,12 @@ export default function CustomerHomePage() {
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               className={cn(
-                'group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-6 sm:p-8 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_12px_40px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden mb-5',
-                isDragging && 'border-primary bg-primary/15 shadow-[0_0_50px_hsl(var(--primary)/0.4)] scale-[1.01]'
+                'group relative w-full rounded-2xl bg-card border border-border hover:border-primary p-4 sm:p-6 text-center transition-colors mb-5',
+                isDragging && 'border-primary bg-primary/5'
               )}
             >
-              {/* Background ambient neon orbs */}
-              <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
-              <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-accent/20 blur-[80px] transition-all duration-700 group-hover:bg-accent/30 group-hover:scale-125 opacity-40" />
-
               {/* Laser Scan Line when processing CAD files */}
               {isProcessing && <div className="scan-laser" />}
-
-              {/* Glowing decorative grid pattern */}
-              <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none opacity-50" />
 
               <input
                 ref={fileInputRef}
@@ -1152,31 +1179,29 @@ export default function CustomerHomePage() {
               />
 
               <div className="relative z-10 flex flex-col items-center">
-                {/* Neon pulsing icon container */}
-                <div className="relative mb-4">
-                  <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
-                  <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
-                    <Upload className="h-7 w-7 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
+                <div className="mb-3">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-secondary border border-border transition-colors group-hover:border-primary group-hover:bg-primary/10">
+                    <Upload className="h-6 w-6 text-muted-foreground transition-colors group-hover:text-primary" />
                   </div>
                 </div>
 
-                <div className="mb-5">
-                  <h2 className="text-lg sm:text-xl font-extrabold text-foreground tracking-tight mb-1 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+                <div className="mb-4">
+                  <h2 className="text-base sm:text-lg font-bold text-foreground tracking-tight mb-1">
                     Drag and drop files or Click to upload
                   </h2>
-                  <p className="text-xs text-muted-foreground max-w-2xl mx-auto leading-relaxed font-sans mb-1">
+                  <p className="text-[11px] sm:text-xs text-muted-foreground max-w-2xl mx-auto leading-relaxed font-sans mb-1">
                     Supported file formats: {ACCEPTED_EXTENSIONS.join(', ')}
                   </p>
-                  <p className="text-xs text-primary/80 font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
+                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
                 </div>
 
                 <button
                   onClick={() => fileInputRef.current?.click()}
-                  className="btn-3d group/btn relative inline-flex items-center gap-2 px-6 py-2.5 rounded-2xl font-semibold text-sm transition-all duration-300 shadow-[0_0_25px_hsl(var(--primary)/0.3)] hover:shadow-[0_0_35px_hsl(var(--primary)/0.5)] hover:scale-105 active:scale-95 overflow-hidden border border-primary/40 bg-gradient-to-r from-primary via-primary to-primary/90 text-primary-foreground"
+                  className="inline-flex items-center gap-2 px-5 py-2 rounded-xl font-semibold text-sm transition-colors border border-primary bg-primary text-primary-foreground hover:bg-primary/90 active:scale-95"
                 >
-                  <Upload className="h-4 w-4 transition-transform duration-300 group-hover/btn:-translate-y-0.5" />
+                  <Upload className="h-4 w-4" />
                   <span>Choose Files</span>
-                  <ChevronRight className="h-4 w-4 transition-transform duration-300 group-hover/btn:translate-x-1" />
+                  <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
             </div>
@@ -1184,10 +1209,58 @@ export default function CustomerHomePage() {
             {/* Parts Grid */}
             {jobItems.length > 0 && (
               <div>
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold text-foreground tracking-wide">
-                    Configure Your Parts ({jobItems.length})
-                  </h2>
+                <div className="flex items-center justify-between mb-4 flex-wrap gap-4">
+                  <div className="flex items-center gap-4 flex-wrap">
+                    <label className="flex items-center gap-2 cursor-pointer bg-card px-3 py-1.5 rounded-lg border border-border shadow-sm hover:border-primary/50 transition-colors">
+                      <input 
+                        type="checkbox" 
+                        checked={selectedForBulk.size === jobItems.length && jobItems.length > 0}
+                        onChange={(e) => handleSelectAll(e.target.checked)}
+                        className="w-4 h-4 rounded border-gray-400 bg-black/20 text-primary focus:ring-primary cursor-pointer"
+                      />
+                      <span className="text-sm font-medium text-muted-foreground">Select All</span>
+                    </label>
+                    <h2 className="text-lg font-semibold text-foreground tracking-wide">
+                      Configure Your Parts ({jobItems.length})
+                    </h2>
+                    
+                    {selectedForBulk.size > 0 && (
+                      <div className="flex items-center gap-3 bg-primary/10 px-4 py-2 rounded-xl border border-primary/20">
+                        <span className="text-sm font-medium text-primary">{selectedForBulk.size} selected</span>
+                        
+                        <div className="h-4 w-px bg-primary/20" />
+                        
+                        <select 
+                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer max-w-[150px] truncate"
+                          onChange={(e) => handleBulkApplyMaterial(e.target.value)}
+                          value=""
+                        >
+                          <option value="" disabled>Apply Material...</option>
+                          {materials.map(m => (
+                            <option key={m.id} value={m.id}>{m.name}</option>
+                          ))}
+                        </select>
+                        
+                        <select 
+                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer max-w-[150px] truncate"
+                          onChange={(e) => handleBulkApplyInfill(Number(e.target.value))}
+                          value=""
+                        >
+                          <option value="" disabled>Apply Infill...</option>
+                          {infillOptions.map(o => (
+                            <option key={o.id} value={o.percent}>{o.percent}%</option>
+                          ))}
+                        </select>
+                        
+                        <button 
+                          onClick={() => setSelectedForBulk(new Set())}
+                          className="p-1 hover:bg-primary/20 rounded-md transition-colors text-primary"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                   {isProcessing && (
                     <div className="flex items-center gap-2 text-sm text-gray-400">
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -1196,9 +1269,9 @@ export default function CustomerHomePage() {
                   )}
                 </div>
 
-            <div className="max-h-[calc(100vh-320px)] overflow-y-auto pr-2 pb-6">
+            <div className="pr-2 pb-6">
               <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-                {jobItems.map((item) => {
+                {jobItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((item) => {
                   const isSelected = item.id === selectedItemId;
                   return (
                     <div
@@ -1249,40 +1322,52 @@ export default function CustomerHomePage() {
                         isHelpLoading={submittingHelpId === item.id}
                         show3D={active3DId === item.id}
                         onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
+                        onRetry={() => handleRetryAnalysis(item.id)}
+                        isSelectedForBulk={selectedForBulk.has(item.id)}
+                        onSelectForBulk={(selected) => handleToggleBulkSelect(item.id, selected)}
                       />
                     </div>
                   );
                 })}
               </div>
+              {jobItems.length > ITEMS_PER_PAGE && (
+                <div className="flex items-center justify-center gap-4 mt-8 pb-4">
+                  <button
+                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                    className="p-2 rounded-lg border border-border bg-card disabled:opacity-50 hover:bg-secondary transition-colors"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <span className="text-sm font-medium text-foreground">
+                    Page {currentPage} of {Math.ceil(jobItems.length / ITEMS_PER_PAGE)}
+                  </span>
+                  <button
+                    onClick={() => setCurrentPage(p => Math.min(Math.ceil(jobItems.length / ITEMS_PER_PAGE), p + 1))}
+                    disabled={currentPage === Math.ceil(jobItems.length / ITEMS_PER_PAGE)}
+                    className="p-2 rounded-lg border border-border bg-card disabled:opacity-50 hover:bg-secondary transition-colors"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
 
-            {/* Ultra-Premium Glassmorphic Launchpad Empty State */}
+            {/* Simple Empty State */}
             {jobItems.length === 0 && !isProcessing && (
-              <div>
-                <div className="group relative max-w-2xl mx-auto rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-6 sm:p-8 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_12px_40px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
-                  {/* Background ambient neon orbs */}
-                  <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
-                  <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-accent/20 blur-[80px] transition-all duration-700 group-hover:bg-accent/30 group-hover:scale-125 opacity-40" />
-
-                  {/* Glowing decorative grid pattern */}
-                  <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none opacity-50" />
-
-                  <div className="relative z-10 flex flex-col items-center">
-                    {/* Neon pulsing icon container */}
-                    <div className="relative mb-4">
-                      <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
-                      <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
-                        <FileText className="h-7 w-7 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
-                      </div>
+              <div className="py-6">
+                <div className="group max-w-2xl mx-auto rounded-3xl bg-card border border-border p-8 sm:p-12 text-center shadow-sm hover:border-primary/60 transition-all duration-300">
+                  <div className="flex flex-col items-center">
+                    <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-secondary border border-border transition-all duration-300 group-hover:scale-105 group-hover:border-primary/30 group-hover:bg-primary/5">
+                      <FileText className="h-8 w-8 text-muted-foreground transition-colors duration-300 group-hover:text-primary" />
                     </div>
 
-                    {/* Typography */}
-                    <h3 className="text-lg font-extrabold text-foreground tracking-tight mb-1 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+                    <h3 className="text-xl font-semibold text-foreground mb-2">
                       No Files Uploaded Yet
                     </h3>
-                    <p className="text-xs text-muted-foreground max-w-sm leading-relaxed font-sans">
+                    <p className="text-sm text-muted-foreground max-w-sm">
                       Upload your 3D CAD files above to begin instant AI manufacturing analysis and pricing.
                     </p>
                   </div>
@@ -1306,11 +1391,11 @@ export default function CustomerHomePage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-4 max-h-[60vh] overflow-y-auto pr-2">
+          <div className="space-y-4 py-4 max-h-[60vh] overflow-y-auto px-1 pr-2 -mx-1">
             {pendingRenameFiles.map((file, idx) => {
               const ext = file.name.split('.').pop();
               return (
-                <div key={idx} className="space-y-1.5">
+                <div key={idx} className="space-y-1.5 px-1">
                   <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     File {idx + 1}
                   </label>
@@ -1323,7 +1408,7 @@ export default function CustomerHomePage() {
                       placeholder="Enter file name"
                       autoFocus={idx === 0}
                     />
-                    <span className="text-sm font-medium text-muted-foreground bg-secondary px-3 py-2.5 rounded-xl border border-border">
+                    <span className="shrink-0 text-sm font-medium text-muted-foreground bg-secondary px-3 py-2.5 rounded-xl border border-border">
                       .{ext}
                     </span>
                   </div>

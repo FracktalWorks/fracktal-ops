@@ -1,6 +1,6 @@
 import { Suspense, useRef, useState, useEffect, useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Environment, Grid, Center } from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
@@ -186,6 +186,25 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       />
 
       <Environment preset="city" />
+
+      {/* 3D View Cube / Gizmo */}
+      <GizmoHelper
+        alignment="bottom-right"
+        margin={[60, 60]}
+      >
+        <GizmoViewcube
+          color="rgba(168, 85, 247, 0.2)"
+          strokeColor="#ff007f"
+          textColor="#ff007f"
+          hoverColor="rgba(34, 211, 238, 0.4)"
+          opacity={0.8}
+          font="900 24px sans-serif"
+        />
+        {/* Offset the viewport so it doesn't overlap the cube's text */}
+        <group position={[-1.5, -1.5, 0]} scale={0.6}>
+          <GizmoViewport axisColors={['#ff3366', '#33ff66', '#3366ff']} labelColor="white" />
+        </group>
+      </GizmoHelper>
     </>
   );
 }
@@ -216,9 +235,10 @@ export interface ModelViewerProps {
   fileName?: string;
   materialDensity?: number; // g/cm³ — defaults to PLA (1.24)
   rotationDeg?: [number, number, number];
+  onClose?: () => void;
 }
 
-export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg }: ModelViewerProps) {
+export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, onClose }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [modelStats, setModelStats] = useState<{
@@ -405,23 +425,23 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         </div>
 
         {/* Stats Block */}
-        <div className="border-t border-border/40 bg-card px-4 pt-4 pb-5 flex flex-wrap gap-3 items-center shrink-0 z-10">
-          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
+        <div className="border-t border-border/40 bg-card px-4 pt-4 pb-5 flex flex-wrap justify-center gap-3 items-center shrink-0 z-10">
+          
+          {onClose && (
+            <button
+              onClick={onClose}
+              className="flex items-center gap-2 rounded-lg bg-background/60 border border-border/50 px-3 py-2 text-muted-foreground shadow-sm hover:bg-muted/50 hover:text-foreground transition-colors"
+              title="Flip back to details"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span className="text-[10px] uppercase tracking-wider font-medium">Flip Card</span>
+            </button>
+          )}
+
+          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2 text-center shadow-sm">
             <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Volume</div>
             <div className="text-sm font-mono text-foreground whitespace-nowrap">
               {modelStats ? modelStats.volumeCm3.toFixed(2) : '—'} cm³
-            </div>
-          </div>
-          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Density</div>
-            <div className="text-sm font-mono text-foreground whitespace-nowrap">
-              {materialDensity.toFixed(2)} g/cm³
-            </div>
-          </div>
-          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Mass</div>
-            <div className="text-sm font-mono text-foreground whitespace-nowrap">
-              {modelStats ? (modelStats.volumeCm3 * materialDensity).toFixed(2) : '—'} g
             </div>
           </div>
         </div>

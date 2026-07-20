@@ -4,8 +4,8 @@ import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 
 // ── Base URLs ──────────────────────────────────────────────────────────────
 // Backend: use env var or relative /api (proxied by Vite or same origin in prod)
-const BACKEND_BASE_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
-const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || (import.meta.env.DEV ? '/slicer-api' : '/slicer-api');
+const BACKEND_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || '/slicer-api';
 
 // Slicer & Pricing: use Vite proxy paths so the browser makes same-origin
 // requests (no CORS). The proxy rewrites /slicer-api → :8003 and
@@ -210,28 +210,13 @@ export interface CalculateRequest {
  * Returns a full price breakdown for the part.
  */
 export const calculatePrice = async (request: CalculateRequest): Promise<PricingBreakdown> => {
-  const response = await apiClient.post<{
-    total_price: number;
-    unit_price: number;
-    shipping_price: number;
-    break_down: {
-      material_cost: number;
-      machineTime_price: number;
-      support_cost: number;
-      labor_cost: number;
-    };
-    margin_price: number;
-    marginPercent: number;
-    calculatedPrice: number;
-    minimumApplied: boolean;
-  }>('/pricing/calculate', request);
-
+  const response = await apiClient.post<any>('/pricing/calculate', request);
   const d = response.data;
   return {
-    material_cost: d.break_down.material_cost,
-    machineTime_price: d.break_down.machineTime_price,
-    support_cost: d.break_down.support_cost,
-    labor_cost: d.break_down.labor_cost,
+    material_cost: d.break_down?.material_cost ?? d.material_cost ?? 0,
+    machineTime_price: d.break_down?.machineTime_price ?? d.machineTime_price ?? 0,
+    support_cost: d.break_down?.support_cost ?? d.support_cost ?? 0,
+    labor_cost: d.break_down?.labor_cost ?? d.labor_cost ?? 0,
     margin_price: d.margin_price,
     marginPercent: d.marginPercent,
     unit_price: d.unit_price,
@@ -239,6 +224,8 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
     shipping_price: d.shipping_price,
     calculatedPrice: d.calculatedPrice,
     minimumApplied: d.minimumApplied,
+    charges: d.charges,
+    totalCharges: d.totalCharges,
   };
 };
 

@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+import json
 
 router = APIRouter()
 
@@ -49,6 +50,9 @@ async def get_materials():
         materials = await db.material.find_many(
             order={"createdAt": "desc"},
         )
+        for mat in materials:
+            if hasattr(mat, 'colors') and isinstance(mat.colors, str):
+                mat.colors = json.loads(mat.colors)
         return {"materials": materials}
     except Exception as e:
         raise HTTPException(
@@ -78,7 +82,7 @@ async def create_material(body: MaterialCreate):
         material = await db.material.create(
             data={
                 "name": body.name,
-                "colors": body.colors,
+                "colors": json.dumps(body.colors),
                 "density": body.density,
                 "pricePerGram": body.pricePerGram,
                 "description": body.description,
@@ -89,6 +93,8 @@ async def create_material(body: MaterialCreate):
                 "printerCostPerHour": body.printerCostPerHour,
             }
         )
+        if hasattr(material, 'colors') and isinstance(material.colors, str):
+            material.colors = json.loads(material.colors)
         return {"message": "Material created successfully", "material": material}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -116,6 +122,8 @@ async def update_material(material_id: str, body: MaterialUpdate):
     - All other fields are optional
     """
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
+    if 'colors' in update_data:
+        update_data['colors'] = json.dumps(update_data['colors'])
 
     if not update_data:
         raise HTTPException(
@@ -135,6 +143,8 @@ async def update_material(material_id: str, body: MaterialUpdate):
             where={"id": material_id},
             data=update_data,
         )
+        if hasattr(material, 'colors') and isinstance(material.colors, str):
+            material.colors = json.loads(material.colors)
         return {"message": "Material updated successfully", "material": material}
     except HTTPException:
         raise
