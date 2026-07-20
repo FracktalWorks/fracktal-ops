@@ -42,7 +42,7 @@ _LIMITED_PATHS = {
 # Unset by default — fails closed. If this is ever unset on a deployed
 # instance (e.g. a misconfigured Railway env), every caller falls through to
 # normal IP-based limiting rather than accidentally exempting everyone.
-_INTERNAL_KEY = os.environ.get("DFM_V2_INTERNAL_KEY")
+_INTERNAL_KEY = os.environ.get("DFM_INTERNAL_KEY")
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):

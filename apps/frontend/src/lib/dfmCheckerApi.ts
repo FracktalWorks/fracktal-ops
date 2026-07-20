@@ -1,14 +1,17 @@
 /**
- * Client for the standalone, public DFM Checker service (apps/dfm-v2).
- * Deliberately separate from lib/api.ts — this feature is isolated from the
- * authenticated app on purpose (see docs/TEAM-TASKS.md Workstream F), so it
- * gets its own small client instead of sharing the auth-interceptor-wired one.
+ * Client for the standalone, public DFM Checker service (apps/dfm) — talks
+ * to it directly for the raw report shape (score/checks/cavity/build_volume),
+ * unlike lib/api.ts's analyzeDFM() which goes through apps/backend and gets
+ * back the legacy-adapted shape instead. Deliberately separate from lib/api.ts
+ * — this feature is isolated from the authenticated app on purpose (see
+ * docs/TEAM-TASKS.md Workstream F), so it gets its own small client instead
+ * of sharing the auth-interceptor-wired one.
  */
 import axios from 'axios';
 
-const DFM_V2_BASE_URL = import.meta.env.VITE_DFM_V2_API || '/dfm-v2-api';
+const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
 
-const dfmV2Client = axios.create({ baseURL: DFM_V2_BASE_URL });
+const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
 export type Verdict = 'pass' | 'warn' | 'fail';
 
@@ -102,7 +105,7 @@ export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
   if (params.bedY) formData.append('bedY', String(params.bedY));
   if (params.bedZ) formData.append('bedZ', String(params.bedZ));
 
-  const response = await dfmV2Client.post<DFMReport>('/analyze', formData, {
+  const response = await dfmClient.post<DFMReport>('/analyze', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 60_000,
   });

@@ -177,9 +177,11 @@ export function InlinePartCard({
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
   const localDfm = dfm;
 
-  // ── Full DFM Report (apps/dfm-v2) — visible, optional, does NOT affect
-  // pricing/DfmRule actions. Deliberately opt-in (not fetched automatically)
-  // since it's a separate service call the customer doesn't need by default.
+  // ── Full DFM Report (apps/dfm's raw report, incl. cavity/build-volume) —
+  // visible, optional, does NOT affect pricing/DfmRule actions. Deliberately
+  // opt-in (not fetched automatically) since it's an extra call the customer
+  // doesn't need by default — the DFM Analysis panel above already covers
+  // the essentials via analyzeDFM()'s legacy-shaped, backend-routed call.
   const [dfmV2Requested, setDfmV2Requested] = useState(false);
   const [dfmV2Loading, setDfmV2Loading] = useState(false);
   const [dfmV2Report, setDfmV2Report] = useState<DFMReport | null>(null);
@@ -191,9 +193,11 @@ export function InlinePartCard({
     setDfmV2Loading(true);
     setDfmV2Error(null);
     try {
-      // Match the live apps/dfm panel's thresholds (analyzeDFM in lib/api.ts)
-      // so the two panels are comparable — dfm-v2's own defaults (0.4mm/45deg)
-      // differ and made an identical part look like a genuine disagreement.
+      // Match the DFM Analysis panel's thresholds (analyzeDFM in lib/api.ts)
+      // so the two panels are comparable — apps/dfm's own /analyze defaults
+      // (0.4mm/45deg) differ and made an identical part look like a
+      // disagreement between the two panels when it was really just a
+      // parameter mismatch.
       const report = await analyzeDfm({ file: rawFile, autoOrient: false, thinWallLimit: 2, overhangThreshold: 45 });
       setDfmV2Report(report);
     } catch (err: any) {
@@ -790,7 +794,7 @@ export function InlinePartCard({
               </div>
             )}
 
-            {/* Full DFM Report (apps/dfm-v2) — optional, visible, does not affect pricing */}
+            {/* Full DFM Report (apps/dfm's raw report) — optional, visible, does not affect pricing */}
             {rawFile && (
               <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
                 {!dfmV2Requested ? (

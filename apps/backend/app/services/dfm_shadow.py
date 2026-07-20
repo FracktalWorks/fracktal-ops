@@ -1,15 +1,20 @@
 """
-dfm_shadow.py — DORMANT. apps/dfm-v2 shadow-mode comparison against apps/dfm.
-============================================================================
-No longer called from upload.py — apps/dfm-v2 became the one live DFM engine
-(see docs plan "DFM Checker" Phase 2: consolidation), so comparing it against
-itself would be meaningless. This module and the DfmShadowResult table it
-wrote to are kept, unremoved, only because the 15 real comparisons already
-collected here were the actual evidence behind that cutover decision (11
-clean agreements; the remaining 4 explained by since-fixed bugs, not a real
-verdict conflict) — deleting them destroys the audit trail for why the
-promotion happened. Slated for removal in the same later pass that finally
-deletes apps/dfm itself.
+dfm_shadow.py — DORMANT. Shadow-mode comparison from the pre-consolidation era.
+================================================================================
+Historical note: at the time this ran, today's apps/dfm was a separate service
+named apps/dfm-v2, being evaluated in shadow mode against the DFM engine that
+existed at the old apps/dfm path (since deleted). References to "apps/dfm-v2"
+and "apps/dfm" below describe that now-past arrangement, not current directory
+names — see docs plan "DFM Checker" Phase 2 for the full rename/consolidation.
+
+No longer called from upload.py — once the evaluated engine became the one
+live DFM engine, comparing it against itself would be meaningless. This module
+and the DfmShadowResult table it wrote to are kept, unremoved, only because
+the 15 real comparisons already collected here were the actual evidence behind
+that cutover decision (11 clean agreements; the remaining 4 explained by
+since-fixed bugs, not a real verdict conflict) — deleting them destroys the
+audit trail for why the promotion happened. Slated for removal in a later
+cleanup pass.
 """
 
 import logging
@@ -81,7 +86,7 @@ async def run_shadow_analysis(
     apples-to-oranges parameter diff (caught live: apps/dfm was called with a
     2mm thin-wall limit while this used its own 0.4mm default, which made an
     identical part disagree for no real reason)."""
-    dfm_v2_url = os.environ.get("DFM_V2_SERVICE_URL", "http://localhost:8006")
+    dfm_v2_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8006")
     analyze_url = f"{dfm_v2_url}/analyze"
 
     report: Optional[dict[str, Any]] = None

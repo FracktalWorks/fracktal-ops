@@ -297,12 +297,12 @@ export interface DFMAnalysisResult {
 
 /**
  * Sends an STL file to apps/backend's /api/dfm/analyze — a thin proxy to
- * apps/dfm-v2 (the live DFM engine) that already returns this legacy shape
- * (see apps/backend/app/services/dfm_adapter.py). Routed through the backend
- * rather than calling apps/dfm-v2 directly from the browser: dfm-v2's public
- * per-IP rate limit (meant for anonymous /dfm-check abuse) would otherwise
- * throttle real customer uploads too, and a shared secret can't safely live
- * in frontend JS to exempt it the way apps/backend's server-to-server calls
+ * apps/dfm (the DFM engine) that already returns this legacy shape (see
+ * apps/backend/app/services/dfm_adapter.py). Routed through the backend
+ * rather than calling apps/dfm directly from the browser: its public per-IP
+ * rate limit (meant for anonymous /dfm-check abuse) would otherwise throttle
+ * real customer uploads too, and a shared secret can't safely live in
+ * frontend JS to exempt it the way apps/backend's server-to-server calls
  * are exempted.
  */
 export const analyzeDFM = async (

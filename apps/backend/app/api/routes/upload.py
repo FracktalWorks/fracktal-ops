@@ -16,8 +16,7 @@ ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 MAX_FILE_SIZE = 40 * 1024 * 1024  # 40MB
 MAX_FILES_PER_UPLOAD = 50
 
-# The live DFM thresholds — apps/dfm-v2 is the one live "dfm engine" (apps/dfm's
-# DFM Checker Phase 2 consolidation); its own /analyze defaults (0.4mm) differ
+# The live DFM thresholds — apps/dfm's own /analyze defaults (0.4mm) differ
 # from these, so they must be passed explicitly on every call.
 DFM_OVERHANG_THRESHOLD_DEG = 45.0
 DFM_THIN_WALL_LIMIT_MM = 2.0
@@ -95,7 +94,7 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
                 analysis_error = f"Slicer service unreachable: {str(e)}"
                 logger.error(f"Error calling slicer-service for {file.filename}: {str(e)}")
 
-            # Forward STL files to the DFM engine (apps/dfm-v2) for manufacturability analysis
+            # Forward STL files to the DFM engine (apps/dfm) for manufacturability analysis
             dfm_result = None
             dfm_error = None
             if ext == ".stl":

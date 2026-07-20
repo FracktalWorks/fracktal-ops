@@ -21,17 +21,12 @@ export default defineConfig(({ mode }) => ({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/pricing-api/, ""),
       },
-      // Proxy /dfm-api → DFM service on 8005
+      // Proxy /dfm-api → the DFM engine on 8006 (also serves the public
+      // /dfm-check tool's direct calls in dfmCheckerApi.ts)
       "/dfm-api": {
-        target: "http://127.0.0.1:8005",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/dfm-api/, ""),
-      },
-      // Proxy /dfm-v2-api → the standalone DFM Checker service on 8006
-      "/dfm-v2-api": {
         target: "http://127.0.0.1:8006",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/dfm-v2-api/, ""),
+        rewrite: (path) => path.replace(/^\/dfm-api/, ""),
       },
     },
   },

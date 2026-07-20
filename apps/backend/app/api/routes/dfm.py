@@ -4,7 +4,7 @@ dfm.py — standalone, fast DFM-only check for the customer-facing quote flow.
 CustomerHomePage.tsx calls this before upload, for immediate per-file feedback
 (the DFM Analysis panel in InlinePartCard.tsx). See dfm_engine.py's docstring
 for why this exists as its own backend route rather than the browser calling
-apps/dfm-v2 directly.
+apps/dfm directly.
 
 No rate limiting here, matching /api/files/upload's existing precedent (same
 trust boundary — public, reachable pre-login for guest checkout — protected by

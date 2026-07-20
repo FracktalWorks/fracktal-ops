@@ -7,7 +7,7 @@ anything that touches the quote pipeline, and after every deploy.
 ## Layer 1 — API smoke script
 
 ```bash
-# services required: backend :8001, slicer :8002 (docker), dfm :8005
+# services required: backend :8001, slicer :8002 (docker), dfm :8006
 cd apps/backend
 uv run python ../../scripts/smoke.py
 ```

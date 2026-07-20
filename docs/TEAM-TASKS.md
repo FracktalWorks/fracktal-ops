@@ -41,7 +41,7 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 
 ### A3. One-command local dev environment — `OPS` · 1–2 days
 - [ ] A3.1 `scripts/dev.ps1` (or compose profile): starts backend + dfm locally, slicer via docker, prints health matrix
-- [ ] A3.2 Helper to kill stale port holders (8001/8002/8005/8080) before start
+- [ ] A3.2 Helper to kill stale port holders (8001/8002/8006/8080) before start
 - [ ] A3.3 Commit `apps/frontend/.env.example` documenting `VITE_API_URL`, `VITE_BACKEND_URL`, `VITE_SLICER_API`, `VITE_DFM_API`
 - [ ] A3.4 README "Local development" section: prerequisites, the one command, common failures (Docker down, zombie vite, missing .env)
 - [ ] A3.5 VERIFY: fresh-clone simulation → stack up in <10 min → `scripts/smoke.py` passes
@@ -413,21 +413,49 @@ existing quote flow.
       needs `apps/dfm-v2` to return face-index lists per issue first
 
 ### F3. Per-material DFM thresholds — `BE`
-- [ ] F3.1 `prisma/schema.prisma`: additive `materialId String? @db.Uuid` on `DfmRule`
-- [ ] F3.2 `app/services/dfm_policy.py` (already named in backlog item C2.1):
-      resolution precedence material → process-family → global `"*"`, mirroring
-      `pricing_engine.py`'s existing override-cascade pattern
-- [ ] F3.3 `AdminEngine.tsx` DFM Rules table: optional material column/filter
-- [ ] F3.4 Seed reasonable engineering defaults per material, explicitly flagged as
-      needing real shop calibration later (same pattern as `seed_config.py`)
+- [x] F3.1 `prisma/schema.prisma`: additive `materialId String? @db.Uuid` on `DfmRule`
+- [x] F3.2 `app/services/dfm_policy.py`: resolution precedence material →
+      process-family → global `"*"`, mirroring `pricing_engine.py`'s existing
+      override-cascade pattern
+- [x] F3.3 `AdminEngine.tsx` DFM Rules table: optional material column/filter
+- [ ] F3.4 Seed reasonable engineering defaults per material — deliberately still
+      open, needs real shop calibration input, not fabricated values
 
 ### F4. Quote-flow integration — `FE + BE` · needs F1-F3
-- [ ] F4.1 `InlinePartCard.tsx`: call `apps/dfm-v2` alongside the existing `apps/dfm`
-      call, surfaced as a visible, optional "Full DFM Report" — does NOT gate
-      pricing/`DfmRule` actions yet
-- [ ] F4.2 Promote specific `apps/dfm-v2` checks into the live `DfmRule` pipeline —
+- [x] F4.1 `InlinePartCard.tsx`: visible, optional "Full DFM Report" button —
+      does NOT gate pricing/`DfmRule` actions
+- [ ] F4.2 Promote specific DFM engine checks into the live `DfmRule` pipeline —
       deliberately deferred until its verdicts have been compared against enough
       real orders to trust (not part of the initial build)
+
+### F5. Consolidation — promote to the one live DFM engine, retire the old service — `BE + FE`
+- [x] F5.1 Shadow-mode evidence reviewed: 15 real comparisons, 11 clean
+      agreements, remaining 4 explained by since-fixed bugs (a threshold
+      mismatch, and the old service erroring pre-fix) — not genuine verdict
+      conflicts. Full line-by-line logic audit confirmed the new engine is a
+      faithful superset of the old one's checks.
+- [x] F5.2 `app/services/dfm_adapter.py` (+ `dfm_engine.py`): reshapes the new
+      engine's response into the legacy shape (`manifold`/`thin_wall`/
+      `printability_score` 0.0-1.0) so `upload.py` and the frontend need zero
+      contract changes.
+- [x] F5.3 Found and fixed a real gap the initial consolidation missed:
+      `CustomerHomePage.tsx`'s client-side `analyzeDFM()` call was hitting the
+      old service directly from the browser (bypassing the backend adapter
+      entirely) — the actual customer-visible "DFM Analysis" panel was
+      unaffected by the first consolidation pass.
+- [x] F5.4 Discovered fixing F5.3 the naive way (pointing the browser straight
+      at the new engine) put real customer traffic behind its public
+      anonymous-abuse rate limit (10 req/60s) — a limit the old service never
+      had. Fixed by adding `POST /api/dfm/analyze` on `apps/backend` (reuses
+      the existing internal-key exemption) and routing `analyzeDFM()` through
+      it instead of calling the engine directly from the browser.
+- [x] F5.5 Renamed `apps/dfm-v2` → `apps/dfm` (git mv, preserving history),
+      deleted the old `apps/dfm` entirely (no longer kept for rollback —
+      the consolidation is proven live end-to-end), renamed
+      `DFM_V2_SERVICE_URL`/`DFM_V2_INTERNAL_KEY` → `DFM_SERVICE_URL`/
+      `DFM_INTERNAL_KEY` and `/dfm-v2-api` → `/dfm-api` throughout, retargeted
+      `deploy-dfm-v2.yml` → `deploy-dfm.yml` at the Railway service literally
+      named `dfm` (the old service's deploy slot).
 
 ---
 

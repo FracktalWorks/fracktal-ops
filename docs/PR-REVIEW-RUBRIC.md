@@ -39,7 +39,7 @@ review agent (`.github/workflows/claude-pr-review.yml`, local
    deleting quality profiles without replacement.
 8. **Tooling violations.** `pip install` instead of `uv` in Python services;
    frontend deps added to the wrong workspace; new service ports conflicting
-   with 8001/8002/8005/8080.
+   with 8001/8002/8006/8080.
 
 ## Required tests by area (the test matrix)
 

@@ -11,7 +11,7 @@ This is the measurement -> action evaluator named in the existing backlog
 config.py before this file existed. Wiring this into the live
 /pricing/calculate response (TEAM-TASKS.md C2.2/C2.3) is separate, tracked,
 not-yet-scheduled work — this module is deliberately usable standalone
-(e.g. by apps/dfm-v2's "Full DFM Report" quote-flow integration, F4) without
+(e.g. by apps/dfm's "Full DFM Report" quote-flow integration, F4) without
 requiring that wiring first.
 """
 
