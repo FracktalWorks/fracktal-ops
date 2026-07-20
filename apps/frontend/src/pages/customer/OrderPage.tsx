@@ -363,7 +363,7 @@ export default function OrderPage() {
           email updates at each stage.
         </p>
         <div className="flex justify-center gap-4">
-          <Link to="/upload" className="btn-primary group">
+          <Link to="/" className="btn-primary group">
             Start New Order
             <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
           </Link>

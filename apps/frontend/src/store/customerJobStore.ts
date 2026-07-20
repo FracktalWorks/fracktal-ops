@@ -231,7 +231,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         set({
           currentJob: {
             ...currentJob,
-            items: currentJob.items.filter((item) => item.id !== itemId),
+            items: currentJob.items.filter((item) => item.id !== itemId && item.file.id !== itemId),
             updatedAt: new Date(),
           },
         });

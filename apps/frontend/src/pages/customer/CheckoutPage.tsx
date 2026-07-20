@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
@@ -20,6 +20,8 @@ import { CreditCard,
 import { uploadFiles } from '@/lib/api';
 import axios from 'axios';
 import { cn } from '@/lib/utils';
+import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
+import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
 
 const inputShellClass =
   'w-full rounded-xl border border-border/70 bg-background/70 px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-0';
@@ -161,17 +163,73 @@ export default function CheckoutPage() {
     material: string;
     color: string;
     totalPrice: number;
+    fileUrl?: string;
+    fileId?: string;
+    configFileUrl?: string;
+    cartFileUrl?: string;
+    liveFileUrl?: string;
+    rawFile?: File;
+  }
+
+  // Component that resolves 3D model URL asynchronously with multiple fallbacks
+  function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
+    const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
+
+    useEffect(() => {
+      let cancelled = false;
+
+      // Try sync sources first
+      const syncUrl =
+        getCleanModelUrl(item.configFileUrl) ||
+        getCleanModelUrl(item.liveFileUrl) ||
+        getCleanModelUrl(item.cartFileUrl) ||
+        (item.rawFile ? URL.createObjectURL(item.rawFile) : null);
+
+      console.log('[CheckoutItemThumbnail] Sync URL resolved:', syncUrl, 'from sources:', item);
+
+      if (syncUrl) {
+        setResolvedUrl(syncUrl);
+        return;
+      }
+
+      // Async fallback: try IndexedDB LocalFileCache
+      if (item.fileId) {
+        console.log('[CheckoutItemThumbnail] Trying IndexedDB fallback for fileId:', item.fileId);
+        LocalFileCache.getFile(item.fileId).then((cachedFile) => {
+          if (cancelled) return;
+          console.log('[CheckoutItemThumbnail] IndexedDB returned:', cachedFile);
+          if (cachedFile) {
+            const blobUrl = URL.createObjectURL(cachedFile);
+            setResolvedUrl(blobUrl);
+          }
+        }).catch((e) => {
+          console.error('[CheckoutItemThumbnail] IndexedDB error:', e);
+        });
+      }
+
+      return () => { cancelled = true; };
+    }, [item.configFileUrl, item.liveFileUrl, item.cartFileUrl, item.rawFile, item.fileId]);
+
+    if (resolvedUrl) {
+      return <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full" />;
+    }
+    return <Package className="h-8 w-8 text-red-500" />;
   }
 
   const displayItems: CheckoutDisplayItem[] = orderId && fetchedOrder
-    ? fetchedOrder.items.map((i: any) => ({
-        id: i.id,
-        name: i.fileName,
-        quantity: i.quantity,
-        material: i.materialName || 'Unknown',
-        color: i.color || 'White',
-        totalPrice: i.totalPrice,
-      }))
+    ? fetchedOrder.items.map((i: any) => {
+        // Get the file URL from the nested jobItem → file relation
+        const rawUrl = i.jobItem?.file?.fileUrl || i.fileUrl || i.folderPath;
+        return {
+          id: i.id,
+          name: i.fileName,
+          quantity: i.quantity,
+          material: i.materialName || 'Unknown',
+          color: i.color || 'White',
+          totalPrice: i.totalPrice,
+          configFileUrl: rawUrl ? getCleanModelUrl(rawUrl) || rawUrl : undefined,
+        };
+      })
     : cart.map(i => ({
         id: i.jobItemId,
         name: i.jobItem.file.name.replace(/\.[^/.]+$/, ''),
@@ -179,6 +237,12 @@ export default function CheckoutPage() {
         material: i.jobItem.config.materialId || 'Unknown',
         color: i.jobItem.config.color || 'White',
         totalPrice: i.totalPrice,
+        // Pass all possible URL sources for the component to resolve async
+        fileId: i.jobItem.file.id,
+        configFileUrl: i.jobItem.config.fileUrl,
+        cartFileUrl: i.jobItem.file.url,
+        liveFileUrl: currentJob?.items.find(j => j.id === i.jobItemId)?.file.url,
+        rawFile: currentJob?.items.find(j => j.id === i.jobItemId)?.file.rawFile || i.jobItem.file.rawFile,
       }));
 
   const subtotal = orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
@@ -315,8 +379,9 @@ export default function CheckoutPage() {
           const originalName = item.jobItem.file.name;
           const fileNameWithoutExt = originalName.replace(/\.[^/.]+$/, '');
           // If the file was just uploaded, we have a URL from the response.
-          // If it was already uploaded, it might be in item.jobItem.file.url
-          const folderPath = uploadedFileUrls[originalName] || (item.jobItem.file.url.startsWith('http') ? item.jobItem.file.url : undefined);
+          // Otherwise check config.fileUrl (persistent URL) or file.url
+          const persistentUrl = (item.jobItem.config as any).fileUrl || item.jobItem.file.url;
+          const folderPath = uploadedFileUrls[originalName] || (persistentUrl?.startsWith('http') ? persistentUrl : undefined);
           
           const selectedInfill = item.jobItem.config.infillOptionId
             ? infillOptions.find((o) => o.id === item.jobItem.config.infillOptionId)
@@ -439,8 +504,8 @@ export default function CheckoutPage() {
                 className="relative grid grid-cols-[88px_minmax(0,1fr)] items-center gap-4 rounded-2xl border border-border/70 bg-background/40 px-4 py-4 pr-24 shadow-sm transition-transform duration-200 hover:-translate-y-0.5 hover:border-primary/30"
                 style={{ animationDelay: `${index * 50}ms` }}
               >
-                <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-border/70 bg-gradient-to-br from-muted/90 to-muted/40 text-muted-foreground shadow-inner">
-                  <Package className="h-8 w-8" />
+                <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-border/70 bg-gradient-to-br from-muted/90 to-muted/40 text-muted-foreground shadow-inner overflow-hidden">
+                  <CheckoutItemThumbnail item={item} />
                 </div>
 
                 <div className="min-w-0">
@@ -736,7 +801,7 @@ export default function CheckoutPage() {
               <button
                 onClick={handleSubmit}
                 disabled={isSubmitting}
-                className="mt-6 w-full btn-3d py-3.5 text-sm font-bold uppercase tracking-wider rounded-2xl shadow-glow disabled:cursor-not-allowed disabled:opacity-50"
+                className="mt-6 w-full py-3.5 text-sm font-bold uppercase tracking-wider rounded-2xl bg-primary/80 backdrop-blur-md border border-primary/50 text-primary-foreground hover:bg-primary/90 hover:-translate-y-0.5 transition-all duration-300 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isSubmitting ? (
                   <span className="inline-flex items-center gap-2">
