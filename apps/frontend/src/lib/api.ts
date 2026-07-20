@@ -12,7 +12,12 @@ const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || (import.meta.env.DEV 
 // /pricing-api → :8004. If an explicit env var is set (e.g. in production),
 // use that instead.
 
-const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
+// apps/dfm-v2 is the one live DFM engine (see docs plan "DFM Checker" Phase 2
+// consolidation) — this hits it directly via the same proxy dfmCheckerApi.ts
+// uses, then adaptDfmV2ToLegacyShape() below reshapes its response so every
+// existing caller of analyzeDFM() (CustomerHomePage.tsx → InlinePartCard.tsx)
+// needs zero changes, mirroring apps/backend/app/services/dfm_adapter.py.
+const DFM_BASE_URL = import.meta.env.VITE_DFM_V2_API || '/dfm-v2-api';
 
 const apiClient = axios.create({ baseURL: BACKEND_BASE_URL });
 const slicerClient = axios.create({baseURL: SLICER_BASE_URL});
@@ -296,7 +301,42 @@ export interface DFMAnalysisResult {
 }
 
 /**
- * Sends an STL file to the DFM service /analyze endpoint.
+ * Reshapes apps/dfm-v2's raw /analyze response (mesh_integrity/wall_thickness/
+ * score 0-100) into the legacy DFMAnalysisResult shape (manifold/thin_wall/
+ * printability_score 0.0-1.0) this module has always returned. Every mapping
+ * here is a verified rename/passthrough, not a computation — see
+ * apps/backend/app/services/dfm_adapter.py for the server-side twin of this.
+ */
+const adaptDfmV2ToLegacyShape = (raw: any): DFMAnalysisResult => {
+  const meshIntegrity = raw.mesh_integrity || {};
+  const { is_valid_format, ...manifold } = meshIntegrity;
+
+  const rawAutoOrient = raw.auto_orient;
+  const auto_orient: DFMAutoOrientResult | null = rawAutoOrient
+    ? {
+        original_overhang_percentage: rawAutoOrient.original_overhang_percentage,
+        best_overhang_percentage: rawAutoOrient.best_orientation?.overhang_percentage,
+        improvement_percent: rawAutoOrient.improvement_percent,
+        best_orientation: {
+          rotation_x_deg: rawAutoOrient.best_orientation?.rotation_x_deg,
+          rotation_y_deg: rawAutoOrient.best_orientation?.rotation_y_deg,
+          rotation_z_deg: rawAutoOrient.best_orientation?.rotation_z_deg,
+        },
+      }
+    : null;
+
+  return {
+    manifold: manifold as DFMManifoldResult,
+    overhang: raw.overhang,
+    thin_wall: raw.wall_thickness,
+    auto_orient,
+    printability_score: (raw.score ?? 0) / 100.0,
+    recommendations: raw.recommendations ?? [],
+  };
+};
+
+/**
+ * Sends an STL file to the DFM engine's /analyze endpoint.
  * Returns overhang detection, thin wall check, manifold validation,
  * printability score, and actionable recommendations.
  */
@@ -312,10 +352,10 @@ export const analyzeDFM = async (
   formData.append('thinWallLimit', String(thinWallLimit));
   formData.append('autoOrient', String(autoOrient));
 
-  const response = await dfmClient.post<DFMAnalysisResult>('/analyze', formData, {
+  const response = await dfmClient.post<any>('/analyze', formData, {
     // Auto-orient is geometry-only on this endpoint (seconds); the margin is
     // for very large meshes where thin-wall ray casting dominates.
     timeout: 120000,
   });
-  return response.data;
+  return adaptDfmV2ToLegacyShape(response.data);
 };
