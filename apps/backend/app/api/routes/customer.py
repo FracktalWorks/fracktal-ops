@@ -540,6 +540,7 @@ async def list_orders(
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
+        logger.error(f"Failed to fetch orders: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch orders: {str(e)}",

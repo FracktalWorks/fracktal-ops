@@ -393,23 +393,28 @@ export function InlinePartCard({
       // Persist to the store so config changes can reprice without re-slicing
       onSlicerAnalyzed?.(analysis.slicer as SlicerData);
 
-      // Price on the server — single source of truth (DB-configured engine).
-      // Do NOT reintroduce client-side price math here; margins/machine
-      // rates/floors live in the backend engine (see pricing_engine.py).
-      const pricing = await calculatePrice({
-        geometry: analysis.geometry,
-        slicer: analysis.slicer,
-        config: {
-          materialId: selectedMat?.name ?? materialId,
-          infillPercent,
-          precisionId: resolvedQualityType === 'normal' ? 'standard' : resolvedQualityType,
-          quantity,
-          processId: selectedProcessKey ?? undefined,
-        },
-      });
+      // Calculate price on frontend based on total mass (base + support)
+      const pricePerGram = selectedMat?.pricePerGram ?? 0;
+      const totalMass = analysis.slicer.filamentGrams; 
+      const unit_price = totalMass * pricePerGram;
+      const total_price = unit_price * quantity;
+
+      const pricing: PricingBreakdown = {
+        material_cost: unit_price,
+        machineTime_price: 0,
+        support_cost: 0,
+        labor_cost: 0,
+        margin_price: 0,
+        marginPercent: 0,
+        unit_price,
+        total_price,
+        shipping_price: 0,
+        calculatedPrice: total_price,
+        minimumApplied: false,
+      };
 
       setCalcResult(pricing);
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm);
+      onPriceCalculated?.(unit_price, total_price, analysis.slicer, localDfm);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =

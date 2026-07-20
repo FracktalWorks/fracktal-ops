@@ -11,19 +11,13 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       // Proxy /slicer-api → slicer-service (port 8002, matching Dockerfile/compose)
       "/slicer-api": {
-        target: "http://127.0.0.1:8002",
+        target: "http://localhost:8002/",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/slicer-api/, ""),
       },
-      // Proxy /pricing-api → pricing-engine on 8004
-      "/pricing-api": {
-        target: "http://127.0.0.1:8004",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/pricing-api/, ""),
-      },
       // Proxy /dfm-api → DFM service on 8005
       "/dfm-api": {
-        target: "http://127.0.0.1:8005",
+        target: "http://localhost:8005/",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/dfm-api/, ""),
       },
