@@ -32,6 +32,8 @@ import InternalQuoteDetail from "@/pages/internal/InternalQuoteDetail";
 import InternalQuotesList from "@/pages/internal/InternalQuotesList";
 import InternalOrdersList from "@/pages/internal/InternalOrdersList";
 import InternalOrderDetail from "@/pages/internal/InternalOrderDetail";
+import InternalProjectsList from "@/pages/internal/InternalProjectsList";
+import InternalProjectDetail from "@/pages/internal/InternalProjectDetail";
 
 // Admin pages
 import AdminDashboard from "@/pages/admin/AdminDashboard";
@@ -94,6 +96,8 @@ const router = createBrowserRouter(
         { path: "quotes", element: <InternalQuotesList /> },
         { path: "orders", element: <InternalOrdersList /> },
         { path: "orders/:id", element: <InternalOrderDetail /> },
+        { path: "projects", element: <InternalProjectsList /> },
+        { path: "projects/:id", element: <InternalProjectDetail /> },
       ],
     },
     // Admin auth pages (no layout, standalone)
