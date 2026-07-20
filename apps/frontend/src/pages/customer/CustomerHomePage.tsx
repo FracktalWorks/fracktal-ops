@@ -719,13 +719,13 @@ export default function CustomerHomePage() {
 
       toast({
         title: 'Order Confirmed',
-        description: `Order ${confirmedOrder.orderNumber} has been confirmed. View it in "My Quotes".`,
+        description: `Order ${confirmedOrder.orderNumber} has been confirmed. Proceeding to checkout.`,
       });
 
       // Clear the current configured file since it's confirmed
       handleRemoveFile(item.file.id);
 
-      navigate('/quotes');
+      navigate(`/checkout?orderId=${confirmedOrder.orderId}`);
     } catch (err: any) {
       console.error('Failed to confirm order:', err);
       toast({

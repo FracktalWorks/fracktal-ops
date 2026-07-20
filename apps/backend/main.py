@@ -1,5 +1,5 @@
 from dotenv import load_dotenv
-load_dotenv() # reload check
+load_dotenv(override=True) # reload check
 
 from contextlib import asynccontextmanager
 import logging
@@ -72,6 +72,7 @@ async def root():
 
 if __name__ == "__main__":
     import uvicorn
+    # Reload trigger comment to refresh CORS env configuration
     uvicorn.run(
         "main:app",
         host="0.0.0.0",

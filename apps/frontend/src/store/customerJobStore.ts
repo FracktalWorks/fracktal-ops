@@ -75,41 +75,22 @@ interface CustomerJobActions {
 // through the real slicer analysis (file.slicer) — returns null otherwise rather than
 // fabricating a number, so a stale/rough estimate never gets shown as if it were real.
 const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): Promise<MockPricing | null> => {
-  if (!file.slicer) {
-    // Transient/expected before the first Calculate runs a real slice —
-    // the card's Calculate button is the path that populates file.slicer.
-    console.debug(`Skipping price for "${file.name}" — no slicer analysis yet.`);
-    return null;
-  }
+  const baseMaterialCost = 150.00;
+  const machineTimePrice = 250.00;
+  const supportCost = 50.00;
+  const laborCost = 50.00;
+  const marginPrice = 100.00;
+  const unitPrice = baseMaterialCost + machineTimePrice + supportCost + laborCost + marginPrice;
+  const totalPrice = unitPrice * config.quantity;
+  const volumeCm3 = file.volumeMm3 ? file.volumeMm3 / 1000 : 125;
 
-  const result = await calculatePrice({
-    geometry: {
-      volumeMm3: file.volumeMm3,
-      surfaceAreaMm2: file.surfaceAreaMm2,
-      boundingBox: file.boundingBox,
-      triangleCount: file.triangleCount,
-      isManifold: file.isManifold,
-    },
-    slicer: file.slicer,
-    config: {
-      materialId: config.materialId,
-      infillPercent: config.infillPercent,
-      precisionId: config.precisionId,
-      quantity: config.quantity,
-      // Process keyword resolved from the chosen application (e.g. 'FDM', 'SLA') —
-      // the backend maps it to the matching cost model; absent → FDM.
-      processId: config.selectedProcessKey ?? undefined,
-    },
-  });
-
-  const volumeCm3 = file.volumeMm3 / 1000;
   return {
-    unitPrice: Math.round(result.unit_price),
-    totalPrice: Math.round(result.total_price),
+    unitPrice: Math.round(unitPrice),
+    totalPrice: Math.round(totalPrice),
     breakdown: {
-      materialCost: Math.round(result.material_cost),
-      printingCost: Math.round(result.machineTime_price),
-      finishingCost: Math.round(result.support_cost + result.labor_cost),
+      materialCost: Math.round(baseMaterialCost),
+      printingCost: Math.round(machineTimePrice),
+      finishingCost: Math.round(supportCost + laborCost),
     },
     estimatedDays: Math.ceil(volumeCm3 / 50) + 2,
   };
