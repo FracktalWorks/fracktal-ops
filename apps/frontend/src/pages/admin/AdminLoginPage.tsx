@@ -50,8 +50,9 @@ export default function AdminLoginPage() {
       <div className="w-full max-w-md space-y-8">
         {/* Header */}
         <div className="text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-destructive shadow-lg shadow-destructive/25">
-            <Shield className="h-7 w-7 text-white" />
+          <div className="mx-auto flex h-16 w-16 items-center justify-center">
+            <img src="/fracktal-icon.png" alt="Fracktal" className="h-full w-full object-contain block dark:hidden" />
+            <img src="/fracktal-icon-dark.png" alt="Fracktal" className="h-full w-full object-contain hidden dark:block" />
           </div>
           <h2 className="mt-6 text-3xl font-bold tracking-tight text-foreground">
             Admin Panel

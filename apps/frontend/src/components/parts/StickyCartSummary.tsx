@@ -81,7 +81,7 @@ export function StickyCartSummary({
                   </div>
                   <button
                     onClick={onCheckout}
-                    className="btn-3d px-6 py-2.5 rounded-xl font-medium transition-all flex items-center gap-2 shadow-glow"
+                    className="bg-primary/80 backdrop-blur-md border border-primary/50 text-primary-foreground hover:bg-primary/90 hover:-translate-y-0.5 px-6 py-2.5 rounded-xl font-medium transition-all duration-300 flex items-center gap-2"
                   >
                     Checkout
                     <ArrowRight className="h-4 w-4" />
@@ -220,7 +220,7 @@ export function StickyCartSummary({
 
               <button
                 onClick={onCheckout}
-                className="w-full btn-3d py-3 rounded-xl font-medium transition-all flex items-center justify-center gap-2 shadow-glow"
+                className="w-full bg-primary/80 backdrop-blur-md border border-primary/50 text-primary-foreground hover:bg-primary/90 hover:-translate-y-0.5 py-3 rounded-xl font-medium transition-all duration-300 flex items-center justify-center gap-2"
               >
                 Proceed to Checkout
                 <ArrowRight className="h-5 w-5" />

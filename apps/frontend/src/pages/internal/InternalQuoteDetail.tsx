@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   FileText, User, Building2, Mail,
-  ArrowLeft, Package, DollarSign,
+  ArrowLeft, Package, IndianRupee,
   Loader2, AlertCircle
 } from "lucide-react";
 import { getAuthHeaders } from "@/lib/api";
@@ -185,7 +185,7 @@ export default function InternalQuoteDetail() {
         <div className="card-industrial h-fit sticky top-6">
           <div className="p-6 border-b border-border">
             <h2 className="text-lg font-semibold text-foreground flex items-center gap-2">
-              <DollarSign className="h-5 w-5 text-primary" />
+              <IndianRupee className="h-5 w-5 text-primary" />
               Financials
             </h2>
           </div>

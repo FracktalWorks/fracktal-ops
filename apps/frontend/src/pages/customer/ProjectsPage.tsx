@@ -419,17 +419,13 @@ export default function ProjectsPage() {
 
   return (
     <div className="min-h-screen bg-transparent pb-16">
-      {/* Floating Glassmorphic Header Card */}
-      <div className="sticky top-4 z-30 max-w-7xl mx-auto px-4 pt-4 transition-all duration-300">
-        <div className="group relative rounded-2xl bg-gradient-to-r from-card/95 via-card/90 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/70 p-6 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_10px_35px_rgba(0,0,0,0.25)] transition-all duration-500 hover:border-primary/60 hover:shadow-[0_12px_35px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_35px_hsl(var(--primary)/0.25)] hover:-translate-y-0.5 overflow-hidden">
-          {/* Ambient light effects inside card */}
-          <div className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full bg-primary/15 blur-[70px] transition-all duration-500 group-hover:bg-primary/25 group-hover:scale-125 opacity-70" />
-          <div className="pointer-events-none absolute -left-20 -bottom-20 h-52 w-52 rounded-full bg-accent/15 blur-[70px] transition-all duration-500 group-hover:bg-accent/25 group-hover:scale-125 opacity-50" />
-          
-          <div className="relative z-10 flex items-center justify-between">
+      {/* Simple Header Card */}
+      <div className="max-w-7xl mx-auto px-4 pt-4">
+        <div className="rounded-2xl bg-card border border-border p-6 shadow-sm hover:border-primary/60 transition-colors duration-300">
+          <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">My Projects</h1>
-              <p className="text-sm text-muted-foreground mt-1 font-sans">
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">My Projects</h1>
+              <p className="text-sm text-muted-foreground mt-1">
                 Saved sessions and parts needing review
               </p>
             </div>
@@ -439,41 +435,26 @@ export default function ProjectsPage() {
 
       <div className="max-w-7xl mx-auto px-4 py-8">
         {projects.length === 0 ? (
-          /* Ultra-Premium Glassmorphic Launchpad Empty State */
           <div className="py-6">
-            <div className="group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-10 sm:p-16 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_12px_40px_rgba(15,23,42,0.14)] dark:hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
-              {/* Background ambient neon orbs */}
-              <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
-              <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-accent/20 blur-[80px] transition-all duration-700 group-hover:bg-accent/30 group-hover:scale-125 opacity-40" />
-
-              {/* Glowing decorative grid pattern */}
-              <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none opacity-50" />
-
-              <div className="relative z-10 flex flex-col items-center">
-                {/* Multi-layered neon pulsing icon container */}
-                <div className="relative mb-6">
-                  <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40 group-hover:scale-150 animate-pulse" />
-                  <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500 group-hover:scale-110 group-hover:rotate-3">
-                    <FolderOpen className="h-9 w-9 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300 group-hover:scale-110" />
-                  </div>
+            <div className="group w-full rounded-3xl bg-card border border-border p-10 sm:p-16 text-center shadow-sm hover:border-primary/60 transition-all duration-300">
+              <div className="flex flex-col items-center">
+                <div className="mb-6 flex h-20 w-20 items-center justify-center rounded-2xl bg-secondary border border-border transition-all duration-300 group-hover:scale-105 group-hover:border-primary/30 group-hover:bg-primary/5">
+                  <FolderOpen className="h-9 w-9 text-muted-foreground transition-colors duration-300 group-hover:text-primary" />
                 </div>
 
-                {/* Typography */}
-                <h2 className="text-2xl font-extrabold text-foreground tracking-tight mb-2 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
+                <h2 className="text-2xl font-bold text-foreground mb-2">
                   No Saved Projects Yet
                 </h2>
-                <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
+                <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed">
                   Your workspace is ready. Upload your 3D CAD files, configure manufacturing parameters, and save your sessions here for instant quoting and ordering.
                 </p>
 
-                {/* Interactive Action Button */}
                 <button
                   onClick={() => navigate('/')}
-                  className="btn-3d group/btn relative inline-flex items-center gap-3 px-8 py-3.5 rounded-2xl font-semibold text-sm transition-all duration-300 shadow-[0_0_25px_hsl(var(--primary)/0.3)] hover:shadow-[0_0_35px_hsl(var(--primary)/0.5)] hover:scale-105 active:scale-95 overflow-hidden border border-primary/40 bg-gradient-to-r from-primary via-primary to-primary/90 text-primary-foreground"
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl font-semibold text-sm transition-colors bg-primary text-primary-foreground hover:bg-primary/90"
                 >
-                  <Upload className="h-4 w-4 transition-transform duration-300 group-hover/btn:-translate-y-0.5" />
+                  <Upload className="h-4 w-4" />
                   <span>Upload 3D Files</span>
-                  <ChevronRight className="h-4 w-4 transition-transform duration-300 group-hover/btn:translate-x-1" />
                 </button>
               </div>
             </div>
