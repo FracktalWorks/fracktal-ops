@@ -7,7 +7,7 @@ import httpx
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
 from app.api.core.supabase import supabase
 from app.api.core.db import db
-from app.services.dfm_adapter import adapt_dfm_v2_to_legacy_shape
+from app.services.dfm_engine import analyze_with_dfm_engine
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -99,35 +99,14 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
             dfm_result = None
             dfm_error = None
             if ext == ".stl":
-                dfm_url = os.environ.get("DFM_V2_SERVICE_URL", "http://localhost:8006")
-                dfm_analyze_url = f"{dfm_url}/analyze"
                 try:
-                    async with httpx.AsyncClient() as client:
-                        dfm_files_data = {
-                            "file": (file.filename, content, file.content_type or "application/octet-stream")
-                        }
-                        dfm_data = {
-                            "overhangThreshold": str(DFM_OVERHANG_THRESHOLD_DEG),
-                            "thinWallLimit": str(DFM_THIN_WALL_LIMIT_MM),
-                            "autoOrient": "true",
-                        }
-                        # Exempts this server-to-server call from apps/dfm-v2's
-                        # public per-IP rate limit — without it, every real
-                        # customer upload would share apps/backend's one IP and
-                        # trip the anonymous-abuse limit after ~10 uploads/min.
-                        dfm_headers = {"X-Internal-Key": os.environ.get("DFM_V2_INTERNAL_KEY", "")}
-                        dfm_response = await client.post(
-                            dfm_analyze_url, files=dfm_files_data, data=dfm_data,
-                            headers=dfm_headers, timeout=120.0
-                        )
-                        if dfm_response.status_code == 200:
-                            dfm_result = adapt_dfm_v2_to_legacy_shape(dfm_response.json())
-                        else:
-                            dfm_error = f"DFM service returned {dfm_response.status_code}: {dfm_response.text}"
-                            logger.error(f"DFM analysis failed for {file.filename}: {dfm_error}")
-                except Exception as e:
-                    dfm_error = f"DFM service unreachable: {str(e)}"
-                    logger.error(f"Error calling DFM service for {file.filename}: {str(e)}")
+                    dfm_result = await analyze_with_dfm_engine(
+                        content, file.filename, file.content_type or "application/octet-stream",
+                        DFM_OVERHANG_THRESHOLD_DEG, DFM_THIN_WALL_LIMIT_MM, True,
+                    )
+                except RuntimeError as e:
+                    dfm_error = str(e)
+                    logger.error(f"DFM analysis failed for {file.filename}: {dfm_error}")
 
             # Best-effort audit-trail row — never blocks the upload response if it fails.
             uploaded_file_id = None
