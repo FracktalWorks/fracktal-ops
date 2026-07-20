@@ -13,7 +13,7 @@ import {
   Save,
   Send,
   User,
-  DollarSign,
+  IndianRupee,
   Percent,
   MessageSquare,
   Loader2,
@@ -582,7 +582,7 @@ export default function InternalQuoteBuilder() {
           <div className="card-industrial p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold text-foreground flex items-center gap-2">
-                <DollarSign className="h-4 w-4 text-primary" />
+                <IndianRupee className="h-4 w-4 text-primary" />
                 Additional Services
               </h2>
               <button
@@ -724,7 +724,7 @@ export default function InternalQuoteBuilder() {
               </div>
             ) : !hasCalculated ? (
               <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
-                <DollarSign className="h-6 w-6 mb-2 opacity-50" />
+                <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
                 <p>Ready to quote.</p>
                 <p className="text-xs opacity-80 mt-1">Click Calculate to generate pricing breakdown.</p>
               </div>
@@ -859,7 +859,7 @@ export default function InternalQuoteBuilder() {
                   <Loader2 className="h-4 w-4 animate-spin mx-auto" />
                 ) : (
                   <>
-                    <DollarSign className="h-4 w-4 mr-2" />
+                    <IndianRupee className="h-4 w-4 mr-2" />
                     Calculate
                   </>
                 )}

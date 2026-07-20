@@ -9,8 +9,8 @@ const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 const statusConfig: Record<string, { label: string; icon: any; color: string }> = {
   placed: {
     label: 'Placed',
-    icon: Clock,
-    color: 'bg-slate-100 text-slate-800',
+    icon: CheckCircle,
+    color: 'bg-green-100 text-green-800',
   },
   in_production: {
     label: 'In Production',
@@ -180,24 +180,20 @@ export default function OrdersListPage() {
 
   return (
     <div className="max-w-4xl mx-auto">
-      {/* Floating Glassmorphic Header Card */}
+      {/* Simple Header Card */}
       <div className="sticky top-4 z-30 mb-6 transition-all duration-300">
-        <div className="group relative rounded-2xl bg-gradient-to-r from-card/95 via-card/90 to-card/95 backdrop-blur-xl border border-border/70 p-6 shadow-[0_10px_35px_rgba(0,0,0,0.25)] transition-all duration-500 hover:border-primary/60 hover:shadow-[0_0_35px_hsl(var(--primary)/0.25)] hover:-translate-y-0.5 overflow-hidden">
-          {/* Ambient light effects inside card */}
-          <div className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full bg-primary/15 blur-[70px] transition-all duration-500 group-hover:bg-primary/25 group-hover:scale-125 opacity-70" />
-          <div className="pointer-events-none absolute -left-20 -bottom-20 h-52 w-52 rounded-full bg-accent/15 blur-[70px] transition-all duration-500 group-hover:bg-accent/25 group-hover:scale-125 opacity-50" />
-          
-          <div className="relative z-10 flex items-center justify-between">
+        <div className="rounded-2xl bg-card border border-border p-6 shadow-sm hover:border-primary/60 transition-colors duration-300">
+          <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">My Orders</h1>
-              <p className="text-sm text-muted-foreground mt-1 font-sans">
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">My Orders</h1>
+              <p className="text-sm text-muted-foreground mt-1">
                 Track your orders and view details
               </p>
             </div>
             <button
               onClick={fetchOrders}
               disabled={loading}
-              className="btn-3d px-4 py-2 text-sm rounded-xl transition-all shadow-sm flex items-center gap-2"
+              className="px-4 py-2 text-sm rounded-xl transition-all shadow-sm flex items-center gap-2 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             >
               <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
               Refresh

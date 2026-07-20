@@ -97,7 +97,12 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       materials: [],
       genericMaterials: [],
       infillOptions: [],
-      precisionOptions: [],
+      precisionOptions: [
+        { id: 'opt-ultra', name: 'Ultra', layerHeight: 0.1 },
+        { id: 'opt-high', name: 'High', layerHeight: 0.15 },
+        { id: 'opt-normal', name: 'Normal', layerHeight: 0.2 },
+        { id: 'opt-low', name: 'Low', layerHeight: 0.3 },
+      ],
       printers: [],
       processes: [],
       settings: {

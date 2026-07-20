@@ -92,10 +92,13 @@ export default function CustomerQuotesPage() {
       {/* Stats */}
       {/* Stats */}
       <div className="grid gap-4 sm:grid-cols-3">
-        <div className="group relative rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/80 p-5 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 overflow-hidden">
-          <div className="pointer-events-none absolute -top-12 -right-12 h-24 w-24 rounded-full bg-primary/10 blur-2xl transition-all duration-500 group-hover:bg-primary/20" />
-          <div className="relative z-10 flex items-center gap-4">
-            <div className="h-12 w-12 rounded-xl bg-primary/15 flex items-center justify-center shrink-0 border border-primary/20 shadow-[0_0_15px_hsl(var(--primary)/0.15)]">
+        {/* Confirmed Orders Card (Clickable) */}
+        <div 
+          onClick={() => navigate('/orders')}
+          className="rounded-2xl bg-card border border-border p-5 shadow-sm cursor-pointer hover:border-primary/60 transition-colors duration-300"
+        >
+          <div className="flex items-center gap-4">
+            <div className="h-12 w-12 rounded-xl bg-primary/15 flex items-center justify-center shrink-0 border border-primary/20">
               <Package className="h-6 w-6 text-primary" />
             </div>
             <div>
@@ -104,10 +107,11 @@ export default function CustomerQuotesPage() {
             </div>
           </div>
         </div>
-        <div className="group relative rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/80 p-5 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 overflow-hidden">
-          <div className="pointer-events-none absolute -top-12 -right-12 h-24 w-24 rounded-full bg-blue-500/10 blur-2xl transition-all duration-500 group-hover:bg-blue-500/20" />
-          <div className="relative z-10 flex items-center gap-4">
-            <div className="h-12 w-12 rounded-xl bg-blue-500/15 flex items-center justify-center shrink-0 border border-blue-500/20 shadow-[0_0_15px_rgba(59,130,246,0.15)]">
+
+        {/* Total Parts Card */}
+        <div className="rounded-2xl bg-card border border-border p-5 shadow-sm hover:border-primary/60 transition-colors duration-300">
+          <div className="flex items-center gap-4">
+            <div className="h-12 w-12 rounded-xl bg-blue-500/15 flex items-center justify-center shrink-0 border border-blue-500/20">
               <FileText className="h-6 w-6 text-blue-500" />
             </div>
             <div>
@@ -118,10 +122,11 @@ export default function CustomerQuotesPage() {
             </div>
           </div>
         </div>
-        <div className="group relative rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/80 p-5 shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 overflow-hidden">
-          <div className="pointer-events-none absolute -top-12 -right-12 h-24 w-24 rounded-full bg-success/10 blur-2xl transition-all duration-500 group-hover:bg-success/20" />
-          <div className="relative z-10 flex items-center gap-4">
-            <div className="h-12 w-12 rounded-xl bg-success/15 flex items-center justify-center shrink-0 border border-success/20 shadow-[0_0_15px_rgba(34,197,94,0.15)]">
+
+        {/* Total Value Card */}
+        <div className="rounded-2xl bg-card border border-border p-5 shadow-sm hover:border-primary/60 transition-colors duration-300">
+          <div className="flex items-center gap-4">
+            <div className="h-12 w-12 rounded-xl bg-success/15 flex items-center justify-center shrink-0 border border-success/20">
               <CheckCircle className="h-6 w-6 text-success" />
             </div>
             <div>

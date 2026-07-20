@@ -1,198 +1,287 @@
 import { useState } from 'react';
-import { Code2, Play, CheckCircle, AlertCircle, Save } from 'lucide-react';
+import { 
+  Calculator, 
+  Save, 
+  Truck, 
+  Cpu, 
+  Settings2, 
+  IndianRupee,
+  Activity,
+  Layers
+} from 'lucide-react';
+import { useUIStore } from '@/store/uiStore';
 import { cn } from '@/lib/utils';
 
-const defaultPricingCode = `// Pricing Equation
-// Available variables: volume, surfaceArea, material, infill, precision, quantity
+interface PricingConfig {
+  default_margin_percent: number;
+  minimum_unit_price: number;
+  default_rate_per_gram: number;
+  shipping_rate_per_kg: number;
+  shipping_minimum: number;
+  shipping_weight_buffer: number;
+  default_printer_cost_per_hour: number;
+  startup_cost_base: number;
+  price_per_area: number;
+  precision_factor_draft: number;
+  precision_factor_standard: number;
+  precision_factor_high: number;
+}
 
-function calculatePrice(params) {
-  const { volume, surfaceArea, material, infill, precision, quantity } = params;
-  
-  // Material cost
-  const materialCost = volume * material.pricePerGram * material.density; // using material density
-  
-  // Machine time cost (based on volume and precision)
-  const printTime = volume * (1 / precision.layerHeight) * 0.001;
-  const machineTimeCost = printTime * 150; // ₹150/hour
-  
-  // Support cost estimate
-  const supportCost = surfaceArea * 0.02;
-  
-  // Startup cost
-  const startupCost = 100;
-  
-  // Calculate base price
-  const baseCost = materialCost + machineTimeCost + supportCost + startupCost;
-  
-  // Apply margin
-  const margin = baseCost * 0.35;
-  const unitPrice = baseCost + margin;
-  
-  // Quantity discount
-  const discount = quantity >= 10 ? 0.1 : quantity >= 5 ? 0.05 : 0;
-  const finalUnitPrice = unitPrice * (1 - discount);
-  
-  return {
-    unitPrice: Math.round(finalUnitPrice),
-    totalPrice: Math.round(finalUnitPrice * quantity),
-    breakdown: {
-      materialCost: Math.round(materialCost),
-      machineTimeCost: Math.round(machineTimeCost),
-      supportCost: Math.round(supportCost),
-      startupCost,
-      margin: Math.round(margin),
-    }
-  };
-}`;
+const defaultSettings: PricingConfig = {
+  default_margin_percent: 25.0,
+  minimum_unit_price: 150.0,
+  default_rate_per_gram: 3.5,
+  shipping_rate_per_kg: 80.0,
+  shipping_minimum: 40.0,
+  shipping_weight_buffer: 1.2,
+  default_printer_cost_per_hour: 100.0,
+  startup_cost_base: 100.0,
+  price_per_area: 0.01,
+  precision_factor_draft: 0.85,
+  precision_factor_standard: 1.0,
+  precision_factor_high: 1.4,
+};
 
 export default function AdminPricing() {
-  const [code, setCode] = useState(defaultPricingCode);
-  const [isValid, setIsValid] = useState(true);
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [config, setConfig] = useState<PricingConfig>(defaultSettings);
+  const [isSaving, setIsSaving] = useState(false);
+  const { addNotification } = useUIStore();
 
-  const handleValidate = () => {
-    try {
-      // Basic syntax check
-      new Function(code);
-      setIsValid(true);
-      setTestResult('Syntax valid! Ready to save.');
-    } catch (error: any) {
-      setIsValid(false);
-      setTestResult(`Error: ${error.message}`);
-    }
+  const handleSave = async () => {
+    setIsSaving(true);
+    // Mocking an API call
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    setIsSaving(false);
+    
+    addNotification({
+      title: 'Settings Saved',
+      message: 'Global pricing engine configuration updated successfully.',
+      type: 'success',
+    });
+  };
+
+  const handleChange = (key: keyof PricingConfig, value: string) => {
+    const numValue = parseFloat(value);
+    setConfig((prev) => ({
+      ...prev,
+      [key]: isNaN(numValue) ? 0 : numValue,
+    }));
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8 max-w-6xl pb-12">
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-            <Code2 className="h-5 w-5 text-primary" />
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 shadow-inner">
+            <Calculator className="h-6 w-6 text-primary" />
           </div>
           <div>
-            <h1 className="text-3xl font-bold text-foreground">Pricing Engine</h1>
-            <p className="text-muted-foreground">
-              Configure the pricing calculation equation
+            <h1 className="text-3xl font-bold tracking-tight text-foreground">Pricing Engine</h1>
+            <p className="text-sm text-muted-foreground mt-1">
+              Configure global baseline settings and modifiers for automated quoting.
             </p>
           </div>
         </div>
-        <div className="flex gap-3">
-          <button onClick={handleValidate} className="btn-secondary">
-            <Play className="h-4 w-4" />
-            Validate
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setConfig(defaultSettings)}
+            className="btn-secondary whitespace-nowrap"
+            disabled={isSaving}
+          >
+            Reset to Defaults
           </button>
-          <button className="btn-primary" disabled={!isValid}>
-            <Save className="h-4 w-4" />
-            Save Changes
-          </button>
-        </div>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-3">
-        {/* Code Editor */}
-        <div className="lg:col-span-2 space-y-4">
-          <div className="card-industrial overflow-hidden">
-            <div className="p-4 border-b border-border flex items-center justify-between">
-              <h2 className="font-semibold text-foreground">Pricing Equation</h2>
-              <div className="flex items-center gap-2">
-                {isValid ? (
-                  <span className="flex items-center gap-1 text-xs text-success">
-                    <CheckCircle className="h-3 w-3" />
-                    Valid
-                  </span>
-                ) : (
-                  <span className="flex items-center gap-1 text-xs text-destructive">
-                    <AlertCircle className="h-3 w-3" />
-                    Invalid
-                  </span>
-                )}
+          <button 
+            onClick={handleSave} 
+            className="btn-primary whitespace-nowrap min-w-[140px]" 
+            disabled={isSaving}
+          >
+            {isSaving ? (
+              <div className="flex items-center justify-center gap-2">
+                <div className="h-4 w-4 rounded-full border-2 border-white/20 border-t-white animate-spin" />
+                Saving...
               </div>
-            </div>
-            <div className="p-4">
-              <textarea
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                className="w-full h-[500px] font-mono text-sm bg-slate-900 text-slate-100 p-4 rounded-lg border border-slate-700 focus:outline-none focus:ring-2 focus:ring-primary resize-none"
-                spellCheck={false}
-              />
-            </div>
-            {testResult && (
-              <div
-                className={cn(
-                  'p-4 border-t border-border',
-                  isValid ? 'bg-success/10' : 'bg-destructive/10'
-                )}
-              >
-                <p className={cn('text-sm', isValid ? 'text-success' : 'text-destructive')}>
-                  {testResult}
-                </p>
+            ) : (
+              <div className="flex items-center justify-center gap-2">
+                <Save className="h-4 w-4" />
+                Save Changes
               </div>
             )}
+          </button>
+        </div>
+      </div>
+
+      <div className="grid gap-6 md:grid-cols-2">
+        {/* General Rates */}
+        <div className="card-industrial overflow-hidden border border-border/50">
+          <div className="bg-muted/30 border-b border-border/50 p-4 flex items-center gap-3">
+            <div className="bg-primary/10 p-2 rounded-lg">
+              <IndianRupee className="h-4 w-4 text-primary" />
+            </div>
+            <h2 className="font-semibold text-foreground">Base Rates & Margins</h2>
+          </div>
+          <div className="p-5 space-y-5">
+            <InputField 
+              label="Default Margin (%)" 
+              value={config.default_margin_percent}
+              onChange={(val) => handleChange('default_margin_percent', val)}
+              description="Applied when a specific material does not have a custom margin override."
+              icon="%"
+            />
+            <InputField 
+              label="Minimum Unit Price" 
+              value={config.minimum_unit_price}
+              onChange={(val) => handleChange('minimum_unit_price', val)}
+              description="The absolute minimum price per part regardless of geometry."
+              icon="₹"
+            />
+            <InputField 
+              label="Default Rate per Gram" 
+              value={config.default_rate_per_gram}
+              onChange={(val) => handleChange('default_rate_per_gram', val)}
+              description="Fallback material cost if a material record is missing."
+              icon="₹"
+            />
           </div>
         </div>
 
-        {/* Variables Reference */}
-        <div className="space-y-4">
-          <div className="card-industrial p-5 space-y-4">
-            <h2 className="font-semibold text-foreground">Available Variables</h2>
-            <div className="space-y-3 text-sm">
-              <div>
-                <p className="font-mono text-primary">volume</p>
-                <p className="text-xs text-muted-foreground">Part volume in cm³</p>
-              </div>
-              <div>
-                <p className="font-mono text-primary">surfaceArea</p>
-                <p className="text-xs text-muted-foreground">Surface area in cm²</p>
-              </div>
-              <div>
-                <p className="font-mono text-primary">material</p>
-                <p className="text-xs text-muted-foreground">
-                  Material object with pricePerGram, density
-                </p>
-              </div>
-              <div>
-                <p className="font-mono text-primary">infill</p>
-                <p className="text-xs text-muted-foreground">Infill object with percent</p>
-              </div>
-              <div>
-                <p className="font-mono text-primary">precision</p>
-                <p className="text-xs text-muted-foreground">
-                  Precision object with layerHeight
-                </p>
-              </div>
-              <div>
-                <p className="font-mono text-primary">quantity</p>
-                <p className="text-xs text-muted-foreground">Number of parts</p>
-              </div>
+        {/* Shipping & Handling */}
+        <div className="card-industrial overflow-hidden border border-border/50">
+          <div className="bg-muted/30 border-b border-border/50 p-4 flex items-center gap-3">
+            <div className="bg-blue-500/10 p-2 rounded-lg">
+              <Truck className="h-4 w-4 text-blue-500" />
             </div>
+            <h2 className="font-semibold text-foreground">Shipping & Handling</h2>
           </div>
+          <div className="p-5 space-y-5">
+            <InputField 
+              label="Shipping Rate (per KG)" 
+              value={config.shipping_rate_per_kg}
+              onChange={(val) => handleChange('shipping_rate_per_kg', val)}
+              description="Flat rate applied per kilogram of calculated gross weight."
+              icon="₹"
+            />
+            <InputField 
+              label="Minimum Shipping Charge" 
+              value={config.shipping_minimum}
+              onChange={(val) => handleChange('shipping_minimum', val)}
+              description="Minimum shipping fee charged per order."
+              icon="₹"
+            />
+            <InputField 
+              label="Weight Buffer Factor" 
+              value={config.shipping_weight_buffer}
+              onChange={(val) => handleChange('shipping_weight_buffer', val)}
+              description="Multiplier for packaging overhead (e.g. 1.2 = 20% extra mass)."
+              icon="×"
+            />
+          </div>
+        </div>
 
-          <div className="card-industrial p-5 space-y-4">
-            <h2 className="font-semibold text-foreground">Expected Return</h2>
-            <div className="font-mono text-xs bg-slate-900 text-slate-300 p-3 rounded-lg">
-              <pre>{`{
-  unitPrice: number,
-  totalPrice: number,
-  breakdown: {
-    materialCost: number,
-    machineTimeCost: number,
-    supportCost: number,
-    startupCost: number,
-    margin: number
-  }
-}`}</pre>
+        {/* Machine & Labor */}
+        <div className="card-industrial overflow-hidden border border-border/50">
+          <div className="bg-muted/30 border-b border-border/50 p-4 flex items-center gap-3">
+            <div className="bg-emerald-500/10 p-2 rounded-lg">
+              <Cpu className="h-4 w-4 text-emerald-500" />
             </div>
+            <h2 className="font-semibold text-foreground">Machine & Labor</h2>
           </div>
+          <div className="p-5 space-y-5">
+            <InputField 
+              label="Default Hourly Machine Rate" 
+              value={config.default_printer_cost_per_hour}
+              onChange={(val) => handleChange('default_printer_cost_per_hour', val)}
+              description="Fallback machine rate when no specific printer is selected."
+              icon="₹"
+            />
+            <InputField 
+              label="Base Startup Cost" 
+              value={config.startup_cost_base}
+              onChange={(val) => handleChange('startup_cost_base', val)}
+              description="Per-job setup cost, amortized across the quantity of parts."
+              icon="₹"
+            />
+            <InputField 
+              label="Surface Finishing (per mm²)" 
+              value={config.price_per_area}
+              onChange={(val) => handleChange('price_per_area', val)}
+              description="Labor cost fallback for finishing and support removal."
+              icon="₹"
+            />
+          </div>
+        </div>
 
-          <div className="card-industrial p-4 bg-amber-500/10 border-amber-500/20">
-            <p className="text-sm text-amber-500">
-              <strong>Note:</strong> Changes to the pricing equation will affect all new
-              quotes. Existing quotes will not be recalculated.
-            </p>
+        {/* Precision Multipliers */}
+        <div className="card-industrial overflow-hidden border border-border/50">
+          <div className="bg-muted/30 border-b border-border/50 p-4 flex items-center gap-3">
+            <div className="bg-purple-500/10 p-2 rounded-lg">
+              <Layers className="h-4 w-4 text-purple-500" />
+            </div>
+            <h2 className="font-semibold text-foreground">Precision Multipliers</h2>
+          </div>
+          <div className="p-5 space-y-5">
+            <InputField 
+              label="Draft Precision Multiplier" 
+              value={config.precision_factor_draft}
+              onChange={(val) => handleChange('precision_factor_draft', val)}
+              description="Modifies machine and startup cost for Draft quality."
+              icon="×"
+            />
+            <InputField 
+              label="Standard Precision Multiplier" 
+              value={config.precision_factor_standard}
+              onChange={(val) => handleChange('precision_factor_standard', val)}
+              description="Modifies machine and startup cost for Standard quality."
+              icon="×"
+            />
+            <InputField 
+              label="High Precision Multiplier" 
+              value={config.precision_factor_high}
+              onChange={(val) => handleChange('precision_factor_high', val)}
+              description="Modifies machine and startup cost for High quality."
+              icon="×"
+            />
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ── Components ───────────────────────────────────────────────────────────────
+
+interface InputFieldProps {
+  label: string;
+  value: number;
+  onChange: (val: string) => void;
+  description?: string;
+  icon?: string;
+}
+
+function InputField({ label, value, onChange, description, icon }: InputFieldProps) {
+  return (
+    <div className="space-y-1.5">
+      <label className="text-sm font-medium text-foreground">{label}</label>
+      <div className="relative">
+        {icon && (
+          <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+            <span className="text-muted-foreground sm:text-sm font-medium">{icon}</span>
+          </div>
+        )}
+        <input
+          type="number"
+          step="any"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className={cn(
+            "block w-full rounded-xl border border-border/60 bg-background/50 py-2.5 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:ring-1 focus:ring-primary outline-none",
+            icon ? "pl-8 pr-4" : "px-4"
+          )}
+        />
+      </div>
+      {description && (
+        <p className="text-[13px] text-muted-foreground leading-snug">{description}</p>
+      )}
     </div>
   );
 }
