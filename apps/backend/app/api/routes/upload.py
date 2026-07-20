@@ -4,10 +4,10 @@ import hashlib
 import logging
 from typing import List
 import httpx
-from fastapi import APIRouter, BackgroundTasks, UploadFile, File, HTTPException, status, Request
+from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
 from app.api.core.supabase import supabase
 from app.api.core.db import db
-from app.services.dfm_shadow import run_shadow_analysis
+from app.services.dfm_adapter import adapt_dfm_v2_to_legacy_shape
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -16,14 +16,14 @@ ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 MAX_FILE_SIZE = 40 * 1024 * 1024  # 40MB
 MAX_FILES_PER_UPLOAD = 50
 
-# Shared with the apps/dfm-v2 shadow call below so the two engines are compared
-# on identical thresholds — a mismatch here would look like a real engine
-# disagreement when it's actually just an apples-to-oranges parameter diff.
+# The live DFM thresholds — apps/dfm-v2 is the one live "dfm engine" (apps/dfm's
+# DFM Checker Phase 2 consolidation); its own /analyze defaults (0.4mm) differ
+# from these, so they must be passed explicitly on every call.
 DFM_OVERHANG_THRESHOLD_DEG = 45.0
 DFM_THIN_WALL_LIMIT_MM = 2.0
 
 @router.post("/upload")
-async def upload_files(request: Request, background_tasks: BackgroundTasks, files: List[UploadFile] = File(...)):
+async def upload_files(request: Request, files: List[UploadFile] = File(...)):
     if not supabase:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -95,11 +95,11 @@ async def upload_files(request: Request, background_tasks: BackgroundTasks, file
                 analysis_error = f"Slicer service unreachable: {str(e)}"
                 logger.error(f"Error calling slicer-service for {file.filename}: {str(e)}")
 
-            # Forward STL files to the DFM service for manufacturability analysis
+            # Forward STL files to the DFM engine (apps/dfm-v2) for manufacturability analysis
             dfm_result = None
             dfm_error = None
             if ext == ".stl":
-                dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8005")
+                dfm_url = os.environ.get("DFM_V2_SERVICE_URL", "http://localhost:8006")
                 dfm_analyze_url = f"{dfm_url}/analyze"
                 try:
                     async with httpx.AsyncClient() as client:
@@ -111,11 +111,17 @@ async def upload_files(request: Request, background_tasks: BackgroundTasks, file
                             "thinWallLimit": str(DFM_THIN_WALL_LIMIT_MM),
                             "autoOrient": "true",
                         }
+                        # Exempts this server-to-server call from apps/dfm-v2's
+                        # public per-IP rate limit — without it, every real
+                        # customer upload would share apps/backend's one IP and
+                        # trip the anonymous-abuse limit after ~10 uploads/min.
+                        dfm_headers = {"X-Internal-Key": os.environ.get("DFM_V2_INTERNAL_KEY", "")}
                         dfm_response = await client.post(
-                            dfm_analyze_url, files=dfm_files_data, data=dfm_data, timeout=60.0
+                            dfm_analyze_url, files=dfm_files_data, data=dfm_data,
+                            headers=dfm_headers, timeout=120.0
                         )
                         if dfm_response.status_code == 200:
-                            dfm_result = dfm_response.json()
+                            dfm_result = adapt_dfm_v2_to_legacy_shape(dfm_response.json())
                         else:
                             dfm_error = f"DFM service returned {dfm_response.status_code}: {dfm_response.text}"
                             logger.error(f"DFM analysis failed for {file.filename}: {dfm_error}")
@@ -149,14 +155,6 @@ async def upload_files(request: Request, background_tasks: BackgroundTasks, file
                 uploaded_file_id = record.id
             except Exception as e:
                 logger.error(f"Failed to persist UploadedFile record for {file.filename}: {str(e)}")
-
-            # Shadow-mode: compare apps/dfm-v2 against the live apps/dfm result above,
-            # after the response is sent. Never affects analysis_result/dfm_result/pricing.
-            if ext == ".stl":
-                background_tasks.add_task(
-                    run_shadow_analysis, content, file.filename, uploaded_file_id, dfm_result,
-                    DFM_OVERHANG_THRESHOLD_DEG, DFM_THIN_WALL_LIMIT_MM,
-                )
 
             uploaded_files_info.append({
                 "original_name": file.filename,

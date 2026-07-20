@@ -1,12 +1,15 @@
 """
-dfm_shadow.py — shadow-mode comparison of apps/dfm-v2 against live apps/dfm
+dfm_shadow.py — DORMANT. apps/dfm-v2 shadow-mode comparison against apps/dfm.
 ============================================================================
-Runs after the real upload response has already been sent (called from a
-FastAPI BackgroundTask in upload.py). Never raises, never blocks, never read
-by any pricing/quoting code — purely data collection so a future promotion
-of dfm-v2 to the live engine can be based on real agreement rates, not a
-guess. See docs plan "DFM Checker — standalone public product + quote-system
-integration" for the full rationale.
+No longer called from upload.py — apps/dfm-v2 became the one live DFM engine
+(see docs plan "DFM Checker" Phase 2: consolidation), so comparing it against
+itself would be meaningless. This module and the DfmShadowResult table it
+wrote to are kept, unremoved, only because the 15 real comparisons already
+collected here were the actual evidence behind that cutover decision (11
+clean agreements; the remaining 4 explained by since-fixed bugs, not a real
+verdict conflict) — deleting them destroys the audit trail for why the
+promotion happened. Slated for removal in the same later pass that finally
+deletes apps/dfm itself.
 """
 
 import logging

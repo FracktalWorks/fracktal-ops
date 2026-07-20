@@ -7,8 +7,18 @@ this service stays infra-light (numReplicas: 1 in railway.json), so an
 in-process sliding window is sufficient today. If this ever runs multiple
 replicas, the limit becomes per-replica rather than global — worth revisiting
 then, not before.
+
+Since apps/backend now calls this service as the live DFM engine for every
+real customer/internal upload (DFM Checker Phase 2 consolidation), that
+traffic needs to bypass the per-IP limit — otherwise every real upload shares
+apps/backend's one server IP and the whole company trips the anonymous-abuse
+limit after ~10 uploads/minute. Trusted callers send a shared-secret header
+instead of relying on IP allowlisting (Railway's outbound IPs for
+service-to-service calls aren't stable enough to allowlist reliably across
+local/staging/prod).
 """
 
+import os
 import time
 from collections import defaultdict, deque
 from threading import Lock
@@ -29,6 +39,11 @@ _LIMITED_PATHS = {
     "/build-volume", "/auto-orient",
 }
 
+# Unset by default — fails closed. If this is ever unset on a deployed
+# instance (e.g. a misconfigured Railway env), every caller falls through to
+# normal IP-based limiting rather than accidentally exempting everyone.
+_INTERNAL_KEY = os.environ.get("DFM_V2_INTERNAL_KEY")
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     def __init__(self, app):
@@ -38,6 +53,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         if request.url.path not in _LIMITED_PATHS:
+            return await call_next(request)
+
+        if _INTERNAL_KEY and request.headers.get("x-internal-key") == _INTERNAL_KEY:
             return await call_next(request)
 
         client_ip = request.client.host if request.client else "unknown"
