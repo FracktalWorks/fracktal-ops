@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye } from 'lucide-react';
+import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import {
@@ -183,6 +183,14 @@ export function InlinePartCard({
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
   const localDfm = dfm;
+
+  // DFM<50 lead-routing rule (see projects.py's DFM_LEAD_THRESHOLD): a part
+  // this weak isn't auto-quotable, so Confirm is disabled and Get Help is
+  // promoted instead. printability_score is 0.0-1.0 (legacy shape) — scaled
+  // to the same 0-100 int the internal Projects UI and server-side force
+  // rule use.
+  const dfmScore = localDfm?.printability_score != null ? Math.round(localDfm.printability_score * 100) : undefined;
+  const isDfmFail = dfmScore !== undefined && dfmScore < 50;
 
   // ── Full DFM Report (apps/dfm's raw report, incl. cavity/build-volume) —
   // visible, optional, does NOT affect pricing/DfmRule actions. Deliberately
@@ -1222,15 +1230,26 @@ export function InlinePartCard({
             </div>
           )}
 
+          {/* DFM<50 warning — Confirm is disabled, Get Help is the live CTA */}
+          {isDfmFail && (
+            <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
+              <p className="text-xs text-red-400">
+                DFM score {dfmScore}/100 — too low to auto-quote. Use <span className="font-semibold">Get Help</span> for manual review.
+              </p>
+            </div>
+          )}
+
           {/* Action buttons */}
           <div className="grid grid-cols-2 border-t border-border">
             {/* Confirm */}
             <button
               onClick={onPlaceOrder}
-              disabled={!calcResult}
+              disabled={!calcResult || isDfmFail}
+              title={isDfmFail ? `DFM score ${dfmScore}/100 is below the auto-quote threshold — use Get Help instead` : undefined}
               className={cn(
                 'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                calcResult
+                calcResult && !isDfmFail
                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                   : 'bg-secondary text-muted-foreground cursor-not-allowed'
               )}
