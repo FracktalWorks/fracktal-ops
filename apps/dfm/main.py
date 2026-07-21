@@ -148,6 +148,7 @@ def _empty_overhang(threshold: float):
     return OverhangResult(
         overhang_percentage=0.0, total_surface_area_mm2=0.0, overhang_surface_area_mm2=0.0,
         threshold_angle_deg=threshold, total_face_count=0, overhang_face_count=0,
+        overhang_face_centroids=[],
     )
 
 

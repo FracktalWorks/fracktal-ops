@@ -4,7 +4,7 @@ import {
   RotateCcw, Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { ModelViewer } from '@/components/quote/ModelViewer';
+import { ModelViewer, type ModelMarker } from '@/components/quote/ModelViewer';
 import { analyzeDfm, type DFMReport, type Verdict } from '@/lib/dfmCheckerApi';
 
 const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> = {
@@ -19,6 +19,30 @@ function scoreColor(score: number): string {
   return 'text-destructive';
 }
 
+/** Checks with a location payload we can plot on the model. "Build Volume"
+ * has no per-region data, so clicking it is a no-op (handled by the caller). */
+function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[] | null {
+  switch (checkName) {
+    case 'Wall Thickness':
+      return report.wall_thickness.thin_regions.map((r) => ({
+        position: r.location, kind: 'thin-wall', label: `${r.measured_thickness_mm}mm`,
+      }));
+    case 'Overhang':
+      return report.overhang.overhang_face_centroids.map((c) => ({ position: c, kind: 'overhang' }));
+    case 'Trapped Cavities':
+      return report.cavity.cavities.map((c) => ({
+        position: c.centroid, kind: 'cavity', radius: 0.05, label: `${c.volume_mm3.toFixed(1)} mm³ trapped`,
+      }));
+    case 'Mesh Integrity':
+      return [
+        ...report.mesh_integrity.hole_locations.map((l) => ({ position: l, kind: 'mesh-issue' as const })),
+        ...report.mesh_integrity.degenerate_face_locations.map((l) => ({ position: l, kind: 'mesh-issue' as const })),
+      ];
+    default:
+      return null;
+  }
+}
+
 export default function DfmCheckPage() {
   const [file, setFile] = useState<File | null>(null);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
@@ -26,6 +50,7 @@ export default function DfmCheckPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [selectedCheck, setSelectedCheck] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const runAnalysis = useCallback(async (selected: File) => {
@@ -37,6 +62,7 @@ export default function DfmCheckPage() {
     setFileUrl(URL.createObjectURL(selected));
     setReport(null);
     setError(null);
+    setSelectedCheck(null);
     setLoading(true);
     try {
       // Explicit thresholds so this public tool's verdict matches the
@@ -76,8 +102,11 @@ export default function DfmCheckPage() {
     setFileUrl(null);
     setReport(null);
     setError(null);
+    setSelectedCheck(null);
     if (inputRef.current) inputRef.current.value = '';
   };
+
+  const markers = report && selectedCheck ? getMarkersForCheck(report, selectedCheck) ?? undefined : undefined;
 
   return (
     <div className="min-h-screen bg-background">
@@ -129,7 +158,17 @@ export default function DfmCheckPage() {
         {file && (
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="card-industrial overflow-hidden h-[400px]">
-              <ModelViewer fileUrl={fileUrl || undefined} fileName={file.name} className="w-full h-full" />
+              <ModelViewer
+                fileUrl={fileUrl || undefined}
+                fileName={file.name}
+                className="w-full h-full"
+                rotationDeg={report?.auto_orient?.best_orientation ? [
+                  report.auto_orient.best_orientation.rotation_x_deg,
+                  report.auto_orient.best_orientation.rotation_y_deg,
+                  report.auto_orient.best_orientation.rotation_z_deg,
+                ] : undefined}
+                markers={markers}
+              />
             </div>
 
             <div className="space-y-4">
@@ -159,8 +198,10 @@ export default function DfmCheckPage() {
                     {report.checks.map((check) => {
                       const style = VERDICT_STYLES[check.verdict];
                       const Icon = style.icon;
-                      return (
-                        <div key={check.name} className="flex items-start gap-3 p-4">
+                      const hasMarkers = getMarkersForCheck(report, check.name) !== null;
+                      const isSelected = selectedCheck === check.name;
+                      const rowContent = (
+                        <>
                           <div className={cn('flex h-8 w-8 items-center justify-center rounded-lg shrink-0', style.bg)}>
                             <Icon className={cn('h-4 w-4', style.color)} />
                           </div>
@@ -168,10 +209,35 @@ export default function DfmCheckPage() {
                             <p className="font-medium text-foreground text-sm">{check.name}</p>
                             <p className="text-xs text-muted-foreground mt-0.5">{check.detail}</p>
                           </div>
-                        </div>
+                        </>
+                      );
+                      if (!hasMarkers) {
+                        return (
+                          <div key={check.name} className="flex items-start gap-3 p-4">
+                            {rowContent}
+                          </div>
+                        );
+                      }
+                      return (
+                        <button
+                          key={check.name}
+                          type="button"
+                          onClick={() => setSelectedCheck((prev) => (prev === check.name ? null : check.name))}
+                          className={cn(
+                            'w-full flex items-start gap-3 p-4 text-left transition-colors hover:bg-secondary/50',
+                            isSelected && 'bg-primary/5 ring-1 ring-inset ring-primary',
+                          )}
+                        >
+                          {rowContent}
+                        </button>
                       );
                     })}
                   </div>
+                  {selectedCheck && (
+                    <p className="text-xs text-muted-foreground px-1">
+                      Highlighting <span className="font-medium text-foreground">{selectedCheck}</span> on the model — click the row again to clear.
+                    </p>
+                  )}
 
                   {report.recommendations.length > 0 && (
                     <div className="card-industrial p-4 space-y-2">

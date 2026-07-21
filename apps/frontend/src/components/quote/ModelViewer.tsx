@@ -1,18 +1,57 @@
 import { Suspense, useRef, useState, useEffect, useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport } from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport, Html } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2 } from 'lucide-react';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 
+/** A marker to plot on the model, e.g. a DFM check's problem location. */
+export interface ModelMarker {
+  /** Raw mm coordinates — same frame as the original loaded STL geometry (pre-scale, pre-center). */
+  position: [number, number, number];
+  color?: string;
+  kind?: 'thin-wall' | 'overhang' | 'cavity' | 'mesh-issue';
+  label?: string;
+  radius?: number;
+}
+
+const MARKER_KIND_COLORS: Record<NonNullable<ModelMarker['kind']>, string> = {
+  'thin-wall': '#ef4444',
+  overhang: '#f59e0b',
+  cavity: '#a855f7',
+  'mesh-issue': '#ef4444',
+};
+const DEFAULT_MARKER_COLOR = '#ef4444';
+
+/** Scale + center-offset applied to the loaded geometry, captured once at
+ * load time so a marker's raw mm location can be put through the exact same
+ * transform as the mesh's own vertices (see ModelViewer's load callback). */
+export interface ModelTransform {
+  scale: number;
+  /** Pre-scale bounding-box center, in the original raw mm frame. */
+  preScaleCenter: THREE.Vector3;
+}
+
+function toLocalPosition(raw: [number, number, number], transform?: ModelTransform | null): [number, number, number] {
+  if (!transform) return raw;
+  const { scale, preScaleCenter } = transform;
+  return [
+    (raw[0] - preScaleCenter.x) * scale,
+    (raw[1] - preScaleCenter.y) * scale,
+    (raw[2] - preScaleCenter.z) * scale,
+  ];
+}
+
 interface ModelProps {
   geometry: THREE.BufferGeometry | null;
   rotationDeg?: [number, number, number];
+  markers?: ModelMarker[];
+  transform?: ModelTransform | null;
 }
 
-function Model({ geometry, rotationDeg }: ModelProps) {
+function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
   const groupRef = useRef<THREE.Group>(null);
 
   useFrame(() => {
@@ -44,13 +83,36 @@ function Model({ geometry, rotationDeg }: ModelProps) {
     return (
       <Center top>
         <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
-          <mesh
-            geometry={geometry}
-            material={material}
-            rotation={rotationRad}
-            castShadow
-            receiveShadow
-          />
+          {/* rotationDeg lives on this inner group (not the mesh) so markers,
+              rendered as siblings of the mesh here, inherit the exact same
+              two-stage rotation (fixed Z-up→Y-up conversion on the outer
+              group, then the auto-orient rotation here) without duplicating
+              the rotation math per-marker. */}
+          <group rotation={rotationRad}>
+            <mesh
+              geometry={geometry}
+              material={material}
+              castShadow
+              receiveShadow
+            />
+            {markers?.map((m, i) => {
+              const pos = toLocalPosition(m.position, transform);
+              const color = m.color ?? MARKER_KIND_COLORS[m.kind ?? 'thin-wall'] ?? DEFAULT_MARKER_COLOR;
+              return (
+                <mesh key={i} position={pos}>
+                  <sphereGeometry args={[m.radius ?? 0.035, 12, 12]} />
+                  <meshBasicMaterial color={color} />
+                  {m.label && (
+                    <Html distanceFactor={8} zIndexRange={[10, 0]}>
+                      <div className="px-1.5 py-0.5 rounded bg-background/90 border border-border text-[10px] font-mono text-foreground whitespace-nowrap">
+                        {m.label}
+                      </div>
+                    </Html>
+                  )}
+                </mesh>
+              );
+            })}
+          </group>
         </group>
       </Center>
     );
@@ -74,9 +136,11 @@ interface SceneContentProps {
   zoomInTrigger: number;
   zoomOutTrigger: number;
   rotationDeg?: [number, number, number];
+  markers?: ModelMarker[];
+  transform?: ModelTransform | null;
 }
 
-function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg }: SceneContentProps) {
+function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg, markers, transform }: SceneContentProps) {
   const controlsRef = useRef<any>(null);
   const { camera, size: canvasSize } = useThree();
 
@@ -168,7 +232,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       <pointLight position={[0, 5, 0]} intensity={0.3} color="#14b8a6" />
 
       {/* Model */}
-      <Model geometry={geometry} rotationDeg={rotationDeg} />
+      <Model geometry={geometry} rotationDeg={rotationDeg} markers={markers} transform={transform} />
 
       {/* Ground */}
       <Grid
@@ -226,6 +290,7 @@ interface CachedModelData {
   stats: {
     volumeCm3: number;
   };
+  transform: ModelTransform;
 }
 const modelCache = new Map<string, CachedModelData>();
 
@@ -235,15 +300,17 @@ export interface ModelViewerProps {
   fileName?: string;
   materialDensity?: number; // g/cm³ — defaults to PLA (1.24)
   rotationDeg?: [number, number, number];
+  markers?: ModelMarker[];
   onClose?: () => void;
 }
 
-export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, onClose }: ModelViewerProps) {
+export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, markers, onClose }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [modelStats, setModelStats] = useState<{
     volumeCm3: number;
   } | null>(null);
+  const [transform, setTransform] = useState<ModelTransform | null>(null);
 
   // Triggers to communicate user control clicks to the Canvas Scene
   const [resetTrigger, setResetTrigger] = useState(0);
@@ -280,16 +347,18 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
     if (!cleanUrl) {
       setGeometry(null);
       setModelStats(null);
+      setTransform(null);
       return;
     }
 
     // Check global cache for instant, zero-delay loading
     if (modelCache.has(cleanUrl)) {
       const cached = modelCache.get(cleanUrl)!;
-      // Evict stale cache entries from before the volumeCm3 change
-      if (cached.stats && 'volumeCm3' in cached.stats) {
+      // Evict stale cache entries from before the volumeCm3/transform fields existed
+      if (cached.stats && 'volumeCm3' in cached.stats && cached.transform) {
         setGeometry(cached.geometry);
         setModelStats(cached.stats);
+        setTransform(cached.transform);
         setIsLoading(false);
         return;
       } else {
@@ -327,6 +396,11 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         const maxDim = Math.max(size.x, size.y, size.z);
         const targetSize = 2; // world units to fit in viewer
         const scale = maxDim > 0 ? targetSize / maxDim : 1;
+        // Captured BEFORE .scale()/.center() mutate the geometry, so a
+        // marker's raw mm location (same frame as this box) can be put
+        // through the identical (L - preScaleCenter) * scale transform the
+        // mesh's own vertices go through — see toLocalPosition() above.
+        const preScaleCenter = box.getCenter(new THREE.Vector3());
 
         loadedGeometry.scale(scale, scale, scale);
         loadedGeometry.center();
@@ -336,15 +410,18 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         const stats = {
           volumeCm3: parseFloat(realVolumeCm3.toFixed(2)),
         };
+        const loadedTransform: ModelTransform = { scale, preScaleCenter };
 
         // Save to global cache — keyed by cleanUrl, matching the has()/get() checks above.
         modelCache.set(cleanUrl, {
           geometry: loadedGeometry,
           stats: stats,
+          transform: loadedTransform,
         });
 
         setModelStats(stats);
         setGeometry(loadedGeometry);
+        setTransform(loadedTransform);
         setIsLoading(false);
       },
       undefined,
@@ -413,9 +490,11 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
           {isLoading && <LoadingSpinner />}
           <Canvas shadows style={{ width: '100%', height: '100%' }}>
             <Suspense fallback={null}>
-              <SceneContent 
-                geometry={geometry} 
+              <SceneContent
+                geometry={geometry}
                 rotationDeg={rotationDeg}
+                markers={markers}
+                transform={transform}
                 resetTrigger={resetTrigger}
                 zoomInTrigger={zoomInTrigger}
                 zoomOutTrigger={zoomOutTrigger}

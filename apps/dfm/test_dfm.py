@@ -62,6 +62,26 @@ class TestMeshIntegrity(unittest.TestCase):
             result, _ = check_mesh_integrity(path)
             self.assertFalse(result.is_watertight)
             self.assertFalse(result.is_manifold)
+            self.assertGreaterEqual(len(result.hole_locations), 1)
+            self.assertEqual(len(result.hole_locations[0]), 3)
+        finally:
+            os.remove(path)
+
+    def test_degenerate_faces_are_located(self):
+        mesh = trimesh.creation.box(extents=[10, 10, 10])
+        # Append a zero-area (degenerate) triangle by duplicating a vertex
+        degenerate_face = np.array([[mesh.vertices[0], mesh.vertices[0], mesh.vertices[1]]])
+        mesh = trimesh.Trimesh(
+            vertices=np.vstack([mesh.vertices, degenerate_face[0]]),
+            faces=np.vstack([mesh.faces, [[len(mesh.vertices), len(mesh.vertices) + 1, len(mesh.vertices) + 2]]]),
+            process=False,
+        )
+        path = _write_stl(mesh)
+        try:
+            result, _ = check_mesh_integrity(path)
+            self.assertGreater(result.degenerate_face_count, 0)
+            self.assertGreater(len(result.degenerate_face_locations), 0)
+            self.assertEqual(len(result.degenerate_face_locations[0]), 3)
         finally:
             os.remove(path)
 
@@ -78,6 +98,9 @@ class TestOverhang(unittest.TestCase):
         mesh.apply_translation([0, 0, 10])
         result = analyze_overhangs(mesh, threshold_angle_deg=45.0)
         self.assertGreater(result.overhang_percentage, 0.0)
+        self.assertGreater(len(result.overhang_face_centroids), 0)
+        self.assertLessEqual(len(result.overhang_face_centroids), 20)
+        self.assertEqual(len(result.overhang_face_centroids[0]), 3)
 
 
 class TestThinWall(unittest.TestCase):
@@ -85,6 +108,13 @@ class TestThinWall(unittest.TestCase):
         mesh = trimesh.creation.box(extents=[20, 20, 20])
         result = check_thin_walls(mesh, limit_mm=0.4, sample_count=500)
         self.assertFalse(result.has_thin_walls)
+
+    def test_thin_box_has_populated_thin_regions(self):
+        mesh = trimesh.creation.box(extents=[20, 20, 0.5])
+        result = check_thin_walls(mesh, limit_mm=2.0, sample_count=500)
+        self.assertTrue(result.has_thin_walls)
+        self.assertGreater(len(result.thin_regions), 0)
+        self.assertEqual(len(result.thin_regions[0].location), 3)
 
 
 class TestCavity(unittest.TestCase):
@@ -99,6 +129,8 @@ class TestCavity(unittest.TestCase):
         self.assertTrue(result.has_trapped_cavity)
         self.assertEqual(result.cavity_count, 1)
         self.assertGreater(result.total_trapped_volume_mm3, 0.0)
+        self.assertEqual(len(result.cavities), 1)
+        self.assertEqual(len(result.cavities[0].centroid), 3)
 
     def test_single_solid_box_has_no_cavity(self):
         mesh = trimesh.creation.box(extents=[10, 10, 10])

@@ -31,6 +31,12 @@ class MeshIntegrityResult(BaseModel):
     volume_mm3: float
     triangle_count: int
     issues: List[str] = Field(default_factory=list)
+    hole_locations: List[List[float]] = Field(
+        default_factory=list, description="Approximate [x,y,z] mm centroid per detected hole boundary loop (capped)"
+    )
+    degenerate_face_locations: List[List[float]] = Field(
+        default_factory=list, description="Approximate [x,y,z] mm centroids of degenerate faces (capped)"
+    )
 
 
 # ── 2. Wall Thickness (W1) ──────────────────────────────────────────────────────
@@ -59,6 +65,9 @@ class OverhangResult(BaseModel):
     threshold_angle_deg: float
     total_face_count: int
     overhang_face_count: int
+    overhang_face_centroids: List[List[float]] = Field(
+        default_factory=list, description="Approximate [x,y,z] mm centroids of the largest overhanging faces (capped)"
+    )
 
 
 # ── 4. Cavity / Trapped Volume (C1/C2) ──────────────────────────────────────────

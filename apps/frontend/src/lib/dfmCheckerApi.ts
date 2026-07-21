@@ -32,6 +32,8 @@ export interface MeshIntegrityResult {
   volume_mm3: number;
   triangle_count: number;
   issues: string[];
+  hole_locations: [number, number, number][];
+  degenerate_face_locations: [number, number, number][];
 }
 
 export interface ThinWallResult {
@@ -39,17 +41,20 @@ export interface ThinWallResult {
   min_wall_thickness_mm: number;
   thin_wall_percentage: number;
   limit_mm: number;
+  thin_regions: { location: [number, number, number]; measured_thickness_mm: number }[];
 }
 
 export interface OverhangResult {
   overhang_percentage: number;
   threshold_angle_deg: number;
+  overhang_face_centroids: [number, number, number][];
 }
 
 export interface CavityResult {
   has_trapped_cavity: boolean;
   cavity_count: number;
   total_trapped_volume_mm3: number;
+  cavities: { volume_mm3: number; centroid: [number, number, number] }[];
 }
 
 export interface BuildVolumeResult {

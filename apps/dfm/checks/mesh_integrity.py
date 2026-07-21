@@ -50,6 +50,8 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
             volume_mm3=0.0,
             triangle_count=0,
             issues=[parse_error or "File could not be parsed."],
+            hole_locations=[],
+            degenerate_face_locations=[],
         ), None
 
     issues: list[str] = []
@@ -86,27 +88,80 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         )
 
     # ── Degenerate faces (M4) ──
+    max_reported_regions = 20  # bound payload size, same convention as wall_thickness.py
     face_areas = mesh.area_faces
     degenerate_threshold = 1e-10  # mm²
-    degenerate_count = int(np.sum(face_areas < degenerate_threshold))
+    degenerate_mask = face_areas < degenerate_threshold
+    degenerate_count = int(np.sum(degenerate_mask))
+    degenerate_face_locations: list[list[float]] = []
     if degenerate_count > 0:
         issues.append(
             f"Found {degenerate_count} degenerate (zero-area) triangle(s). "
             "These can cause slicing artifacts."
         )
+        degenerate_indices = np.where(degenerate_mask)[0][:max_reported_regions]
+        degenerate_face_locations = [
+            [round(float(c), 2) for c in mesh.triangles_center[idx]] for idx in degenerate_indices
+        ]
 
     # ── Boundary edges (holes) ──
+    hole_locations: list[list[float]] = []
     try:
         edges = mesh.edges_sorted
         edge_tuples = [tuple(e) for e in edges]
         edge_counts = Counter(edge_tuples)
         boundary_edges = [e for e, count in edge_counts.items() if count == 1]
-        hole_count = max(len(boundary_edges) // 3, 0)  # approximate: 3 boundary edges ≈ 1 hole
+
+        # Group boundary edges into connected loops (one per hole) via a
+        # simple graph walk, so each hole gets a single representative
+        # centroid instead of only being counted.
+        try:
+            adjacency: dict[int, list[tuple[int, int]]] = {}
+            for e in boundary_edges:
+                adjacency.setdefault(e[0], []).append(e)
+                adjacency.setdefault(e[1], []).append(e)
+
+            visited_edges: set[tuple[int, int]] = set()
+            hole_loops: list[list[int]] = []
+            for start_edge in boundary_edges:
+                if start_edge in visited_edges:
+                    continue
+                loop_vertices = [start_edge[0]]
+                visited_edges.add(start_edge)
+                current_vertex = start_edge[1]
+                max_steps = len(boundary_edges) + 1
+                steps = 0
+                while current_vertex != loop_vertices[0] and steps < max_steps:
+                    loop_vertices.append(current_vertex)
+                    next_edges = [ne for ne in adjacency.get(current_vertex, []) if ne not in visited_edges]
+                    if not next_edges:
+                        break
+                    next_edge = next_edges[0]
+                    visited_edges.add(next_edge)
+                    current_vertex = next_edge[0] if next_edge[1] == current_vertex else next_edge[1]
+                    steps += 1
+                hole_loops.append(loop_vertices)
+
+            hole_count = len(hole_loops)
+            hole_locations = [
+                [round(float(c), 2) for c in mesh.vertices[loop].mean(axis=0)]
+                for loop in hole_loops[:max_reported_regions]
+            ]
+        except Exception:
+            # Loop-grouping failed on some edge case — fall back to the
+            # approximate count and report boundary-edge midpoints instead
+            # of true per-hole centroids, rather than losing location data.
+            hole_count = max(len(boundary_edges) // 3, 0)
+            hole_locations = [
+                [round(float(c), 2) for c in mesh.vertices[list(e)].mean(axis=0)]
+                for e in boundary_edges[:max_reported_regions]
+            ]
     except Exception:
         hole_count = 0 if is_watertight else 1
 
     if hole_count > 0 and is_watertight:
         hole_count = 0  # trust trimesh's watertight check over the edge-counting approximation
+        hole_locations = []
 
     if hole_count > 0:
         issues.append(
@@ -131,4 +186,6 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         volume_mm3=round(volume, 2),
         triangle_count=len(mesh.faces),
         issues=issues,
+        hole_locations=hole_locations,
+        degenerate_face_locations=degenerate_face_locations,
     ), mesh

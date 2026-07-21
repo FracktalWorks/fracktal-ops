@@ -44,6 +44,20 @@ def analyze_overhangs(
         (overhang_surface_area / total_surface_area) * 100.0 if total_surface_area > 0 else 0.0
     )
 
+    # Cap reported centroids to the largest-area overhanging faces so the
+    # payload stays bounded even on meshes with thousands of qualifying
+    # faces (mirrors wall_thickness.py's max_reported_regions pattern).
+    max_reported_faces = 20
+    overhang_indices = np.where(final_overhang_mask)[0]
+    overhang_face_centroids: list[list[float]] = []
+    if len(overhang_indices) > 0:
+        areas_at_indices = face_areas[overhang_indices]
+        top_order = np.argsort(areas_at_indices)[::-1][:max_reported_faces]
+        top_indices = overhang_indices[top_order]
+        overhang_face_centroids = [
+            [round(float(c), 2) for c in face_centroids[idx]] for idx in top_indices
+        ]
+
     return OverhangResult(
         overhang_percentage=round(overhang_percentage, 2),
         total_surface_area_mm2=round(total_surface_area, 2),
@@ -51,4 +65,5 @@ def analyze_overhangs(
         threshold_angle_deg=threshold_angle_deg,
         total_face_count=len(face_normals),
         overhang_face_count=int(np.sum(final_overhang_mask)),
+        overhang_face_centroids=overhang_face_centroids,
     )
