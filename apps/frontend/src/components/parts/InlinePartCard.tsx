@@ -482,46 +482,37 @@ export function InlinePartCard({
         ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
         : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
 
-      const selectedMat = materials.find((m) => m.id === materialId);
+      if (!fileToAnalyze) {
+        throw new Error('No file available to slice.');
+      }
 
-      // --- HARDCODED MOCK DATA FOR UI TESTING ---
-      await new Promise(resolve => setTimeout(resolve, 800)); // Simulate API delay
-
-      const mockSlicer = {
-        printTimeSeconds: 7 * 3600 + 52 * 60, // 7h 52m
-        filamentGrams: 22.63,
-        filamentLengthMm: 10000,
-        filamentMeters: 10.0,
-        supportVolumeMm3: 10,
-        infillVolumeMm3: 10,
-        wallVolumeMm3: 10,
-      } as any;
-
-      const analysis = {
-        geometry: { volume_mm3: 25020, bounding_box: [34.7, 120.0, 21.7] },
-        slicer: mockSlicer
-      } as any;
+      // Real slice: sends the actual file at the selected config (material
+      // temps/density via materialKey, layer height, infill, support) to
+      // CuraEngine via slicer-service, so print time/mass reflect this
+      // specific part rather than a fixed placeholder.
+      const analysis = await slicerAnalyze({
+        file: fileToAnalyze,
+        infillPercent,
+        layerHeight: resolvedLayerHeight,
+        qualityType: resolvedQualityType,
+        supportEnabled: true,
+      });
 
       setSlicerResult(analysis);
-      onSlicerAnalyzed?.(mockSlicer);
+      // Persist to the store so config changes can reprice without re-slicing
+      onSlicerAnalyzed?.(analysis.slicer);
 
-      const pricing = {
-        material_cost: 150.00,
-        support_cost: 50.00,
-        machineTime_price: 250.00,
-        labor_cost: 50.00,
-        margin_price: 100.00,
-        marginPercent: 20,
-        unit_price: 600.00,
-        total_price: 600.00 * quantity,
-        shipping_price: 0,
-        calculatedPrice: 600.00,
-        minimumApplied: false,
-        charges: [
-          { key: 'handling', label: 'Handling Fee', description: 'Standard handling & packaging', amount: 50.00 }
-        ]
-      };
-      // ------------------------------------------
+      const pricing = await calculatePrice({
+        geometry: analysis.geometry,
+        slicer: analysis.slicer,
+        config: {
+          materialId,
+          infillPercent,
+          precisionId,
+          quantity,
+          processId: selectedProcessKey ?? undefined,
+        },
+      });
 
       setCalcResult(pricing);
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm);
