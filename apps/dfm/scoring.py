@@ -31,13 +31,13 @@ def build_report_summary(
 
     # ── Mesh integrity ──────────────────────────────────────────────────────
     if not mesh_integrity.is_valid_format:
-        return 0, [CheckSummary(name="Mesh Integrity", verdict="fail", detail="File could not be parsed.")], [
+        return 0, [CheckSummary(name="Mesh Integrity", verdict="fail", detail="Found: File could not be parsed as STL.\nRequired: A valid binary or ASCII STL file.")], [
             "⛔ CRITICAL: The uploaded file could not be read as a valid STL. Re-export and try again."
         ]
 
     if not mesh_integrity.is_manifold:
         score -= 40
-        checks.append(CheckSummary(name="Mesh Integrity", verdict="fail", detail="Mesh is not manifold."))
+        checks.append(CheckSummary(name="Mesh Integrity", verdict="fail", detail="Found: Mesh is not manifold (has holes or open edges).\nRequired: The model must be perfectly watertight (0 holes).\nAction: Repair the model using Netfabb, MeshMixer, or your slicer's repair feature."))
         recommendations.append(
             "⛔ CRITICAL: Mesh is not manifold. Repair the model before printing "
             "(Netfabb, MeshMixer, or your slicer's repair feature)."
@@ -48,11 +48,12 @@ def build_report_summary(
         if mesh_integrity.has_inverted_normals:
             score -= 10
             verdict = "warn"
-            detail = "Some face normals are inverted."
+            detail = "Found: Some face normals are inverted (pointing inwards).\nRequired: All surface normals must point outwards.\nAction: Recalculate normals in your CAD software."
             recommendations.append("⚠️ Face normals are inconsistent. Recalculate normals in your CAD software.")
         if mesh_integrity.degenerate_face_count > 0:
             score -= 5
             verdict = "warn"
+            detail = f"Found: {mesh_integrity.degenerate_face_count} degenerate triangles (zero area).\nRequired: 0 degenerate triangles for a clean mesh.\nAction: Clean up the mesh."
             recommendations.append(
                 f"⚠️ Found {mesh_integrity.degenerate_face_count} degenerate triangles. Clean up the mesh."
             )
@@ -63,7 +64,7 @@ def build_report_summary(
         score -= 25
         checks.append(CheckSummary(
             name="Overhang", verdict="fail",
-            detail=f"{overhang.overhang_percentage:.1f}% of surface needs support.",
+            detail=f"Found: {overhang.overhang_percentage:.1f}% overhang area (angles > {overhang.threshold_angle_deg}°).\nLimit: Maximum 50.0% overhang allowed without supports.\nAction: Enable support structures or re-orient the model.",
         ))
         recommendations.append(
             f"⚠️ High overhang detected ({overhang.overhang_percentage:.1f}% of surface). "
@@ -73,13 +74,13 @@ def build_report_summary(
         score -= 10
         checks.append(CheckSummary(
             name="Overhang", verdict="warn",
-            detail=f"{overhang.overhang_percentage:.1f}% of surface needs support.",
+            detail=f"Found: {overhang.overhang_percentage:.1f}% overhang area (angles > {overhang.threshold_angle_deg}°).\nLimit: Less than 25.0% overhang is recommended.\nAction: Consider adding supports or re-orienting.",
         ))
         recommendations.append(f"ℹ️ Moderate overhang detected ({overhang.overhang_percentage:.1f}%). Consider supports.")
     else:
         checks.append(CheckSummary(
             name="Overhang", verdict="pass",
-            detail=f"{overhang.overhang_percentage:.1f}% of surface needs support.",
+            detail=f"Found: {overhang.overhang_percentage:.1f}% overhang area (angles > {overhang.threshold_angle_deg}°).",
         ))
 
     # ── Thin wall ────────────────────────────────────────────────────────────
@@ -88,7 +89,7 @@ def build_report_summary(
             score -= 20
             checks.append(CheckSummary(
                 name="Wall Thickness", verdict="fail",
-                detail=f"Min {thin_wall.min_wall_thickness_mm:.2f}mm, limit {thin_wall_limit_mm}mm.",
+                detail=f"Found: Minimum wall thickness of {thin_wall.min_wall_thickness_mm:.2f}mm ({thin_wall.thin_wall_percentage:.1f}% of model is too thin).\nLimit: Minimum {thin_wall_limit_mm}mm required.\nAction: Thicken walls to avoid fragile parts or printing failures.",
             ))
             recommendations.append(
                 f"⛔ Significant thin walls ({thin_wall.thin_wall_percentage:.1f}% of sampled points below "
@@ -98,18 +99,18 @@ def build_report_summary(
             score -= 10
             checks.append(CheckSummary(
                 name="Wall Thickness", verdict="warn",
-                detail=f"Min {thin_wall.min_wall_thickness_mm:.2f}mm, limit {thin_wall_limit_mm}mm.",
+                detail=f"Found: Minimum wall thickness of {thin_wall.min_wall_thickness_mm:.2f}mm ({thin_wall.thin_wall_percentage:.1f}% of model is too thin).\nLimit: Minimum {thin_wall_limit_mm}mm recommended.\nAction: These areas may be fragile or fail to print properly.",
             ))
             recommendations.append(f"⚠️ Some thin wall features found (min {thin_wall.min_wall_thickness_mm:.2f}mm).")
         else:
             score -= 5
             checks.append(CheckSummary(
                 name="Wall Thickness", verdict="warn",
-                detail=f"Min {thin_wall.min_wall_thickness_mm:.2f}mm, limit {thin_wall_limit_mm}mm.",
+                detail=f"Found: Minimum wall thickness of {thin_wall.min_wall_thickness_mm:.2f}mm ({thin_wall.thin_wall_percentage:.1f}% of model is too thin).\nLimit: Minimum {thin_wall_limit_mm}mm recommended.",
             ))
             recommendations.append(f"ℹ️ Minor thin wall features (min {thin_wall.min_wall_thickness_mm:.2f}mm).")
     else:
-        checks.append(CheckSummary(name="Wall Thickness", verdict="pass", detail=f"Min {thin_wall.min_wall_thickness_mm:.2f}mm."))
+        checks.append(CheckSummary(name="Wall Thickness", verdict="pass", detail=f"Found: Minimum wall thickness of {thin_wall.min_wall_thickness_mm:.2f}mm."))
 
     # ── Cavity ───────────────────────────────────────────────────────────────
     if cavity.has_trapped_cavity:
@@ -117,14 +118,14 @@ def build_report_summary(
         score -= deduction
         checks.append(CheckSummary(
             name="Trapped Cavities", verdict="fail",
-            detail=f"{cavity.cavity_count} fully-enclosed cavity(ies), {cavity.total_trapped_volume_mm3:.0f}mm³ total.",
+            detail=f"Found: {cavity.cavity_count} fully-enclosed cavity(ies) totaling {cavity.total_trapped_volume_mm3:.0f}mm³.\nLimit: 0 enclosed cavities required.\nAction: Add a drain/escape hole or fill the cavity to prevent trapping material.",
         ))
         recommendations.append(
             f"⛔ Found {cavity.cavity_count} fully-enclosed hollow section(s) with no escape hole "
             f"({cavity.total_trapped_volume_mm3:.0f}mm³ trapped). Add a drain/escape hole or fill the cavity."
         )
     else:
-        checks.append(CheckSummary(name="Trapped Cavities", verdict="pass", detail="No enclosed cavities detected."))
+        checks.append(CheckSummary(name="Trapped Cavities", verdict="pass", detail="Found: 0 enclosed cavities."))
 
     # ── Build volume (only if bed dimensions were supplied) ────────────────
     if build_volume is not None:
@@ -132,13 +133,13 @@ def build_report_summary(
             score -= 30
             checks.append(CheckSummary(
                 name="Build Volume", verdict="fail",
-                detail=f"{build_volume.part_dimensions_mm} exceeds bed {build_volume.bed_dimensions_mm}.",
+                detail=f"Found: Part dimensions {build_volume.part_dimensions_mm}mm.\nLimit: Maximum bed size {build_volume.bed_dimensions_mm}mm.\nAction: Scale the model, split it, or use a larger printer.",
             ))
             recommendations.append(
                 "⛔ Part does not fit the build volume on any orientation. Split the model or choose a larger printer."
             )
         else:
-            checks.append(CheckSummary(name="Build Volume", verdict="pass", detail="Fits the specified bed."))
+            checks.append(CheckSummary(name="Build Volume", verdict="pass", detail=f"Found: Part fits within bed size {build_volume.bed_dimensions_mm}mm."))
 
     score_int = max(round(score), 0)
     if not recommendations:
