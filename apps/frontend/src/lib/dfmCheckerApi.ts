@@ -1,0 +1,113 @@
+/**
+ * Client for the standalone, public DFM Checker service (apps/dfm) — talks
+ * to it directly for the raw report shape (score/checks/cavity/build_volume),
+ * unlike lib/api.ts's analyzeDFM() which goes through apps/backend and gets
+ * back the legacy-adapted shape instead. Deliberately separate from lib/api.ts
+ * — this feature is isolated from the authenticated app on purpose (see
+ * docs/TEAM-TASKS.md Workstream F), so it gets its own small client instead
+ * of sharing the auth-interceptor-wired one.
+ */
+import axios from 'axios';
+
+const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
+
+const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
+
+export type Verdict = 'pass' | 'warn' | 'fail';
+
+export interface CheckSummary {
+  name: string;
+  verdict: Verdict;
+  detail: string;
+}
+
+export interface MeshIntegrityResult {
+  is_valid_format: boolean;
+  is_watertight: boolean;
+  is_manifold: boolean;
+  has_inverted_normals: boolean;
+  has_volume: boolean;
+  hole_count: number;
+  degenerate_face_count: number;
+  volume_mm3: number;
+  triangle_count: number;
+  issues: string[];
+}
+
+export interface ThinWallResult {
+  has_thin_walls: boolean;
+  min_wall_thickness_mm: number;
+  thin_wall_percentage: number;
+  limit_mm: number;
+}
+
+export interface OverhangResult {
+  overhang_percentage: number;
+  threshold_angle_deg: number;
+}
+
+export interface CavityResult {
+  has_trapped_cavity: boolean;
+  cavity_count: number;
+  total_trapped_volume_mm3: number;
+}
+
+export interface BuildVolumeResult {
+  fits: boolean;
+  part_dimensions_mm: [number, number, number];
+  bed_dimensions_mm: [number, number, number];
+  fitting_rotation_deg: [number, number, number] | null;
+}
+
+export interface OrientationCandidate {
+  rotation_x_deg: number;
+  rotation_y_deg: number;
+  rotation_z_deg: number;
+  overhang_percentage: number;
+  is_recommended: boolean;
+}
+
+export interface AutoOrientResult {
+  original_overhang_percentage: number;
+  best_orientation: OrientationCandidate;
+  improvement_percent: number;
+}
+
+export interface DFMReport {
+  score: number;
+  checks: CheckSummary[];
+  mesh_integrity: MeshIntegrityResult;
+  wall_thickness: ThinWallResult;
+  overhang: OverhangResult;
+  cavity: CavityResult;
+  build_volume: BuildVolumeResult | null;
+  auto_orient: AutoOrientResult | null;
+  recommendations: string[];
+}
+
+export interface AnalyzeParams {
+  file: File;
+  overhangThreshold?: number;
+  thinWallLimit?: number;
+  bedX?: number;
+  bedY?: number;
+  bedZ?: number;
+  autoOrient?: boolean;
+}
+
+export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
+  const formData = new FormData();
+  formData.append('file', params.file);
+  formData.append('overhangThreshold', String(params.overhangThreshold ?? 45));
+  formData.append('thinWallLimit', String(params.thinWallLimit ?? 0.4));
+  formData.append('autoOrient', String(params.autoOrient ?? true));
+  if (params.bedX) formData.append('bedX', String(params.bedX));
+  if (params.bedY) formData.append('bedY', String(params.bedY));
+  if (params.bedZ) formData.append('bedZ', String(params.bedZ));
+
+  const response = await dfmClient.post<DFMReport>('/analyze', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 60_000,
+  });
+  return response.data;
+};

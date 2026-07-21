@@ -121,16 +121,32 @@ async def update_project(project_id: str, body: ProjectUpdate):
                 detail=f"Project with id '{project_id}' not found.",
             )
 
-        # If we have items to update, we replace the entire list of items
-        # by deleting old ones and creating new ones.
+        # The debounced client-side auto-patch (updateProject in projectStore.ts)
+        # can fire two overlapping PATCH requests for the same project (e.g. two
+        # triggers within the debounce window, or React StrictMode's double effect
+        # invocation in dev). delete_many + create used to be two separate,
+        # non-transactional DB calls, so an interleaving request had a real window
+        # to insert its own "create" between this request's delete and create —
+        # producing duplicate ProjectItem rows for the same logical part (seen live
+        # as a duplicate React key on the customer's part list). A single
+        # transaction makes the replace atomic so concurrent PATCHes serialize
+        # instead of interleaving.
         if items_to_create is not None:
-            await db.projectitem.delete_many(where={"projectId": project_id})
-            if len(items_to_create) > 0:
-                update_data["items"] = {
-                    "create": items_to_create
-                }
-
-        if update_data:
+            async with db.tx() as transaction:
+                await transaction.projectitem.delete_many(where={"projectId": project_id})
+                if len(items_to_create) > 0:
+                    update_data["items"] = {
+                        "create": items_to_create
+                    }
+                if update_data:
+                    project = await transaction.project.update(
+                        where={"id": project_id},
+                        data=update_data,
+                        include={"items": True}
+                    )
+                else:
+                    project = await transaction.project.find_unique(where={"id": project_id}, include={"items": True})
+        elif update_data:
             project = await db.project.update(
                 where={"id": project_id},
                 data=update_data,
