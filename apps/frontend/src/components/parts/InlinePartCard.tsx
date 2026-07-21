@@ -663,6 +663,47 @@ export function InlinePartCard({
 
 
 
+            {/* DFM Analysis — auto-run at upload time (CustomerHomePage's
+                analyzeFile), rendered here with zero extra API calls. This
+                is the primary, always-visible summary; "Full DFM Report"
+                below is an optional deeper check (cavities/build-volume)
+                the legacy shape here doesn't cover. */}
+            {localDfm && (
+              <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold uppercase tracking-wider text-[10px] text-primary">DFM Analysis</span>
+                  <span className={cn(
+                    'font-mono font-bold',
+                    dfmScore! >= 80 ? 'text-emerald-400' : dfmScore! >= 50 ? 'text-amber-400' : 'text-red-400',
+                  )}>
+                    {dfmScore}/100
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {[
+                    { name: 'Mesh Integrity', pass: localDfm.manifold.is_manifold },
+                    { name: 'Overhang', pass: localDfm.overhang.overhang_percentage <= 25, warn: localDfm.overhang.overhang_percentage <= 50 },
+                    { name: 'Wall Thickness', pass: !localDfm.thin_wall.has_thin_walls },
+                  ].map((c) => {
+                    const verdict = c.pass ? 'pass' : c.warn ? 'warn' : 'fail';
+                    return (
+                      <div key={c.name} className="flex items-center justify-between text-muted-foreground">
+                        <span>{c.name}</span>
+                        <span className={cn(
+                          verdict === 'pass' ? 'text-emerald-400' : verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
+                        )}>
+                          {verdict === 'pass' ? '✓' : verdict === 'warn' ? '⚠' : '✗'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {localDfm.recommendations.length > 0 && (
+                  <p className="text-muted-foreground/80 leading-relaxed">{localDfm.recommendations[0]}</p>
+                )}
+              </div>
+            )}
+
             {/* Full DFM Report (apps/dfm's raw report) — optional, visible, does not affect pricing */}
             {rawFile && (
               <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
@@ -673,7 +714,7 @@ export function InlinePartCard({
                     className="w-full flex items-center justify-center gap-1.5 text-primary hover:underline"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    Get full DFM report (score, cavities, build-volume fit)
+                    Check trapped cavities & build-volume fit
                   </button>
                 ) : dfmV2Loading ? (
                   <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
@@ -685,16 +726,15 @@ export function InlinePartCard({
                 ) : dfmV2Report ? (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold uppercase tracking-wider text-[10px] text-primary">Full DFM Report</span>
-                      <span className={cn(
-                        'font-mono font-bold',
-                        dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 50 ? 'text-amber-400' : 'text-red-400',
-                      )}>
-                        {dfmV2Report.score}/100
-                      </span>
+                      <span className="font-semibold uppercase tracking-wider text-[10px] text-primary">Additional Checks</span>
                     </div>
+                    {/* Mesh Integrity/Overhang/Wall Thickness already shown in the
+                        DFM Analysis panel above (same underlying score) — only
+                        surface what that auto-run legacy shape doesn't cover
+                        (Trapped Cavities, Build Volume), to avoid showing the
+                        same badge twice. */}
                     <div className="space-y-1">
-                      {dfmV2Report.checks.map((c) => (
+                      {dfmV2Report.checks.filter((c) => !['Mesh Integrity', 'Overhang', 'Wall Thickness'].includes(c.name)).map((c) => (
                         <div key={c.name} className="flex items-center justify-between text-muted-foreground">
                           <span>{c.name}</span>
                           <span className={cn(
@@ -1158,6 +1198,18 @@ export function InlinePartCard({
                     <div className="flex justify-between text-muted-foreground">
                       <span>Printing Cost</span>
                       <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {calcResult.labor_cost > 0 && (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Finishing & Setup</span>
+                      <span className="font-mono text-foreground">₹{calcResult.labor_cost.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {calcResult.margin_price > 0 && (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Margin ({calcResult.marginPercent.toFixed(0)}%)</span>
+                      <span className="font-mono text-foreground">₹{calcResult.margin_price.toFixed(2)}</span>
                     </div>
                   )}
                   {calcResult.charges?.map((charge, i) => (
