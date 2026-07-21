@@ -29,6 +29,8 @@ class QuoteLineItemCreate(BaseModel):
     id: Optional[str] = None
     customerId: Optional[str] = None
     orderId: Optional[str] = None
+    projectId: Optional[str] = None
+    status: Optional[str] = "draft"  # draft | sent | accepted | rejected
     materialId: Optional[str] = None
     processId: Optional[str] = None
     printerId: Optional[str] = None
@@ -60,6 +62,8 @@ class QuoteLineItemCreate(BaseModel):
 class QuoteLineItemUpdate(BaseModel):
     customerId: Optional[str] = None
     orderId: Optional[str] = None
+    projectId: Optional[str] = None
+    status: Optional[str] = None
     materialId: Optional[str] = None
     processId: Optional[str] = None
     printerId: Optional[str] = None
@@ -87,6 +91,8 @@ class QuoteLineItemResponse(BaseModel):
     id: str
     customerId: Optional[str] = None
     orderId: Optional[str] = None
+    projectId: Optional[str] = None
+    status: Optional[str] = None
     materialId: Optional[str] = None
     processId: Optional[str] = None
     printerId: Optional[str] = None
@@ -114,6 +120,7 @@ class QuoteLineItemResponse(BaseModel):
     # Optional Relations
     customer: Optional[Any] = None
     order: Optional[Any] = None
+    project: Optional[Any] = None
     material: Optional[Any] = None
     process: Optional[Any] = None
     printer: Optional[Any] = None
@@ -126,6 +133,7 @@ class QuoteLineItemResponse(BaseModel):
 async def list_quote_line_items(
     customer_id: Optional[str] = None,
     order_id: Optional[str] = None,
+    project_id: Optional[str] = None,
     limit: int = 100,
     offset: int = 0,
 ):
@@ -136,6 +144,8 @@ async def list_quote_line_items(
             where["customerId"] = customer_id
         if order_id:
             where["orderId"] = order_id
+        if project_id:
+            where["projectId"] = project_id
 
         items = await db.quotelineitem.find_many(
             where=where if where else None,
@@ -145,6 +155,7 @@ async def list_quote_line_items(
             include={
                 "customer": True,
                 "order": True,
+                "project": True,
                 "material": True,
                 "printer": True,
                 "process": True,
@@ -177,6 +188,7 @@ async def get_quote_line_item(item_id: str):
             include={
                 "customer": True,
                 "order": True,
+                "project": True,
                 "material": True,
                 "printer": True,
                 "process": True,
@@ -201,6 +213,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
         for item in body:
             data = {
                 "quantity": item.quantity,
+                "status": item.status,
                 "supportType": item.supportType,
                 "supportDensity": item.supportDensity,
                 "printTimeSeconds": item.printTimeSeconds,
@@ -229,6 +242,8 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 data["customer"] = {"connect": {"id": item.customerId}}
             if item.orderId and is_valid_uuid(item.orderId):
                 data["order"] = {"connect": {"id": item.orderId}}
+            if item.projectId and is_valid_uuid(item.projectId):
+                data["project"] = {"connect": {"id": item.projectId}}
             if item.materialId and is_valid_uuid(item.materialId):
                 data["material"] = {"connect": {"id": item.materialId}}
             if item.processId and is_valid_uuid(item.processId):
@@ -259,7 +274,7 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
             
         # Extract connections
         connections = {}
-        for key in ["customerId", "orderId", "materialId", "processId", "printerId"]:
+        for key in ["customerId", "orderId", "projectId", "materialId", "processId", "printerId"]:
             if key in update_data:
                 val = update_data.pop(key)
                 if val and is_valid_uuid(val):
@@ -275,6 +290,7 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
             include={
                 "customer": True,
                 "order": True,
+                "project": True,
                 "material": True,
                 "printer": True,
                 "process": True,
@@ -303,6 +319,12 @@ def _serialize_line_item(item):
         d["order"] = {
             "id": item.order.id,
             "orderNumber": item.order.orderNumber,
+        }
+    if getattr(item, "project", None):
+        d["project"] = {
+            "id": item.project.id,
+            "name": item.project.name,
+            "status": item.project.status,
         }
     if getattr(item, "material", None):
         d["material"] = {
