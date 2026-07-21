@@ -1,16 +1,15 @@
 [project]
-name = "dfm-service"
-version = "2.0.0"
-description = "DFM (Design for Manufacturing) Service — 3D printing manufacturability analysis"
-readme = "DFM_Document.md"
+name = "dfm-checker"
+version = "1.0.0"
+description = "DFM Checker — standalone public printability analysis for FDM 3D printing"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.136.1",
-    "httpx>=0.28.1",
     "python-multipart>=0.0.29",
     "uvicorn>=0.47.0",
     "pydantic>=2.0",
     "trimesh>=4.0",
     "numpy>=1.26",
     "rtree>=1.4.1",
+    "scipy>=1.11",
 ]

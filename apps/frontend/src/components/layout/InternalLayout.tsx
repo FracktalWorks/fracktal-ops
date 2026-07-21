@@ -15,12 +15,14 @@ import {
   Hexagon,
   Users,
   ClipboardList,
+  FolderKanban,
   User,
   LogOut,
 } from 'lucide-react';
 
 const internalNavItems = [
   { icon: LayoutDashboard, label: 'Dashboard', path: '/internal' },
+  { icon: FolderKanban, label: 'Projects', path: '/internal/projects' },
   { icon: Plus, label: 'New Quote', path: '/internal/quote/new' },
   { icon: ClipboardList, label: 'All Quotes', path: '/internal/quotes' },
   { icon: Package, label: 'Orders', path: '/internal/orders' },
@@ -94,7 +96,7 @@ export function InternalLayout() {
               Quick Links
             </p>
             <NavLink
-              to="/admin/pricing"
+              to="/admin"
               className={cn(
                 'nav-item group relative text-muted-foreground',
                 collapsed && 'justify-center px-2'

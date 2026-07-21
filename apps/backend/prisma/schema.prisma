@@ -25,6 +25,7 @@ model Material {
   printerCostPerHour Float?
   jobItems           JobItem[]
   quoteLineItems     QuoteLineItem[]
+  dfmRules           DfmRule[]
 
   @@map("materials")
 }
@@ -91,17 +92,31 @@ model ProcessParameter {
 }
 
 model DfmRule {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String    @id @default(uuid()) @db.Uuid
   processFamily String // "fdm" | "sla" | ... | "*" (all processes)
   check         String // "thin_wall" | "manifold" | "overhang" | "support_burn" | "oversize"
   threshold     Float? // meaning depends on check (mm, %, ratio); null = boolean checks
   severity      String // "info" | "warning" | "critical"
   action        String // "pass" | "warn" | "surcharge" | "consult" | "block"
-  surchargeId   String?  @db.Uuid // → PostProcessingCharge when action = "surcharge"
-  isActive      Boolean  @default(true)
-  updatedAt     DateTime @updatedAt
+  surchargeId   String?   @db.Uuid // → PostProcessingCharge when action = "surcharge"
+  // Optional material-specific override — null means "applies to every material
+  // in this processFamily" (the pre-existing behavior). Resolution precedence
+  // (material-specific row wins over the material-agnostic row) lives in
+  // app/services/dfm_policy.py, mirroring pricing_engine.py's existing
+  // material-override -> process -> global fallback pattern.
+  materialId    String?   @db.Uuid
+  material      Material? @relation(fields: [materialId], references: [id])
+  isActive      Boolean   @default(true)
+  updatedAt     DateTime  @updatedAt
 
-  @@unique([processFamily, check])
+  // NOTE: standard SQL treats multiple NULLs as distinct for uniqueness
+  // purposes, so this does NOT prevent two materialId=NULL (material-agnostic)
+  // rows for the same processFamily+check from both existing. That's an
+  // accepted, documented gap for this additive migration — dfm_policy.py's
+  // resolver must pick deterministically (e.g. most-recently-updated) rather
+  // than assume exactly one row, and the admin create endpoint should guard
+  // against creating a duplicate at the application layer.
+  @@unique([processFamily, check, materialId])
   @@map("dfm_rules")
 }
 
@@ -217,8 +232,29 @@ model UploadedFile {
   analysisStatus AnalysisStatus  @default(pending)
   uploadedAt     DateTime        @default(now())
   jobItems       JobItem[]
+  dfmShadowResults DfmShadowResult[]
 
   @@map("uploaded_files")
+}
+
+// Shadow-mode observation: every STL upload additionally gets analyzed by
+// apps/dfm-v2 (the standalone DFM Checker) purely for comparison against the
+// live apps/dfm result already gating pricing/DfmRule actions. Never read by
+// any pricing/quoting code path — this is data collection to build confidence
+// before dfm-v2 is ever promoted to replace apps/dfm as the live engine.
+model DfmShadowResult {
+  id             String        @id @default(uuid()) @db.Uuid
+  uploadedFileId String?       @db.Uuid
+  uploadedFile   UploadedFile? @relation(fields: [uploadedFileId], references: [id])
+  verdict        String // "pass" | "warn" | "fail" — dfm-v2's worst-of-checks verdict
+  score          Int // dfm-v2's composite 0-100 score
+  checksJson     Json // dfm-v2's full CheckSummary[] list, verbatim
+  agreesWithLive Boolean // manifold + overhang(<10%) + thin-wall verdicts match the live apps/dfm result
+  liveDfmJson    Json? // the live apps/dfm result this was compared against, for later audit
+  error          String? // set if the dfm-v2 call itself failed (agreesWithLive is meaningless then)
+  createdAt      DateTime      @default(now())
+
+  @@map("dfm_shadow_results")
 }
 
 model Job {

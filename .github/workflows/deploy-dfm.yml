@@ -1,4 +1,4 @@
-name: Deploy DFM Service to Railway
+name: Deploy DFM Engine to Railway
 
 on:
   push:
@@ -19,7 +19,7 @@ env:
 
 jobs:
   test:
-    name: Test DFM Service
+    name: Test DFM Engine
     runs-on: ubuntu-latest
     defaults:
       run:

@@ -530,7 +530,7 @@ interface SystemSettings {
 │  /api/admin/{materials,processes,printers,infill,precision}                 │
 │                                                                              │
 │  Storage: Supabase (files) + Postgres via Prisma (orders/projects/config)   │
-│  Calls out to: slicer-service :8002 (CuraEngine)  ·  dfm-service :8005      │
+│  Calls out to: slicer-service :8002 (CuraEngine)  ·  dfm-service :8006      │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
