@@ -22,7 +22,11 @@ def check_thin_walls(
     distance to the opposite wall. Flags regions thinner than limit_mm
     (default 0.4mm, a typical FDM nozzle diameter).
     """
-    points, face_indices = trimesh.sample.sample_surface(mesh, sample_count)
+    # Fixed seed: the same uploaded file must always report the same
+    # measurement. Without this, sample_surface's unseeded RNG made two
+    # calls on an identical mesh return different min_wall_thickness_mm
+    # values, which looked like the DFM engine disagreeing with itself.
+    points, face_indices = trimesh.sample.sample_surface(mesh, sample_count, seed=42)
     normals = mesh.face_normals[face_indices]
 
     offset = 0.01  # mm — avoid self-intersection at the origin point

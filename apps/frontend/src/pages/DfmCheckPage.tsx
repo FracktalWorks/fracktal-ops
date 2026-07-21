@@ -39,7 +39,12 @@ export default function DfmCheckPage() {
     setError(null);
     setLoading(true);
     try {
-      const result = await analyzeDfm({ file: selected, autoOrient: true });
+      // Explicit thresholds so this public tool's verdict matches the
+      // customer portal's (InlinePartCard passes the same thinWallLimit/
+      // overhangThreshold) — otherwise the same file can show as printable
+      // here (this call's own default was 0.4mm) and flagged there (2mm),
+      // which looks like the DFM engine disagreeing with itself.
+      const result = await analyzeDfm({ file: selected, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 });
       setReport(result);
     } catch (err: any) {
       if (err?.response?.status === 429) {
