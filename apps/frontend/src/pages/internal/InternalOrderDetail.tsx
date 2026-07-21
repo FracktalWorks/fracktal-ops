@@ -191,6 +191,16 @@ export default function InternalOrderDetail() {
 
         {/* Status update dropdown */}
         <div className="flex items-center gap-3">
+          {order.status === 'confirmed' && (
+            <button
+              onClick={() => handleStatusUpdate('in_production')}
+              disabled={updating}
+              className="btn-primary"
+            >
+              <Factory className="h-4 w-4" />
+              Send to Factory
+            </button>
+          )}
           <select
             value={order.status}
             onChange={(e) => handleStatusUpdate(e.target.value)}
