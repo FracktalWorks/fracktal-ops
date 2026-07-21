@@ -800,6 +800,7 @@ export default function CustomerHomePage() {
             unitPrice: i.pricing?.unitPrice,
             totalPrice: i.pricing?.totalPrice,
             fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
+            dfm: i.file.dfm,
           };
         });
 
