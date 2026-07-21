@@ -171,6 +171,8 @@ async def list_quote_line_items(
         return {"quotes": result, "total": total}
 
     except Exception as e:
+        import logging
+        logging.getLogger("uvicorn").error(f"Failed to fetch quote line items: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch quote line items: {str(e)}",
