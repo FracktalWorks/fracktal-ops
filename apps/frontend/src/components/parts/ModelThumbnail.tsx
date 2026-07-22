@@ -195,7 +195,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     };
 
     loadModel();
-  }, [modelUrl]);
+  }, [modelUrl, rotationDeg?.join(',')]);
 
   return (
     <button
@@ -225,13 +225,6 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             <Box className="h-12 w-12 text-purple-500 group-hover:text-primary/70 transition-colors" />
           )}
 
-          {/* 3D View Mini Badge Overlay */}
-          {modelUrl && (
-            <div className="absolute bottom-1 right-1 rounded-full bg-[#0B342B]/90 backdrop-blur-xs px-2 py-0.5 flex items-center justify-center gap-1 border border-emerald-500/20 transition-all duration-300 group-hover:bg-[#0B342B] group-hover:border-emerald-500/40 shadow-sm">
-              <RotateCcw className="h-2.5 w-2.5 text-emerald-400 group-hover:scale-110 transition-transform shadow-[0_0_8px_rgba(52,211,153,0.5)]" />
-              <span className="text-[8px] font-mono font-bold tracking-[0.1em] text-emerald-400 uppercase drop-shadow-[0_0_8px_rgba(52,211,153,0.5)]">Flip Card</span>
-            </div>
-          )}
         </>
       )}
     </button>

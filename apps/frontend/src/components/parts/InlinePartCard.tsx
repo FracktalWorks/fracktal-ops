@@ -14,6 +14,11 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
@@ -206,7 +211,26 @@ export function InlinePartCard({
       // (0.4mm/45deg) differ and made an identical part look like a
       // disagreement between the two panels when it was really just a
       // parameter mismatch.
-      const report = await analyzeDfm({ file: rawFile, autoOrient: false, thinWallLimit: 2, overhangThreshold: 45 });
+      const report = await analyzeDfm({ file: rawFile, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 });
+      if (report.auto_orient) {
+        const best = report.auto_orient.best_orientation;
+        const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;
+        
+        if (report.auto_orient.improvement_percent > 5 || hasMeaningfulRotation) {
+          report.checks.push({
+            name: 'Auto Orientation',
+            verdict: 'warn',
+            detail: `A different orientation is recommended to optimize printability. Action: Consider rotating the model to X: ${best.rotation_x_deg}°, Y: ${best.rotation_y_deg}°.`
+          });
+        } else {
+          report.checks.push({
+            name: 'Auto Orientation',
+            verdict: 'pass',
+            detail: 'Current orientation is optimal. Auto-orientation is not needed.'
+          });
+        }
+      }
+      
       setDfmV2Report(report);
     } catch (err: any) {
       setDfmV2Error(err?.response?.data?.detail || 'Full DFM report failed — try again.');
@@ -551,15 +575,15 @@ export function InlinePartCard({
     >
       <div
         className={cn(
-          "w-full h-full relative transition-all duration-700 [transform-style:preserve-3d]",
-          is3DActive ? "[transform:rotateY(180deg)]" : "[transform:rotateY(0deg)] hover:-translate-y-1 hover:scale-[1.003]"
+          "w-full h-full relative transition-all duration-700",
+          "hover:-translate-y-1 hover:scale-[1.003]"
         )}
       >
         {/* FRONT FACE */}
         <div
           className={cn(
-            'w-full h-full rounded-xl border border-border bg-card flex flex-col shadow-card overflow-hidden transition-shadow duration-500 [backface-visibility:hidden]',
-            !is3DActive && 'hover:border-primary/50 hover:shadow-elevated dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)]'
+            'w-full h-full rounded-xl border border-border bg-card flex flex-col shadow-card overflow-hidden transition-shadow duration-500',
+            'hover:border-primary/50 hover:shadow-elevated dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)]'
           )}
         >
           {/* Header with thumbnail */}
@@ -625,16 +649,46 @@ export function InlinePartCard({
                   )}
                 </div>
               ) : (
-                <ModelThumbnail
-                  modelUrl={thumbnailUrl}
-                  className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden"
-                  onClick={() => setIs3DActive(true)}
-                  rotationDeg={localDfm?.auto_orient?.best_orientation ? [
-                    localDfm.auto_orient.best_orientation.rotation_x_deg,
-                    localDfm.auto_orient.best_orientation.rotation_y_deg,
-                    localDfm.auto_orient.best_orientation.rotation_z_deg
-                  ] : undefined}
-                />
+                <Dialog>
+                  <DialogTrigger asChild>
+                    <div className="w-full h-full cursor-pointer group/thumb relative">
+                      <ModelThumbnail
+                        modelUrl={thumbnailUrl}
+                        className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden pointer-events-none"
+                        rotationDeg={(dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation) ? [
+                          (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_x_deg,
+                          (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_y_deg,
+                          (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_z_deg
+                        ] : undefined}
+                      />
+                      {(() => {
+                        const best = dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation;
+                        if (best && (best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0)) {
+                          return (
+                            <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-bold tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 backdrop-blur-md shadow-sm pointer-events-none flex items-center gap-1 z-20">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 animate-pulse"></span>
+                              OPTIMIZED
+                            </div>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
+                  </DialogTrigger>
+                  <DialogContent className="max-w-4xl w-[90vw] h-[80vh] p-0 overflow-hidden bg-black/90 border-primary/20">
+                    <ModelViewer
+                      className="w-full h-full"
+                      fileUrl={effectiveModelUrl || thumbnailUrl}
+                      fileName={name}
+                      materialDensity={density}
+                      rotationDeg={(dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation) ? [
+                        (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_x_deg,
+                        (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_y_deg,
+                        (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_z_deg
+                      ] : undefined}
+                    />
+                  </DialogContent>
+                </Dialog>
               )}
             </div>
 
@@ -684,37 +738,34 @@ export function InlinePartCard({
                     ) : dfmV2Report ? (
                       <div className="space-y-2">
                         <div 
-                          className="flex items-center justify-between cursor-pointer p-2 -mx-2 rounded-md hover:bg-white/5 transition-colors"
+                          className="flex items-center justify-between cursor-pointer p-2 -mx-2 rounded-md hover:bg-white/5 transition-colors select-none"
                           onClick={() => setIsDfmReportExpanded(!isDfmReportExpanded)}
                         >
                           <div className="flex items-center gap-2">
                             <span className={cn(
                               "font-semibold uppercase tracking-wider text-[11px]",
-                              dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-400" : "text-emerald-400"
+                              dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-400" : "text-emerald-400"
                             )}>
                               DFM Analysis
                             </span>
                             {dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
-                              <AlertCircle className="h-4 w-4 text-amber-400" />
+                              <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : "text-amber-400")} />
                             ) : (
-                              <Check className="h-4 w-4 text-emerald-400" />
+                              <Check className="h-4 w-4 text-emerald-400 animate-blink-fast" />
                             )}
                           </div>
                           <div className="flex items-center gap-2">
+                            <span className={cn(
+                              'font-mono font-bold text-xs mr-1',
+                              dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 50 ? 'text-amber-400' : 'text-red-400',
+                            )}>
+                              {dfmV2Report.score}/100
+                            </span>
                             <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isDfmReportExpanded ? "rotate-180" : "")} />
                           </div>
                         </div>
                         {isDfmReportExpanded && (
                           <div className="space-y-1 border-t border-white/5 pt-2">
-                            <div className="flex items-center justify-between mb-2 pb-1 border-b border-white/5">
-                              <span className="text-[10px] text-muted-foreground uppercase tracking-wider">Overall Score</span>
-                              <span className={cn(
-                                'font-mono font-bold text-xs',
-                                dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 50 ? 'text-amber-400' : 'text-red-400',
-                              )}>
-                                {dfmV2Report.score}/100
-                              </span>
-                            </div>
                             {dfmV2Report.checks.map((c) => {
                             const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
                             return (
@@ -748,8 +799,38 @@ export function InlinePartCard({
                                   </span>
                                 </div>
                                 {isExpanded && (
-                                  <div className="text-[10px] mt-1 p-2 rounded bg-red-500/10 text-red-300/90 border border-red-500/20 whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1">
+                                  <div className={cn(
+                                    "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
+                                    c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
+                                  )}>
                                     {c.detail}
+                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && thumbnailUrl && (
+                                      <div className="mt-2 grid grid-cols-2 gap-2">
+                                        <div className="flex flex-col gap-1 items-center">
+                                          <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
+                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
+                                            <ModelThumbnail
+                                              modelUrl={thumbnailUrl}
+                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                            />
+                                          </div>
+                                        </div>
+                                        <div className="flex flex-col gap-1 items-center">
+                                          <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
+                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
+                                            <ModelThumbnail
+                                              modelUrl={thumbnailUrl}
+                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                              rotationDeg={[
+                                                dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
+                                                dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
+                                                dfmV2Report.auto_orient.best_orientation.rotation_z_deg
+                                              ]}
+                                            />
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -1332,46 +1413,6 @@ export function InlinePartCard({
           )}
         </div>
 
-        {/* BACK FACE (3D Viewer) */}
-        <div
-          className="absolute inset-0 w-full h-full rounded-xl border border-border bg-card flex flex-col shadow-card overflow-hidden [backface-visibility:hidden] [transform:rotateY(180deg)]"
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onPointerDown={(e) => {
-            if (e.button === 2) {
-              rightClickStartRef.current = { x: e.clientX, y: e.clientY };
-            }
-          }}
-          onPointerUp={(e) => {
-            if (e.button === 2 && rightClickStartRef.current) {
-              const dx = e.clientX - rightClickStartRef.current.x;
-              const dy = e.clientY - rightClickStartRef.current.y;
-              const distance = Math.sqrt(dx * dx + dy * dy);
-              if (distance < 5) {
-                setIs3DActive(false);
-              }
-              rightClickStartRef.current = null;
-            }
-          }}
-        >
-          {/* Render ModelViewer when 3D is active so we don't crash WebGL by having 20 canvases */}
-          {is3DActive && (
-            <ModelViewer
-              className="w-full h-full"
-              fileUrl={effectiveModelUrl || thumbnailUrl}
-              fileName={name}
-              materialDensity={density}
-              rotationDeg={localDfm?.auto_orient?.best_orientation ? [
-                localDfm.auto_orient.best_orientation.rotation_x_deg,
-                localDfm.auto_orient.best_orientation.rotation_y_deg,
-                localDfm.auto_orient.best_orientation.rotation_z_deg
-              ] : undefined}
-              onClose={() => setIs3DActive(false)}
-            />
-          )}
-        </div>
 
       </div>
     </div>
