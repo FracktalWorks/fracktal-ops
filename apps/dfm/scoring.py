@@ -58,6 +58,11 @@ def build_report_summary(
             )
         checks.append(CheckSummary(name="Mesh Integrity", verdict=verdict, detail=detail))
 
+    # Info-level nudge only -- doesn't affect score or verdict, just flagged
+    # in recommendations since it's easy to miss and common to get wrong.
+    if mesh_integrity.unit_scale_warning:
+        recommendations.append(f"ℹ️ {mesh_integrity.unit_scale_warning}")
+
     # ── Overhang ─────────────────────────────────────────────────────────────
     if overhang.overhang_percentage > 50:
         score -= 25
@@ -125,6 +130,23 @@ def build_report_summary(
         )
     else:
         checks.append(CheckSummary(name="Trapped Cavities", verdict="pass", detail="No enclosed cavities detected."))
+
+    # ── Cavity access (a real opening exists, but it's too narrow to use) ──
+    if cavity.narrow_openings:
+        deduction = min(10 + 5 * (len(cavity.narrow_openings) - 1), 25)
+        score -= deduction
+        worst = cavity.narrow_openings[0]
+        checks.append(CheckSummary(
+            name="Cavity Access", verdict="warn",
+            detail=f"{len(cavity.narrow_openings)} narrow opening(s) — "
+                   f"e.g. {worst.estimated_diameter_mm:.1f}mm wide into a {worst.estimated_depth_mm:.0f}mm-deep cavity.",
+        ))
+        recommendations.append(
+            f"⚠️ Found {len(cavity.narrow_openings)} opening(s) too narrow for their cavity depth "
+            "(can't drain resin/powder or fit a support-removal tool through). Widen the opening or add another."
+        )
+    else:
+        checks.append(CheckSummary(name="Cavity Access", verdict="pass", detail="No narrow/inaccessible openings detected."))
 
     # ── Build volume (only if bed dimensions were supplied) ────────────────
     if build_volume is not None:

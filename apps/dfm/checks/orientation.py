@@ -86,8 +86,9 @@ def _place_on_build_plate(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
 
 
 def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> AutoOrientResult:
-    """Geometry-only orientation search: overhang % (heaviest weight) + build
-    height + plate footprint, ranked by weighted composite (lower = better)."""
+    """Geometry-only orientation search: overhang % (heaviest weight) + tip-over
+    risk (width-to-height ratio) + plate footprint, ranked by weighted
+    composite (lower = better)."""
     original_result = analyze_overhangs(mesh.copy(), threshold_angle_deg)
     original_overhang = original_result.overhang_percentage
 
@@ -100,33 +101,40 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
         _place_on_build_plate(rotated)
         oh_result = analyze_overhangs(rotated, threshold_angle_deg)
 
-        z_height = rotated.bounds[1][2] - rotated.bounds[0][2]
+        bbox_size = rotated.bounds[1] - rotated.bounds[0]
+        z_height = bbox_size[2]
         face_centroids = rotated.triangles_center
         on_plate_mask = face_centroids[:, 2] < (rotated.bounds[0][2] + 0.1)
         footprint_area = float(np.sum(rotated.area_faces[on_plate_mask]))
 
-        scored.append((rot, oh_result.overhang_percentage, z_height, footprint_area))
+        # Width-to-height ratio: an absolute tip-over risk measure (how wide
+        # is the base relative to how tall the build is), not just "taller
+        # than my other candidates" -- two parts with the same overhang %
+        # but very different absolute proportions shouldn't be scored as
+        # equally tippy just because they're compared within their own
+        # candidate set. min(1.0, ...) matches: beyond a 1:1 width:height
+        # ratio there's no further stability benefit worth rewarding.
+        width_at_base = min(bbox_size[0], bbox_size[1])
+        width_to_height_ratio = min(1.0, width_at_base / z_height) if z_height > 1e-9 else 1.0
+
+        scored.append((rot, oh_result.overhang_percentage, width_to_height_ratio, z_height, footprint_area))
 
     candidates: List[OrientationCandidate] = []
     overhangs = [s[1] for s in scored]
     max_oh, min_oh = (max(overhangs), min(overhangs)) if overhangs else (1.0, 0.0)
     oh_range = max_oh - min_oh if max_oh > min_oh else 1.0
 
-    z_heights = [s[2] for s in scored]
-    max_zh, min_zh = (max(z_heights), min(z_heights)) if z_heights else (1.0, 0.0)
-    z_range = max_zh - min_zh if max_zh > min_zh else 1.0
-
     total_surface_area = float(mesh.area)
 
-    for rot, overhang_pct, z_height, footprint_area in scored:
+    for rot, overhang_pct, width_to_height_ratio, z_height, footprint_area in scored:
         normalized_oh = (overhang_pct - min_oh) / oh_range
-        normalized_z = (z_height - min_zh) / z_range
+        tip_over_risk = 1.0 - width_to_height_ratio
         footprint_ratio = (footprint_area / total_surface_area) if total_surface_area > 0 else 0.0
         footprint_penalty = 2.0 if footprint_ratio < 0.005 else 0.0
         normalized_footprint = 1.0 - min(footprint_ratio * 5.0, 1.0)
 
         score = round(
-            0.7 * normalized_oh + 0.2 * normalized_z + 0.1 * normalized_footprint + footprint_penalty, 4
+            0.7 * normalized_oh + 0.2 * tip_over_risk + 0.1 * normalized_footprint + footprint_penalty, 4
         )
         candidates.append(OrientationCandidate(
             rotation_x_deg=rot["rx"], rotation_y_deg=rot["ry"], rotation_z_deg=rot["rz"],

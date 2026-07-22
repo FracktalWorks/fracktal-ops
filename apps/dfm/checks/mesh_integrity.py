@@ -56,6 +56,27 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
 
     issues: list[str] = []
 
+    # ── Unit-scale sanity check (M9) ──────────────────────────────────────
+    # A very common real-world mistake: a model authored in inches (or some
+    # other unit) gets uploaded as-is, silently becoming a 25.4x-scaled part.
+    # Info-level only -- this is a heuristic nudge to double check, not a
+    # verdict on the mesh itself.
+    unit_scale_warning: Optional[str] = None
+    try:
+        max_dim = float(np.max(mesh.bounds[1] - mesh.bounds[0]))
+        if max_dim > 2000.0:
+            unit_scale_warning = (
+                f"This part is {max_dim:.0f}mm on its largest side — unusually large for FDM. "
+                "Double check it wasn't exported in the wrong units (e.g. meters instead of mm)."
+            )
+        elif max_dim < 0.5:
+            unit_scale_warning = (
+                f"This part is only {max_dim:.2f}mm on its largest side — unusually small. "
+                "Double check it wasn't exported in the wrong units (e.g. inches read as mm)."
+            )
+    except Exception:
+        pass
+
     # ── Watertight (M1) ──
     is_watertight = bool(mesh.is_watertight)
     if not is_watertight:
@@ -177,6 +198,9 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
     # M2 — a mesh is manifold if it's watertight, has consistent winding, and no degenerate faces
     is_manifold = is_watertight and is_winding_consistent and degenerate_count == 0
 
+    if unit_scale_warning:
+        issues.append(unit_scale_warning)
+
     if not issues:
         issues.append("No issues detected — mesh is valid for 3D printing.")
 
@@ -193,4 +217,5 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         issues=issues,
         hole_locations=hole_locations,
         degenerate_face_locations=degenerate_face_locations,
+        unit_scale_warning=unit_scale_warning,
     ), mesh

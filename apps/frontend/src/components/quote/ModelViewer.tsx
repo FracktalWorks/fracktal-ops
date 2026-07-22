@@ -12,16 +12,31 @@ export interface ModelMarker {
   /** Raw mm coordinates — same frame as the original loaded STL geometry (pre-scale, pre-center). */
   position: [number, number, number];
   color?: string;
-  kind?: 'thin-wall' | 'overhang' | 'cavity' | 'mesh-issue';
+  kind?: 'thin-wall' | 'overhang' | 'cavity' | 'hole' | 'degenerate-face' | 'narrow-opening';
   label?: string;
   radius?: number;
 }
 
-const MARKER_KIND_COLORS: Record<NonNullable<ModelMarker['kind']>, string> = {
+// Every kind gets its own color and plain-English name — 'hole' and
+// 'degenerate-face' used to share a color with 'thin-wall' (all mapped to the
+// same red), so a Mesh Integrity marker and a Wall Thickness marker were
+// visually indistinguishable. Exported so callers can render a legend instead
+// of expecting the color to be self-explanatory on its own.
+export const MARKER_KIND_COLORS: Record<NonNullable<ModelMarker['kind']>, string> = {
   'thin-wall': '#ef4444',
   overhang: '#f59e0b',
   cavity: '#a855f7',
-  'mesh-issue': '#ef4444',
+  hole: '#dc2626',
+  'degenerate-face': '#ec4899',
+  'narrow-opening': '#0ea5e9',
+};
+export const MARKER_KIND_LABELS: Record<NonNullable<ModelMarker['kind']>, string> = {
+  'thin-wall': 'Thin wall',
+  overhang: 'Overhang',
+  cavity: 'Trapped cavity',
+  hole: 'Hole',
+  'degenerate-face': 'Degenerate face',
+  'narrow-opening': 'Narrow opening',
 };
 const DEFAULT_MARKER_COLOR = '#ef4444';
 
@@ -106,11 +121,22 @@ function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
             />
             {markers?.map((m, i) => {
               const pos = toLocalPosition(m.position, transform);
+              const radius = m.radius ?? 0.035;
               const color = m.color ?? MARKER_KIND_COLORS[m.kind ?? 'thin-wall'] ?? DEFAULT_MARKER_COLOR;
               return (
-                <mesh key={i} position={pos}>
-                  <sphereGeometry args={[m.radius ?? 0.035, 12, 12]} />
-                  <meshBasicMaterial color={color} />
+                <group key={i} position={pos}>
+                  {/* Slightly larger dark sphere behind the colored one so the
+                      marker reads as a distinct "pinned point" against the
+                      teal model regardless of viewing angle/lighting, instead
+                      of a flat dot that can blend into the surface. */}
+                  <mesh renderOrder={0}>
+                    <sphereGeometry args={[radius * 1.4, 12, 12]} />
+                    <meshBasicMaterial color="#0a0a0a" transparent opacity={0.85} depthTest={false} />
+                  </mesh>
+                  <mesh renderOrder={1}>
+                    <sphereGeometry args={[radius, 12, 12]} />
+                    <meshBasicMaterial color={color} depthTest={false} />
+                  </mesh>
                   {m.label && (
                     <Html distanceFactor={8} zIndexRange={[10, 0]}>
                       <div className="px-1.5 py-0.5 rounded bg-background/90 border border-border text-[10px] font-mono text-foreground whitespace-nowrap">
@@ -118,7 +144,7 @@ function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
                       </div>
                     </Html>
                   )}
-                </mesh>
+                </group>
               );
             })}
           </group>

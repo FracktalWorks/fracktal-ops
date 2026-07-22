@@ -22,6 +22,7 @@ Endpoints:
 
 import os
 import tempfile
+from typing import Optional
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,6 +33,7 @@ from checks.overhang import analyze_overhangs
 from checks.cavity import check_cavities
 from checks.build_volume import check_build_volume
 from checks.orientation import auto_orient
+from material_thresholds import resolve_thresholds
 from models import DFMReport
 from scoring import build_report_summary
 from rate_limit import RateLimitMiddleware
@@ -86,16 +88,18 @@ def health_check():
 @app.post("/analyze", response_model=DFMReport)
 async def analyze_full(
     file: UploadFile = File(..., description="STL file to analyze"),
-    overhangThreshold: float = Form(45.0),
-    thinWallLimit: float = Form(0.4),
+    overhangThreshold: Optional[float] = Form(None, description="Explicit override — takes precedence over materialKey"),
+    thinWallLimit: Optional[float] = Form(None, description="Explicit override — takes precedence over materialKey"),
     thinWallSamples: int = Form(1000),
     bedX: float = Form(None, description="Optional — bed X dimension in mm, enables the build-volume check"),
     bedY: float = Form(None),
     bedZ: float = Form(None),
     autoOrient: bool = Form(False),
+    materialKey: Optional[str] = Form(None, description="e.g. 'pla', 'tpu', 'cf-nylon' — resolves material-specific thin-wall/overhang thresholds when explicit values aren't given"),
 ):
     """Full DFM report — mesh integrity, overhang, wall thickness, cavity,
     optional build-volume fit, optional auto-orient, and a composite score."""
+    thinWallLimit, overhangThreshold = resolve_thresholds(materialKey, thinWallLimit, overhangThreshold)
     temp_path = await _save_upload_to_temp(file)
     try:
         mesh_integrity, mesh = check_mesh_integrity(temp_path)
@@ -162,7 +166,10 @@ def _empty_thin_wall(limit: float):
 
 def _empty_cavity():
     from models import CavityResult
-    return CavityResult(has_trapped_cavity=False, cavity_count=0, total_trapped_volume_mm3=0.0, cavities=[])
+    return CavityResult(
+        has_trapped_cavity=False, cavity_count=0, total_trapped_volume_mm3=0.0,
+        cavities=[], narrow_openings=[],
+    )
 
 
 @app.post("/overhang")

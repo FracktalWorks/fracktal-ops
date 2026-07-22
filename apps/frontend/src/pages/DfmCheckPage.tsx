@@ -4,7 +4,7 @@ import {
   RotateCcw, Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { ModelViewer, type ModelMarker } from '@/components/quote/ModelViewer';
+import { ModelViewer, type ModelMarker, MARKER_KIND_COLORS, MARKER_KIND_LABELS } from '@/components/quote/ModelViewer';
 import { analyzeDfm, type DFMReport, type Verdict } from '@/lib/dfmCheckerApi';
 
 const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> = {
@@ -18,6 +18,21 @@ function scoreColor(score: number): string {
   if (score >= 50) return 'text-amber-500';
   return 'text-destructive';
 }
+
+// Keys match apps/dfm/material_thresholds.py's MATERIAL_THRESHOLDS table.
+// "" (Generic) intentionally omits materialKey entirely, preserving the
+// flat 2mm/45deg default this page has always used.
+const MATERIAL_OPTIONS: { key: string; label: string }[] = [
+  { key: '', label: 'Generic (2mm / 45°)' },
+  { key: 'pla', label: 'PLA' },
+  { key: 'abs', label: 'ABS' },
+  { key: 'petg', label: 'PETG' },
+  { key: 'asa', label: 'ASA' },
+  { key: 'tpu', label: 'TPU' },
+  { key: 'nylon', label: 'Nylon' },
+  { key: 'cf-nylon', label: 'CF-Nylon' },
+  { key: 'pc', label: 'Polycarbonate' },
+];
 
 /** Checks with a location payload we can plot on the model. "Build Volume"
  * has no per-region data, so clicking it is a no-op (handled by the caller). */
@@ -37,13 +52,34 @@ function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[]
       return report.cavity.cavities.map((c) => ({
         position: c.centroid, kind: 'cavity', radius: 0.05, label: `${c.volume_mm3.toFixed(1)} mm³ trapped`,
       }));
+    case 'Cavity Access':
+      return report.cavity.narrow_openings.map((o) => ({
+        position: o.location, kind: 'narrow-opening', radius: 0.045,
+        label: `${o.estimated_diameter_mm.toFixed(1)}mm ⌀ into ${o.estimated_depth_mm.toFixed(0)}mm cavity`,
+      }));
     case 'Mesh Integrity':
+      // Holes and degenerate faces are different defects (missing material vs.
+      // bad triangle data) — tagged with distinct kinds so they render in
+      // distinct colors instead of both showing as one generic "mesh-issue" dot.
       return [
-        ...report.mesh_integrity.hole_locations.map((l) => ({ position: l, kind: 'mesh-issue' as const })),
-        ...report.mesh_integrity.degenerate_face_locations.map((l) => ({ position: l, kind: 'mesh-issue' as const })),
+        ...report.mesh_integrity.hole_locations.map((l) => ({ position: l, kind: 'hole' as const })),
+        ...report.mesh_integrity.degenerate_face_locations.map((l) => ({ position: l, kind: 'degenerate-face' as const })),
       ];
     default:
       return null;
+  }
+}
+
+/** Which marker kinds actually appear for a given check — drives the legend
+ * so it only shows colors that are actually on the model right now. */
+function getKindsForCheck(checkName: string): NonNullable<ModelMarker['kind']>[] {
+  switch (checkName) {
+    case 'Wall Thickness': return ['thin-wall'];
+    case 'Overhang': return ['overhang'];
+    case 'Trapped Cavities': return ['cavity'];
+    case 'Cavity Access': return ['narrow-opening'];
+    case 'Mesh Integrity': return ['hole', 'degenerate-face'];
+    default: return [];
   }
 }
 
@@ -55,9 +91,10 @@ export default function DfmCheckPage() {
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [selectedCheck, setSelectedCheck] = useState<string | null>(null);
+  const [materialKey, setMaterialKey] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const runAnalysis = useCallback(async (selected: File) => {
+  const runAnalysis = useCallback(async (selected: File, material: string) => {
     if (!selected.name.toLowerCase().endsWith('.stl')) {
       setError('Only STL files are supported right now.');
       return;
@@ -69,12 +106,18 @@ export default function DfmCheckPage() {
     setSelectedCheck(null);
     setLoading(true);
     try {
-      // Explicit thresholds so this public tool's verdict matches the
-      // customer portal's (InlinePartCard passes the same thinWallLimit/
-      // overhangThreshold) — otherwise the same file can show as printable
-      // here (this call's own default was 0.4mm) and flagged there (2mm),
-      // which looks like the DFM engine disagreeing with itself.
-      const result = await analyzeDfm({ file: selected, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 });
+      // With no material selected, keep the explicit 2mm/45deg thresholds so
+      // this public tool's verdict matches the customer portal's (which
+      // passes the same values) — otherwise the same file could show as
+      // printable here (this call's own default was 0.4mm) and flagged
+      // there (2mm), which looks like the DFM engine disagreeing with
+      // itself. With a material selected, let the backend resolve its
+      // specific thresholds instead of overriding them with these defaults.
+      const result = await analyzeDfm(
+        material
+          ? { file: selected, autoOrient: true, materialKey: material }
+          : { file: selected, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 }
+      );
       setReport(result);
     } catch (err: any) {
       if (err?.response?.status === 429) {
@@ -93,13 +136,20 @@ export default function DfmCheckPage() {
     e.preventDefault();
     setDragActive(false);
     const dropped = e.dataTransfer.files?.[0];
-    if (dropped) runAnalysis(dropped);
-  }, [runAnalysis]);
+    if (dropped) runAnalysis(dropped, materialKey);
+  }, [runAnalysis, materialKey]);
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
-    if (selected) runAnalysis(selected);
-  }, [runAnalysis]);
+    if (selected) runAnalysis(selected, materialKey);
+  }, [runAnalysis, materialKey]);
+
+  const handleMaterialChange = (newMaterial: string) => {
+    setMaterialKey(newMaterial);
+    // Re-run against the already-uploaded file so the report reflects the
+    // newly-selected material's thresholds without a re-upload.
+    if (file) runAnalysis(file, newMaterial);
+  };
 
   const reset = () => {
     setFile(null);
@@ -127,6 +177,22 @@ export default function DfmCheckPage() {
             print orientation. No account needed.
           </p>
         </div>
+
+        {!file && (
+          <div className="max-w-sm mx-auto flex items-center justify-center gap-2">
+            <label htmlFor="material-select" className="text-sm text-muted-foreground shrink-0">Material:</label>
+            <select
+              id="material-select"
+              value={materialKey}
+              onChange={(e) => setMaterialKey(e.target.value)}
+              className="input-field text-sm flex-1"
+            >
+              {MATERIAL_OPTIONS.map((m) => (
+                <option key={m.key} value={m.key}>{m.label}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {!file && (
           <div
@@ -176,12 +242,26 @@ export default function DfmCheckPage() {
             </div>
 
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <p className="font-mono text-sm text-muted-foreground truncate">{file.name}</p>
                 <button onClick={reset} className="btn-secondary text-sm shrink-0">
                   <RotateCcw className="h-3.5 w-3.5" />
                   New file
                 </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <label htmlFor="material-select-loaded" className="text-xs text-muted-foreground shrink-0">Material:</label>
+                <select
+                  id="material-select-loaded"
+                  value={materialKey}
+                  onChange={(e) => handleMaterialChange(e.target.value)}
+                  disabled={loading}
+                  className="input-field text-xs py-1"
+                >
+                  {MATERIAL_OPTIONS.map((m) => (
+                    <option key={m.key} value={m.key}>{m.label}</option>
+                  ))}
+                </select>
               </div>
 
               {loading && (
@@ -238,9 +318,25 @@ export default function DfmCheckPage() {
                     })}
                   </div>
                   {selectedCheck && (
-                    <p className="text-xs text-muted-foreground px-1">
-                      Highlighting <span className="font-medium text-foreground">{selectedCheck}</span> on the model — click the row again to clear.
-                    </p>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-1">
+                      <p className="text-xs text-muted-foreground">
+                        Highlighting <span className="font-medium text-foreground">{selectedCheck}</span> on the model — click the row again to clear.
+                      </p>
+                      {/* Legend: only the colors actually plotted for this check,
+                          so the dots don't require remembering what each color
+                          means from a prior session. */}
+                      <div className="flex items-center gap-3">
+                        {getKindsForCheck(selectedCheck).map((kind) => (
+                          <div key={kind} className="flex items-center gap-1.5">
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: MARKER_KIND_COLORS[kind] }}
+                            />
+                            <span className="text-xs text-muted-foreground">{MARKER_KIND_LABELS[kind]}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   )}
 
                   {report.recommendations.length > 0 && (

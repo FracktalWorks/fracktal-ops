@@ -21,6 +21,13 @@ def check_thin_walls(
     Sample points on the mesh surface, cast rays inward, and measure the
     distance to the opposite wall. Flags regions thinner than limit_mm
     (default 0.4mm, a typical FDM nozzle diameter).
+
+    thin_wall_percentage is severity-weighted, not a raw qualifying-sample
+    count: a point just under the limit contributes little, ramping to full
+    weight at half the limit thickness -- so a part that's marginally thin
+    everywhere doesn't score as harshly as one with genuinely severe thin
+    spots. has_thin_walls/thin_sample_count/thin_regions still use the raw
+    limit_mm cutoff (any qualifying point is still worth surfacing/plotting).
     """
     # Fixed seed: the same uploaded file must always report the same
     # measurement. Without this, sample_surface's unseeded RNG made two
@@ -62,8 +69,17 @@ def check_thin_walls(
 
     thin_mask = valid_thicknesses < limit_mm
     thin_count = int(np.sum(thin_mask))
-    thin_percentage = (thin_count / len(valid_thicknesses)) * 100.0
     min_thickness = float(np.min(valid_thicknesses))
+
+    # Borderline leniency: a sample at 1.95mm against a 2mm limit is only
+    # marginally thin and shouldn't weigh the aggregate percentage the same
+    # as a sample at 0.1mm (severely thin). Ramp weight from 0 right at the
+    # limit to full weight at half the limit thickness, instead of counting
+    # every qualifying sample identically regardless of how thin it is.
+    ramp_floor_mm = limit_mm * 0.5
+    ramp_span = max(limit_mm - ramp_floor_mm, 1e-6)
+    severity_weight = np.clip((limit_mm - valid_thicknesses) / ramp_span, 0.0, 1.0)
+    thin_percentage = (float(np.sum(severity_weight)) / len(valid_thicknesses)) * 100.0
 
     thin_regions: list[ThinRegion] = []
     if thin_count > 0:

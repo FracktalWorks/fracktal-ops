@@ -34,6 +34,7 @@ export interface MeshIntegrityResult {
   issues: string[];
   hole_locations: [number, number, number][];
   degenerate_face_locations: [number, number, number][];
+  unit_scale_warning: string | null;
 }
 
 export interface ThinWallResult {
@@ -55,6 +56,7 @@ export interface CavityResult {
   cavity_count: number;
   total_trapped_volume_mm3: number;
   cavities: { volume_mm3: number; centroid: [number, number, number] }[];
+  narrow_openings: { location: [number, number, number]; estimated_diameter_mm: number; estimated_depth_mm: number }[];
 }
 
 export interface BuildVolumeResult {
@@ -98,13 +100,25 @@ export interface AnalyzeParams {
   bedY?: number;
   bedZ?: number;
   autoOrient?: boolean;
+  /** e.g. 'pla', 'tpu', 'cf-nylon' — resolves material-specific thin-wall/
+   * overhang thresholds server-side. Ignored per-field wherever an explicit
+   * overhangThreshold/thinWallLimit is also given (explicit always wins). */
+  materialKey?: string;
 }
 
 export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
   const formData = new FormData();
   formData.append('file', params.file);
-  formData.append('overhangThreshold', String(params.overhangThreshold ?? 45));
-  formData.append('thinWallLimit', String(params.thinWallLimit ?? 0.4));
+  if (params.materialKey) formData.append('materialKey', params.materialKey);
+  // Only fall back to the flat 45/0.4 defaults when no material was given --
+  // otherwise let the backend resolve material-specific thresholds instead
+  // of silently overriding them with these defaults on every call.
+  if (params.overhangThreshold !== undefined || !params.materialKey) {
+    formData.append('overhangThreshold', String(params.overhangThreshold ?? 45));
+  }
+  if (params.thinWallLimit !== undefined || !params.materialKey) {
+    formData.append('thinWallLimit', String(params.thinWallLimit ?? 0.4));
+  }
   formData.append('autoOrient', String(params.autoOrient ?? true));
   if (params.bedX) formData.append('bedX', String(params.bedX));
   if (params.bedY) formData.append('bedY', String(params.bedY));

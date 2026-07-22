@@ -37,6 +37,9 @@ class MeshIntegrityResult(BaseModel):
     degenerate_face_locations: List[List[float]] = Field(
         default_factory=list, description="Approximate [x,y,z] mm centroids of degenerate faces (capped)"
     )
+    unit_scale_warning: Optional[str] = Field(
+        None, description="Set when the bounding box size suggests a units mistake (e.g. inches uploaded as mm)"
+    )
 
 
 # ── 2. Wall Thickness (W1) ──────────────────────────────────────────────────────
@@ -77,11 +80,26 @@ class TrappedCavity(BaseModel):
     centroid: List[float] = Field(..., description="Approximate [x, y, z] centroid in mm")
 
 
+class NarrowOpening(BaseModel):
+    """A hole/boundary opening that leads into a cavity much deeper than the
+    opening itself is wide — e.g. a 1mm drain hole into a large hollow
+    interior. Distinct from TrappedCavity (fully sealed, no opening at all):
+    this cavity technically has an opening, it's just too narrow to be
+    practically useful (drain resin/powder, insert a support-removal tool)."""
+    location: List[float] = Field(..., description="Approximate [x, y, z] centroid of the opening, in mm")
+    estimated_diameter_mm: float
+    estimated_depth_mm: float
+
+
 class CavityResult(BaseModel):
     has_trapped_cavity: bool
     cavity_count: int
     total_trapped_volume_mm3: float
     cavities: List[TrappedCavity] = Field(default_factory=list)
+    narrow_openings: List[NarrowOpening] = Field(
+        default_factory=list,
+        description="Holes whose cavity depth is much greater than the opening's own diameter (poor accessibility)",
+    )
 
 
 # ── 5. Build Volume (B1) ────────────────────────────────────────────────────────
