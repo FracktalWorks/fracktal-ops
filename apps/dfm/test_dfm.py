@@ -85,6 +85,65 @@ class TestMeshIntegrity(unittest.TestCase):
         finally:
             os.remove(path)
 
+    def test_degenerate_face_locations_match_known_injection_points_exactly(self):
+        """Proof that degenerate_face_locations reflects real per-face
+        geometry, not placeholder data: inject zero-area triangles at three
+        deliberately distinct, far-apart, arbitrary coordinates and assert
+        the engine reports back exactly those coordinates, and only those."""
+        box = trimesh.creation.box(extents=[10, 10, 10])
+        known_points = [(100.0, 100.0, 100.0), (200.0, 200.0, 200.0), (300.0, 100.0, 300.0)]
+        n0 = len(box.vertices)
+        extra_verts = []
+        extra_faces = []
+        for i, p in enumerate(known_points):
+            extra_verts.extend([p, p, p])  # zero-area: same point 3x
+            base = n0 + i * 3
+            extra_faces.append([base, base + 1, base + 2])
+        mesh = trimesh.Trimesh(
+            vertices=np.vstack([box.vertices, np.array(extra_verts)]),
+            faces=np.vstack([box.faces, np.array(extra_faces)]),
+            process=False,
+        )
+        path = _write_stl(mesh)
+        try:
+            result, _ = check_mesh_integrity(path)
+            self.assertEqual(result.degenerate_face_count, 3)
+            reported = {tuple(loc) for loc in result.degenerate_face_locations}
+            self.assertEqual(reported, set(known_points))
+        finally:
+            os.remove(path)
+
+    def test_hole_locations_match_known_corners_not_merged_or_fabricated(self):
+        """Proof that hole_locations are real, distinct per-hole centroids:
+        remove two faces at opposite (100mm-apart) corners of a large box
+        and assert exactly 2 holes are reported, each landing within 1mm of
+        the correct removed face's true centroid (not merged into one
+        average point, not swapped, not invented)."""
+        box = trimesh.creation.box(extents=[100, 100, 100])
+        face_centroids = box.triangles_center
+        face_a = int(np.argmin(np.linalg.norm(face_centroids - np.array([50, 50, 50]), axis=1)))
+        face_b = int(np.argmin(np.linalg.norm(face_centroids - np.array([-50, -50, -50]), axis=1)))
+        expected_a, expected_b = face_centroids[face_a], face_centroids[face_b]
+
+        keep = np.ones(len(box.faces), dtype=bool)
+        keep[[face_a, face_b]] = False
+        holey = trimesh.Trimesh(vertices=box.vertices, faces=box.faces[keep], process=False)
+        path = _write_stl(holey)
+        try:
+            result, _ = check_mesh_integrity(path)
+            self.assertEqual(result.hole_count, 2)
+            self.assertEqual(len(result.hole_locations), 2)
+            # Each reported location must land near exactly one of the two
+            # known corners, and between them every corner must be covered
+            # (proves they're distinct, correctly-placed centroids, not a
+            # single averaged/fabricated point reported twice).
+            distances_to_a = [np.linalg.norm(np.array(loc) - expected_a) for loc in result.hole_locations]
+            distances_to_b = [np.linalg.norm(np.array(loc) - expected_b) for loc in result.hole_locations]
+            self.assertLess(min(distances_to_a), 1.0)
+            self.assertLess(min(distances_to_b), 1.0)
+        finally:
+            os.remove(path)
+
 
 class TestOverhang(unittest.TestCase):
     def test_box_on_plate_has_low_overhang(self):
@@ -102,6 +161,22 @@ class TestOverhang(unittest.TestCase):
         self.assertLessEqual(len(result.overhang_face_centroids), 20)
         self.assertEqual(len(result.overhang_face_centroids[0]), 3)
 
+    def test_overhang_centroids_cluster_on_the_overhanging_part_only(self):
+        """Proof against fake/placeholder highlights: a box flush on the
+        plate (should have ~zero overhang) plus a sphere floating well above
+        it at a deliberately offset x position. If the check is real, every
+        reported centroid must land near the sphere (x in [25,55]) and none
+        near the flush box (x in [-10,10])."""
+        base = trimesh.creation.box(extents=[10, 10, 10])
+        base.apply_translation([0, 0, 5])  # sits on the plate
+        sphere = trimesh.creation.icosphere(subdivisions=3, radius=8.0)
+        sphere.apply_translation([40, 0, 30])  # floating, offset in x
+        combined = trimesh.util.concatenate([base, sphere])
+        result = analyze_overhangs(combined, threshold_angle_deg=45.0)
+        xs = [c[0] for c in result.overhang_face_centroids]
+        self.assertGreater(len(xs), 0)
+        self.assertTrue(all(25 <= x <= 55 for x in xs), xs)
+
 
 class TestThinWall(unittest.TestCase):
     def test_thick_box_has_no_thin_walls(self):
@@ -115,6 +190,20 @@ class TestThinWall(unittest.TestCase):
         self.assertTrue(result.has_thin_walls)
         self.assertGreater(len(result.thin_regions), 0)
         self.assertEqual(len(result.thin_regions[0].location), 3)
+
+    def test_thin_regions_cluster_on_the_thin_feature_only(self):
+        """Proof against fake/placeholder highlights: a thick (50mm) box
+        body plus a genuinely thin (0.3mm) fin offset to x=30. If the check
+        is real, every reported thin_region must land near the fin (x in
+        [24,36]) and none near the thick body (x in [-25,25])."""
+        thick_box = trimesh.creation.box(extents=[50, 50, 50])
+        thin_fin = trimesh.creation.box(extents=[10, 10, 0.3])
+        thin_fin.apply_translation([30, 0, 0])
+        combined = trimesh.util.concatenate([thick_box, thin_fin])
+        result = check_thin_walls(combined, limit_mm=2.0, sample_count=2000)
+        xs = [r.location[0] for r in result.thin_regions]
+        self.assertGreater(len(xs), 0)
+        self.assertTrue(all(24 <= x <= 36 for x in xs), xs)
 
 
 class TestCavity(unittest.TestCase):

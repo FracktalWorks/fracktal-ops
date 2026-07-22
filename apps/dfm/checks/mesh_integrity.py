@@ -106,6 +106,7 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
 
     # ── Boundary edges (holes) ──
     hole_locations: list[list[float]] = []
+    hole_count_is_exact = False
     try:
         edges = mesh.edges_sorted
         edge_tuples = [tuple(e) for e in edges]
@@ -113,8 +114,10 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         boundary_edges = [e for e, count in edge_counts.items() if count == 1]
 
         # Group boundary edges into connected loops (one per hole) via a
-        # simple graph walk, so each hole gets a single representative
-        # centroid instead of only being counted.
+        # simple graph walk, so the count is exact (one loop == one hole)
+        # and each hole gets a single representative centroid, instead of
+        # the old len(boundary_edges)//3 heuristic (assumes every hole is
+        # a triangular gap, which undercounts/overcounts anything bigger).
         try:
             adjacency: dict[int, list[tuple[int, int]]] = {}
             for e in boundary_edges:
@@ -147,8 +150,9 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
                 [round(float(c), 2) for c in mesh.vertices[loop].mean(axis=0)]
                 for loop in hole_loops[:max_reported_regions]
             ]
+            hole_count_is_exact = True
         except Exception:
-            # Loop-grouping failed on some edge case — fall back to the
+            # Loop-grouping failed on some edge case — fall back to the old
             # approximate count and report boundary-edge midpoints instead
             # of true per-hole centroids, rather than losing location data.
             hole_count = max(len(boundary_edges) // 3, 0)
@@ -164,8 +168,9 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         hole_locations = []
 
     if hole_count > 0:
+        qualifier = "" if hole_count_is_exact else "approximately "
         issues.append(
-            f"Detected approximately {hole_count} hole(s) in the mesh. "
+            f"Detected {qualifier}{hole_count} hole(s) in the mesh. "
             "Repair with Netfabb, MeshMixer, or your CAD software."
         )
 
