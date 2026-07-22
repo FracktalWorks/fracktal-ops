@@ -24,8 +24,12 @@ function scoreColor(score: number): string {
 function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[] | null {
   switch (checkName) {
     case 'Wall Thickness':
+      // No per-point label: up to 20 thin-wall points often cluster tightly
+      // (e.g. along a single thin rib/slot), and a label per dot becomes an
+      // unreadable stack of overlapping boxes. The dots alone show location;
+      // the aggregate min thickness is already shown in the check's detail text.
       return report.wall_thickness.thin_regions.map((r) => ({
-        position: r.location, kind: 'thin-wall', label: `${r.measured_thickness_mm}mm`,
+        position: r.location, kind: 'thin-wall',
       }));
     case 'Overhang':
       return report.overhang.overhang_face_centroids.map((c) => ({ position: c, kind: 'overhang' }));

@@ -81,7 +81,16 @@ function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
       : [0, 0, 0];
 
     return (
-      <Center top>
+      // cacheKey forces drei's Center to recompute its centering offset.
+      // Center's own useLayoutEffect only re-runs when its OWN props change
+      // (top/left/.../cacheKey) — it has no idea the mesh's rotation changed,
+      // since that lives on a child <group> several levels down. Without
+      // this, auto-orient's rotation (which arrives asynchronously, after
+      // the DFM report finishes — later than the model's first render)
+      // visually rotates the mesh but Center keeps applying the offset it
+      // computed for the PRE-rotation bounding box, so the model ends up
+      // floating/dipping relative to the grid instead of resting on it.
+      <Center top cacheKey={rotationDeg ? rotationDeg.join(',') : 'unrotated'}>
         <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
           {/* rotationDeg lives on this inner group (not the mesh) so markers,
               rendered as siblings of the mesh here, inherit the exact same
