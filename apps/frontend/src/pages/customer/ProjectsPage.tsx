@@ -69,15 +69,24 @@ function ProjectCard({ project }: { project: SavedProject }) {
       return;
     }
 
-    if (project.status !== 'quoted') {
+    const allPriced = project.items.every(i => i.totalPrice && i.totalPrice > 0);
+
+    if (project.status === 'ordered' || project.status === 'needs_help' || project.status === 'in_review') {
       addNotification({
         type: 'error',
         title: 'Action Not Allowed',
         message: project.status === 'ordered'
           ? 'This project has already been ordered.'
-          : project.status === 'needs_help' || project.status === 'in_review'
-          ? 'This project is currently under review by our support team.'
-          : 'Please configure and confirm this project on the Home Page first.',
+          : 'This project is currently under review by our support team.',
+      });
+      return;
+    }
+
+    if (!allPriced && project.status !== 'quoted') {
+      addNotification({
+        type: 'error',
+        title: 'Incomplete Configuration',
+        message: 'Please calculate prices for all parts before placing an order.',
       });
       return;
     }
@@ -306,13 +315,16 @@ function ProjectCard({ project }: { project: SavedProject }) {
       {/* Action Buttons */}
       <div className="grid grid-cols-2 border-t border-border bg-secondary/30">
         <button
-          onClick={handlePlaceOrder}
-          disabled={project.status !== 'quoted'}
+          onClick={(e) => {
+            e.stopPropagation();
+            handlePlaceOrder(e);
+          }}
+          disabled={project.status !== 'quoted' && project.status !== 'configuring'}
           className={cn(
             "flex items-center justify-center gap-2 py-3 text-xs font-semibold transition-all",
             (() => {
-              if (project.status === 'quoted') {
-                return "bg-primary hover:opacity-90 text-primary-foreground hover:shadow-glow border-r border-border";
+              if (project.status === 'quoted' || project.status === 'configuring') {
+                return "hover:bg-primary text-muted-foreground hover:text-primary-foreground border-r border-border cursor-pointer";
               }
               if (project.status === 'ordered') {
                 return "bg-primary/10 text-primary cursor-default border-r border-border";
@@ -327,7 +339,7 @@ function ProjectCard({ project }: { project: SavedProject }) {
             })()
           )}
           title={
-            project.status === 'quoted'
+            (project.status === 'quoted' || project.status === 'configuring')
               ? "Place Order"
               : project.status === 'needs_help'
               ? "Awaiting Help - support team has been notified"

@@ -14,6 +14,12 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
@@ -53,6 +59,7 @@ const PRECISION_ID_MAP: Record<string, string> = {
 };
 
 export interface InlinePartCardProps {
+  className?: string;
   id: string;
   name: string;
   thumbnailUrl?: string;
@@ -170,11 +177,13 @@ export function InlinePartCard({
   onRetry,
   isSelectedForBulk,
   onSelectForBulk,
+  className,
 }: InlinePartCardProps) {
-  const [isHovered, setIsHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const rightClickStartRef = useRef<{ x: number, y: number } | null>(null);
 
+  const [isHovered, setIsHovered] = useState(false);
+  const [hasConfirmed, setHasConfirmed] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -498,35 +507,25 @@ export function InlinePartCard({
     }
   };
 
-
-
-
-
   // ── Main render ─────────────────────────────────────────────────
   return (
-    <div
-      ref={cardRef}
-      className={cn(
-        'group relative [perspective:1500px]',
-        step !== 'done' && 'md:col-span-1',
-      )}
-    >
+    <div className="perspective-[1000px] w-full h-full">
       <div 
         className={cn(
-          "w-full h-full relative transition-all duration-700 [transform-style:preserve-3d]",
-          is3DActive ? "[transform:rotateY(180deg)]" : "[transform:rotateY(0deg)] hover:-translate-y-1 hover:scale-[1.003]"
+          "relative w-full h-full transition-all duration-[600ms] [transform-style:preserve-3d]",
+          is3DActive ? "[transform:rotateY(180deg)]" : "",
+          className
         )}
       >
         {/* FRONT FACE */}
         <div 
           className={cn(
-            'w-full h-full rounded-xl border border-border bg-card flex flex-col shadow-card overflow-hidden transition-shadow duration-500 [backface-visibility:hidden]',
-            !is3DActive && 'hover:border-primary/50 hover:shadow-elevated dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)]'
+            "bg-card border border-border rounded-2xl overflow-hidden flex flex-col h-full shadow-card [backface-visibility:hidden]",
+            "hover:border-primary/50 hover:shadow-elevated dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)] hover:-translate-y-1 hover:scale-[1.003]"
           )}
         >
           {/* Header with thumbnail */}
           <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
-        {/* Bulk Selection Checkbox (absolute top-left) */}
         {onSelectForBulk && (
           <div className="absolute top-3 left-3 z-10">
             <input 
@@ -538,7 +537,6 @@ export function InlinePartCard({
           </div>
         )}
 
-        {/* Remove button (absolute top-right) */}
         <div className="absolute top-3 right-3 z-10">
           <AlertDialog>
             <AlertDialogTrigger asChild>
@@ -570,8 +568,7 @@ export function InlinePartCard({
           </AlertDialog>
         </div>
 
-        {/* Full width Thumbnail */}
-        <div className="w-full h-44 bg-secondary/10 relative">
+        <div className="w-full h-44 bg-secondary/10 relative cursor-pointer" onClick={() => !is3DActive && setIs3DActive(true)}>
           {status === 'analyzing' ? (
             <div className="w-full h-full flex items-center justify-center"><Loader2 className="h-8 w-8 text-primary animate-spin" /></div>
           ) : status === 'error' ? (
@@ -579,7 +576,7 @@ export function InlinePartCard({
               <AlertCircle className="h-8 w-8 text-red-400" />
               {onRetry && (
                 <button 
-                  onClick={onRetry}
+                  onClick={(e) => { e.stopPropagation(); onRetry(); }}
                   className="text-xs bg-red-500/20 text-red-400 px-3 py-1.5 rounded-md hover:bg-red-500/30 transition-colors flex items-center gap-1"
                 >
                   <RefreshCw className="h-3 w-3" /> Retry
@@ -600,9 +597,7 @@ export function InlinePartCard({
           )}
         </div>
 
-        {/* Info below thumbnail: Dimensions and Volume combined */}
         <div className="w-full px-4 py-3 flex items-center justify-between bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">
-          {/* Subtle top glow */}
           <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-primary/30 to-transparent"></div>
 
           {boundingBox && (
@@ -620,23 +615,12 @@ export function InlinePartCard({
             </div>
           )}
         </div>
-      {/* End of Header */}
       </div>
 
-      {/* Body */}
       <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-
-
-        {/* Configuration Panel (shown when step === 'done') */}
         {step === 'done' && isReady && (
           <div className="p-3 space-y-2">
-
-
-
-            {/* ═══ Sequential Configuration Steps ═══ */}
             <div className="space-y-1.5">
-
-              {/* ── Step 1: Process ── */}
               {(activeSection === 'process' || activeSection === null) && (
                 <div className={cn('rounded-lg border p-2 transition-all duration-300', isProcessSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]')}>
                 <div 
@@ -695,7 +679,6 @@ export function InlinePartCard({
               </div>
               )}
 
-              {/* ── Step 2: Material ── */}
               {(activeSection === 'material' || activeSection === null) && isProcessSelected && processSteps.includes('material') && (
                 <div className={cn('step-reveal rounded-lg border p-2 transition-all duration-300', isMaterialSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
                   <div 
@@ -746,7 +729,6 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* ── Step 3: Color ── */}
               {(activeSection === 'color' || activeSection === null) && isMaterialSelected && processSteps.includes('color') && (
                 <div className={cn('step-reveal rounded-lg border p-2 transition-all duration-300', isColorSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
                   <div 
@@ -786,7 +768,6 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* ── Step 4: Resolution / Quality ── */}
               {(activeSection === 'resolution' || activeSection === null) && isColorSelected && processSteps.includes('resolution') && (
                 <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', isResolutionSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
                   <div 
@@ -827,7 +808,6 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* ── Step 5: Density / Infill ── */}
               {(activeSection === 'density' || activeSection === null) && isResolutionSelected && processSteps.includes('density') && (
                 <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', isDensitySelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
                   <div 
@@ -896,7 +876,6 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* ── Final Step: Quantity ── */}
               {(activeSection === 'quantity' || activeSection === null) && ((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
                 <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', 'border-emerald-500/30 bg-emerald-500/[0.03]')}>
                   <div 
@@ -944,7 +923,6 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* Slicer estimates */}
               {slicerResult ? (
                 <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
                   <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
@@ -1008,8 +986,7 @@ export function InlinePartCard({
                 </div>
               ) : null}
 
-              {/* Calculate button */}
-              {(!rawFile && !thumbnailUrl) ? (
+              {(!rawFile && !thumbnailUrl && !fileUrl) ? (
                 <div className="w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-red-500/10 border border-red-500/20 text-xs">
                   <AlertCircle className="h-4 w-4 text-red-400" />
                   <p className="text-red-400 text-center leading-relaxed">
@@ -1053,7 +1030,6 @@ export function InlinePartCard({
                     )}
                   </button>
 
-                  {/* Error */}
                   {calcError && (
                     <div className="flex items-start gap-2 rounded-lg bg-red-500/10 border border-red-500/20 p-2.5 text-xs">
                       <AlertCircle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
@@ -1063,7 +1039,6 @@ export function InlinePartCard({
                 </>
               )}
 
-              {/* Price breakdown mini-panel */}
               {calcResult && (
                 <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
                   <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
@@ -1102,7 +1077,6 @@ export function InlinePartCard({
           </div>
         )}
 
-        {/* Analyzing / Error state when step=done but status not ready */}
         {step === 'done' && !isReady && (
           <div className="flex flex-col items-center justify-center flex-1 p-8 gap-2">
             {status === 'analyzing' && (
@@ -1118,11 +1092,9 @@ export function InlinePartCard({
         )}
       </div>
 
-      {/* ── Footer: Price + Place Order / Get Help ─── */}
       {step === 'done' && isReady && (
         <div className="mt-auto border-t border-border bg-card/90">
 
-          {/* Price row */}
           {calcResult && (
             <div
               className={cn(
@@ -1144,24 +1116,24 @@ export function InlinePartCard({
             </div>
           )}
 
-          {/* Action buttons */}
           <div className="grid grid-cols-2 border-t border-border">
-            {/* Confirm */}
             <button
-              onClick={onPlaceOrder}
-              disabled={!calcResult}
+              onClick={() => {
+                setHasConfirmed(true);
+                onPlaceOrder();
+              }}
+              disabled={!calcResult || hasConfirmed}
               className={cn(
                 'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                calcResult
+                calcResult && !hasConfirmed
                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                   : 'bg-secondary text-muted-foreground cursor-not-allowed'
               )}
             >
-              <Check className="h-4 w-4" />
-              Confirm
+              {hasConfirmed ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+              {hasConfirmed ? 'Confirmed' : 'Confirm'}
             </button>
 
-            {/* Get Help */}
             <button
               onClick={onGetHelp}
               disabled={isHelpLoading || projectStatus === 'needs_help' || projectStatus === 'in_review'}
@@ -1204,47 +1176,74 @@ export function InlinePartCard({
       </div>
 
       {/* BACK FACE (3D Viewer) */}
-        <div 
-          className="absolute inset-0 w-full h-full rounded-xl border border-border bg-card flex flex-col shadow-card overflow-hidden [backface-visibility:hidden] [transform:rotateY(180deg)]"
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onPointerDown={(e) => {
-            if (e.button === 2) {
-              rightClickStartRef.current = { x: e.clientX, y: e.clientY };
+      <div 
+        className="absolute inset-0 w-full h-full rounded-2xl border border-border bg-card flex flex-col shadow-card overflow-hidden [backface-visibility:hidden] [transform:rotateY(180deg)]"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onPointerDown={(e) => {
+          if (e.button === 2) {
+            rightClickStartRef.current = { x: e.clientX, y: e.clientY };
+          }
+        }}
+        onPointerUp={(e) => {
+          if (e.button === 2 && rightClickStartRef.current) {
+            const dx = e.clientX - rightClickStartRef.current.x;
+            const dy = e.clientY - rightClickStartRef.current.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+            if (distance < 5) {
+              setIs3DActive(false);
+              onShow3DChange?.(false);
             }
-          }}
-          onPointerUp={(e) => {
-            if (e.button === 2 && rightClickStartRef.current) {
-              const dx = e.clientX - rightClickStartRef.current.x;
-              const dy = e.clientY - rightClickStartRef.current.y;
-              const distance = Math.sqrt(dx * dx + dy * dy);
-              if (distance < 5) {
-                setIs3DActive(false);
-              }
-              rightClickStartRef.current = null;
-            }
-          }}
-        >
-          {/* Render ModelViewer when 3D is active so we don't crash WebGL by having 20 canvases */}
-          {is3DActive && (
-            <ModelViewer
-              className="w-full h-full"
-              fileUrl={effectiveModelUrl || thumbnailUrl}
-              fileName={name}
-              materialDensity={density}
-              rotationDeg={localDfm?.auto_orient?.best_orientation ? [
-                localDfm.auto_orient.best_orientation.rotation_x_deg,
-                localDfm.auto_orient.best_orientation.rotation_y_deg,
-                localDfm.auto_orient.best_orientation.rotation_z_deg
-              ] : undefined}
-              onClose={() => setIs3DActive(false)}
-            />
-          )}
-        </div>
+            rightClickStartRef.current = null;
+          }
+        }}
+      >
+        {is3DActive && (
+          <DelayedModelViewer
+            size="small"
+            className="w-full h-full"
+            fileUrl={effectiveModelUrl || thumbnailUrl}
+            fileName={name}
+            materialDensity={density}
+            rotationDeg={localDfm?.auto_orient?.best_orientation ? [
+              localDfm.auto_orient.best_orientation.rotation_x_deg,
+              localDfm.auto_orient.best_orientation.rotation_y_deg,
+              localDfm.auto_orient.best_orientation.rotation_z_deg
+            ] : undefined}
+            onClose={() => {
+              setIs3DActive(false);
+              onShow3DChange?.(false);
+            }}
+          />
+        )}
+      </div>
 
       </div>
     </div>
   );
+}
+
+// Helper component to delay the mounting of ModelViewer to ensure the CSS flip animation 
+// is perfectly smooth (WebGL shader compilation causes massive frame drops during transitions).
+function DelayedModelViewer(props: any) {
+  const [shouldRender, setShouldRender] = useState(false);
+
+  useEffect(() => {
+    // Wait for the 600ms flip animation to complete before mounting heavy WebGL
+    const timer = setTimeout(() => setShouldRender(true), 600);
+    return () => clearTimeout(timer);
+  }, []);
+
+  if (!shouldRender) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center text-muted-foreground bg-card">
+        <Loader2 className="h-8 w-8 text-primary animate-spin mb-4" />
+        <span className="text-sm font-medium tracking-wider uppercase">Initializing Viewer...</span>
+      </div>
+    );
+  }
+
+  return <ModelViewer {...props} />;
 }

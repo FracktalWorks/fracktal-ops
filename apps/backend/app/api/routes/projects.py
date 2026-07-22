@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+import typing
 
 router = APIRouter()
 
@@ -57,7 +58,7 @@ async def get_projects(customerEmail: Optional[str] = None):
     scoped by an unguessable UUID.
     """
     try:
-        where = {}
+        where: typing.Any = {}
         if customerEmail:
             where["customerEmail"] = customerEmail
 
@@ -83,7 +84,7 @@ async def create_project(body: ProjectCreate):
     """Save a new project snapshot (called when user clicks Calculate)."""
     try:
         project = await db.project.create(
-            data={
+            data=typing.cast(typing.Any, {
                 "name":                body.name,
                 "customerEmail":       body.customerEmail,
                 "status":              body.status,
@@ -92,7 +93,7 @@ async def create_project(body: ProjectCreate):
                 "items": {
                     "create": [item.model_dump(exclude_none=True) for item in body.items]
                 }
-            },
+            }),
             include={"items": True}
         )
         return {"message": "Project created successfully", "project": project}
@@ -133,7 +134,7 @@ async def update_project(project_id: str, body: ProjectUpdate):
         if update_data:
             project = await db.project.update(
                 where={"id": project_id},
-                data=update_data,
+                data=typing.cast(typing.Any, update_data),
                 include={"items": True}
             )
         else:

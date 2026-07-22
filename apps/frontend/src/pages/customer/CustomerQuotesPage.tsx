@@ -74,7 +74,7 @@ export default function CustomerQuotesPage() {
           </button>
         </div>
         <p className="text-muted-foreground ml-[52px]">
-          Your confirmed orders with approximate pricing
+          Your pending orders with approximate pricing
         </p>
       </div>
 
@@ -92,18 +92,15 @@ export default function CustomerQuotesPage() {
       {/* Stats */}
       {/* Stats */}
       <div className="grid gap-4 sm:grid-cols-3">
-        {/* Confirmed Orders Card (Clickable) */}
-        <div 
-          onClick={() => navigate('/orders')}
-          className="rounded-2xl bg-card border border-border p-5 shadow-sm cursor-pointer hover:border-primary/60 transition-colors duration-300"
-        >
+        {/* Pending Orders Card */}
+        <div className="rounded-2xl bg-card border border-border p-5 shadow-sm hover:border-primary/60 transition-colors duration-300">
           <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-xl bg-primary/15 flex items-center justify-center shrink-0 border border-primary/20">
               <Package className="h-6 w-6 text-primary" />
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">{orders.length}</p>
-              <p className="text-sm font-medium text-muted-foreground">Confirmed Orders</p>
+              <p className="text-sm font-medium text-muted-foreground">Pending Orders</p>
             </div>
           </div>
         </div>
@@ -143,7 +140,7 @@ export default function CustomerQuotesPage() {
       {loading && (
         <div className="rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/80 p-12 flex items-center justify-center gap-3 text-muted-foreground shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)]">
           <Loader2 className="h-5 w-5 animate-spin text-primary" />
-          Loading your confirmed orders…
+          Loading your pending orders…
         </div>
       )}
 
@@ -199,7 +196,7 @@ export default function CustomerQuotesPage() {
 
                   {/* Typography */}
                   <h3 className="text-2xl font-extrabold text-foreground tracking-tight mb-2 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
-                    No Confirmed Orders Yet
+                    No Pending Orders Yet
                   </h3>
                   <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
                     Configure your manufacturing specifications and click "Confirm Order" to save and track your quotes here.

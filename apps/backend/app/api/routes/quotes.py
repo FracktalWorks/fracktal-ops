@@ -131,7 +131,7 @@ async def list_quote_line_items(
 ):
     """Return all quote line items."""
     try:
-        where: dict = {}
+        where: Any = {}
         if customer_id:
             where["customerId"] = customer_id
         if order_id:
@@ -236,8 +236,9 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
             if item.printerId and is_valid_uuid(item.printerId):
                 data["printer"] = {"connect": {"id": item.printerId}}
                 
+            import typing
             new_item = await db.quotelineitem.create(
-                data=data,
+                data=typing.cast(typing.Any, data),
                 include={"customer": True, "material": True}
             )
             created.append(_serialize_line_item(new_item))
@@ -257,8 +258,9 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
         if not update_data:
             return await get_quote_line_item(item_id)
             
+        import typing
         # Extract connections
-        connections = {}
+        connections: typing.Dict[str, typing.Any] = {}
         for key in ["customerId", "orderId", "materialId", "processId", "printerId"]:
             if key in update_data:
                 val = update_data.pop(key)
@@ -267,7 +269,8 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                 else:
                     connections[key.replace("Id", "")] = {"disconnect": True}
                     
-        data = {**update_data, **connections}
+        import typing
+        data: typing.Any = {**update_data, **connections}
         
         updated = await db.quotelineitem.update(
             where={"id": item_id},

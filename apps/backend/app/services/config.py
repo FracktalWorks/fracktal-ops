@@ -37,11 +37,11 @@ async def _load() -> dict:
         process_params.setdefault(r.processFamily, {})[r.key] = r.value
 
     dfm_rules: dict[str, list] = {}
-    for r in rule_rows:
-        dfm_rules.setdefault(r.processFamily, []).append({
-            "check": r.check, "threshold": r.threshold,
-            "severity": r.severity, "action": r.action,
-            "surchargeId": r.surchargeId,
+    for rule in rule_rows:
+        dfm_rules.setdefault(rule.processFamily, []).append({
+            "check": rule.check, "threshold": rule.threshold,
+            "severity": rule.severity, "action": rule.action,
+            "surchargeId": rule.surchargeId,
         })
 
     charges = [{

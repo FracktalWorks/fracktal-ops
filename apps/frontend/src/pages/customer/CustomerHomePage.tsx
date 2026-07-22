@@ -1011,7 +1011,7 @@ export default function CustomerHomePage() {
         fileId: i.file.id,
         fileName: i.file.name.replace(/\.[^/.]+$/, ''),
         materialName: mat?.name ?? 'PLA',
-        processName: 'FDM',
+        processName: processKey || 'FDM',
         applicationCategory: i.config.applicationCategoryId ?? undefined,
         subApplication: i.config.subApplicationId ?? undefined,
         color: i.config.color,
