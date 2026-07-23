@@ -154,9 +154,10 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate):
                 detail=f"Precision level with id '{precision_id}' not found.",
             )
 
+        import typing
         precision_level = await db.precisionoption.update(
             where={"id": precision_id},
-            data=update_data,
+            data=typing.cast(typing.Any, update_data),
         )
         return {
             "message": "Precision level updated successfully",

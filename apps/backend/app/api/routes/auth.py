@@ -4,6 +4,7 @@ import bcrypt
 from datetime import datetime, timedelta
 import jwt
 import os
+import typing
 from typing import Optional, List
 
 from app.api.core.db import db
@@ -14,12 +15,13 @@ router = APIRouter()
 # JWT Config
 # ──────────────────────────────────────────────
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY")
-if not SECRET_KEY:
+_secret = os.getenv("JWT_SECRET_KEY")
+if not _secret:
     raise RuntimeError(
         "JWT_SECRET_KEY environment variable is not set. Refusing to start with "
         "a hardcoded/guessable secret — set it in .env (see .env.example)."
     )
+SECRET_KEY: str = _secret
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 1 week
 
@@ -65,8 +67,8 @@ async def get_current_user(request: Request) -> dict:
     token = auth_header[7:]
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id: str = payload.get("sub")
-        if not user_id:
+        user_id_raw = payload.get("sub")
+        if not user_id_raw:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid token",
@@ -81,7 +83,7 @@ async def get_current_user(request: Request) -> dict:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
         )
-
+    user_id = str(user_id_raw)
     user = await db.user.find_unique(where={"id": user_id})
     if not user:
         raise HTTPException(
@@ -163,13 +165,13 @@ async def register(body: RegisterRequest):
     hashed_password = get_password_hash(body.password)
     
     new_user = await db.user.create(
-        data={
+        data=typing.cast(typing.Any, {
             "name": body.name,
             "company": body.company,
             "email": str(body.email),
             "passwordHash": hashed_password,
             "role": "customer",
-        }
+        })
     )
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -254,13 +256,13 @@ async def internal_register(body: InternalRegisterRequest):
     hashed_password = get_password_hash(body.password)
     
     new_user = await db.user.create(
-        data={
+        data=typing.cast(typing.Any, {
             "name": body.name,
             "email": str(body.email),
             "phone": body.phone,
             "passwordHash": hashed_password,
             "role": "internal",
-        }
+        })
     )
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -353,13 +355,13 @@ async def admin_register(body: InternalRegisterRequest):
     hashed_password = get_password_hash(body.password)
     
     new_user = await db.user.create(
-        data={
+        data=typing.cast(typing.Any, {
             "name": body.name,
             "email": str(body.email),
             "phone": body.phone,
             "passwordHash": hashed_password,
             "role": "admin",
-        }
+        })
     )
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)

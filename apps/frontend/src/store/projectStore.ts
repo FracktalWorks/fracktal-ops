@@ -25,6 +25,9 @@ export interface SavedProjectItem {
   subApplication?: string;
   color?: string;
   infillPercent?: number;
+  infillOptionId?: string | null;
+  precisionId?: string;
+  precisionOptionId?: string | null;
   quantity: number;
   unitPrice?: number;
   totalPrice?: number;
