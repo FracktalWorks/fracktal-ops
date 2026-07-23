@@ -17,6 +17,9 @@ from checks.mesh_integrity import check_mesh_integrity
 from checks.overhang import analyze_overhangs
 from checks.wall_thickness import check_thin_walls
 from checks.cavity import check_cavities, check_cavity_access
+from checks.sharp_corners import check_sharp_corners
+from checks.support_risk import check_bridge_span, check_trapped_overhang, check_support_risk
+from checks.warping import check_warping_risk
 from checks.build_volume import check_build_volume
 from checks.orientation import auto_orient
 from scoring import build_report_summary
@@ -100,6 +103,28 @@ class TestMeshIntegrity(unittest.TestCase):
             self.assertFalse(result.is_manifold)
             self.assertGreaterEqual(len(result.hole_locations), 1)
             self.assertEqual(len(result.hole_locations[0]), 3)
+            # A simple missing-face hole has zero non-manifold edges -- proves
+            # the M2 distinction doesn't over-flag an ordinary hole.
+            self.assertEqual(result.non_manifold_edge_count, 0)
+        finally:
+            os.remove(path)
+
+    def test_non_manifold_edge_is_distinguished_from_a_hole(self):
+        """Proof of the M2 fix: three faces sharing one edge (a classic
+        non-manifold 'book' shape) must be reported as a non-manifold edge,
+        not mislabeled as an open-boundary hole. Real bug: the message used
+        to say 'open boundaries (holes)' regardless of which was actually
+        wrong."""
+        v0, v1 = [0, 0, 0], [0, 0, 10]
+        vA, vB, vC = [10, 0, 5], [-10, 0, 5], [0, 10, 5]
+        vertices = np.array([v0, v1, vA, vB, vC])
+        faces = np.array([[0, 1, 2], [0, 1, 3], [0, 1, 4]])
+        mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+        path = _write_stl(mesh)
+        try:
+            result, _ = check_mesh_integrity(path)
+            self.assertGreaterEqual(result.non_manifold_edge_count, 1)
+            self.assertTrue(any("non-manifold" in issue for issue in result.issues))
         finally:
             os.remove(path)
 
@@ -150,16 +175,17 @@ class TestMeshIntegrity(unittest.TestCase):
             os.remove(path)
 
     def test_hole_locations_match_known_corners_not_merged_or_fabricated(self):
-        """Proof that hole_locations are real, distinct per-hole centroids:
-        remove two faces at opposite (100mm-apart) corners of a large box
-        and assert exactly 2 holes are reported, each landing within 1mm of
-        the correct removed face's true centroid (not merged into one
-        average point, not swapped, not invented)."""
+        """Proof that hole_locations trace real per-hole boundary vertices
+        (not one fabricated/averaged centroid per hole): remove two faces at
+        opposite (100mm-apart) corners of a large box and assert every single
+        reported point is a genuine vertex of one of the two removed
+        triangles, that all 6 real vertices (3 per hole) are accounted for,
+        and that nothing extra is invented."""
         box = trimesh.creation.box(extents=[100, 100, 100])
         face_centroids = box.triangles_center
         face_a = int(np.argmin(np.linalg.norm(face_centroids - np.array([50, 50, 50]), axis=1)))
         face_b = int(np.argmin(np.linalg.norm(face_centroids - np.array([-50, -50, -50]), axis=1)))
-        expected_a, expected_b = face_centroids[face_a], face_centroids[face_b]
+        known_vertices = np.vstack([box.vertices[box.faces[face_a]], box.vertices[box.faces[face_b]]])
 
         keep = np.ones(len(box.faces), dtype=bool)
         keep[[face_a, face_b]] = False
@@ -168,15 +194,16 @@ class TestMeshIntegrity(unittest.TestCase):
         try:
             result, _ = check_mesh_integrity(path)
             self.assertEqual(result.hole_count, 2)
-            self.assertEqual(len(result.hole_locations), 2)
-            # Each reported location must land near exactly one of the two
-            # known corners, and between them every corner must be covered
-            # (proves they're distinct, correctly-placed centroids, not a
-            # single averaged/fabricated point reported twice).
-            distances_to_a = [np.linalg.norm(np.array(loc) - expected_a) for loc in result.hole_locations]
-            distances_to_b = [np.linalg.norm(np.array(loc) - expected_b) for loc in result.hole_locations]
-            self.assertLess(min(distances_to_a), 1.0)
-            self.assertLess(min(distances_to_b), 1.0)
+            reported = np.array(result.hole_locations)
+            # No fabricated points: every reported location must sit on one
+            # of the two removed triangles' actual vertices.
+            for point in reported:
+                dists = np.linalg.norm(known_vertices - point, axis=1)
+                self.assertLess(dists.min(), 0.5, f"{point} isn't a real vertex of either removed face")
+            # No missing points: all 6 real vertices (3 per hole) must be traced.
+            for kv in known_vertices:
+                dists = np.linalg.norm(reported - kv, axis=1)
+                self.assertLess(dists.min(), 0.5, f"known vertex {kv} was never reported")
         finally:
             os.remove(path)
 
@@ -378,6 +405,147 @@ class TestCavity(unittest.TestCase):
         self.assertEqual(len(openings), 0)
 
 
+def _l_bracket_mesh(footprint=None, height=10.0):
+    """Hand-built L-shaped prism (hexagonal footprint, fan-triangulated caps
+    from the one vertex that can see the whole non-convex outline, quad side
+    walls split into 2 triangles each). No boolean-mesh library available in
+    this environment, so this is built directly from known-good vertices/
+    faces -- gives exactly ONE genuine concave internal corner (the inner
+    notch of the L) plus several convex outer corners, verified by hand
+    against trimesh.face_adjacency_convex before being used as a test fixture."""
+    poly = footprint or [(0, 0), (20, 0), (20, 10), (10, 10), (10, 20), (0, 20)]
+    bottom = [(x, y, 0.0) for x, y in poly]
+    top = [(x, y, height) for x, y in poly]
+    vertices = np.array(bottom + top)
+    n = len(poly)
+
+    faces = []
+    for i in range(1, n - 1):
+        faces.append([0, i + 1, i])  # bottom cap, facing -z
+    for i in range(1, n - 1):
+        faces.append([n, n + i, n + i + 1])  # top cap, facing +z
+    for i in range(n):
+        j = (i + 1) % n
+        b0, b1, t0, t1 = i, j, n + i, n + j
+        faces.append([b0, b1, t1])
+        faces.append([b0, t1, t0])
+
+    mesh = trimesh.Trimesh(vertices=vertices, faces=np.array(faces), process=False)
+    mesh.merge_vertices()
+    return mesh
+
+
+class TestSharpCorners(unittest.TestCase):
+    def test_plain_box_has_no_sharp_corners(self):
+        """A box's edges are all convex (they bulge outward) -- none should
+        be flagged, since sharp CONVEX edges aren't mechanical stress risers."""
+        mesh = trimesh.creation.box(extents=[20, 20, 20])
+        result = check_sharp_corners(mesh)
+        self.assertFalse(result.has_sharp_corners)
+        self.assertEqual(result.corner_count, 0)
+
+    def test_l_bracket_detects_the_one_real_concave_corner(self):
+        """Proof against fake/placeholder detection: an L-shaped prism has
+        exactly one genuine concave internal corner (the inner notch) and
+        several convex outer corners. Assert exactly one corner is reported,
+        at a 90-degree angle, and its location lands on the known notch line
+        (x=10, y=10) -- not fabricated, not one of the convex corners."""
+        mesh = _l_bracket_mesh()
+        result = check_sharp_corners(mesh)
+        self.assertTrue(result.has_sharp_corners)
+        self.assertEqual(result.corner_count, 1)
+        corner = result.corners[0]
+        self.assertAlmostEqual(corner.angle_deg, 90.0, delta=1.0)
+        self.assertAlmostEqual(corner.location[0], 10.0, delta=0.5)
+        self.assertAlmostEqual(corner.location[1], 10.0, delta=0.5)
+
+    def test_sphere_curvature_is_not_flagged_as_sharp(self):
+        """Proof against false positives: a finely-tessellated sphere has
+        continuous curvature (small per-edge turn angles from tessellation
+        alone), not genuine sharp corners. None of it should cross the
+        min_angle_deg threshold."""
+        sphere = trimesh.creation.icosphere(subdivisions=3, radius=10)
+        result = check_sharp_corners(sphere)
+        self.assertFalse(result.has_sharp_corners)
+
+    def test_deeper_notch_scores_more_severely_than_a_shallow_one(self):
+        """Proof the severity ramp is real: a 90-degree concave corner (full
+        ramp severity) must produce a higher sharp_corner_percentage than a
+        shallower concave corner closer to the min_angle_deg floor, on
+        comparable meshes."""
+        sharp = _l_bracket_mesh()  # 90-degree inner notch
+        # A hexagon with a much shallower inward dent (further from 90deg,
+        # closer to the ramp floor) via a wider, gentler notch.
+        gentle_poly = [(0, 0), (20, 0), (20, 10), (12, 10), (10, 18), (0, 20)]
+        gentle = _l_bracket_mesh(footprint=gentle_poly)
+        sharp_result = check_sharp_corners(sharp)
+        gentle_result = check_sharp_corners(gentle)
+        self.assertGreater(sharp_result.sharp_corner_percentage, gentle_result.sharp_corner_percentage)
+
+
+class TestSupportRisk(unittest.TestCase):
+    def test_plain_box_has_no_bridge_or_trapped_overhang(self):
+        box = trimesh.creation.box(extents=[20, 20, 20])
+        self.assertEqual(len(check_bridge_span(box)), 0)
+        self.assertEqual(len(check_trapped_overhang(box)), 0)
+
+    def test_wide_bridge_between_two_columns_is_flagged(self):
+        """Proof of O3: a slab spanning two columns, with a 40mm gap between
+        them, must be reported with a span at least as long as that gap --
+        not fabricated, not missed."""
+        col_a = trimesh.creation.box(extents=[10, 10, 20]).apply_translation([0, 0, 10])
+        col_b = trimesh.creation.box(extents=[10, 10, 20]).apply_translation([50, 0, 10])
+        slab = trimesh.creation.box(extents=[60, 10, 2]).apply_translation([25, 0, 21])
+        mesh = trimesh.util.concatenate([col_a, col_b, slab])
+        bridges = check_bridge_span(mesh, max_bridge_span_mm=30.0)
+        self.assertGreaterEqual(len(bridges), 1)
+        self.assertGreaterEqual(bridges[0].span_mm, 40.0)
+
+    def test_short_bridge_under_threshold_not_flagged(self):
+        """Negative control: a 5mm gap between columns is well within any
+        reasonable bridging limit and must not be flagged."""
+        col_a = trimesh.creation.box(extents=[10, 10, 20]).apply_translation([0, 0, 10])
+        col_b = trimesh.creation.box(extents=[10, 10, 20]).apply_translation([15, 0, 10])
+        slab = trimesh.creation.box(extents=[25, 10, 2]).apply_translation([7.5, 0, 21])
+        mesh = trimesh.util.concatenate([col_a, col_b, slab])
+        bridges = check_bridge_span(mesh, max_bridge_span_mm=30.0)
+        self.assertEqual(len(bridges), 0)
+
+    def test_shelf_above_another_shelf_is_a_trapped_overhang(self):
+        """Proof of O4: a column with two cantilevered shelves, the upper
+        directly above the lower. The LOWER shelf's underside overhangs into
+        open air all the way to the plate (not trapped). The UPPER shelf's
+        underside overhangs directly above the lower shelf -- a support
+        column heading straight down from it hits the lower shelf's top
+        surface (z=12) before ever reaching the plate (z=0), so it must be
+        reported as trapped, blocked at z close to 12, not at the plate."""
+        column = trimesh.creation.box(extents=[10, 10, 30]).apply_translation([0, 0, 15])
+        lower_shelf = trimesh.creation.box(extents=[30, 10, 2]).apply_translation([10, 0, 11])
+        upper_shelf = trimesh.creation.box(extents=[30, 10, 2]).apply_translation([10, 0, 21])
+        mesh = trimesh.util.concatenate([column, lower_shelf, upper_shelf])
+        trapped = check_trapped_overhang(mesh, overhang_angle_limit_deg=45.0)
+        self.assertGreaterEqual(len(trapped), 1)
+        for t in trapped:
+            self.assertGreater(t.blocked_at_z_mm, 5.0)  # well above the plate (z=0)
+            self.assertLess(t.blocked_at_z_mm, 15.0)  # at the lower shelf, not fabricated higher/lower
+
+
+class TestWarpingRisk(unittest.TestCase):
+    def test_small_box_has_no_warping_risk(self):
+        box = trimesh.creation.box(extents=[10, 10, 10])
+        result = check_warping_risk(box, warp_safe_area_mm2=5000.0)
+        self.assertFalse(result.has_warping_risk)
+
+    def test_large_flat_base_exceeds_threshold(self):
+        """Proof of S3: a 100x100mm flat base (10,000mm^2) must be flagged
+        against a 5,000mm^2 threshold, with the exact measured area reported
+        (not an approximation)."""
+        big_flat = trimesh.creation.box(extents=[100, 100, 5])
+        result = check_warping_risk(big_flat, warp_safe_area_mm2=5000.0)
+        self.assertTrue(result.has_warping_risk)
+        self.assertEqual(result.largest_flat_base_area_mm2, 10000.0)
+
+
 class TestBuildVolume(unittest.TestCase):
     def test_small_part_fits(self):
         mesh = trimesh.creation.box(extents=[50, 50, 50])
@@ -427,8 +595,11 @@ class TestScoring(unittest.TestCase):
         overhang = analyze_overhangs(loaded, 45.0)
         thin_wall = check_thin_walls(loaded, 0.4, 500)
         cavity = check_cavities(loaded)
+        support_risk = check_support_risk(loaded)
+        warping_risk = check_warping_risk(loaded)
+        sharp_corners = check_sharp_corners(loaded)
         score, checks, recommendations = build_report_summary(
-            mesh_integrity, overhang, thin_wall, cavity, None, 0.4
+            mesh_integrity, overhang, thin_wall, cavity, support_risk, warping_risk, sharp_corners, None, 0.4
         )
         self.assertGreaterEqual(score, 90)
         self.assertTrue(all(c.verdict == "pass" for c in checks))
@@ -443,8 +614,11 @@ class TestScoring(unittest.TestCase):
         overhang = analyze_overhangs(loaded, 45.0)
         thin_wall = check_thin_walls(loaded, 0.4, 500)
         cavity = check_cavities(loaded)
+        support_risk = check_support_risk(loaded)
+        warping_risk = check_warping_risk(loaded)
+        sharp_corners = check_sharp_corners(loaded)
         score, checks, recommendations = build_report_summary(
-            mesh_integrity, overhang, thin_wall, cavity, None, 0.4
+            mesh_integrity, overhang, thin_wall, cavity, support_risk, warping_risk, sharp_corners, None, 0.4
         )
         self.assertLessEqual(score, 60)
         self.assertTrue(any(c.verdict == "fail" for c in checks))

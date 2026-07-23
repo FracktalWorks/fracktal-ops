@@ -85,10 +85,57 @@ def _place_on_build_plate(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return mesh
 
 
+def _estimate_support_volume_mm3(mesh: trimesh.Trimesh, threshold_angle_deg: float) -> float:
+    """Rough support-material volume for this pose: for every overhang face,
+    ray-cast straight down from its centroid and treat the drop to whatever's
+    below (other solid geometry, or the plate) as a prism of support material
+    (face_area x drop_height). This is the factor overhang_percentage alone
+    can't capture -- two candidates can have identical overhang SURFACE AREA
+    but very different support-material COST if one holds its overhangs close
+    to the plate and the other suspends them high up."""
+    dot = np.clip(mesh.face_normals[:, 2], -1.0, 1.0)
+    angles_from_z_deg = np.degrees(np.arccos(dot))
+    overhang_limit = 180.0 - threshold_angle_deg
+
+    face_areas = mesh.area_faces
+    plate_z = float(mesh.bounds[0][2])
+    on_plate_mask = mesh.triangles_center[:, 2] < (plate_z + 0.1)
+    overhang_mask = (angles_from_z_deg > overhang_limit) & ~on_plate_mask & (face_areas >= 0.05)
+
+    overhang_indices = np.where(overhang_mask)[0]
+    if len(overhang_indices) == 0:
+        return 0.0
+
+    centroids = mesh.triangles_center[overhang_indices]
+    normals = mesh.face_normals[overhang_indices]
+    ray_origins = centroids + normals * 0.01
+    ray_directions = np.tile(np.array([0.0, 0.0, -1.0]), (len(ray_origins), 1))
+
+    try:
+        locations, index_ray, _ = mesh.ray.intersects_location(
+            ray_origins=ray_origins, ray_directions=ray_directions, multiple_hits=False,
+        )
+    except Exception:
+        return 0.0
+
+    hit_z_by_ray: dict[int, float] = {}
+    for loc, ray_idx in zip(locations, index_ray):
+        hit_z_by_ray[int(ray_idx)] = float(loc[2])
+
+    total_volume = 0.0
+    for i, face_idx in enumerate(overhang_indices):
+        origin_z = float(centroids[i][2])
+        floor_z = hit_z_by_ray.get(i, plate_z)
+        drop_height = max(origin_z - floor_z, 0.0)
+        total_volume += float(face_areas[face_idx]) * drop_height
+
+    return total_volume
+
+
 def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> AutoOrientResult:
-    """Geometry-only orientation search: overhang % (heaviest weight) + tip-over
-    risk (width-to-height ratio) + plate footprint, ranked by weighted
-    composite (lower = better)."""
+    """Geometry-only orientation search: overhang % (heaviest weight) +
+    estimated support-material volume + tip-over risk (width-to-height ratio)
+    + plate footprint, ranked by weighted composite (lower = better)."""
     original_result = analyze_overhangs(mesh.copy(), threshold_angle_deg)
     original_overhang = original_result.overhang_percentage
 
@@ -117,28 +164,43 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
         width_at_base = min(bbox_size[0], bbox_size[1])
         width_to_height_ratio = min(1.0, width_at_base / z_height) if z_height > 1e-9 else 1.0
 
-        scored.append((rot, oh_result.overhang_percentage, width_to_height_ratio, z_height, footprint_area))
+        support_volume = _estimate_support_volume_mm3(rotated, threshold_angle_deg)
+
+        scored.append((rot, oh_result.overhang_percentage, width_to_height_ratio, z_height, footprint_area, support_volume))
 
     candidates: List[OrientationCandidate] = []
     overhangs = [s[1] for s in scored]
     max_oh, min_oh = (max(overhangs), min(overhangs)) if overhangs else (1.0, 0.0)
     oh_range = max_oh - min_oh if max_oh > min_oh else 1.0
 
+    support_volumes = [s[5] for s in scored]
+    max_sv, min_sv = (max(support_volumes), min(support_volumes)) if support_volumes else (1.0, 0.0)
+    sv_range = max_sv - min_sv if max_sv > min_sv else 1.0
+
     total_surface_area = float(mesh.area)
 
-    for rot, overhang_pct, width_to_height_ratio, z_height, footprint_area in scored:
+    for rot, overhang_pct, width_to_height_ratio, z_height, footprint_area, support_volume in scored:
         normalized_oh = (overhang_pct - min_oh) / oh_range
+        # Support volume matters ALONGSIDE overhang percentage, not instead of
+        # it -- two candidates can have identical overhang surface area but
+        # very different support material cost (an overhang suspended high
+        # above the plate needs far more support than one held close to it),
+        # a distinction overhang_percentage alone can't make.
+        normalized_sv = (support_volume - min_sv) / sv_range
         tip_over_risk = 1.0 - width_to_height_ratio
         footprint_ratio = (footprint_area / total_surface_area) if total_surface_area > 0 else 0.0
         footprint_penalty = 2.0 if footprint_ratio < 0.005 else 0.0
         normalized_footprint = 1.0 - min(footprint_ratio * 5.0, 1.0)
 
         score = round(
-            0.7 * normalized_oh + 0.2 * tip_over_risk + 0.1 * normalized_footprint + footprint_penalty, 4
+            0.5 * normalized_oh + 0.2 * normalized_sv + 0.2 * tip_over_risk
+            + 0.1 * normalized_footprint + footprint_penalty,
+            4,
         )
         candidates.append(OrientationCandidate(
             rotation_x_deg=rot["rx"], rotation_y_deg=rot["ry"], rotation_z_deg=rot["rz"],
             overhang_percentage=overhang_pct, z_height_mm=z_height, footprint_area_mm2=footprint_area,
+            support_volume_mm3=round(support_volume, 2),
             composite_score=score, is_recommended=False,
         ))
 

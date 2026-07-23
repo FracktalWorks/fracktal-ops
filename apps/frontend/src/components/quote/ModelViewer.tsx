@@ -12,7 +12,7 @@ export interface ModelMarker {
   /** Raw mm coordinates — same frame as the original loaded STL geometry (pre-scale, pre-center). */
   position: [number, number, number];
   color?: string;
-  kind?: 'thin-wall' | 'overhang' | 'cavity' | 'hole' | 'degenerate-face' | 'narrow-opening';
+  kind?: 'thin-wall' | 'overhang' | 'cavity' | 'hole' | 'degenerate-face' | 'narrow-opening' | 'sharp-corner' | 'bridge' | 'trapped-overhang' | 'warping-risk';
   label?: string;
   radius?: number;
 }
@@ -29,6 +29,10 @@ export const MARKER_KIND_COLORS: Record<NonNullable<ModelMarker['kind']>, string
   hole: '#dc2626',
   'degenerate-face': '#ec4899',
   'narrow-opening': '#0ea5e9',
+  'sharp-corner': '#84cc16',
+  bridge: '#f472b6',
+  'trapped-overhang': '#b91c1c',
+  'warping-risk': '#fbbf24',
 };
 export const MARKER_KIND_LABELS: Record<NonNullable<ModelMarker['kind']>, string> = {
   'thin-wall': 'Thin wall',
@@ -37,6 +41,10 @@ export const MARKER_KIND_LABELS: Record<NonNullable<ModelMarker['kind']>, string
   hole: 'Hole',
   'degenerate-face': 'Degenerate face',
   'narrow-opening': 'Narrow opening',
+  'sharp-corner': 'Sharp corner',
+  bridge: 'Bridge span',
+  'trapped-overhang': 'Trapped overhang',
+  'warping-risk': 'Warping risk',
 };
 const DEFAULT_MARKER_COLOR = '#ef4444';
 
@@ -87,13 +95,24 @@ function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
     geometry.computeBoundingBox();
     geometry.computeVertexNormals();
 
-    const rotationRad: [number, number, number] = rotationDeg 
-      ? [
-          THREE.MathUtils.degToRad(rotationDeg[0]),
-          THREE.MathUtils.degToRad(rotationDeg[1]),
-          THREE.MathUtils.degToRad(rotationDeg[2])
-        ]
-      : [0, 0, 0];
+    // Order matters here, not just the angles: apps/dfm's auto_orient composes
+    // its rotation matrix as Rz . Ry . Rx (checks/orientation.py's
+    // _rotation_matrix -- rx applied to the mesh first, then ry, then rz) and
+    // scores overhang/z-height against THAT composed pose. Three.js's default
+    // Euler order 'XYZ' composes as Rx . Ry . Rz instead (z applied first) --
+    // the OPPOSITE order. Whenever a candidate has more than one non-zero axis
+    // (the common case: both the hull-face and the 45-degree-grid candidates
+    // routinely combine rx and ry), 'XYZ' silently renders a genuinely
+    // different 3D orientation than the one the backend actually verified as
+    // low-overhang -- which is exactly the "sloppy"/tilted-looking mismatch.
+    // 'ZYX' is the Three.js order whose decomposition formula matches Rz.Ry.Rx
+    // exactly, so this reproduces the backend's pose bit-for-bit.
+    const rotationEuler = new THREE.Euler(
+      THREE.MathUtils.degToRad(rotationDeg?.[0] ?? 0),
+      THREE.MathUtils.degToRad(rotationDeg?.[1] ?? 0),
+      THREE.MathUtils.degToRad(rotationDeg?.[2] ?? 0),
+      'ZYX'
+    );
 
     return (
       // cacheKey forces drei's Center to recompute its centering offset.
@@ -112,7 +131,7 @@ function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
               two-stage rotation (fixed Z-up→Y-up conversion on the outer
               group, then the auto-orient rotation here) without duplicating
               the rotation math per-marker. */}
-          <group rotation={rotationRad}>
+          <group rotation={rotationEuler}>
             <mesh
               geometry={geometry}
               material={material}
@@ -121,7 +140,15 @@ function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
             />
             {markers?.map((m, i) => {
               const pos = toLocalPosition(m.position, transform);
-              const radius = m.radius ?? 0.035;
+              // Default radius is derived from the model's own scale (mm -> local
+              // units), not a fixed local-unit constant -- a fixed constant made
+              // markers balloon into oversized blobs on large parts (e.g. a 170mm
+              // model rendered a 0.035-local-unit sphere as a ~3mm real-world dot)
+              // and vanish on tiny ones. 0.5mm real-world radius reads as a small,
+              // precise point regardless of part size; clamped so it never becomes
+              // imperceptible or comically large at the extremes.
+              const scaleAwareRadius = transform ? THREE.MathUtils.clamp(0.5 * transform.scale, 0.006, 0.045) : 0.035;
+              const radius = m.radius ?? scaleAwareRadius;
               const color = m.color ?? MARKER_KIND_COLORS[m.kind ?? 'thin-wall'] ?? DEFAULT_MARKER_COLOR;
               return (
                 <group key={i} position={pos}>

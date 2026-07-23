@@ -27,6 +27,7 @@ class MeshIntegrityResult(BaseModel):
     has_inverted_normals: bool = Field(..., description="Some face normals point inward")
     has_volume: bool = Field(..., description="Encloses a valid positive volume")
     hole_count: int = Field(..., description="Number of boundary loops (holes)")
+    non_manifold_edge_count: int = Field(0, description="M2 — edges shared by 3+ faces (distinct from a hole/boundary edge)")
     degenerate_face_count: int = Field(..., description="M4 — zero-area triangles")
     volume_mm3: float
     triangle_count: int
@@ -102,7 +103,66 @@ class CavityResult(BaseModel):
     )
 
 
-# ── 5. Build Volume (B1) ────────────────────────────────────────────────────────
+# ── 5. Bridging / Unsupportable Overhang (O3/O4) ────────────────────────────────
+
+class Bridge(BaseModel):
+    """A connected region of near-horizontal unsupported surface (O3) --
+    distinct from Overhang (O1)'s per-face angle percentage: this measures
+    how FAR a horizontal span reaches, which a face-by-face angle test can't
+    capture on its own."""
+    location: List[float] = Field(..., description="Approximate [x, y, z] centroid of the bridge region, in mm")
+    span_mm: float = Field(..., description="Longest horizontal (XY) extent of the connected region")
+    area_mm2: float
+
+
+class TrappedOverhang(BaseModel):
+    """An overhang face where a straight vertical drop from its centroid
+    hits other solid geometry before reaching the build plate (O4) -- a
+    support column can never reach it from below, regardless of how much
+    support material is used. Strictly worse than an ordinary overhang,
+    which CAN be supported."""
+    location: List[float] = Field(..., description="Approximate [x, y, z] centroid of the trapped face, in mm")
+    blocked_at_z_mm: float = Field(..., description="Z height of the solid geometry blocking a vertical support column")
+
+
+class SupportRiskResult(BaseModel):
+    has_bridge_risk: bool
+    has_trapped_overhang: bool
+    bridges: List[Bridge] = Field(default_factory=list)
+    trapped_overhangs: List[TrappedOverhang] = Field(default_factory=list)
+
+
+# ── 6. Warping Risk (S3) ─────────────────────────────────────────────────────────
+
+class WarpingRiskResult(BaseModel):
+    """Largest contiguous flat area resting on the build plate, compared
+    against a material-specific safe-area threshold -- a big flat base on a
+    high-shrinkage material (ABS, Nylon, ASA) is much more prone to
+    corner-lifting/warping during cooling than the same area on PLA."""
+    has_warping_risk: bool
+    largest_flat_base_area_mm2: float
+    safe_area_threshold_mm2: float
+    location: Optional[List[float]] = Field(None, description="Centroid of the largest flat base region, in mm")
+
+
+# ── 7. Sharp Corners / Fillets (S1) ─────────────────────────────────────────────
+
+class SharpCorner(BaseModel):
+    """A cluster of connected concave mesh edges forming one physical
+    unfilleted internal corner -- a mechanical stress-concentration point."""
+    location: List[float] = Field(..., description="Approximate [x, y, z] centroid of the corner, in mm")
+    angle_deg: float = Field(..., description="Sharpest concave turn angle in this cluster (0=flat, 90=right-angle corner)")
+    edge_count: int = Field(..., description="Number of connected sharp mesh edges forming this corner")
+
+
+class SharpCornerResult(BaseModel):
+    has_sharp_corners: bool
+    sharp_corner_percentage: float = Field(..., description="Severity-weighted % of mesh edges that are sharp, unfilleted concave corners")
+    corner_count: int
+    corners: List[SharpCorner] = Field(default_factory=list)
+
+
+# ── 8. Build Volume (B1) ────────────────────────────────────────────────────────
 
 class BuildVolumeResult(BaseModel):
     fits: bool
@@ -113,7 +173,7 @@ class BuildVolumeResult(BaseModel):
     )
 
 
-# ── 6. Auto-Orient ──────────────────────────────────────────────────────────────
+# ── 9. Auto-Orient ──────────────────────────────────────────────────────────────
 
 class OrientationCandidate(BaseModel):
     rotation_x_deg: float
@@ -122,6 +182,9 @@ class OrientationCandidate(BaseModel):
     overhang_percentage: float
     z_height_mm: Optional[float] = None
     footprint_area_mm2: Optional[float] = None
+    support_volume_mm3: Optional[float] = Field(
+        None, description="Estimated support material volume (drop-height x area, summed over overhang faces)"
+    )
     composite_score: float = Field(..., description="Lower = better")
     is_recommended: bool = False
 
@@ -133,7 +196,7 @@ class AutoOrientResult(BaseModel):
     improvement_percent: float
 
 
-# ── 7. Composite DFM Report ─────────────────────────────────────────────────────
+# ── 10. Composite DFM Report ────────────────────────────────────────────────────
 
 class CheckSummary(BaseModel):
     """One line per check for the top-of-report summary."""
@@ -150,6 +213,9 @@ class DFMReport(BaseModel):
     wall_thickness: ThinWallResult
     overhang: OverhangResult
     cavity: CavityResult
+    support_risk: SupportRiskResult
+    warping_risk: WarpingRiskResult
+    sharp_corners: SharpCornerResult
     build_volume: Optional[BuildVolumeResult] = Field(
         None, description="Only present if bed dimensions were supplied"
     )

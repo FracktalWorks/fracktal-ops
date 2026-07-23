@@ -9,7 +9,6 @@ initial STL load/parse so a garbage upload fails fast with a clear message
 instead of an unhandled exception downstream.
 """
 
-from collections import Counter
 from typing import Optional
 
 import numpy as np
@@ -77,10 +76,37 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
     except Exception:
         pass
 
+    # ── Edge classification (shared by M1 watertight + M2 non-manifold) ──
+    # One vectorized pass over every edge gives both: an edge shared by
+    # exactly 1 face is a boundary (a hole); an edge shared by 3+ faces is
+    # genuinely non-manifold (M2) -- a structurally different problem
+    # (overlapping/duplicate geometry) from a hole, that a blanket "open
+    # boundaries (holes)" message previously mislabeled identically.
+    try:
+        unique_edges, edge_counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
+        non_manifold_edge_count = int(np.sum(edge_counts >= 3))
+        boundary_edges_arr = unique_edges[edge_counts == 1]
+    except Exception:
+        non_manifold_edge_count = 0
+        boundary_edges_arr = np.empty((0, 2), dtype=int)
+
     # ── Watertight (M1) ──
+    # Boundary-edge holes get their own precise message further down (with an
+    # exact count and traced locations) -- only handle the non-manifold case
+    # and the "neither explains it" fallback here, to avoid reporting the
+    # same open-boundary situation twice with two different messages.
     is_watertight = bool(mesh.is_watertight)
     if not is_watertight:
-        issues.append("Mesh is not watertight — it has open boundaries (holes).")
+        if non_manifold_edge_count > 0:
+            issues.append(
+                f"Found {non_manifold_edge_count} non-manifold edge(s) — shared by 3 or more faces "
+                "(not just open boundaries). Common cause: overlapping or duplicated geometry. "
+                "Repair with Netfabb, MeshMixer, or your CAD software."
+            )
+        elif len(boundary_edges_arr) == 0:
+            # Not watertight per trimesh, but neither edge-count classification
+            # found a cause -- report generically rather than guessing wrong.
+            issues.append("Mesh is not watertight.")
 
     # ── Volume ──
     has_volume = bool(mesh.is_volume)
@@ -129,10 +155,11 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
     hole_locations: list[list[float]] = []
     hole_count_is_exact = False
     try:
-        edges = mesh.edges_sorted
-        edge_tuples = [tuple(e) for e in edges]
-        edge_counts = Counter(edge_tuples)
-        boundary_edges = [e for e, count in edge_counts.items() if count == 1]
+        # boundary_edges_arr was already computed above (one vectorized pass
+        # shared with the M2 non-manifold check) -- only tuple-convert this
+        # (usually much smaller) subset, since the graph walk below expects
+        # a list of (int, int) tuples.
+        boundary_edges = [tuple(e) for e in boundary_edges_arr]
 
         # Group boundary edges into connected loops (one per hole) via a
         # simple graph walk, so the count is exact (one loop == one hole)
@@ -140,6 +167,18 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         # the old len(boundary_edges)//3 heuristic (assumes every hole is
         # a triangular gap, which undercounts/overcounts anything bigger).
         try:
+            # A genuinely pathological mesh (noisy scan data, widespread bad
+            # topology) can produce tens of thousands of boundary edges --
+            # this is a public, anonymous-upload service, so worst-case
+            # latency must stay bounded. Past this many edges, the exact
+            # walk's per-step adjacency-list filtering becomes real latency
+            # for a mesh that's almost certainly not manufacturable anyway;
+            # jump straight to the existing approximate fallback below
+            # instead of grinding through an exact count nobody can act on.
+            max_boundary_edges_for_exact_grouping = 20_000
+            if len(boundary_edges) > max_boundary_edges_for_exact_grouping:
+                raise RuntimeError("too many boundary edges for exact loop-grouping")
+
             adjacency: dict[int, list[tuple[int, int]]] = {}
             for e in boundary_edges:
                 adjacency.setdefault(e[0], []).append(e)
@@ -167,10 +206,29 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
                 hole_loops.append(loop_vertices)
 
             hole_count = len(hole_loops)
-            hole_locations = [
-                [round(float(c), 2) for c in mesh.vertices[loop].mean(axis=0)]
-                for loop in hole_loops[:max_reported_regions]
-            ]
+            # Trace each hole's actual rim instead of plotting one averaged
+            # centroid per hole -- a centroid can land in empty space in the
+            # middle of an irregular gap, nowhere near a real mesh edge. Every
+            # point here is a genuine boundary vertex, so the dots trace the
+            # true affected edge. Budget points_per_hole_cap per hole (evenly
+            # spaced around the loop) up to a total cap across all holes.
+            points_per_hole_cap = 8
+            max_total_points = 40
+            hole_locations = []
+            for loop in hole_loops:
+                loop_vertices = mesh.vertices[loop]
+                n = len(loop_vertices)
+                if n <= points_per_hole_cap:
+                    sampled = loop_vertices
+                else:
+                    idxs = np.linspace(0, n - 1, points_per_hole_cap).astype(int)
+                    sampled = loop_vertices[idxs]
+                hole_locations.extend(
+                    [round(float(c), 2) for c in v] for v in sampled
+                )
+                if len(hole_locations) >= max_total_points:
+                    break
+            hole_locations = hole_locations[:max_total_points]
             hole_count_is_exact = True
         except Exception:
             # Loop-grouping failed on some edge case — fall back to the old
@@ -211,6 +269,7 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         has_inverted_normals=has_inverted_normals,
         has_volume=has_volume,
         hole_count=hole_count,
+        non_manifold_edge_count=non_manifold_edge_count,
         degenerate_face_count=degenerate_count,
         volume_mm3=round(volume, 2),
         triangle_count=len(mesh.faces),

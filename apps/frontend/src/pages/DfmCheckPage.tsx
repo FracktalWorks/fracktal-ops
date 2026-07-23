@@ -50,11 +50,11 @@ function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[]
       return report.overhang.overhang_face_centroids.map((c) => ({ position: c, kind: 'overhang' }));
     case 'Trapped Cavities':
       return report.cavity.cavities.map((c) => ({
-        position: c.centroid, kind: 'cavity', radius: 0.05, label: `${c.volume_mm3.toFixed(1)} mm³ trapped`,
+        position: c.centroid, kind: 'cavity', label: `${c.volume_mm3.toFixed(1)} mm³ trapped`,
       }));
     case 'Cavity Access':
       return report.cavity.narrow_openings.map((o) => ({
-        position: o.location, kind: 'narrow-opening', radius: 0.045,
+        position: o.location, kind: 'narrow-opening',
         label: `${o.estimated_diameter_mm.toFixed(1)}mm ⌀ into ${o.estimated_depth_mm.toFixed(0)}mm cavity`,
       }));
     case 'Mesh Integrity':
@@ -65,6 +65,26 @@ function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[]
         ...report.mesh_integrity.hole_locations.map((l) => ({ position: l, kind: 'hole' as const })),
         ...report.mesh_integrity.degenerate_face_locations.map((l) => ({ position: l, kind: 'degenerate-face' as const })),
       ];
+    case 'Sharp Corners':
+      return report.sharp_corners.corners.map((c) => ({
+        position: c.location, kind: 'sharp-corner',
+        label: `${c.angle_deg.toFixed(0)}° corner`,
+      }));
+    case 'Bridge Span':
+      return report.support_risk.bridges.map((b) => ({
+        position: b.location, kind: 'bridge',
+        label: `${b.span_mm.toFixed(0)}mm span`,
+      }));
+    case 'Trapped Overhang':
+      return report.support_risk.trapped_overhangs.map((t) => ({
+        position: t.location, kind: 'trapped-overhang',
+        label: `blocked at z=${t.blocked_at_z_mm.toFixed(0)}mm`,
+      }));
+    case 'Warping Risk':
+      return report.warping_risk.location ? [{
+        position: report.warping_risk.location, kind: 'warping-risk',
+        label: `${report.warping_risk.largest_flat_base_area_mm2.toFixed(0)}mm² flat base`,
+      }] : [];
     default:
       return null;
   }
@@ -79,6 +99,10 @@ function getKindsForCheck(checkName: string): NonNullable<ModelMarker['kind']>[]
     case 'Trapped Cavities': return ['cavity'];
     case 'Cavity Access': return ['narrow-opening'];
     case 'Mesh Integrity': return ['hole', 'degenerate-face'];
+    case 'Sharp Corners': return ['sharp-corner'];
+    case 'Bridge Span': return ['bridge'];
+    case 'Trapped Overhang': return ['trapped-overhang'];
+    case 'Warping Risk': return ['warping-risk'];
     default: return [];
   }
 }

@@ -28,6 +28,7 @@ export interface MeshIntegrityResult {
   has_inverted_normals: boolean;
   has_volume: boolean;
   hole_count: number;
+  non_manifold_edge_count: number;
   degenerate_face_count: number;
   volume_mm3: number;
   triangle_count: number;
@@ -59,6 +60,27 @@ export interface CavityResult {
   narrow_openings: { location: [number, number, number]; estimated_diameter_mm: number; estimated_depth_mm: number }[];
 }
 
+export interface SharpCornerResult {
+  has_sharp_corners: boolean;
+  sharp_corner_percentage: number;
+  corner_count: number;
+  corners: { location: [number, number, number]; angle_deg: number; edge_count: number }[];
+}
+
+export interface SupportRiskResult {
+  has_bridge_risk: boolean;
+  has_trapped_overhang: boolean;
+  bridges: { location: [number, number, number]; span_mm: number; area_mm2: number }[];
+  trapped_overhangs: { location: [number, number, number]; blocked_at_z_mm: number }[];
+}
+
+export interface WarpingRiskResult {
+  has_warping_risk: boolean;
+  largest_flat_base_area_mm2: number;
+  safe_area_threshold_mm2: number;
+  location: [number, number, number] | null;
+}
+
 export interface BuildVolumeResult {
   fits: boolean;
   part_dimensions_mm: [number, number, number];
@@ -71,6 +93,7 @@ export interface OrientationCandidate {
   rotation_y_deg: number;
   rotation_z_deg: number;
   overhang_percentage: number;
+  support_volume_mm3?: number;
   is_recommended: boolean;
 }
 
@@ -87,6 +110,9 @@ export interface DFMReport {
   wall_thickness: ThinWallResult;
   overhang: OverhangResult;
   cavity: CavityResult;
+  support_risk: SupportRiskResult;
+  warping_risk: WarpingRiskResult;
+  sharp_corners: SharpCornerResult;
   build_volume: BuildVolumeResult | null;
   auto_orient: AutoOrientResult | null;
   recommendations: string[];

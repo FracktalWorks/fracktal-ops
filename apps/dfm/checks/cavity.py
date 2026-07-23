@@ -31,11 +31,12 @@ diameter (default 5x, matching the "blind hole" heuristic: a 1mm hole into a
 flagged as a narrow opening.
 """
 
-from collections import Counter
+from collections import defaultdict
 from typing import List
 
 import numpy as np
 import trimesh
+from trimesh import grouping
 
 from models import CavityResult, NarrowOpening, TrappedCavity
 
@@ -105,9 +106,15 @@ def _boundary_loops(mesh: trimesh.Trimesh) -> list[list[int]]:
     mesh_integrity.py's hole-location detection (duplicated rather than
     imported, so each check module stays independently testable)."""
     try:
-        edge_tuples = [tuple(e) for e in mesh.edges_sorted]
-        edge_counts = Counter(edge_tuples)
-        boundary_edges = [e for e, count in edge_counts.items() if count == 1]
+        # Vectorized boundary-edge detection (see mesh_integrity.py for the
+        # same fix and the measured ~27x speedup) -- converting every edge
+        # to a Python tuple and running collections.Counter over all of them
+        # costs real seconds on a large mesh, paid even when there are zero
+        # holes. Only the (usually much smaller) boundary subset gets
+        # tuple-converted, since the graph walk below expects tuples.
+        edges = mesh.edges_sorted
+        boundary_indices = grouping.group_rows(edges, require_count=1)
+        boundary_edges = [tuple(e) for e in edges[boundary_indices]]
     except Exception:
         return []
 
@@ -153,10 +160,26 @@ def check_cavity_access(
     if not loops:
         return []
 
-    try:
-        vertex_faces = mesh.vertex_faces
-    except Exception:
-        return []
+    # Build incident-faces lookup only for the (typically tiny) subset of
+    # vertices that actually sit on a boundary loop, instead of trimesh's
+    # mesh.vertex_faces -- that computes a table for EVERY vertex in the
+    # mesh, and falls back to a slow per-vertex Python loop whenever the
+    # mesh has degenerate faces (common on messy real-world uploads). We
+    # only ever look up a handful of loop vertices, so there's no reason to
+    # pay for the whole-mesh table.
+    loop_vertex_ids: set[int] = set()
+    for loop in loops:
+        loop_vertex_ids.update(int(v) for v in loop)
+
+    vertex_to_faces: dict[int, list[int]] = defaultdict(list)
+    if loop_vertex_ids:
+        faces = mesh.faces
+        relevant_mask = np.isin(faces, list(loop_vertex_ids)).any(axis=1)
+        for face_idx in np.where(relevant_mask)[0]:
+            for v in faces[face_idx]:
+                v = int(v)
+                if v in loop_vertex_ids:
+                    vertex_to_faces[v].append(int(face_idx))
 
     results: List[NarrowOpening] = []
     for loop in loops:
@@ -174,9 +197,8 @@ def check_cavity_access(
         # the solid, so travelling opposite them heads into the cavity.
         incident_faces: set[int] = set()
         for v in loop:
-            for f in vertex_faces[v]:
-                if f >= 0:
-                    incident_faces.add(int(f))
+            for f in vertex_to_faces.get(int(v), []):
+                incident_faces.add(f)
         if not incident_faces:
             continue
         avg_normal = mesh.face_normals[list(incident_faces)].mean(axis=0)

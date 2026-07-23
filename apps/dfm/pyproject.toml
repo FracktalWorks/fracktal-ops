@@ -13,4 +13,5 @@ dependencies = [
     "rtree>=1.4.1",
     "scipy>=1.11",
     "networkx>=3.0",
+    "embreex>=4.4.0",
 ]
