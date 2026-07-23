@@ -1116,24 +1116,7 @@ export function InlinePartCard({
             </div>
           )}
 
-          <div className="grid grid-cols-2 border-t border-border">
-            <button
-              onClick={() => {
-                setHasConfirmed(true);
-                onPlaceOrder();
-              }}
-              disabled={!calcResult || hasConfirmed}
-              className={cn(
-                'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                calcResult && !hasConfirmed
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                  : 'bg-secondary text-muted-foreground cursor-not-allowed'
-              )}
-            >
-              {hasConfirmed ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-              {hasConfirmed ? 'Confirmed' : 'Confirm'}
-            </button>
-
+          <div className="grid grid-cols-1 border-t border-border">
             <button
               onClick={onGetHelp}
               disabled={isHelpLoading || projectStatus === 'needs_help' || projectStatus === 'in_review'}

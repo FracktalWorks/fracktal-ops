@@ -27,6 +27,7 @@ interface ConfirmedOrder {
   taxAmount: number;
   totalAmount: number;
   placedAt: string;
+  projectName?: string;
   items: OrderItem[];
 }
 
@@ -236,7 +237,11 @@ export default function CustomerQuotesPage() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-3 flex-wrap">
                             <p className="font-mono text-base font-semibold text-foreground">
-                              {order.orderNumber}
+                              {order.projectName ? (
+                                <span className="font-sans text-lg">{order.projectName} <span className="text-sm font-mono text-muted-foreground ml-2">({order.orderNumber})</span></span>
+                              ) : (
+                                order.orderNumber
+                              )}
                             </p>
                             <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-amber-500/10 text-amber-500">
                               <Clock className="h-3 w-3" />

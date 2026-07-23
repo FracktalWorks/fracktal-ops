@@ -588,6 +588,72 @@ async def get_order(order_id: str):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# DELETE /api/customers/orders/{order_id}/items/{item_id}  — remove item from order
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.delete("/orders/{order_id}/items/{item_id}")
+async def remove_item_from_order(order_id: str, item_id: str):
+    """Remove a specific item from an order and recalculate totals."""
+    try:
+        # Check if order exists
+        order = await db.order.find_unique(
+            where={"id": order_id},
+            include={"items": True}
+        )
+        
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{order_id}' not found.",
+            )
+            
+        # Optional: Prevent modifying completed/shipped orders
+        # For now, allow modifying if it's placed/confirmed/configuring
+        
+        # Check if item belongs to this order
+        item_exists = any(item.id == item_id for item in order.items)
+        if not item_exists:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Item '{item_id}' not found in order '{order_id}'.",
+            )
+            
+        # Delete the order item
+        await db.orderitem.delete(
+            where={"id": item_id}
+        )
+        
+        # Recalculate totals
+        remaining_items = await db.orderitem.find_many(
+            where={"orderId": order_id}
+        )
+        
+        new_subtotal = sum(item.totalPrice for item in remaining_items)
+        new_tax = new_subtotal * 0.18
+        new_total = new_subtotal + order.deliveryCost + new_tax
+        
+        # Update order with new totals
+        updated_order = await db.order.update(
+            where={"id": order_id},
+            data={
+                "subtotal": new_subtotal,
+                "taxAmount": new_tax,
+                "totalAmount": new_total
+            }
+        )
+        
+        return {"success": True, "message": "Item removed successfully"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to remove item: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # PATCH /api/customers/orders/{order_id}/status  — update order status
 # ──────────────────────────────────────────────────────────────────────────────
 

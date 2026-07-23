@@ -341,7 +341,33 @@ export default function CheckoutPage() {
   const tax = subtotal * 0.18;
   const total = subtotal + selectedDelivery.cost + tax;
 
-  const handleRemoveItem = (itemId: string, itemName: string) => {
+  const handleRemoveItem = async (itemId: string, itemName: string) => {
+    if (orderId && fetchedOrder) {
+      try {
+        const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
+        await axios.delete(`${BACKEND_URL}/customers/orders/${orderId}/items/${itemId}`);
+        addNotification({
+          type: 'success',
+          title: 'Removed from order',
+          message: `${itemName} was removed successfully.`,
+        });
+        
+        // Re-fetch the order to update UI
+        setIsFetchingOrder(true);
+        const res = await axios.get(`${BACKEND_URL}/customers/orders/${orderId}`);
+        setFetchedOrder(res.data);
+        setIsFetchingOrder(false);
+      } catch (error) {
+        console.error('Failed to remove item from order:', error);
+        addNotification({
+          type: 'error',
+          title: 'Error',
+          message: 'Failed to remove item from the order.',
+        });
+      }
+      return;
+    }
+
     const itemExists = cart.some((item) => item.jobItemId === itemId);
 
     if (!itemExists) {
@@ -628,7 +654,7 @@ export default function CheckoutPage() {
                       maximumFractionDigits: 2,
                     })}
                   </p>
-                  {!orderId && (
+                  {(!orderId || (orderId && (fetchedOrder?.status === 'confirmed' || fetchedOrder?.status === 'placed' || fetchedOrder?.status === 'configuring'))) && (
                     <button
                       onClick={() => handleRemoveItem(item.id, item.name)}
                       className="group/btn flex h-7 items-center justify-center gap-1.5 rounded-lg border border-border/50 bg-background/50 px-2 text-xs font-medium text-muted-foreground transition-all hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
