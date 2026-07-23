@@ -10,6 +10,16 @@ def analyze_geometry(stl_path: str) -> dict:
     """
     mesh = trimesh.load(stl_path, force='mesh')
 
+    # trimesh.load() can succeed but return a mesh with zero vertices (a
+    # corrupted/empty STL export) — mesh.extents is then None, and
+    # mesh.extents.tolist() below would crash with a raw
+    # 'NoneType' object has no attribute 'tolist'.
+    if mesh.extents is None or len(mesh.vertices) == 0:
+        raise ValueError(
+            "The STL file has no valid geometry (empty or corrupted mesh) — "
+            "re-export the STL and try again."
+        )
+
     try:
         volume = float(mesh.volume)
     except Exception:

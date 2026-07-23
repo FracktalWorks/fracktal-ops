@@ -37,11 +37,13 @@ async def _load() -> dict:
         process_params.setdefault(r.processFamily, {})[r.key] = r.value
 
     dfm_rules: dict[str, list] = {}
-    for rule in rule_rows:
-        dfm_rules.setdefault(rule.processFamily, []).append({
-            "check": rule.check, "threshold": rule.threshold,
-            "severity": rule.severity, "action": rule.action,
-            "surchargeId": rule.surchargeId,
+    for r in rule_rows:
+        dfm_rules.setdefault(r.processFamily, []).append({
+            "check": r.check, "threshold": r.threshold,
+            "severity": r.severity, "action": r.action,
+            "surchargeId": r.surchargeId,
+            "materialId": r.materialId,
+            "updatedAt": r.updatedAt,
         })
 
     charges = [{
@@ -79,9 +81,29 @@ def invalidate() -> None:
     _cache["fetched_at"] = 0.0
 
 
-def dfm_rules_for(config: dict, family: str) -> list:
-    """Family-specific rules plus '*' catch-alls (family row wins per check)."""
-    rules = {r["check"]: r for r in config.get("dfmRules", {}).get("*", [])}
-    for r in config.get("dfmRules", {}).get(family, []):
-        rules[r["check"]] = r
+def dfm_rules_for(config: dict, family: str, material_id: str | None = None) -> list:
+    """
+    Resolve the effective rule per check, precedence low-to-high:
+      "*" family, no material  →  this family, no material  →  this family,
+      this material.
+    A later, more-specific row overrides an earlier one for the same check —
+    same override-cascade shape as pricing_engine.py's material → process →
+    global fallback.
+
+    Ties (e.g. two materialId=NULL rows for the same family+check — possible
+    per the DB constraint's documented NULL-uniqueness gap, see schema.prisma)
+    are broken by `updatedAt`, most recent wins, rather than left to
+    insertion-order chance.
+    """
+    def _apply(rules: dict, rows: list):
+        # Sort so that within an equal-specificity group, the most recently
+        # updated row is applied last (and therefore wins).
+        for r in sorted(rows, key=lambda r: r.get("updatedAt") or 0):
+            rules[r["check"]] = r
+
+    rules: dict[str, dict] = {}
+    _apply(rules, [r for r in config.get("dfmRules", {}).get("*", []) if not r.get("materialId")])
+    _apply(rules, [r for r in config.get("dfmRules", {}).get(family, []) if not r.get("materialId")])
+    if material_id:
+        _apply(rules, [r for r in config.get("dfmRules", {}).get(family, []) if r.get("materialId") == material_id])
     return list(rules.values())

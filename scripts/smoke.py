@@ -7,7 +7,7 @@ and .env are available:
 
     cd apps/backend && uv run python ../../scripts/smoke.py
 
-Requires: backend :8001, slicer :8002, dfm :8005 (frontend not needed —
+Requires: backend :8001, slicer :8002, dfm :8006 (frontend not needed —
 this covers the API layer; see docs/SMOKE-TEST.md for the browser pass).
 
 Exits 0 only if every step passes. Creates clearly-named SMOKETEST data
@@ -24,7 +24,7 @@ import httpx
 
 BACKEND = "http://127.0.0.1:8001/api"
 SLICER = "http://127.0.0.1:8002"
-DFM = "http://127.0.0.1:8005"
+DFM = "http://127.0.0.1:8006"
 
 PASS = "PASS"
 FAIL = "FAIL"

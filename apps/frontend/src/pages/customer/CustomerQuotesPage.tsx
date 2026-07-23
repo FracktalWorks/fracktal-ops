@@ -27,7 +27,6 @@ interface ConfirmedOrder {
   taxAmount: number;
   totalAmount: number;
   placedAt: string;
-  projectName?: string;
   items: OrderItem[];
 }
 
@@ -75,7 +74,7 @@ export default function CustomerQuotesPage() {
           </button>
         </div>
         <p className="text-muted-foreground ml-[52px]">
-          Your pending orders with approximate pricing
+          Your confirmed orders with approximate pricing
         </p>
       </div>
 
@@ -93,15 +92,18 @@ export default function CustomerQuotesPage() {
       {/* Stats */}
       {/* Stats */}
       <div className="grid gap-4 sm:grid-cols-3">
-        {/* Pending Orders Card */}
-        <div className="rounded-2xl bg-card border border-border p-5 shadow-sm hover:border-primary/60 transition-colors duration-300">
+        {/* Confirmed Orders Card (Clickable) */}
+        <div 
+          onClick={() => navigate('/orders')}
+          className="rounded-2xl bg-card border border-border p-5 shadow-sm cursor-pointer hover:border-primary/60 transition-colors duration-300"
+        >
           <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-xl bg-primary/15 flex items-center justify-center shrink-0 border border-primary/20">
               <Package className="h-6 w-6 text-primary" />
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">{orders.length}</p>
-              <p className="text-sm font-medium text-muted-foreground">Pending Orders</p>
+              <p className="text-sm font-medium text-muted-foreground">Confirmed Orders</p>
             </div>
           </div>
         </div>
@@ -141,7 +143,7 @@ export default function CustomerQuotesPage() {
       {loading && (
         <div className="rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/80 p-12 flex items-center justify-center gap-3 text-muted-foreground shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)]">
           <Loader2 className="h-5 w-5 animate-spin text-primary" />
-          Loading your pending orders…
+          Loading your confirmed orders…
         </div>
       )}
 
@@ -197,7 +199,7 @@ export default function CustomerQuotesPage() {
 
                   {/* Typography */}
                   <h3 className="text-2xl font-extrabold text-foreground tracking-tight mb-2 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
-                    No Pending Orders Yet
+                    No Confirmed Orders Yet
                   </h3>
                   <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
                     Configure your manufacturing specifications and click "Confirm Order" to save and track your quotes here.
@@ -237,11 +239,7 @@ export default function CustomerQuotesPage() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-3 flex-wrap">
                             <p className="font-mono text-base font-semibold text-foreground">
-                              {order.projectName ? (
-                                <span className="font-sans text-lg">{order.projectName} <span className="text-sm font-mono text-muted-foreground ml-2">({order.orderNumber})</span></span>
-                              ) : (
-                                order.orderNumber
-                              )}
+                              {order.orderNumber}
                             </p>
                             <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-amber-500/10 text-amber-500">
                               <Clock className="h-3 w-3" />

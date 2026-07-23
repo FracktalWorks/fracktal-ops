@@ -3,11 +3,12 @@ import uuid
 import hashlib
 import logging
 import asyncio
-from typing import List
+from typing import List, Optional, Tuple
 import httpx
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
 from app.api.core.supabase import supabase
 from app.api.core.db import db
+from app.services.dfm_engine import analyze_with_dfm_engine
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -16,18 +17,26 @@ ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 MAX_FILE_SIZE = 40 * 1024 * 1024  # 40MB
 MAX_FILES_PER_UPLOAD = 50
 
-async def analyze_slicer(filename, content, content_type):
+# The live DFM thresholds — apps/dfm's own /analyze defaults (0.4mm) differ
+# from these, so they must be passed explicitly on every call.
+DFM_OVERHANG_THRESHOLD_DEG = 45.0
+DFM_THIN_WALL_LIMIT_MM = 2.0
+
+
+async def analyze_slicer(filename: str, content: bytes, content_type: str) -> Tuple[Optional[dict], Optional[str]]:
     slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{slicer_url}/analyze"
     try:
         async with httpx.AsyncClient() as client:
             files_data = {"file": (filename, content, content_type)}
             data = {
+                # julia_basic: generic "fdmprinter" lacks values the vendored
+                # quality profiles need (fails with roofing_layer_count error)
                 "printerId": os.environ.get("SLICER_DEFAULT_PRINTER_ID", "julia_basic"),
                 "infillPercent": "20",
                 "layerHeight": "0.2"
             }
-            # Slicing can take some time, keep timeout generous
+            # We might need a longer timeout since slicing can take some time
             response = await client.post(analyze_url, files=files_data, data=data, timeout=300.0)
             if response.status_code == 200:
                 return response.json(), None
@@ -36,30 +45,25 @@ async def analyze_slicer(filename, content, content_type):
     except Exception as e:
         return None, f"Slicer service unreachable: {str(e)}"
 
-async def analyze_dfm(filename, content, content_type, ext):
+
+async def analyze_dfm(filename: str, content: bytes, content_type: str, ext: str) -> Tuple[Optional[dict], Optional[str]]:
+    """Forward STL files to the DFM engine (apps/dfm) for manufacturability
+    analysis, via the shared analyze_with_dfm_engine() helper — this reuses
+    the internal-key rate-limit exemption and the legacy-shape adapter, both
+    of which a hand-rolled direct call here would silently lack."""
     if ext != ".stl":
         return None, None
-        
-    dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8005")
-    dfm_analyze_url = f"{dfm_url}/analyze"
     try:
-        async with httpx.AsyncClient() as client:
-            dfm_files_data = {"file": (filename, content, content_type)}
-            dfm_data = {
-                "overhangThreshold": "45",
-                "thinWallLimit": "2",
-                "autoOrient": "true",
-            }
-            # PERMANENT FIX: Reduce timeout from 60s to 3s. If DFM service is not running, it fails fast instead of hanging the upload.
-            response = await client.post(dfm_analyze_url, files=dfm_files_data, data=dfm_data, timeout=3.0)
-            if response.status_code == 200:
-                return response.json(), None
-            else:
-                return None, f"DFM service returned {response.status_code}: {response.text}"
-    except Exception as e:
-        return None, f"DFM service unreachable: {str(e)}"
+        dfm_result = await analyze_with_dfm_engine(
+            content, filename, content_type,
+            DFM_OVERHANG_THRESHOLD_DEG, DFM_THIN_WALL_LIMIT_MM, True,
+        )
+        return dfm_result, None
+    except RuntimeError as e:
+        return None, str(e)
 
-async def process_single_file(file: UploadFile, request: Request):
+
+async def process_single_file(file: UploadFile, request: Request) -> dict:
     ext = os.path.splitext(file.filename)[1].lower() if file.filename else ""
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
@@ -76,7 +80,7 @@ async def process_single_file(file: UploadFile, request: Request):
 
     unique_filename = f"{uuid.uuid4()}{ext}"
     content_type = file.content_type or "application/octet-stream"
-    
+
     try:
         if supabase:
             supabase.storage.from_("models").upload(
@@ -85,7 +89,8 @@ async def process_single_file(file: UploadFile, request: Request):
                 file_options={"content-type": content_type}
             )
         else:
-            # Permanent Solution: Local storage fallback
+            # Local storage fallback — lets uploads work without Supabase
+            # credentials configured (e.g. a fresh local dev setup).
             os.makedirs("uploads", exist_ok=True)
             local_path = os.path.join("uploads", unique_filename)
             with open(local_path, "wb") as f:
@@ -95,20 +100,22 @@ async def process_single_file(file: UploadFile, request: Request):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to store file {file.filename}: {str(e)}"
         )
-            
+
     proxy_url = str(request.url_for("get_file", filename=unique_filename))
-    
-    # Run Slicer and DFM concurrently
+
+    # Run slicer and DFM analysis concurrently — they're independent calls to
+    # separate services, no reason to make one wait on the other.
     (analysis_result, analysis_error), (dfm_result, dfm_error) = await asyncio.gather(
         analyze_slicer(file.filename, content, content_type),
-        analyze_dfm(file.filename, content, content_type, ext)
+        analyze_dfm(file.filename, content, content_type, ext),
     )
-    
+
     if analysis_error:
         logger.error(f"Failed to analyze {file.filename}: {analysis_error}")
     if dfm_error:
         logger.error(f"DFM analysis failed for {file.filename}: {dfm_error}")
 
+    # Best-effort audit-trail row — never blocks the upload response if it fails.
     uploaded_file_id = None
     geometry_hash = hashlib.sha256(content).hexdigest()
     try:
@@ -158,11 +165,11 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
             detail=f"Maximum {MAX_FILES_PER_UPLOAD} files allowed per upload."
         )
 
-    # PERMANENT FIX: Process all uploaded files concurrently
+    # Process every uploaded file in this batch concurrently.
     try:
         results = await asyncio.gather(*(process_single_file(f, request) for f in files))
-    except HTTPException as e:
-        raise e
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -177,7 +184,8 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 
 @router.get("/{filename:path}")
 async def get_file(filename: str):
-    """Fetch a file from Supabase storage or local fallback."""
+    """Fetch a file from Supabase storage, or the local fallback path if
+    Supabase isn't configured."""
     if not supabase:
         local_path = os.path.join("uploads", filename)
         if not os.path.exists(local_path):
@@ -187,23 +195,23 @@ async def get_file(filename: str):
             )
         from fastapi.responses import FileResponse
         return FileResponse(local_path)
-    
+
     try:
         # Download directly using the Supabase client to bypass public url / CORS issues
         res = supabase.storage.from_("models").download(filename)
         if not res:
             raise HTTPException(status_code=404, detail="File not found in storage")
-            
+
         from fastapi.responses import StreamingResponse
         import io
-        
+
         return StreamingResponse(io.BytesIO(res), media_type="application/octet-stream", headers={"Content-Disposition": f"attachment; filename={filename}"})
     except HTTPException:
         raise
     except Exception as e:
         import traceback
         traceback.print_exc()
-        
+
         # Check if it's a Supabase Storage API error indicating file not found
         error_msg = str(e)
         if "StorageApiError" in type(e).__name__ or "not_found" in error_msg or "not found" in error_msg.lower():
@@ -211,7 +219,7 @@ async def get_file(filename: str):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="File not found in storage"
             )
-            
+
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch file: {type(e).__name__} - {str(e)}"

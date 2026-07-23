@@ -195,16 +195,11 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     };
 
     loadModel();
-  }, [modelUrl]);
+  }, [modelUrl, rotationDeg?.join(',')]);
 
   return (
     <button
-      type="button"
-      onClick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        onClick?.(e);
-      }}
+      onClick={onClick}
       className={cn(
         'w-32 h-24 rounded-lg bg-secondary flex items-center justify-center shrink-0 relative overflow-hidden group border border-border/50 hover:border-primary hover:-translate-y-1 transition-all duration-300 cursor-pointer shadow-sm hover:shadow-[0_8px_30px_rgb(242,94,80,0.2)]',
         className
@@ -229,7 +224,6 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
           ) : (
             <Box className="h-12 w-12 text-purple-500 group-hover:text-primary/70 transition-colors" />
           )}
-
 
         </>
       )}

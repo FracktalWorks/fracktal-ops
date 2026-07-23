@@ -41,7 +41,7 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 
 ### A3. One-command local dev environment — `OPS` · 1–2 days
 - [ ] A3.1 `scripts/dev.ps1` (or compose profile): starts backend + dfm locally, slicer via docker, prints health matrix
-- [ ] A3.2 Helper to kill stale port holders (8001/8002/8005/8080) before start
+- [ ] A3.2 Helper to kill stale port holders (8001/8002/8006/8080) before start
 - [ ] A3.3 Commit `apps/frontend/.env.example` documenting `VITE_API_URL`, `VITE_BACKEND_URL`, `VITE_SLICER_API`, `VITE_DFM_API`
 - [ ] A3.4 README "Local development" section: prerequisites, the one command, common failures (Docker down, zombie vite, missing .env)
 - [ ] A3.5 VERIFY: fresh-clone simulation → stack up in <10 min → `scripts/smoke.py` passes
@@ -50,7 +50,7 @@ Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine
 
 ## WORKSTREAM B — FDM quoting accuracy
 
-### B0. ⛔ CRITICAL — CuraEngine is silently ignoring infill/layer-height overrides — `BE + AM` · found 2026-07-16, unfixed
+### B0. layer_height/precision now fixed; infill_sparse_density/speed_print still open — `BE + AM` · found + partially fixed 2026-07-16
 Confirmed live against a real slicer-service container (not a theory): sliced the same box
 STL with `infillPercent=5` vs `infillPercent=80` (everything else equal) — **byte-identical
 G-code** (`diff` = 0 lines, same `Print time (s): 4755`, same `Filament (mm^3): 2031`). Same
@@ -157,6 +157,58 @@ files against what CuraEngine's CLI is being given.
       step: try the same repro against a different/known-good CuraEngine build (or ask the
       Fracktory team to run the equivalent slice in their desktop app and compare) before
       spending more time on our own CLI invocation code.
+      **Root cause found (2026-07-16, same session)**: our vendored binary is
+      `Cura_SteamEngine 5.5.0` (confirmed via `CuraEngine --version` inside the running
+      container). Fracktory-5's release notes (`RELEASE_NOTES_5.9.10.md`) state production runs
+      `CuraEngine 5.9.2`; their own `latest.json` even has a `cura-beta` channel pinned to
+      `5.5.0-beta.1` — **we are running their old beta engine, not the production one.** Also
+      confirmed `fdmprinter.def.json`'s `setting_version` is stale (22 vs Fracktory-5's real 24)
+      — same "vendored data quietly drifted" pattern as B0.1b's materials, just for the engine
+      binary itself this time. This is a strong, well-evidenced candidate for explaining the
+      `speed_print`/`layer_height`/`infill_sparse_density` insensitivity — a 4-minor-version-old
+      engine build paired with newer-schema JSON definitions.
+      **Not yet fixed — needs a decision**: `curaengine/5.9.2` isn't on upstream Ultimaker's
+      public releases (closest is `5.9.1`) — Fracktory-5's version is almost certainly their own
+      fork/build (they vendor the full Cura source + their own `CMakeLists.txt`/`conandata.yml`),
+      so grabbing a generic upstream AppImage risks swapping in a *different* mismatch, not
+      necessarily the exact engine on the shop's machines. No C++ build toolchain (cmake/conan/
+      gcc) available in this environment to build Fracktory-5's actual fork from source. Options
+      to get a real fix, in order of confidence: (a) get a genuine Linux build of Fracktal's
+      CuraEngine 5.9.2 from the Fracktory team/their CI, (b) build it from the
+      already-cloned Fracktory-5 source in a proper Linux+conan build environment, (c) try
+      upstream Ultimaker CuraEngine 5.9.1 as a stand-in and re-run this repro — closer than 5.5.0
+      but not guaranteed identical to Fracktal's fork.
+
+      **Actually resolved (2026-07-16, same session, no new binary needed)** — the version
+      mismatch was a real finding but a red herring for *this* specific bug. `CuraEngine help`
+      spells out the real rule: `-s` attaches to "the last supplied object" — `-g` is NOT a
+      "reset to global scope" flag (it means "switch to the current MESH GROUP, for
+      one-at-a-time sequential printing"), it just happened to redirect settings somewhere
+      *different*, which is why earlier `-g` experiments changed behavior without fixing it.
+      True general/global settings are whatever comes **before any `-e`/`-g`/`-l` flag at all**.
+      `slice_object()` was putting every setting (including `layer_height`) *after* `-e0` (added
+      for nozzle size), so `layer_height` was landing in extruder-0's settings container instead
+      of general/scene settings — and per `fdmprinter.def.json`, `layer_height` is
+      `settable_per_extruder:false, settable_per_mesh:false` (global-only), so CuraEngine never
+      saw the override. Verified directly: `layer_height` at 0.1mm vs 0.3mm, placed before `-e0`,
+      now gives 4755s vs 1947s (was byte-identical before). **Fixed in `slicer.py::slice_object`**
+      — `layer_height` and `material_bed_temperature` (also settable_per_extruder:false,
+      settable_per_mesh:false) now emitted before the extruder-loading block. Re-verified through
+      the real `/analyze` endpoint (not just raw CLI): `layerHeight=0.1` → 4736s vs
+      `layerHeight=0.3` → 1928s, mass also correctly differs. Added
+      `TestSliceObjectSettingScope` (mocked-subprocess, asserts command ordering) so this can't
+      silently regress again. Full suite green, 17/17.
+
+      **`infill_sparse_density` and `speed_print` remain genuinely unresolved** — tested
+      exhaustively (general/scene scope, `-e0` scope, per-mesh scope after `-l`, with and without
+      explicit `infill_extruder_nr=0`) and none of them made a difference, even though
+      `support_enable` (also `settable_per_mesh:true`, same as `infill_sparse_density`) responds
+      correctly from plain `-e0` scope. So "settable_per_mesh" isn't the differentiator either —
+      this is a real, still-open mystery specific to these two settings, not explained by
+      anything found so far. Left in their original (extruder) scope since moving them didn't
+      help and didn't hurt. Next step if picked back up: probably needs actual CuraEngine source
+      debugging or the Fracktory team directly, not more CLI experimentation from our side —
+      diminishing returns on that path tonight.
 - [x] B0.2 (2026-07-16, Claude) `support_enable` confirmed genuinely working (see scope-narrowed
       note above). Material temps (`material_print_temperature`/`material_bed_temperature`)
       still unverified against a geometry sensitive to them (the flat-box test used for B0's
@@ -303,6 +355,107 @@ files against what CuraEngine's CLI is being given.
 - [ ] E5.1 Decide: on `dfmError`/`analysisError`/low printability → block Calculate? banner? auto-`needs_help`?
 - [ ] E5.2 Record decision in `docs/PRICING-ENGINE-V2-PROPOSAL.md` §B10
 - [ ] E5.3 Implement (fields already reach the FE); add to smoke checklist
+
+---
+
+## WORKSTREAM F — DFM Checker (new, standalone public product)
+
+Full plan: `C:\Users\ADMIN\.claude\plans\squishy-conjuring-thimble.md`. Isolated from
+`apps/dfm` deliberately — see the plan's "isolation trade-off" note. `apps/dfm` is
+untouched and keeps driving all live pricing/`DfmRule` actions; this is a new,
+separate, public-facing product plus (later) an optional richer report inside the
+existing quote flow.
+
+### F1. `apps/dfm-v2` backend — checks + report + service scaffold — `AM/BE`
+- [x] F1.1 (2026-07-17, Claude) Scaffolded `apps/dfm-v2` (pyproject.toml, uv.lock,
+      Dockerfile, railway.json, `.dockerignore`) following the same per-service
+      pattern as every other service this repo got tonight.
+- [x] F1.2 (2026-07-17, Claude) Ported mesh integrity (M1 watertight, M2 non-manifold/
+      inverted normals, M4 degenerate faces), wall thickness (W1, ray-cast), and
+      overhang (O1, face-normal-vs-Z) — same proven algorithms as `apps/dfm/dfm_logic.py`,
+      reimplemented (not imported) to keep the two services genuinely independently
+      deployable. Added M8 (format validation) — new, `checks/mesh_integrity.py` now
+      owns the initial STL parse so a garbage upload fails fast with a clear message.
+- [x] F1.3 (2026-07-17, Claude) Ported the auto-orient engine (`checks/orientation.py`)
+      — geometry-only candidate search (largest-face alignment + 45° grid fallback),
+      same weighted composite scoring as `apps/dfm`. Deliberately drops `apps/dfm`'s
+      optional slicer-verified scoring pass — would require calling slicer-service,
+      which breaks isolation and has no place in a public anonymous-upload endpoint.
+- [x] F1.4 (2026-07-17, Claude) Built the two genuinely new checks:
+      **cavity/trapped-volume** (`checks/cavity.py` — `mesh.split(only_watertight=False)`
+      connected-component decomposition + bounding-box/convex-hull containment between
+      component pairs; found live that trimesh's `split()` needs a graph backend —
+      added `scipy` as a dependency, not networkx, keeping it a math library not
+      infrastructure) and **build-volume-fit** (`checks/build_volume.py` — tries all 6
+      axis permutations of the part's bounding box against a supplied bed size).
+- [x] F1.5 (2026-07-17, Claude) `scoring.py` — composite 0-100 score (rescaled from
+      `apps/dfm`'s 0.0-1.0), Pass/Warn/Fail verdict per check, recommendation text.
+      `main.py` wires it all into `POST /analyze` (full report) plus individual
+      per-check endpoints mirroring `apps/dfm`'s pattern. Public-endpoint abuse
+      guard: 50MB upload cap enforced during the chunked read, before anything
+      touches trimesh.
+- [x] F1.6 (2026-07-17, Claude) `test_dfm_v2.py` — 15 tests, synthetic trimesh
+      fixtures per check (including a genuine nested-sphere cavity fixture and an
+      oversized-part-fits-only-after-axis-swap build-volume fixture). All green.
+      Verified live end-to-end twice: natively (`uv run uvicorn`) and via a real
+      `docker build` + boot + `/analyze` call against the actual container — not
+      just "the tests pass."
+- [ ] F1.7 Rate limiting for the public endpoint (file-size cap is done; per-IP
+      request rate limiting is not — needed before this is publicly linked anywhere)
+
+### F2. Public `/dfm-check` frontend route — `FE`
+- [ ] F2.1 New top-level route in `App.tsx`, outside the authenticated customer/
+      internal/admin route groups
+- [ ] F2.2 Reuse the existing upload flow + `ModelViewer.tsx` 3D viewer
+- [ ] F2.3 Results panel: score + Pass/Warn/Fail per check + recommendations
+- [ ] F2.4 `VITE_DFM_V2_API` env var, `.env.example` update
+- [ ] F2.5 (stretch, fast-follow) Highlight flagged faces on the 3D model —
+      needs `apps/dfm-v2` to return face-index lists per issue first
+
+### F3. Per-material DFM thresholds — `BE`
+- [x] F3.1 `prisma/schema.prisma`: additive `materialId String? @db.Uuid` on `DfmRule`
+- [x] F3.2 `app/services/dfm_policy.py`: resolution precedence material →
+      process-family → global `"*"`, mirroring `pricing_engine.py`'s existing
+      override-cascade pattern
+- [x] F3.3 `AdminEngine.tsx` DFM Rules table: optional material column/filter
+- [ ] F3.4 Seed reasonable engineering defaults per material — deliberately still
+      open, needs real shop calibration input, not fabricated values
+
+### F4. Quote-flow integration — `FE + BE` · needs F1-F3
+- [x] F4.1 `InlinePartCard.tsx`: visible, optional "Full DFM Report" button —
+      does NOT gate pricing/`DfmRule` actions
+- [ ] F4.2 Promote specific DFM engine checks into the live `DfmRule` pipeline —
+      deliberately deferred until its verdicts have been compared against enough
+      real orders to trust (not part of the initial build)
+
+### F5. Consolidation — promote to the one live DFM engine, retire the old service — `BE + FE`
+- [x] F5.1 Shadow-mode evidence reviewed: 15 real comparisons, 11 clean
+      agreements, remaining 4 explained by since-fixed bugs (a threshold
+      mismatch, and the old service erroring pre-fix) — not genuine verdict
+      conflicts. Full line-by-line logic audit confirmed the new engine is a
+      faithful superset of the old one's checks.
+- [x] F5.2 `app/services/dfm_adapter.py` (+ `dfm_engine.py`): reshapes the new
+      engine's response into the legacy shape (`manifold`/`thin_wall`/
+      `printability_score` 0.0-1.0) so `upload.py` and the frontend need zero
+      contract changes.
+- [x] F5.3 Found and fixed a real gap the initial consolidation missed:
+      `CustomerHomePage.tsx`'s client-side `analyzeDFM()` call was hitting the
+      old service directly from the browser (bypassing the backend adapter
+      entirely) — the actual customer-visible "DFM Analysis" panel was
+      unaffected by the first consolidation pass.
+- [x] F5.4 Discovered fixing F5.3 the naive way (pointing the browser straight
+      at the new engine) put real customer traffic behind its public
+      anonymous-abuse rate limit (10 req/60s) — a limit the old service never
+      had. Fixed by adding `POST /api/dfm/analyze` on `apps/backend` (reuses
+      the existing internal-key exemption) and routing `analyzeDFM()` through
+      it instead of calling the engine directly from the browser.
+- [x] F5.5 Renamed `apps/dfm-v2` → `apps/dfm` (git mv, preserving history),
+      deleted the old `apps/dfm` entirely (no longer kept for rollback —
+      the consolidation is proven live end-to-end), renamed
+      `DFM_V2_SERVICE_URL`/`DFM_V2_INTERNAL_KEY` → `DFM_SERVICE_URL`/
+      `DFM_INTERNAL_KEY` and `/dfm-v2-api` → `/dfm-api` throughout, retargeted
+      `deploy-dfm-v2.yml` → `deploy-dfm.yml` at the Railway service literally
+      named `dfm` (the old service's deploy slot).
 
 ---
 

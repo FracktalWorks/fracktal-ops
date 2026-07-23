@@ -478,6 +478,16 @@
     content: '';
     @apply absolute inset-0 bg-primary/[0.02] rounded-lg pointer-events-none;
   }
+  
+  @keyframes blink-fast-custom {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0; }
+  }
+
+  .animate-blink-fast {
+    animation: blink-fast-custom 1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
 
   .coming-soon-badge {
     @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold tracking-wider uppercase;
