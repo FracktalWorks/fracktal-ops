@@ -67,6 +67,22 @@ def slice_object(stl_path: str, config: dict) -> dict:
         "-j", printer_def_path,
     ]
 
+    # These MUST be set before any -e/-g/-l flag — CuraEngine's CLI attaches
+    # every `-s` to "the last supplied object" (per `CuraEngine help`), and a
+    # setting given after `-e0` lands in that extruder's own settings, not
+    # the general/scene settings. layer_height and material_bed_temperature
+    # are both settable_per_extruder:false, settable_per_mesh:false in
+    # fdmprinter.def.json — genuinely global-only — so they're silently
+    # ignored if set after -e0, which is what this code used to do.
+    # Confirmed live 2026-07-16: identical output across layerHeight
+    # 0.1/0.2/0.3 before this fix; correct, large, physically-sensible time
+    # differences after moving these two settings here instead.
+    bed_temp = config.get('bedTemperature') or 60
+    cmd += [
+        "-s", f"layer_height={config['layerHeight']}",
+        "-s", f"material_bed_temperature={bed_temp}",
+    ]
+
     # Load extruder definitions (required for multi-extruder printers and correct nozzle limits)
     if os.path.exists(printer_def_path):
         try:
@@ -116,16 +132,17 @@ def slice_object(stl_path: str, config: dict) -> dict:
     for key, val in (config.get('materialSettings') or {}).items():
         cmd += ["-s", f"{key}={val}"]
 
-    # Material temperatures feed CuraEngine's cooling / minimum-layer-time model,
-    # so engineering materials (CF-Nylon 260°C, ABS 95°C bed) get honest print
-    # times instead of PLA-shaped ones. Defaults preserve legacy behavior.
+    # material_print_temperature IS settable_per_extruder:true (unlike
+    # material_bed_temperature above), so extruder scope is correct for it.
+    # infill_sparse_density is extruder-scoped here too — this is where it's
+    # always lived; it's still unresolved as of 2026-07-16 despite testing
+    # every scope CuraEngine's CLI supports (general/extruder/mesh, with and
+    # without explicit infill_extruder_nr) — see TEAM-TASKS.md B0.7. Left
+    # here rather than moved, since moving it did not fix it either.
     print_temp = config.get('printTemperature') or 200
-    bed_temp = config.get('bedTemperature') or 60
     cmd += [
         "-s", f"infill_sparse_density={config['infillPercent']}",
-        "-s", f"layer_height={config['layerHeight']}",
         "-s", f"material_print_temperature={print_temp}",
-        "-s", f"material_bed_temperature={bed_temp}",
     ]
     
     if 'supportEnabled' in config and config['supportEnabled']:

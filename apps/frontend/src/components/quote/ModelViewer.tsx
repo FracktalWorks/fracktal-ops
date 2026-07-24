@@ -4,7 +4,7 @@ import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelpe
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
-import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
+import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2 } from 'lucide-react';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 interface ModelProps {
@@ -74,10 +74,9 @@ interface SceneContentProps {
   zoomInTrigger: number;
   zoomOutTrigger: number;
   rotationDeg?: [number, number, number];
-  minimal?: boolean;
 }
 
-function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg, minimal = false }: SceneContentProps) {
+function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg }: SceneContentProps) {
   const controlsRef = useRef<any>(null);
   const { camera, size: canvasSize } = useThree();
 
@@ -189,25 +188,23 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       <Environment preset="city" />
 
       {/* 3D View Cube / Gizmo */}
-      {!minimal && (
-        <GizmoHelper
-          alignment="bottom-right"
-          margin={[60, 60]}
-        >
-          <GizmoViewcube
-            color="rgba(168, 85, 247, 0.2)"
-            strokeColor="#ff007f"
-            textColor="#ff007f"
-            hoverColor="rgba(34, 211, 238, 0.4)"
-            opacity={0.8}
-            font="900 24px sans-serif"
-          />
-          {/* Offset the viewport so it doesn't overlap the cube's text */}
-          <group position={[-1.5, -1.5, 0]} scale={0.6}>
-            <GizmoViewport axisColors={['#ff3366', '#33ff66', '#3366ff']} labelColor="white" />
-          </group>
-        </GizmoHelper>
-      )}
+      <GizmoHelper
+        alignment="bottom-right"
+        margin={[60, 60]}
+      >
+        <GizmoViewcube
+          color="rgba(168, 85, 247, 0.2)"
+          strokeColor="#ff007f"
+          textColor="#ff007f"
+          hoverColor="rgba(34, 211, 238, 0.4)"
+          opacity={0.8}
+          font="900 24px sans-serif"
+        />
+        {/* Offset the viewport so it doesn't overlap the cube's text */}
+        <group position={[-1.5, -1.5, 0]} scale={0.6}>
+          <GizmoViewport axisColors={['#ff3366', '#33ff66', '#3366ff']} labelColor="white" />
+        </group>
+      </GizmoHelper>
     </>
   );
 }
@@ -234,16 +231,14 @@ const modelCache = new Map<string, CachedModelData>();
 
 export interface ModelViewerProps {
   className?: string;
-  fileUrl: string;
+  fileUrl?: string;
   fileName?: string;
   materialDensity?: number; // g/cm³ — defaults to PLA (1.24)
   rotationDeg?: [number, number, number];
   onClose?: () => void;
-  minimal?: boolean;
-  size?: 'small' | 'large';
 }
 
-export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, onClose, minimal = false, size = 'large' }: ModelViewerProps) {
+export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, onClose }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [modelStats, setModelStats] = useState<{
@@ -279,16 +274,6 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       });
     }
   };
-
-  useEffect(() => {
-    // Force a resize event after the CSS flip animation (500ms) completes.
-    // This fixes a bug where React Three Fiber's ResizeObserver measures a near-zero width 
-    // when mounting during a 3D rotateY transform, causing the model to stay tiny and off-center.
-    const t = setTimeout(() => {
-      window.dispatchEvent(new Event('resize'));
-    }, 550);
-    return () => clearTimeout(t);
-  }, []);
 
   useEffect(() => {
     const cleanUrl = getCleanModelUrl(fileUrl);
@@ -337,9 +322,9 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
 
         // --- Now scale geometry for 3D viewer display ---
         const box = loadedGeometry.boundingBox!;
-        const sizeDim = new THREE.Vector3();
-        box.getSize(sizeDim);
-        const maxDim = Math.max(sizeDim.x, sizeDim.y, sizeDim.z);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const maxDim = Math.max(size.x, size.y, size.z);
         const targetSize = 2; // world units to fit in viewer
         const scale = maxDim > 0 ? targetSize / maxDim : 1;
 
@@ -376,68 +361,55 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       className={cn('relative w-full h-[400px]', className)}
       onDoubleClick={handleDoubleClick}
     >
-      <div className="card-industrial overflow-hidden h-full flex flex-col bg-[#0a0a0a] relative">
-        {/* Header (Floating over canvas) */}
-        {!minimal && (
-          <div className="absolute top-4 left-4 right-14 z-10 flex items-start justify-between gap-2 pointer-events-none flex-wrap sm:flex-nowrap">
-            <div className="flex items-center gap-2 pointer-events-auto">
-              <div className="flex items-center rounded-lg bg-background/80 backdrop-blur-md border border-border/50 shadow-lg overflow-hidden">
-                {onClose && (
-                  <button 
-                    onClick={onClose}
-                    className="p-2 hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors border-r border-border/50"
-                    title="Close 3D View"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-                <div className="p-2 bg-primary/20 flex items-center justify-center">
-                  <Box className="h-4 w-4 text-primary" />
-                </div>
-              </div>
-              {fileName && (
-                <span className="text-xs font-mono text-muted-foreground bg-background/80 backdrop-blur-md px-3 py-2 rounded-lg border border-border/50 shadow-lg truncate max-w-[100px] sm:max-w-[200px]">
-                  {fileName}
-                </span>
-              )}
+      <div className="card-industrial overflow-hidden h-full flex flex-col relative">
+        {/* Header */}
+        <div className="absolute top-6 left-4 right-16 z-10 flex items-center justify-between gap-4 flex-nowrap">
+          <div className="flex items-center gap-2 shrink-0 min-w-0">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/20 backdrop-blur shrink-0">
+              <Box className="h-4 w-4 text-primary" />
             </div>
-            
-            {/* Controls */}
-            <div className="flex items-center gap-1 bg-background/80 backdrop-blur-md border border-border/50 rounded-lg p-1 pointer-events-auto shadow-lg">
-              <button 
-                onClick={() => setResetTrigger(prev => prev + 1)}
-                title="Reset View"
-                className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <RotateCcw className="h-4 w-4" />
-              </button>
-              <button 
-                onClick={() => setZoomInTrigger(prev => prev + 1)}
-                title="Zoom In"
-                className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <ZoomIn className="h-4 w-4" />
-              </button>
-              <button 
-                onClick={() => setZoomOutTrigger(prev => prev + 1)}
-                title="Zoom Out"
-                className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <ZoomOut className="h-4 w-4" />
-              </button>
-              <button 
-                onClick={handleFullscreen}
-                title="Fullscreen"
-                className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <Maximize2 className="h-4 w-4" />
-              </button>
-            </div>
+            {fileName && (
+              <span className="text-xs font-mono text-muted-foreground bg-background/60 backdrop-blur px-2 py-1 rounded truncate max-w-[80px] sm:max-w-[180px]">
+                {fileName}
+              </span>
+            )}
           </div>
-        )}
+          
+          {/* Controls */}
+          <div className="flex items-center gap-1 bg-background/60 backdrop-blur rounded-lg p-1 shrink-0 flex-nowrap">
+            <button 
+              onClick={() => setResetTrigger(prev => prev + 1)}
+              title="Reset View"
+              className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
+            <button 
+              onClick={() => setZoomInTrigger(prev => prev + 1)}
+              title="Zoom In"
+              className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            >
+              <ZoomIn className="h-4 w-4" />
+            </button>
+            <button 
+              onClick={() => setZoomOutTrigger(prev => prev + 1)}
+              title="Zoom Out"
+              className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            >
+              <ZoomOut className="h-4 w-4" />
+            </button>
+            <button 
+              onClick={handleFullscreen}
+              title="Fullscreen"
+              className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            >
+              <Maximize2 className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
 
-        {/* 3D Canvas Area */}
-        <div className="relative flex-1 w-full min-h-[300px]">
+        {/* 3D Canvas */}
+        <div className="flex-1 min-h-0 w-full relative">
           {isLoading && <LoadingSpinner />}
           <Canvas shadows style={{ width: '100%', height: '100%' }}>
             <Suspense fallback={null}>
@@ -447,34 +419,21 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
                 resetTrigger={resetTrigger}
                 zoomInTrigger={zoomInTrigger}
                 zoomOutTrigger={zoomOutTrigger}
-                minimal={minimal}
               />
             </Suspense>
           </Canvas>
         </div>
 
-        {/* Stats Block (Footer) */}
-        {!minimal && (
-          <div className="border-t border-border/10 bg-background/20 p-4 flex justify-center items-center gap-3">
-            {onClose && (
-              <button
-                onClick={onClose}
-                className="flex items-center gap-2 rounded-lg bg-background/80 backdrop-blur-md border border-border/50 px-4 py-2.5 text-muted-foreground shadow-sm hover:bg-muted/50 hover:text-foreground transition-colors"
-                title="Flip back to details"
-              >
-                <RotateCcw className="h-4 w-4" />
-                <span className="text-[10px] uppercase tracking-wider font-medium">Flip Card</span>
-              </button>
-            )}
-
-            <div className="rounded-lg bg-background/80 backdrop-blur-md border border-border/50 px-4 py-2 text-center shadow-sm">
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Volume</div>
-              <div className="text-sm font-mono text-foreground whitespace-nowrap">
-                {modelStats ? modelStats.volumeCm3.toFixed(2) : '—'} cm³
-              </div>
+        {/* Stats Block */}
+        <div className="border-t border-border/40 bg-card px-4 pt-4 pb-5 flex flex-wrap justify-center gap-3 items-center shrink-0 z-10">
+          
+          <div className="rounded-lg bg-background/60 border border-border/50 px-3 py-2 text-center shadow-sm">
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-0.5">Volume</div>
+            <div className="text-sm font-mono text-foreground whitespace-nowrap">
+              {modelStats ? modelStats.volumeCm3.toFixed(2) : '—'} cm³
             </div>
           </div>
-        )}
+        </div>
       </div>
     </div>
   );

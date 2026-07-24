@@ -89,7 +89,7 @@ first-principles cost models. This proposal covers the next evolution:
                          └───────┬───────────┴──────────┬─────────┘    │
                                  │                      │               
                     ┌────────────┴───┐         ┌────────┴────────┐      
-                    │ DFM :8005      │         │ SLICER :8002    │      
+                    │ DFM :8006      │         │ SLICER :8002    │      
                     │ stateless      │         │ stateless       │      
                     │ mesh checks    │         │ CuraEngine +    │      
                     │ + layer sweep* │         │ material library│      

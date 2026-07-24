@@ -12,11 +12,11 @@ const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || '/slicer-api';
 // /pricing-api → :8004. If an explicit env var is set (e.g. in production),
 // use that instead.
 
-const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
+// DFM analysis (analyzeDFM below) goes through apps/backend's /dfm route
+// rather than a direct client — see analyzeDFM's docstring for why.
 
 const apiClient = axios.create({ baseURL: BACKEND_BASE_URL });
 const slicerClient = axios.create({baseURL: SLICER_BASE_URL});
-const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
 apiClient.interceptors.request.use((config) => {
@@ -288,9 +288,14 @@ export interface DFMAnalysisResult {
 }
 
 /**
- * Sends an STL file to the DFM service /analyze endpoint.
- * Returns overhang detection, thin wall check, manifold validation,
- * printability score, and actionable recommendations.
+ * Sends an STL file to apps/backend's /api/dfm/analyze — a thin proxy to
+ * apps/dfm (the DFM engine) that already returns this legacy shape (see
+ * apps/backend/app/services/dfm_adapter.py). Routed through the backend
+ * rather than calling apps/dfm directly from the browser: its public per-IP
+ * rate limit (meant for anonymous /dfm-check abuse) would otherwise throttle
+ * real customer uploads too, and a shared secret can't safely live in
+ * frontend JS to exempt it the way apps/backend's server-to-server calls
+ * are exempted.
  */
 export const analyzeDFM = async (
   file: File,
@@ -304,7 +309,7 @@ export const analyzeDFM = async (
   formData.append('thinWallLimit', String(thinWallLimit));
   formData.append('autoOrient', String(autoOrient));
 
-  const response = await dfmClient.post<DFMAnalysisResult>('/analyze', formData, {
+  const response = await apiClient.post<DFMAnalysisResult>('/dfm/analyze', formData, {
     // Auto-orient is geometry-only on this endpoint (seconds); the margin is
     // for very large meshes where thin-wall ray casting dominates.
     timeout: 120000,

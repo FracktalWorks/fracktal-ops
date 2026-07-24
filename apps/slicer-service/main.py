@@ -1,3 +1,4 @@
+import logging
 import os
 import tempfile
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
@@ -8,6 +9,8 @@ from geometry import analyze_geometry, parse_print_statistics
 from materials import load_material
 
 app = FastAPI()
+
+logger = logging.getLogger("uvicorn")
 
 app.add_middleware(
     CORSMiddleware,
@@ -81,7 +84,13 @@ async def analyze_file(
             geometry=geometry_data,
             slicer=slicer_data
         )
+    except HTTPException:
+        raise
+    except ValueError as e:
+        # Bad input geometry (e.g. empty/corrupted mesh) — not a service bug.
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
+        logger.exception(f"Slicer analysis failed unexpectedly for {file.filename}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         if os.path.exists(temp_path):

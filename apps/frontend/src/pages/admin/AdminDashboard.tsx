@@ -51,9 +51,9 @@ export default function AdminDashboard() {
     },
     {
       title: 'Pricing Engine',
-      description: 'Configure equations',
+      description: 'Settings, process parameters, DFM rules & charges',
       icon: Code2,
-      href: '/admin/pricing',
+      href: '/admin/engine',
       color: 'bg-cyan-500/10 text-cyan-500',
     },
     {

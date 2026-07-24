@@ -32,6 +32,8 @@ import InternalQuoteDetail from "@/pages/internal/InternalQuoteDetail";
 import InternalQuotesList from "@/pages/internal/InternalQuotesList";
 import InternalOrdersList from "@/pages/internal/InternalOrdersList";
 import InternalOrderDetail from "@/pages/internal/InternalOrderDetail";
+import InternalProjectsList from "@/pages/internal/InternalProjectsList";
+import InternalProjectDetail from "@/pages/internal/InternalProjectDetail";
 
 // Admin pages
 import AdminDashboard from "@/pages/admin/AdminDashboard";
@@ -39,9 +41,11 @@ import AdminMaterials from "@/pages/admin/AdminMaterials";
 import AdminProcesses from "@/pages/admin/AdminProcesses";
 import AdminPrinters from "@/pages/admin/AdminPrinters";
 import AdminInfill from "@/pages/admin/AdminInfill";
-import AdminPricing from "@/pages/admin/AdminPricing";
 import AdminEngine from "@/pages/admin/AdminEngine";
 import AdminSettings from "@/pages/admin/AdminSettings";
+
+// Standalone public tools (no auth, no portal layout)
+import DfmCheckPage from "@/pages/DfmCheckPage";
 
 // Auth pages
 import NotFound from "@/pages/NotFound";
@@ -72,6 +76,8 @@ const router = createBrowserRouter(
         { path: "/projects", element: <ProjectsPage /> },
       ],
     },
+    // Standalone public tools (no auth, no portal layout)
+    { path: "/dfm-check", element: <DfmCheckPage /> },
     // Internal auth pages (no layout, standalone)
     { path: "/internal/login", element: <InternalLoginPage /> },
     { path: "/internal/register", element: <InternalRegister /> },
@@ -90,6 +96,8 @@ const router = createBrowserRouter(
         { path: "quotes", element: <InternalQuotesList /> },
         { path: "orders", element: <InternalOrdersList /> },
         { path: "orders/:id", element: <InternalOrderDetail /> },
+        { path: "projects", element: <InternalProjectsList /> },
+        { path: "projects/:id", element: <InternalProjectDetail /> },
       ],
     },
     // Admin auth pages (no layout, standalone)
@@ -109,7 +117,6 @@ const router = createBrowserRouter(
         { path: "processes", element: <AdminProcesses /> },
         { path: "printers", element: <AdminPrinters /> },
         { path: "infill", element: <AdminInfill /> },
-        { path: "pricing", element: <AdminPricing /> },
         { path: "engine", element: <AdminEngine /> },
         { path: "settings", element: <AdminSettings /> },
       ],

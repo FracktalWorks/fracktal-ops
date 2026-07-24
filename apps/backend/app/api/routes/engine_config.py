@@ -24,10 +24,21 @@ class ValueUpdate(BaseModel):
     value: float
 
 
+class DfmRuleCreate(BaseModel):
+    processFamily: str                  # "fdm" | "sla" | ... | "*"
+    check: str                          # "thin_wall" | "manifold" | "overhang" | "support_burn" | "oversize"
+    threshold: Optional[float] = None
+    severity: str                       # info | warning | critical
+    action: str                         # pass | warn | surcharge | consult | block
+    materialId: Optional[str] = None    # null = applies to every material in this family
+    surchargeId: Optional[str] = None
+
+
 class DfmRuleUpdate(BaseModel):
     threshold: Optional[float] = None
     severity: Optional[str] = None      # info | warning | critical
     action: Optional[str] = None        # pass | warn | surcharge | consult | block
+    materialId: Optional[str] = None    # explicit null clears it back to "all materials"
     isActive: Optional[bool] = None
 
 
@@ -94,8 +105,46 @@ async def update_process_parameter(param_id: str, body: ValueUpdate):
 
 @router.get("/dfm-rules")
 async def list_dfm_rules():
-    rows = await db.dfmrule.find_many(order=[{"processFamily": "asc"}, {"check": "asc"}])
+    rows = await db.dfmrule.find_many(
+        order=[{"processFamily": "asc"}, {"check": "asc"}],
+        include={"material": True},
+    )
     return {"rules": rows}
+
+
+async def _assert_no_duplicate_rule(process_family: str, check: str, material_id: Optional[str], exclude_id: Optional[str] = None):
+    """App-layer guard for the documented DB gap: the unique constraint
+    can't stop two materialId=NULL rows for the same family+check (standard
+    SQL treats NULLs as distinct), so enforce "at most one" here instead."""
+    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "check": check, "materialId": material_id})
+    existing = [r for r in existing if r.id != exclude_id]
+    if existing:
+        scope = f"material {material_id}" if material_id else "all materials (no material override)"
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"A rule for {process_family}/{check}/{scope} already exists — edit it instead of creating a duplicate.",
+        )
+
+
+@router.post("/dfm-rules", status_code=status.HTTP_201_CREATED)
+async def create_dfm_rule(body: DfmRuleCreate):
+    if body.action not in _VALID_ACTIONS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"action must be one of {sorted(_VALID_ACTIONS)}")
+    if body.severity not in _VALID_SEVERITIES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"severity must be one of {sorted(_VALID_SEVERITIES)}")
+    if body.materialId:
+        material = await db.material.find_unique(where={"id": body.materialId})
+        if not material:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{body.materialId}'")
+
+    await _assert_no_duplicate_rule(body.processFamily, body.check, body.materialId)
+
+    created = await db.dfmrule.create(
+        data=body.model_dump(exclude_none=False),
+        include={"material": True},
+    )
+    engine_config.invalidate()
+    return {"rule": created}
 
 
 @router.patch("/dfm-rules/{rule_id}")
@@ -113,7 +162,13 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
     import typing
-    updated = await db.dfmrule.update(where={"id": rule_id}, data=typing.cast(typing.Any, data))
+    if "materialId" in data:
+        if data["materialId"]:
+            material = await db.material.find_unique(where={"id": data["materialId"]})
+            if not material:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{data['materialId']}'")
+        await _assert_no_duplicate_rule(row.processFamily, row.check, data["materialId"], exclude_id=rule_id)
+    updated = await db.dfmrule.update(where={"id": rule_id}, data=typing.cast(typing.Any, data), include={"material": True})
     engine_config.invalidate()
     return {"rule": updated}
 
