@@ -14,6 +14,11 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
@@ -174,8 +179,8 @@ export function InlinePartCard({
 }: InlinePartCardProps) {
   const [isHovered, setIsHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  const rightClickStartRef = useRef<{ x: number, y: number } | null>(null);
-
+  const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
+  const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -213,7 +218,26 @@ export function InlinePartCard({
       // (0.4mm/45deg) differ and made an identical part look like a
       // disagreement between the two panels when it was really just a
       // parameter mismatch.
-      const report = await analyzeDfm({ file: rawFile, autoOrient: false, thinWallLimit: 2, overhangThreshold: 45 });
+      const report = await analyzeDfm({ file: rawFile, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 });
+      if (report.auto_orient) {
+        const best = report.auto_orient.best_orientation;
+        const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;
+        
+        if (report.auto_orient.improvement_percent > 5 || hasMeaningfulRotation) {
+          report.checks.push({
+            name: 'Auto Orientation',
+            verdict: 'warn',
+            detail: `A different orientation is recommended to optimize printability. Action: Consider rotating the model to X: ${best.rotation_x_deg}°, Y: ${best.rotation_y_deg}°.`
+          });
+        } else {
+          report.checks.push({
+            name: 'Auto Orientation',
+            verdict: 'pass',
+            detail: 'Current orientation is optimal. Auto-orientation is not needed.'
+          });
+        }
+      }
+      
       setDfmV2Report(report);
     } catch (err: any) {
       setDfmV2Error(err?.response?.data?.detail || 'Full DFM report failed — try again.');
@@ -221,6 +245,12 @@ export function InlinePartCard({
       setDfmV2Loading(false);
     }
   };
+
+  useEffect(() => {
+    if (rawFile && !dfmV2Requested && !dfmV2Loading && !dfmV2Report && !dfmV2Error) {
+      runFullDfmReport();
+    }
+  }, [rawFile, dfmV2Requested, dfmV2Loading, dfmV2Report, dfmV2Error]);
 
   // ── Application selection local state ─────────────────────────
   const deriveStep = (): SelectionStep => {
@@ -282,13 +312,13 @@ export function InlinePartCard({
 
   const fullWizardSteps = ['process', ...processSteps];
   const activeStepIndex = fullWizardSteps.indexOf(activeSection);
-  
+
   const handleNextStep = () => {
     if (activeStepIndex >= 0 && activeStepIndex < fullWizardSteps.length - 1) {
       setActiveSection(fullWizardSteps[activeStepIndex + 1]);
     }
   };
-  
+
   const handlePrevStep = () => {
     if (activeStepIndex > 0) {
       setActiveSection(fullWizardSteps[activeStepIndex - 1]);
@@ -328,8 +358,8 @@ export function InlinePartCard({
             disabled={!isValid}
             className={cn(
               "px-4 py-1.5 rounded-lg text-xs font-semibold transition-all",
-              isValid 
-                ? "bg-primary text-primary-foreground hover:bg-primary/90 shadow-[0_0_10px_hsl(var(--primary)/0.2)]" 
+              isValid
+                ? "bg-primary text-primary-foreground hover:bg-primary/90 shadow-[0_0_10px_hsl(var(--primary)/0.2)]"
                 : "bg-secondary text-muted-foreground opacity-50 cursor-not-allowed"
             )}
           >
@@ -385,6 +415,27 @@ export function InlinePartCard({
   const density = selectedMaterial?.density ?? 1.24;
   const volumeCm3 = volumeMm3 ? volumeMm3 / 1000 : 0;
   const mass = slicerResult?.slicer.filamentGrams ?? slicer?.filamentGrams ?? (volumeCm3 * density);
+
+  // Only rotate the thumbnail/3D-viewer when auto-orient is a genuine
+  // overhang improvement (improvement_percent > 0) -- the engine can
+  // legitimately trade worse overhang% for eliminating a real tip-over
+  // risk, but visually rotating into a higher-overhang pose with no
+  // explanation reads as broken to a user watching that one number.
+  const bestOrientSource = dfmV2Report?.auto_orient ?? localDfm?.auto_orient;
+  const hasImprovingRotation = !!(
+    bestOrientSource &&
+    bestOrientSource.improvement_percent > 0 &&
+    (bestOrientSource.best_orientation.rotation_x_deg !== 0 ||
+      bestOrientSource.best_orientation.rotation_y_deg !== 0 ||
+      bestOrientSource.best_orientation.rotation_z_deg !== 0)
+  );
+  const gatedRotationDeg: [number, number, number] | undefined = hasImprovingRotation
+    ? [
+        bestOrientSource!.best_orientation.rotation_x_deg,
+        bestOrientSource!.best_orientation.rotation_y_deg,
+        bestOrientSource!.best_orientation.rotation_z_deg,
+      ]
+    : undefined;
 
   // ── Calculate handler ─────────────────────────────────────────
   // Real pipeline: fetch/upload the file → real CuraEngine slice at the
@@ -541,646 +592,691 @@ export function InlinePartCard({
         step !== 'done' && 'md:col-span-1',
       )}
     >
-      <div 
+      <div
         className={cn(
-          "w-full h-full relative transition-all duration-700 [transform-style:preserve-3d]",
-          is3DActive ? "[transform:rotateY(180deg)]" : "[transform:rotateY(0deg)] hover:-translate-y-1 hover:scale-[1.003]"
+          "w-full h-full relative transition-all duration-700",
+          "hover:-translate-y-1 hover:scale-[1.003]"
         )}
       >
         {/* FRONT FACE */}
-        <div 
+        <div
           className={cn(
-            'w-full h-full rounded-xl border border-border bg-card flex flex-col shadow-card overflow-hidden transition-shadow duration-500 [backface-visibility:hidden]',
-            !is3DActive && 'hover:border-primary/50 hover:shadow-elevated dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)]'
+            'w-full h-full rounded-xl border border-border bg-card flex flex-col shadow-card overflow-hidden transition-shadow duration-500',
+            'hover:border-primary/50 hover:shadow-elevated dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.15)]'
           )}
         >
           {/* Header with thumbnail */}
           <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
-        {/* Bulk Selection Checkbox (absolute top-left) */}
-        {onSelectForBulk && (
-          <div className="absolute top-3 left-3 z-10">
-            <input 
-              type="checkbox"
-              checked={isSelectedForBulk}
-              onChange={(e) => onSelectForBulk(e.target.checked)}
-              className="w-5 h-5 rounded border-gray-400 bg-black/20 text-primary focus:ring-primary cursor-pointer hover:ring-2 hover:ring-primary/50"
-            />
-          </div>
-        )}
-
-        {/* Remove button (absolute top-right) */}
-        <div className="absolute top-3 right-3 z-10">
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <button
-                className="p-1.5 rounded-lg bg-black/20 hover:bg-black/40 text-white/70 hover:text-red-400 backdrop-blur-sm transition-colors shrink-0"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </AlertDialogTrigger>
-            <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl" onClick={(e) => e.stopPropagation()}>
-              <AlertDialogHeader>
-                <AlertDialogTitle className="text-foreground">Remove part?</AlertDialogTitle>
-                <AlertDialogDescription className="text-muted-foreground">
-                  Are you sure you want to remove <strong className="text-foreground">"{name}"</strong>? This will permanently delete the part and all configured settings.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel className="border-border hover:bg-secondary text-foreground bg-transparent rounded-xl">
-                  Cancel
-                </AlertDialogCancel>
-                <AlertDialogAction
-                  onClick={onRemove}
-                  className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-xl shadow-sm"
-                >
-                  Remove
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </div>
-
-        {/* Full width Thumbnail */}
-        <div className="w-full h-44 bg-secondary/10 relative">
-          {status === 'analyzing' ? (
-            <div className="w-full h-full flex items-center justify-center"><Loader2 className="h-8 w-8 text-primary animate-spin" /></div>
-          ) : status === 'error' ? (
-            <div className="w-full h-full flex flex-col gap-2 items-center justify-center">
-              <AlertCircle className="h-8 w-8 text-red-400" />
-              {onRetry && (
-                <button 
-                  onClick={onRetry}
-                  className="text-xs bg-red-500/20 text-red-400 px-3 py-1.5 rounded-md hover:bg-red-500/30 transition-colors flex items-center gap-1"
-                >
-                  <RefreshCw className="h-3 w-3" /> Retry
-                </button>
-              )}
-            </div>
-          ) : (
-            <ModelThumbnail 
-              modelUrl={thumbnailUrl} 
-              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden" 
-              onClick={() => setIs3DActive(true)}
-              // Only rotate when auto-orient is a genuine overhang improvement --
-              // see the matching comment in DfmCheckPage.tsx for why.
-              rotationDeg={localDfm?.auto_orient?.best_orientation && localDfm.auto_orient.improvement_percent > 0 ? [
-                localDfm.auto_orient.best_orientation.rotation_x_deg,
-                localDfm.auto_orient.best_orientation.rotation_y_deg,
-                localDfm.auto_orient.best_orientation.rotation_z_deg
-              ] : undefined}
-            />
-          )}
-        </div>
-
-        {/* Info below thumbnail: Dimensions and Volume combined */}
-        <div className="w-full px-4 py-3 flex items-center justify-between bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">
-          {/* Subtle top glow */}
-          <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-primary/30 to-transparent"></div>
-
-          {boundingBox && (
-            <div className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider flex-1">
-              {boundingBox[0].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[1].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[2].toFixed(1)} mm
-            </div>
-          )}
-
-          {status === 'ready' && (
-            <div className="flex items-center gap-1.5 pl-2 border-l border-border/50">
-              <span className="text-[8px] uppercase tracking-[0.1em] text-muted-foreground">Vol:</span>
-              <span className="font-mono text-foreground font-bold text-[11px] tracking-tight">
-                {volumeCm3 > 0 ? volumeCm3.toFixed(2) : '0.00'} <span className="text-[9px] text-muted-foreground font-normal">cm³</span>
-              </span>
-            </div>
-          )}
-        </div>
-      {/* End of Header */}
-      </div>
-
-      {/* Body */}
-      <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-
-
-        {/* Configuration Panel (shown when step === 'done') */}
-        {step === 'done' && isReady && (
-          <div className="p-3 space-y-2">
-
-
-
-            {/* DFM Analysis — auto-run at upload time (CustomerHomePage's
-                analyzeFile), rendered here with zero extra API calls. This
-                is the primary, always-visible summary; "Full DFM Report"
-                below is an optional deeper check (cavities/build-volume)
-                the legacy shape here doesn't cover. */}
-            {localDfm && (
-              <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold uppercase tracking-wider text-[10px] text-primary">DFM Analysis</span>
-                  <span className={cn(
-                    'font-mono font-bold',
-                    dfmScore! >= 80 ? 'text-emerald-400' : dfmScore! >= 50 ? 'text-amber-400' : 'text-red-400',
-                  )}>
-                    {dfmScore}/100
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  {[
-                    { name: 'Mesh Integrity', pass: localDfm.manifold.is_manifold },
-                    { name: 'Overhang', pass: localDfm.overhang.overhang_percentage <= 25, warn: localDfm.overhang.overhang_percentage <= 50 },
-                    { name: 'Wall Thickness', pass: !localDfm.thin_wall.has_thin_walls },
-                  ].map((c) => {
-                    const verdict = c.pass ? 'pass' : c.warn ? 'warn' : 'fail';
-                    return (
-                      <div key={c.name} className="flex items-center justify-between text-muted-foreground">
-                        <span>{c.name}</span>
-                        <span className={cn(
-                          verdict === 'pass' ? 'text-emerald-400' : verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
-                        )}>
-                          {verdict === 'pass' ? '✓' : verdict === 'warn' ? '⚠' : '✗'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-                {localDfm.recommendations.length > 0 && (
-                  <p className="text-muted-foreground/80 leading-relaxed">{localDfm.recommendations[0]}</p>
-                )}
+{/* Bulk Selection Checkbox (absolute top-left) */}
+            {onSelectForBulk && (
+              <div className="absolute top-3 left-3 z-10">
+                <input
+                  type="checkbox"
+                  checked={isSelectedForBulk}
+                  onChange={(e) => onSelectForBulk(e.target.checked)}
+                  className="w-5 h-5 rounded border-gray-400 bg-black/20 text-primary focus:ring-primary cursor-pointer hover:ring-2 hover:ring-primary/50"
+                />
               </div>
             )}
 
-            {/* Full DFM Report (apps/dfm's raw report) — optional, visible, does not affect pricing */}
-            {rawFile && (
-              <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
-                {!dfmV2Requested ? (
+            {/* Remove button (absolute top-right) */}
+            <div className="absolute top-3 right-3 z-10">
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
                   <button
-                    type="button"
-                    onClick={runFullDfmReport}
-                    className="w-full flex items-center justify-center gap-1.5 text-primary hover:underline"
+                    className="p-1.5 rounded-lg bg-black/20 hover:bg-black/40 text-white/70 hover:text-red-400 backdrop-blur-sm transition-colors shrink-0"
                   >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Check trapped cavities & build-volume fit
+                    <X className="h-4 w-4" />
                   </button>
-                ) : dfmV2Loading ? (
-                  <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Running full DFM report…
-                  </div>
-                ) : dfmV2Error ? (
-                  <p className="text-red-400">{dfmV2Error}</p>
-                ) : dfmV2Report ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold uppercase tracking-wider text-[10px] text-primary">Additional Checks</span>
-                    </div>
-                    {/* Mesh Integrity/Overhang/Wall Thickness already shown in the
-                        DFM Analysis panel above (same underlying score) — only
-                        surface what that auto-run legacy shape doesn't cover
-                        (Trapped Cavities, Build Volume), to avoid showing the
-                        same badge twice. */}
-                    <div className="space-y-1">
-                      {dfmV2Report.checks.filter((c) => !['Mesh Integrity', 'Overhang', 'Wall Thickness'].includes(c.name)).map((c) => (
-                        <div key={c.name} className="flex items-center justify-between text-muted-foreground">
-                          <span>{c.name}</span>
-                          <span className={cn(
-                            c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
-                          )}>
-                            {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            )}
+                </AlertDialogTrigger>
+                <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl" onClick={(e) => e.stopPropagation()}>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle className="text-foreground">Remove part?</AlertDialogTitle>
+                    <AlertDialogDescription className="text-muted-foreground">
+                      Are you sure you want to remove <strong className="text-foreground">"{name}"</strong>? This will permanently delete the part and all configured settings.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel className="border-border hover:bg-secondary text-foreground bg-transparent rounded-xl">
+                      Cancel
+                    </AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={onRemove}
+                      className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-xl shadow-sm"
+                    >
+                      Remove
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </div>
 
-            {/* ═══ Sequential Configuration Steps ═══ */}
-            <div className="space-y-1.5">
-
-              {/* ── Step 1: Process ── */}
-              {(activeSection === 'process' || activeSection === null) && (
-                <div className={cn('rounded-lg border p-2 transition-all duration-300', isProcessSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]')}>
-                <div 
-                  className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
-                  onClick={() => setActiveSection('process')}
-                >
-                  <div className={cn('step-number', isProcessSelected ? 'step-number-done' : 'step-number-active')}>
-                    {isProcessSelected ? <Check className="h-3 w-3" /> : '1'}
-                  </div>
-                  <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
-                  {isProcessSelected && (
-                    <span className="ml-auto text-xs font-medium text-emerald-500">{activeProcessDef?.label}</span>
+            {/* Full width Thumbnail */}
+            <div className="w-full h-44 bg-secondary/10 relative">
+              {status === 'analyzing' ? (
+                <div className="w-full h-full flex items-center justify-center"><Loader2 className="h-8 w-8 text-primary animate-spin" /></div>
+              ) : status === 'error' ? (
+                <div className="w-full h-full flex flex-col gap-2 items-center justify-center">
+                  <AlertCircle className="h-8 w-8 text-red-400" />
+                  {onRetry && (
+                    <button
+                      onClick={onRetry}
+                      className="text-xs bg-red-500/20 text-red-400 px-3 py-1.5 rounded-md hover:bg-red-500/30 transition-colors flex items-center gap-1"
+                    >
+                      <RefreshCw className="h-3 w-3" /> Retry
+                    </button>
                   )}
-                </div>
-                {activeSection === 'process' && (
-                  <>
-                    <div className="grid grid-cols-5 gap-1.5 animate-in fade-in slide-in-from-top-2 duration-300">
-                      {PROCESS_DEFINITIONS.map((proc) => (
-                        <button
-                          key={proc.id}
-                          disabled={!proc.enabled}
-                          onClick={() => {
-                            if (!proc.enabled) return;
-                            setSelectedProcessId(proc.id);
-                            setSelectedProcessMaterialId(null);
-                            setMaterialSearchQuery('');
-                            onConfigChange({
-                              selectedProcessKey: proc.id,
-                              color: proc.colors[0] || 'White',
-                            });
-                            setCalcResult(null);
-                          }}
-                          className={cn(
-                            'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
-                            !proc.enabled
-                              ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
-                              : selectedProcessId === proc.id
-                                ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
-                                : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
-                          )}
-                        >
-                          <div className="flex flex-col items-center justify-center gap-0.5">
-                            <span>{proc.label}</span>
-                            {!proc.enabled && (
-                              <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
-                                Soon
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                    {renderWizardControls('process')}
-                  </>
-                )}
-              </div>
-              )}
-
-              {/* ── Step 2: Material ── */}
-              {(activeSection === 'material' || activeSection === null) && isProcessSelected && processSteps.includes('material') && (
-                <div className={cn('step-reveal rounded-lg border p-2 transition-all duration-300', isMaterialSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
-                  <div 
-                    className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
-                    onClick={() => setActiveSection('material')}
-                  >
-                    <div className={cn('step-number', isMaterialSelected ? 'step-number-done' : 'step-number-active')}>
-                      {isMaterialSelected ? <Check className="h-3 w-3" /> : '2'}
-                    </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Material</label>
-                    {isMaterialSelected && (
-                      <span className="ml-auto text-xs font-medium text-emerald-500">
-                        {processMaterials.find(m => m.id === selectedProcessMaterialId)?.name}
-                      </span>
-                    )}
-                  </div>
-                  {activeSection === 'material' && (
-                    <div className="animate-in fade-in slide-in-from-top-2 duration-300">
-                      <select
-                        value={selectedProcessMaterialId || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val) {
-                            setSelectedProcessMaterialId(val);
-                            const mat = processMaterials.find(m => m.id === val);
-                            if (mat) {
-                              const adminMat = materials.find(m => m.name.toLowerCase() === mat.name.toLowerCase());
-                              onConfigChange({ materialId: adminMat?.id || materials[0]?.id || '1' });
-                              setCalcResult(null);
-                            }
-                          }
-                        }}
-                        className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
-                      >
-                        <option value="" disabled>Select a material...</option>
-                        {processMaterials.map((mat) => (
-                          <option key={mat.id} value={mat.id}>
-                            {mat.name}
-                          </option>
-                        ))}
-                      </select>
-                      
-                      <div className="mt-4">
-                        {renderWizardControls('material')}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* ── Step 3: Color ── */}
-              {(activeSection === 'color' || activeSection === null) && isMaterialSelected && processSteps.includes('color') && (
-                <div className={cn('step-reveal rounded-lg border p-2 transition-all duration-300', isColorSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
-                  <div 
-                    className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
-                    onClick={() => setActiveSection('color')}
-                  >
-                    <div className={cn('step-number', isColorSelected ? 'step-number-done' : 'step-number-active')}>
-                      {isColorSelected ? <Check className="h-3 w-3" /> : '3'}
-                    </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Color</label>
-                    {isColorSelected && (
-                      <span className="ml-auto text-xs font-medium text-emerald-500">{color}</span>
-                    )}
-                  </div>
-                  {activeSection === 'color' && (
-                    <>
-                      <div className="flex flex-wrap gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
-                        {processColors.map((c) => (
-                          <button
-                            key={c}
-                            onClick={() => { 
-                              onConfigChange({ color: c }); 
-                              setCalcResult(null); 
-                            }}
-                            className={cn(
-                              'w-6 h-6 rounded-full border transition-all shadow-sm',
-                              color === c ? 'border-primary scale-110 ring-1 ring-primary/20' : 'border-border hover:border-foreground/50'
-                            )}
-                            style={{ backgroundColor: c.toLowerCase() === 'clear' ? 'transparent' : c.toLowerCase(), border: c.toLowerCase() === 'clear' ? '1px dashed hsl(var(--border))' : undefined }}
-                            title={c}
-                          />
-                        ))}
-                      </div>
-                      {renderWizardControls('color')}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* ── Step 4: Resolution / Quality ── */}
-              {(activeSection === 'resolution' || activeSection === null) && isColorSelected && processSteps.includes('resolution') && (
-                <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', isResolutionSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
-                  <div 
-                    className="flex items-center gap-2 mb-1.5 cursor-pointer hover:opacity-80"
-                    onClick={() => setActiveSection('resolution')}
-                  >
-                    <div className={cn('step-number', isResolutionSelected ? 'step-number-done' : 'step-number-active')}>
-                      {isResolutionSelected ? <Check className="h-3 w-3" /> : '4'}
-                    </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Resolution</label>
-                    {isResolutionSelected && precisionOptionId && (
-                      <span className="ml-auto text-xs font-medium text-emerald-500">
-                        {precisionOptions.find(o => o.id === precisionOptionId)?.name}
-                      </span>
-                    )}
-                  </div>
-                  {activeSection === 'resolution' && (
-                    <>
-                      <div className="animate-in fade-in slide-in-from-top-2 duration-300">
-                        <select
-                          value={precisionOptionId || ''}
-                          onChange={(e) => {
-                            onConfigChange({ precisionOptionId: e.target.value });
-                            setCalcResult(null);
-                          }}
-                          className="w-full bg-secondary/80 border border-border rounded text-[11px] p-1.5 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
-                        >
-                          {precisionOptions.map((opt) => (
-                            <option key={opt.id} value={opt.id}>
-                              {opt.name} ({opt.layerHeight}mm)
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      {renderWizardControls('resolution')}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* ── Step 5: Density / Infill ── */}
-              {(activeSection === 'density' || activeSection === null) && isResolutionSelected && processSteps.includes('density') && (
-                <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', isDensitySelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
-                  <div 
-                    className="flex items-center gap-2 mb-1.5 cursor-pointer hover:opacity-80"
-                    onClick={() => setActiveSection('density')}
-                  >
-                    <div className={cn('step-number', isDensitySelected ? 'step-number-done' : 'step-number-active')}>
-                      {isDensitySelected ? <Check className="h-3 w-3" /> : '5'}
-                    </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Density</label>
-                    {isDensitySelected && (
-                      <span className="ml-auto text-xs font-medium text-emerald-500">{infillPercent}%</span>
-                    )}
-                  </div>
-                  {activeSection === 'density' && (
-                    <>
-                      <div className="animate-in fade-in slide-in-from-top-2 duration-300">
-                        <select
-                          value={infillOptionId || 'custom'}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val === 'custom') {
-                              onConfigChange({ infillOptionId: null });
-                            } else {
-                              const opt = infillOptions.find((o) => o.id === val);
-                              if (opt) {
-                                onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
-                              }
-                            }
-                            setCalcResult(null);
-                          }}
-                          className="w-full bg-secondary/80 border border-border rounded text-[11px] p-1.5 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
-                        >
-                          {infillOptions.map((opt) => (
-                            <option key={opt.id} value={opt.id}>
-                              {opt.name} ({opt.percent}%)
-                            </option>
-                          ))}
-                          <option value="custom">Custom Infill</option>
-                        </select>
-
-                        {!infillOptionId && (
-                          <div className="space-y-0.5 mt-1.5">
-                            <div className="flex justify-between text-[10px] text-muted-foreground">
-                              <span>Custom Infill:</span>
-                              <span className="font-semibold text-foreground">{infillPercent}%</span>
-                            </div>
-                            <input
-                              type="range"
-                              min="10"
-                              max="100"
-                              step="5"
-                              value={infillPercent}
-                              onChange={(e) => {
-                                onConfigChange({ infillPercent: parseInt(e.target.value) });
-                                setCalcResult(null);
-                              }}
-                              className="w-full h-1.5 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
-                            />
-                          </div>
-                        )}
-                      </div>
-                      {renderWizardControls('density')}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* ── Final Step: Quantity ── */}
-              {(activeSection === 'quantity' || activeSection === null) && ((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
-                <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', 'border-emerald-500/30 bg-emerald-500/[0.03]')}>
-                  <div 
-                    className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
-                    onClick={() => setActiveSection('quantity')}
-                  >
-                    <div className={cn('step-number step-number-done')}>
-                      <Check className="h-3 w-3" />
-                    </div>
-                    <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Quantity</label>
-                    <span className="ml-auto text-xs font-medium text-emerald-500">×{quantity}</span>
-                  </div>
-                  {activeSection === 'quantity' && (
-                    <>
-                      <div className="flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
-                        <button
-                          onClick={() => quantity > 1 && onConfigChange({ quantity: quantity - 1 })}
-                          disabled={quantity <= 1}
-                          className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed text-foreground font-semibold"
-                        >
-                          -
-                        </button>
-                        <input
-                          type="number"
-                          min="1"
-                          max="999"
-                          value={quantity}
-                          onChange={(e) => {
-                            const val = parseInt(e.target.value) || 1;
-                            onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
-                            setCalcResult(null);
-                          }}
-                          className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
-                        />
-                        <button
-                          onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
-                          className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
-                        >
-                          +
-                        </button>
-                      </div>
-                      {renderWizardControls('quantity')}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* Slicer estimates */}
-              {slicerResult ? (
-                <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
-                  <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
-                    <Sparkles className="h-4 w-4 text-primary" />
-                    Slicer Estimates
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-border/40">
-                    <div className="flex items-center gap-2 text-muted-foreground">
-                      <Clock className="h-4 w-4 shrink-0 opacity-70" />
-                      <span className="font-medium">Print Time:</span>
-                      <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">
-                        {Math.floor(slicerResult.slicer.printTimeSeconds / 3600)}h{' '}
-                        {Math.floor((slicerResult.slicer.printTimeSeconds % 3600) / 60)}m
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-muted-foreground">
-                      <Scale className="h-4 w-4 shrink-0 opacity-70" />
-                      <span className="font-medium">Mass:</span>
-                      <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.filamentGrams.toFixed(1)}g</span>
-                    </div>
-                    <div className="flex items-center gap-2 text-muted-foreground">
-                      <Ruler className="h-4 w-4 shrink-0 opacity-70" />
-                      <span className="font-medium">Filament:</span>
-                      <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.filamentMeters.toFixed(1)}m</span>
-                    </div>
-                    <div className="flex items-center gap-2 text-muted-foreground">
-                      <Layers className="h-4 w-4 shrink-0 opacity-70" />
-                      <span className="font-medium">Layers:</span>
-                      <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.layers}</span>
-                    </div>
-                  </div>
-                </div>
-              ) : status === 'ready' && slicer ? (
-                <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
-                  <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
-                    <Sparkles className="h-4 w-4 text-primary" />
-                    Slicer Estimates
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-border/40">
-                    <div className="flex items-center gap-2 text-muted-foreground">
-                      <Clock className="h-4 w-4 shrink-0 opacity-70" />
-                      <span className="font-medium">Print Time:</span>
-                      <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">
-                        {Math.floor(slicer.printTimeSeconds / 3600)}h {Math.floor((slicer.printTimeSeconds % 3600) / 60)}m
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-muted-foreground">
-                      <Scale className="h-4 w-4 shrink-0 opacity-70" />
-                      <span className="font-medium">Mass:</span>
-                      <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicer.filamentGrams}g</span>
-                    </div>
-                  </div>
-                </div>
-              ) : status === 'ready' && !slicer && !slicerResult ? (
-                <div className="rounded-xl bg-secondary/20 border border-border/30 p-3 text-xs text-muted-foreground flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-medium text-foreground tracking-wide">Slicer Estimates Unavailable</p>
-                    <p className="text-[10px] text-muted-foreground/70 mt-1">Only STL files support full slicer estimates.</p>
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Calculate button */}
-              {(!rawFile && !thumbnailUrl) ? (
-                <div className="w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-red-500/10 border border-red-500/20 text-xs">
-                  <AlertCircle className="h-4 w-4 text-red-400" />
-                  <p className="text-red-400 text-center leading-relaxed">
-                    This file's data was lost before the update. <br/>
-                    Please click the trash icon and upload a fresh file.
-                  </p>
                 </div>
               ) : (
-                <>
-                  <button
-                    id={`btn-calculate-${id}`}
-                    onClick={handleCalculate}
-                    disabled={isCalculating || activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)}
-                    className={cn(
-                      'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
-                      !isCalculating && activeSection === 'quantity' && fullWizardSteps.every(isStepValid)
-                        ? 'bg-primary hover:bg-primary/90 text-primary-foreground shadow-lg hover:shadow-[0_0_15px_rgba(239,68,68,0.4)]'
-                        : 'bg-secondary border border-border text-muted-foreground cursor-not-allowed'
-                    )}
-                  >
-                    {isCalculating ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        Analyzing &amp; Calculating…
-                      </>
-                    ) : (activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)) ? (
-                      <>
-                        <AlertCircle className="h-4 w-4" />
-                        Complete Configuration
-                      </>
-                    ) : calcResult ? (
-                      <>
-                        <RefreshCw className="h-4 w-4" />
-                        Recalculate
-                      </>
-                    ) : (
-                      <>
-                        <Calculator className="h-4 w-4" />
-                        Calculate Price
-                      </>
-                    )}
-                  </button>
+                <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
+                  <DialogTrigger asChild>
+                    <div className="w-full h-full cursor-pointer group/thumb relative">
+                      <ModelThumbnail
+                        modelUrl={thumbnailUrl}
+                        className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden pointer-events-none"
+                        rotationDeg={gatedRotationDeg}
+                      />
+                      {hasImprovingRotation && (
+                        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-bold tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 backdrop-blur-md shadow-sm pointer-events-none flex items-center gap-1 z-20">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 animate-pulse"></span>
+                          OPTIMIZED
+                        </div>
+                      )}
+                    </div>
+                  </DialogTrigger>
+                  <DialogContent className="max-w-4xl w-[90vw] h-[80vh] p-0 overflow-hidden bg-black/90 border-primary/20">
+                    <ModelViewer
+                      className="w-full h-full"
+                      fileUrl={effectiveModelUrl || thumbnailUrl}
+                      fileName={name}
+                      materialDensity={density}
+                      rotationDeg={gatedRotationDeg}
+                    />
+                  </DialogContent>
+                </Dialog>
+              )}
+            </div>
 
-                  {/* Error */}
-                  {calcError && (
-                    <div className="flex items-start gap-2 rounded-lg bg-red-500/10 border border-red-500/20 p-2.5 text-xs">
-                      <AlertCircle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
-                      <p className="text-red-400 leading-relaxed">{calcError}</p>
+            {/* Info below thumbnail: Dimensions and Volume combined */}
+            <div className="w-full px-4 py-3 flex items-center justify-between bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">
+              {/* Subtle top glow */}
+              <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-primary/30 to-transparent"></div>
+
+              {boundingBox && (
+                <div className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider flex-1">
+                  {boundingBox[0].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[1].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[2].toFixed(1)} mm
+                </div>
+              )}
+
+              {status === 'ready' && (
+                <div className="flex items-center gap-1.5 pl-2 border-l border-border/50">
+                  <span className="text-[8px] uppercase tracking-[0.1em] text-muted-foreground">Vol:</span>
+                  <span className="font-mono text-foreground font-bold text-[11px] tracking-tight">
+                    {volumeCm3 > 0 ? volumeCm3.toFixed(2) : '0.00'} <span className="text-[9px] text-muted-foreground font-normal">cm³</span>
+                  </span>
+                </div>
+              )}
+            </div>
+            {/* End of Header */}
+          </div>
+
+          {/* Body */}
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+
+
+            {/* Configuration Panel (shown when step === 'done') */}
+            {step === 'done' && isReady && (
+              <div className="p-3 space-y-2">
+
+
+
+                {/* Full DFM Report (apps/dfm's raw report) */}
+                {rawFile && (
+                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
+                    {dfmV2Loading ? (
+                      <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Running full DFM report…
+                      </div>
+                    ) : dfmV2Error ? (
+                      <p className="text-red-400">{dfmV2Error}</p>
+                    ) : dfmV2Report ? (
+                      <div className="space-y-2">
+                        <div 
+                          className="flex items-center justify-between cursor-pointer p-2 -mx-2 rounded-md hover:bg-white/5 transition-colors select-none"
+                          onClick={() => setIsDfmReportExpanded(!isDfmReportExpanded)}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className={cn(
+                              "font-semibold uppercase tracking-wider text-[11px]",
+                              dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-400" : "text-emerald-400"
+                            )}>
+                              DFM Analysis
+                            </span>
+                            {dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
+                              <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : "text-amber-400")} />
+                            ) : (
+                              <Check className="h-4 w-4 text-emerald-400 animate-blink-fast" />
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className={cn(
+                              'font-mono font-bold text-xs mr-1',
+                              dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 50 ? 'text-amber-400' : 'text-red-400',
+                            )}>
+                              {dfmV2Report.score}/100
+                            </span>
+                            <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isDfmReportExpanded ? "rotate-180" : "")} />
+                          </div>
+                        </div>
+                        {isDfmReportExpanded && (
+                          <div className="space-y-1 border-t border-white/5 pt-2">
+                            {dfmV2Report.checks.map((c) => {
+                            const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
+                            return (
+                              <div key={c.name} className="flex flex-col text-muted-foreground">
+                                <div
+                                  className={cn(
+                                    "flex items-center justify-between",
+                                    c.verdict !== 'pass' && "cursor-pointer hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
+                                  )}
+                                  onClick={() => {
+                                    if (c.verdict !== 'pass') {
+                                      setCollapsedChecks(prev => ({ ...prev, [c.name]: !collapsedChecks[c.name] }));
+                                    }
+                                  }}
+                                >
+                                  <span className="flex items-center gap-1.5">
+                                    {c.name}
+                                    {c.verdict !== 'pass' && (
+                                      <ChevronDown
+                                        className={cn(
+                                          "h-3 w-3 transition-transform duration-200",
+                                          isExpanded ? "rotate-180" : ""
+                                        )}
+                                      />
+                                    )}
+                                  </span>
+                                  <span className={cn(
+                                    c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
+                                  )}>
+                                    {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
+                                  </span>
+                                </div>
+                                {isExpanded && (
+                                  <div className={cn(
+                                    "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
+                                    c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
+                                  )}>
+                                    {c.detail}
+                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
+                                      <div className="mt-2 grid grid-cols-2 gap-2">
+                                        <div className="flex flex-col gap-1 items-center">
+                                          <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
+                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
+                                            <ModelThumbnail
+                                              modelUrl={thumbnailUrl}
+                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                            />
+                                          </div>
+                                        </div>
+                                        <div className="flex flex-col gap-1 items-center">
+                                          <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
+                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
+                                            <ModelThumbnail
+                                              modelUrl={thumbnailUrl}
+                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                              rotationDeg={[
+                                                dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
+                                                dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
+                                                dfmV2Report.auto_orient.best_orientation.rotation_z_deg
+                                              ]}
+                                            />
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
+                {/* ═══ Sequential Configuration Steps ═══ */}
+                <div className="space-y-1.5">
+
+                  {/* ── Step 1: Process ── */}
+                  {(activeSection === 'process' || activeSection === null) && (
+                    <div className={cn('rounded-lg border p-2 transition-all duration-300', isProcessSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]')}>
+                      <div
+                        className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                        onClick={() => setActiveSection('process')}
+                      >
+                        <div className={cn('step-number', isProcessSelected ? 'step-number-done' : 'step-number-active')}>
+                          {isProcessSelected ? <Check className="h-3 w-3" /> : '1'}
+                        </div>
+                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
+                        {isProcessSelected && (
+                          <span className="ml-auto text-xs font-medium text-emerald-500">{activeProcessDef?.label}</span>
+                        )}
+                      </div>
+                      {activeSection === 'process' && (
+                        <>
+                          <div className="grid grid-cols-5 gap-1.5 animate-in fade-in slide-in-from-top-2 duration-300">
+                            {PROCESS_DEFINITIONS.map((proc) => (
+                              <button
+                                key={proc.id}
+                                disabled={!proc.enabled}
+                                onClick={() => {
+                                  if (!proc.enabled) return;
+                                  setSelectedProcessId(proc.id);
+                                  setSelectedProcessMaterialId(null);
+                                  setMaterialSearchQuery('');
+                                  onConfigChange({
+                                    selectedProcessKey: proc.id,
+                                    color: proc.colors[0] || 'White',
+                                  });
+                                  setCalcResult(null);
+                                }}
+                                className={cn(
+                                  'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
+                                  !proc.enabled
+                                    ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
+                                    : selectedProcessId === proc.id
+                                      ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
+                                      : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
+                                )}
+                              >
+                                <div className="flex flex-col items-center justify-center gap-0.5">
+                                  <span>{proc.label}</span>
+                                  {!proc.enabled && (
+                                    <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
+                                      Soon
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                          {renderWizardControls('process')}
+                        </>
+                      )}
                     </div>
                   )}
-                </>
-              )}
+
+                  {/* ── Step 2: Material ── */}
+                  {(activeSection === 'material' || activeSection === null) && isProcessSelected && processSteps.includes('material') && (
+                    <div className={cn('step-reveal rounded-lg border p-2 transition-all duration-300', isMaterialSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                      <div
+                        className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                        onClick={() => setActiveSection('material')}
+                      >
+                        <div className={cn('step-number', isMaterialSelected ? 'step-number-done' : 'step-number-active')}>
+                          {isMaterialSelected ? <Check className="h-3 w-3" /> : '2'}
+                        </div>
+                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Material</label>
+                        {isMaterialSelected && (
+                          <span className="ml-auto text-xs font-medium text-emerald-500">
+                            {processMaterials.find(m => m.id === selectedProcessMaterialId)?.name}
+                          </span>
+                        )}
+                      </div>
+                      {activeSection === 'material' && (
+                        <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                          <select
+                            value={selectedProcessMaterialId || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val) {
+                                setSelectedProcessMaterialId(val);
+                                const mat = processMaterials.find(m => m.id === val);
+                                if (mat) {
+                                  const adminMat = materials.find(m => m.name.toLowerCase() === mat.name.toLowerCase());
+                                  onConfigChange({ materialId: adminMat?.id || materials[0]?.id || '1' });
+                                  setCalcResult(null);
+                                }
+                              }
+                            }}
+                            className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                          >
+                            <option value="" disabled>Select a material...</option>
+                            {processMaterials.map((mat) => (
+                              <option key={mat.id} value={mat.id}>
+                                {mat.name}
+                              </option>
+                            ))}
+                          </select>
+
+                          <div className="mt-4">
+                            {renderWizardControls('material')}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ── Step 3: Color ── */}
+                  {(activeSection === 'color' || activeSection === null) && isMaterialSelected && processSteps.includes('color') && (
+                    <div className={cn('step-reveal rounded-lg border p-2 transition-all duration-300', isColorSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                      <div
+                        className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                        onClick={() => setActiveSection('color')}
+                      >
+                        <div className={cn('step-number', isColorSelected ? 'step-number-done' : 'step-number-active')}>
+                          {isColorSelected ? <Check className="h-3 w-3" /> : '3'}
+                        </div>
+                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Color</label>
+                        {isColorSelected && (
+                          <span className="ml-auto text-xs font-medium text-emerald-500">{color}</span>
+                        )}
+                      </div>
+                      {activeSection === 'color' && (
+                        <>
+                          <div className="flex flex-wrap gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
+                            {processColors.map((c) => (
+                              <button
+                                key={c}
+                                onClick={() => {
+                                  onConfigChange({ color: c });
+                                  setCalcResult(null);
+                                }}
+                                className={cn(
+                                  'w-6 h-6 rounded-full border transition-all shadow-sm',
+                                  color === c ? 'border-primary scale-110 ring-1 ring-primary/20' : 'border-border hover:border-foreground/50'
+                                )}
+                                style={{ backgroundColor: c.toLowerCase() === 'clear' ? 'transparent' : c.toLowerCase(), border: c.toLowerCase() === 'clear' ? '1px dashed hsl(var(--border))' : undefined }}
+                                title={c}
+                              />
+                            ))}
+                          </div>
+                          {renderWizardControls('color')}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ── Step 4: Resolution / Quality ── */}
+                  {(activeSection === 'resolution' || activeSection === null) && isColorSelected && processSteps.includes('resolution') && (
+                    <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', isResolutionSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                      <div
+                        className="flex items-center gap-2 mb-1.5 cursor-pointer hover:opacity-80"
+                        onClick={() => setActiveSection('resolution')}
+                      >
+                        <div className={cn('step-number', isResolutionSelected ? 'step-number-done' : 'step-number-active')}>
+                          {isResolutionSelected ? <Check className="h-3 w-3" /> : '4'}
+                        </div>
+                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Resolution</label>
+                        {isResolutionSelected && precisionOptionId && (
+                          <span className="ml-auto text-xs font-medium text-emerald-500">
+                            {precisionOptions.find(o => o.id === precisionOptionId)?.name}
+                          </span>
+                        )}
+                      </div>
+                      {activeSection === 'resolution' && (
+                        <>
+                          <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                            <select
+                              value={precisionOptionId || ''}
+                              onChange={(e) => {
+                                onConfigChange({ precisionOptionId: e.target.value });
+                                setCalcResult(null);
+                              }}
+                              className="w-full bg-secondary/80 border border-border rounded text-[11px] p-1.5 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                            >
+                              {precisionOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.name} ({opt.layerHeight}mm)
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          {renderWizardControls('resolution')}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ── Step 5: Density / Infill ── */}
+                  {(activeSection === 'density' || activeSection === null) && isResolutionSelected && processSteps.includes('density') && (
+                    <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', isDensitySelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                      <div
+                        className="flex items-center gap-2 mb-1.5 cursor-pointer hover:opacity-80"
+                        onClick={() => setActiveSection('density')}
+                      >
+                        <div className={cn('step-number', isDensitySelected ? 'step-number-done' : 'step-number-active')}>
+                          {isDensitySelected ? <Check className="h-3 w-3" /> : '5'}
+                        </div>
+                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Density</label>
+                        {isDensitySelected && (
+                          <span className="ml-auto text-xs font-medium text-emerald-500">{infillPercent}%</span>
+                        )}
+                      </div>
+                      {activeSection === 'density' && (
+                        <>
+                          <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                            <select
+                              value={infillOptionId || 'custom'}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === 'custom') {
+                                  onConfigChange({ infillOptionId: null });
+                                } else {
+                                  const opt = infillOptions.find((o) => o.id === val);
+                                  if (opt) {
+                                    onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
+                                  }
+                                }
+                                setCalcResult(null);
+                              }}
+                              className="w-full bg-secondary/80 border border-border rounded text-[11px] p-1.5 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                            >
+                              {infillOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.name} ({opt.percent}%)
+                                </option>
+                              ))}
+                              <option value="custom">Custom Infill</option>
+                            </select>
+
+                            {!infillOptionId && (
+                              <div className="space-y-0.5 mt-1.5">
+                                <div className="flex justify-between text-[10px] text-muted-foreground">
+                                  <span>Custom Infill:</span>
+                                  <span className="font-semibold text-foreground">{infillPercent}%</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min="10"
+                                  max="100"
+                                  step="5"
+                                  value={infillPercent}
+                                  onChange={(e) => {
+                                    onConfigChange({ infillPercent: parseInt(e.target.value) });
+                                    setCalcResult(null);
+                                  }}
+                                  className="w-full h-1.5 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
+                                />
+                              </div>
+                            )}
+                          </div>
+                          {renderWizardControls('density')}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ── Final Step: Quantity ── */}
+                  {(activeSection === 'quantity' || activeSection === null) && ((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
+                    <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', 'border-emerald-500/30 bg-emerald-500/[0.03]')}>
+                      <div
+                        className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
+                        onClick={() => setActiveSection('quantity')}
+                      >
+                        <div className={cn('step-number step-number-done')}>
+                          <Check className="h-3 w-3" />
+                        </div>
+                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Quantity</label>
+                        <span className="ml-auto text-xs font-medium text-emerald-500">×{quantity}</span>
+                      </div>
+                      {activeSection === 'quantity' && (
+                        <>
+                          <div className="flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
+                            <button
+                              onClick={() => quantity > 1 && onConfigChange({ quantity: quantity - 1 })}
+                              disabled={quantity <= 1}
+                              className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed text-foreground font-semibold"
+                            >
+                              -
+                            </button>
+                            <input
+                              type="number"
+                              min="1"
+                              max="999"
+                              value={quantity}
+                              onChange={(e) => {
+                                const val = parseInt(e.target.value) || 1;
+                                onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
+                                setCalcResult(null);
+                              }}
+                              className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
+                            />
+                            <button
+                              onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
+                              className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
+                            >
+                              +
+                            </button>
+                          </div>
+                          {renderWizardControls('quantity')}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Slicer estimates */}
+                  {slicerResult ? (
+                    <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
+                      <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
+                        <Sparkles className="h-4 w-4 text-primary" />
+                        Slicer Estimates
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-border/40">
+                        <div className="flex items-center gap-2 text-muted-foreground">
+                          <Clock className="h-4 w-4 shrink-0 opacity-70" />
+                          <span className="font-medium">Print Time:</span>
+                          <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">
+                            {Math.floor(slicerResult.slicer.printTimeSeconds / 3600)}h{' '}
+                            {Math.floor((slicerResult.slicer.printTimeSeconds % 3600) / 60)}m
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-muted-foreground">
+                          <Scale className="h-4 w-4 shrink-0 opacity-70" />
+                          <span className="font-medium">Mass:</span>
+                          <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.filamentGrams.toFixed(1)}g</span>
+                        </div>
+                        <div className="flex items-center gap-2 text-muted-foreground">
+                          <Ruler className="h-4 w-4 shrink-0 opacity-70" />
+                          <span className="font-medium">Filament:</span>
+                          <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.filamentMeters.toFixed(1)}m</span>
+                        </div>
+                        <div className="flex items-center gap-2 text-muted-foreground">
+                          <Layers className="h-4 w-4 shrink-0 opacity-70" />
+                          <span className="font-medium">Layers:</span>
+                          <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicerResult.slicer.layers}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : status === 'ready' && slicer ? (
+                    <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
+                      <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
+                        <Sparkles className="h-4 w-4 text-primary" />
+                        Slicer Estimates
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-border/40">
+                        <div className="flex items-center gap-2 text-muted-foreground">
+                          <Clock className="h-4 w-4 shrink-0 opacity-70" />
+                          <span className="font-medium">Print Time:</span>
+                          <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">
+                            {Math.floor(slicer.printTimeSeconds / 3600)}h {Math.floor((slicer.printTimeSeconds % 3600) / 60)}m
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-muted-foreground">
+                          <Scale className="h-4 w-4 shrink-0 opacity-70" />
+                          <span className="font-medium">Mass:</span>
+                          <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicer.filamentGrams}g</span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : status === 'ready' && !slicer && !slicerResult ? (
+                    <div className="rounded-xl bg-secondary/20 border border-border/30 p-3 text-xs text-muted-foreground flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-medium text-foreground tracking-wide">Slicer Estimates Unavailable</p>
+                        <p className="text-[10px] text-muted-foreground/70 mt-1">Only STL files support full slicer estimates.</p>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Calculate button */}
+                  {(!rawFile && !thumbnailUrl) ? (
+                    <div className="w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-red-500/10 border border-red-500/20 text-xs">
+                      <AlertCircle className="h-4 w-4 text-red-400" />
+                      <p className="text-red-400 text-center leading-relaxed">
+                        This file's data was lost before the update. <br />
+                        Please click the trash icon and upload a fresh file.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        id={`btn-calculate-${id}`}
+                        onClick={handleCalculate}
+                        disabled={isCalculating || activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)}
+                        className={cn(
+                          'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
+                          !isCalculating && activeSection === 'quantity' && fullWizardSteps.every(isStepValid)
+                            ? 'bg-primary hover:bg-primary/90 text-primary-foreground shadow-lg hover:shadow-[0_0_15px_rgba(239,68,68,0.4)]'
+                            : 'bg-secondary border border-border text-muted-foreground cursor-not-allowed'
+                        )}
+                      >
+                        {isCalculating ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Analyzing &amp; Calculating…
+                          </>
+                        ) : (activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)) ? (
+                          <>
+                            <AlertCircle className="h-4 w-4" />
+                            Complete Configuration
+                          </>
+                        ) : calcResult ? (
+                          <>
+                            <RefreshCw className="h-4 w-4" />
+                            Recalculate
+                          </>
+                        ) : (
+                          <>
+                            <Calculator className="h-4 w-4" />
+                            Calculate Price
+                          </>
+                        )}
+                      </button>
+
+                      {/* Error */}
+                      {calcError && (
+                        <div className="flex items-start gap-2 rounded-lg bg-red-500/10 border border-red-500/20 p-2.5 text-xs">
+                          <AlertCircle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
+                          <p className="text-red-400 leading-relaxed">{calcError}</p>
+                        </div>
+                      )}
+                    </>
+                  )}
 
               {/* Price breakdown mini-panel */}
               {calcResult && (
@@ -1228,161 +1324,120 @@ export function InlinePartCard({
                     <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                   </div>
                 </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Analyzing / Error state when step=done but status not ready */}
-        {step === 'done' && !isReady && (
-          <div className="flex flex-col items-center justify-center flex-1 p-8 gap-2">
-            {status === 'analyzing' && (
-              <>
-                <Loader2 className="h-8 w-8 text-primary animate-spin" />
-                <p className="text-sm text-muted-foreground">Analyzing file…</p>
-              </>
+                  )}
+                </div>
+              </div>
             )}
-            {status === 'error' && (
-              <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
+
+            {/* Analyzing / Error state when step=done but status not ready */}
+            {step === 'done' && !isReady && (
+              <div className="flex flex-col items-center justify-center flex-1 p-8 gap-2">
+                {status === 'analyzing' && (
+                  <>
+                    <Loader2 className="h-8 w-8 text-primary animate-spin" />
+                    <p className="text-sm text-muted-foreground">Analyzing file…</p>
+                  </>
+                )}
+                {status === 'error' && (
+                  <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
+                )}
+              </div>
             )}
           </div>
-        )}
-      </div>
 
-      {/* ── Footer: Price + Place Order / Get Help ─── */}
-      {step === 'done' && isReady && (
-        <div className="mt-auto border-t border-border bg-card/90">
+          {/* ── Footer: Price + Place Order / Get Help ─── */}
+          {step === 'done' && isReady && (
+            <div className="mt-auto border-t border-border bg-card/90">
 
-          {/* Price row */}
-          {calcResult && (
-            <div
-              className={cn(
-                'px-4 py-2.5 transition-all duration-300',
-                isCalculating
-                  ? 'bg-primary/10 shadow-[inset_0_0_0_1px_rgba(var(--primary-rgb),0.2)]'
-                  : 'bg-secondary/40'
+              {/* Price row */}
+              {calcResult && (
+                <div
+                  className={cn(
+                    'px-4 py-2.5 transition-all duration-300',
+                    isCalculating
+                      ? 'bg-primary/10 shadow-[inset_0_0_0_1px_rgba(var(--primary-rgb),0.2)]'
+                      : 'bg-secondary/40'
+                  )}
+                >
+                  <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
+                  <div className="flex items-end gap-3 mt-0.5">
+                    <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-foreground">
+                      ₹{animatedTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground font-medium pb-1">
+                      ₹{animatedUnit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / part
+                    </span>
+                  </div>
+                </div>
               )}
-            >
-              <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
-              <div className="flex items-end gap-3 mt-0.5">
-                <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-foreground">
-                  ₹{animatedTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                </span>
-                <span className="text-[11px] text-muted-foreground font-medium pb-1">
-                  ₹{animatedUnit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / part
-                </span>
+
+              {isCalculating && (
+                <div className="flex items-center gap-2 px-4 py-1.5 border-t border-cyan-500/20 bg-cyan-500/5 text-[11px] text-cyan-300">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Contacting slicer &amp; pricing services…
+                </div>
+              )}
+
+              {/* DFM<50 warning — Confirm is disabled, Get Help is the live CTA */}
+              {isDfmFail && (
+                <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
+                  <p className="text-xs text-red-400">
+                    DFM score {dfmScore}/100 — too low to auto-quote. Use <span className="font-semibold">Get Help</span> for manual review.
+                  </p>
+                </div>
+              )}
+
+              {/* Action buttons */}
+              <div className="grid grid-cols-2 border-t border-border">
+                {/* Confirm */}
+                <button
+                  onClick={onPlaceOrder}
+                  disabled={!calcResult || isDfmFail}
+                  title={isDfmFail ? `DFM score ${dfmScore}/100 is below the auto-quote threshold — use Get Help instead` : undefined}
+                  className={cn(
+                    'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
+                    calcResult && !isDfmFail
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                      : 'bg-secondary text-muted-foreground cursor-not-allowed'
+                  )}
+                >
+                  <Check className="h-4 w-4" />
+                  Confirm
+                </button>
+
+                {/* Get Help */}
+                <button
+                  onClick={onGetHelp}
+                  disabled={isHelpLoading || projectStatus === 'needs_help' || projectStatus === 'in_review'}
+                  className={cn(
+                    'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all',
+                    isHelpLoading
+                      ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
+                      : projectStatus === 'needs_help' || projectStatus === 'in_review'
+                        ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
+                        : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
+                  )}
+                >
+                  {isHelpLoading ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
+                      Submitting...
+                    </>
+                  ) : projectStatus === 'needs_help' || projectStatus === 'in_review' ? (
+                    <>
+                      <Check className="h-4 w-4 text-amber-400" />
+                      Help Requested
+                    </>
+                  ) : (
+                    <>
+                      <HelpCircle className="h-4 w-4" />
+                      Get Help
+                    </>
+                  )}
+                </button>
               </div>
             </div>
-          )}
-
-          {/* DFM<50 warning — Confirm is disabled, Get Help is the live CTA */}
-          {isDfmFail && (
-            <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
-              <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
-              <p className="text-xs text-red-400">
-                DFM score {dfmScore}/100 — too low to auto-quote. Use <span className="font-semibold">Get Help</span> for manual review.
-              </p>
-            </div>
-          )}
-
-          {/* Action buttons */}
-          <div className="grid grid-cols-2 border-t border-border">
-            {/* Confirm */}
-            <button
-              onClick={onPlaceOrder}
-              disabled={!calcResult || isDfmFail}
-              title={isDfmFail ? `DFM score ${dfmScore}/100 is below the auto-quote threshold — use Get Help instead` : undefined}
-              className={cn(
-                'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                calcResult && !isDfmFail
-                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                  : 'bg-secondary text-muted-foreground cursor-not-allowed'
-              )}
-            >
-              <Check className="h-4 w-4" />
-              Confirm
-            </button>
-
-            {/* Get Help */}
-            <button
-              onClick={onGetHelp}
-              disabled={isHelpLoading || projectStatus === 'needs_help' || projectStatus === 'in_review'}
-              className={cn(
-                'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all',
-                isHelpLoading
-                  ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
-                  : projectStatus === 'needs_help' || projectStatus === 'in_review'
-                    ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
-                    : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
-              )}
-            >
-              {isHelpLoading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
-                  Submitting...
-                </>
-              ) : projectStatus === 'needs_help' || projectStatus === 'in_review' ? (
-                <>
-                  <Check className="h-4 w-4 text-amber-400" />
-                  Help Requested
-                </>
-              ) : (
-                <>
-                  <HelpCircle className="h-4 w-4" />
-                  Get Help
-                </>
-              )}
-            </button>
-          </div>
-
-          {isCalculating && (
-            <div className="flex items-center gap-2 px-4 py-1.5 border-t border-cyan-500/20 bg-cyan-500/5 text-[11px] text-cyan-300">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              Contacting slicer &amp; pricing services…
-            </div>
-          )}
-        </div>
-      )}
-      </div>
-
-      {/* BACK FACE (3D Viewer) */}
-        <div 
-          className="absolute inset-0 w-full h-full rounded-xl border border-border bg-card flex flex-col shadow-card overflow-hidden [backface-visibility:hidden] [transform:rotateY(180deg)]"
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          onPointerDown={(e) => {
-            if (e.button === 2) {
-              rightClickStartRef.current = { x: e.clientX, y: e.clientY };
-            }
-          }}
-          onPointerUp={(e) => {
-            if (e.button === 2 && rightClickStartRef.current) {
-              const dx = e.clientX - rightClickStartRef.current.x;
-              const dy = e.clientY - rightClickStartRef.current.y;
-              const distance = Math.sqrt(dx * dx + dy * dy);
-              if (distance < 5) {
-                setIs3DActive(false);
-              }
-              rightClickStartRef.current = null;
-            }
-          }}
-        >
-          {/* Render ModelViewer when 3D is active so we don't crash WebGL by having 20 canvases */}
-          {is3DActive && (
-            <ModelViewer
-              className="w-full h-full"
-              fileUrl={effectiveModelUrl || thumbnailUrl}
-              fileName={name}
-              materialDensity={density}
-              rotationDeg={localDfm?.auto_orient?.best_orientation && localDfm.auto_orient.improvement_percent > 0 ? [
-                localDfm.auto_orient.best_orientation.rotation_x_deg,
-                localDfm.auto_orient.best_orientation.rotation_y_deg,
-                localDfm.auto_orient.best_orientation.rotation_z_deg
-              ] : undefined}
-              onClose={() => setIs3DActive(false)}
-            />
           )}
         </div>
 
