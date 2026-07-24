@@ -330,17 +330,7 @@ export default function CustomerHomePage() {
 
       geometryHashes.current.add(result.geometryHash);
       const localBlobUrl = URL.createObjectURL(fileWithStatus.file);
-
-      // Run DFM analysis for STL files (non-blocking — if DFM fails, we continue without it)
-      let dfmResult = undefined;
       const ext = fileWithStatus.file.name.split('.').pop()?.toLowerCase();
-      if (ext === 'stl') {
-        try {
-          dfmResult = await analyzeDFM(fileWithStatus.file);
-        } catch (dfmErr) {
-          console.warn('DFM analysis failed (non-blocking):', dfmErr);
-        }
-      }
 
       const analyzed: AnalyzedFile = {
         id: fileWithStatus.id,
@@ -355,9 +345,9 @@ export default function CustomerHomePage() {
         surfaceAreaMm2: result.surfaceAreaMm2,
         boundingBox: result.boundingBox,
         triangleCount: result.triangleCount,
-        isManifold: dfmResult ? dfmResult.manifold.is_manifold : result.isManifold,
+        isManifold: result.isManifold,
         analysisStatus: 'ready',
-        dfm: dfmResult ?? undefined,
+        dfm: undefined,
       };
 
       setFiles((prev) =>
@@ -367,6 +357,25 @@ export default function CustomerHomePage() {
             : f
         )
       );
+
+      // Run DFM in the background — the card is already visible with a real
+      // model preview and geometry by this point (local analysis above is
+      // synchronous/fast); DFM's network round-trip no longer blocks that.
+      // Patches the already-added job item once it resolves, or leaves it
+      // without a dfm badge on failure (matches the previous non-blocking
+      // intent, just no longer serialized in front of card creation).
+      if (ext === 'stl') {
+        analyzeDFM(fileWithStatus.file)
+          .then((dfmResult) => {
+            useCustomerJobStore.getState().updateFileInJob(fileWithStatus.id, {
+              dfm: dfmResult,
+              isManifold: dfmResult.manifold.is_manifold,
+            });
+          })
+          .catch((dfmErr) => {
+            console.warn('DFM analysis failed (non-blocking):', dfmErr);
+          });
+      }
 
       // 3. Save to local IndexedDB cache and Upload to Supabase silently in the background
       LocalFileCache.saveFile(fileWithStatus.id, fileWithStatus.file).catch(console.warn);
@@ -800,6 +809,7 @@ export default function CustomerHomePage() {
             unitPrice: i.pricing?.unitPrice,
             totalPrice: i.pricing?.totalPrice,
             fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
+            dfm: i.file.dfm,
           };
         });
 

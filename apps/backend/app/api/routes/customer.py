@@ -20,9 +20,10 @@ Additional CRUD:
 
 import logging
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
+from app.api.routes.auth import require_role
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -585,7 +586,7 @@ class OrderStatusUpdate(BaseModel):
     status: str   # placed | confirmed | in_production | quality_check | ready | shipped | delivered
 
 
-@router.patch("/orders/{order_id}/status")
+@router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def update_order_status(order_id: str, body: OrderStatusUpdate):
     """Update the status of an order (called by internal ops team)."""
     valid_statuses = {"placed", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"}

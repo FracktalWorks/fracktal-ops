@@ -1,8 +1,34 @@
 """
 Composite scoring — combines all check results into a single 0-100 score,
 a Pass/Warn/Fail verdict per check, and a plain-English recommendation list.
-Same spirit as apps/dfm/dfm_logic.py::run_full_analysis, extended for the
-larger check set and rescaled from 0.0-1.0 to 0-100.
+
+Partitioned by priority category, not a flat point-per-check tally: each
+category gets a fixed weight of the 100-point budget, and each check inside
+a category contributes a 0-1 severity fraction. A category's total severity
+is the SUM of its checks' fractions, capped at 1.0 (full budget) -- so a
+category's contribution can never exceed its own weight no matter how many
+checks inside it fire, which matters because several checks correlate on
+the same underlying geometry (e.g. Overhang, Trapped Overhang, and Bridge
+Span can all fire on the same overhanging feature -- see HOW_IT_WORKS.md
+§5 for the concrete example that motivated this design: one physical defect
+was previously counted 3 times, nearly crossing the DFM<50 auto-quote gate
+in apps/backend/app/api/routes/projects.py on its own).
+
+Category weights (sum to 100, ordered by priority):
+  Structural Integrity (40) -- Mesh Integrity, Trapped Cavities. An absolute
+    print blocker: nothing else matters if the geometry itself isn't sound.
+  Printability / Support Risk (30) -- Overhang, Trapped Overhang, Bridge
+    Span, Cavity Access. Whether this can actually be printed/finished with
+    a real support strategy.
+  Dimensional (20) -- Wall Thickness, Build Volume. Physical constraints
+    independent of support strategy.
+  Advisory / Durability (10) -- Sharp Corners, Warping Risk. Doesn't block
+    printing; affects long-term part quality/strength only.
+
+Every check's `detail` follows a "Found: ... / Limit: ... / Action: ..."
+format (adopted from a parallel PR merged into main) so a user can see the
+measured value, the threshold it's judged against, and what to do about it
+in one line, not just a bare number.
 """
 
 from typing import List, Optional
@@ -13,8 +39,16 @@ from models import (
     CheckSummary,
     MeshIntegrityResult,
     OverhangResult,
+    SharpCornerResult,
+    SupportRiskResult,
     ThinWallResult,
+    WarpingRiskResult,
 )
+
+WEIGHT_STRUCTURAL = 40.0
+WEIGHT_SUPPORT = 30.0
+WEIGHT_DIMENSIONAL = 20.0
+WEIGHT_ADVISORY = 10.0
 
 
 def build_report_summary(
@@ -22,103 +56,81 @@ def build_report_summary(
     overhang: OverhangResult,
     thin_wall: ThinWallResult,
     cavity: CavityResult,
+    support_risk: Optional[SupportRiskResult],
+    warping_risk: Optional[WarpingRiskResult],
+    sharp_corners: Optional[SharpCornerResult],
     build_volume: Optional[BuildVolumeResult],
     thin_wall_limit_mm: float,
 ) -> tuple[int, List[CheckSummary], List[str]]:
-    score = 100.0
     checks: List[CheckSummary] = []
     recommendations: List[str] = []
 
-    # ── Mesh integrity ──────────────────────────────────────────────────────
     if not mesh_integrity.is_valid_format:
-        return 0, [CheckSummary(name="Mesh Integrity", verdict="fail", detail="Found: File could not be parsed as STL.\nRequired: A valid binary or ASCII STL file.")], [
+        return 0, [CheckSummary(
+            name="Mesh Integrity", verdict="fail",
+            detail="Found: File could not be parsed as STL.\nRequired: A valid binary or ASCII STL file.",
+        )], [
             "⛔ CRITICAL: The uploaded file could not be read as a valid STL. Re-export and try again."
         ]
 
+    structural_severity = 0.0
+    support_severity = 0.0
+    dimensional_severity = 0.0
+    advisory_severity = 0.0
+
+    # ══ STRUCTURAL (40) ══════════════════════════════════════════════════════
+
+    # ── Mesh integrity ──
     if not mesh_integrity.is_manifold:
-        score -= 40
-        checks.append(CheckSummary(name="Mesh Integrity", verdict="fail", detail="Found: Mesh is not manifold (has holes or open edges).\nRequired: The model must be perfectly watertight (0 holes).\nAction: Repair the model using Netfabb, MeshMixer, or your slicer's repair feature."))
+        structural_severity += 1.0
+        checks.append(CheckSummary(
+            name="Mesh Integrity", verdict="fail",
+            detail="Found: Mesh is not manifold (non-manifold edges and/or holes).\n"
+                   "Required: The model must be perfectly watertight (0 holes, 0 non-manifold edges).\n"
+                   "Action: Repair the model using Netfabb, MeshMixer, or your slicer's repair feature.",
+        ))
         recommendations.append(
             "⛔ CRITICAL: Mesh is not manifold. Repair the model before printing "
             "(Netfabb, MeshMixer, or your slicer's repair feature)."
         )
     else:
-        detail = "Watertight, consistent winding, no degenerate faces."
+        detail = "Found: Watertight, consistent winding, no degenerate faces."
         verdict = "pass"
         if mesh_integrity.has_inverted_normals:
-            score -= 10
+            structural_severity += 0.25
             verdict = "warn"
-            detail = "Found: Some face normals are inverted (pointing inwards).\nRequired: All surface normals must point outwards.\nAction: Recalculate normals in your CAD software."
+            detail = (
+                "Found: Some face normals are inverted (pointing inwards).\n"
+                "Required: All surface normals must point outwards.\n"
+                "Action: Recalculate normals in your CAD software."
+            )
             recommendations.append("⚠️ Face normals are inconsistent. Recalculate normals in your CAD software.")
         if mesh_integrity.degenerate_face_count > 0:
-            score -= 5
+            structural_severity += 0.15
             verdict = "warn"
-            detail = f"Found: {mesh_integrity.degenerate_face_count} degenerate triangles (zero area).\nRequired: 0 degenerate triangles for a clean mesh.\nAction: Clean up the mesh."
+            detail = (
+                f"Found: {mesh_integrity.degenerate_face_count} degenerate (zero-area) triangle(s).\n"
+                "Required: 0 degenerate triangles for a clean mesh.\n"
+                "Action: Clean up the mesh in your CAD/mesh editor."
+            )
             recommendations.append(
                 f"⚠️ Found {mesh_integrity.degenerate_face_count} degenerate triangles. Clean up the mesh."
             )
         checks.append(CheckSummary(name="Mesh Integrity", verdict=verdict, detail=detail))
 
-    # ── Overhang ─────────────────────────────────────────────────────────────
-    if overhang.overhang_percentage > 50:
-        score -= 25
-        checks.append(CheckSummary(
-            name="Overhang", verdict="fail",
-            detail=f"Found: {overhang.overhang_percentage:.1f}% overhang area (angles > {overhang.threshold_angle_deg}°).\nLimit: Maximum 50.0% overhang allowed without supports.\nAction: Enable support structures or re-orient the model.",
-        ))
-        recommendations.append(
-            f"⚠️ High overhang detected ({overhang.overhang_percentage:.1f}% of surface). "
-            "Enable support structures or re-orient the model."
-        )
-    elif overhang.overhang_percentage > 25:
-        score -= 10
-        checks.append(CheckSummary(
-            name="Overhang", verdict="warn",
-            detail=f"Found: {overhang.overhang_percentage:.1f}% overhang area (angles > {overhang.threshold_angle_deg}°).\nLimit: Less than 25.0% overhang is recommended.\nAction: Consider adding supports or re-orienting.",
-        ))
-        recommendations.append(f"ℹ️ Moderate overhang detected ({overhang.overhang_percentage:.1f}%). Consider supports.")
-    else:
-        checks.append(CheckSummary(
-            name="Overhang", verdict="pass",
-            detail=f"Found: {overhang.overhang_percentage:.1f}% overhang area (angles > {overhang.threshold_angle_deg}°).",
-        ))
+    # Info-level nudge only -- doesn't affect score or verdict.
+    if mesh_integrity.unit_scale_warning:
+        recommendations.append(f"ℹ️ {mesh_integrity.unit_scale_warning}")
 
-    # ── Thin wall ────────────────────────────────────────────────────────────
-    if thin_wall.has_thin_walls:
-        if thin_wall.thin_wall_percentage > 20:
-            score -= 20
-            checks.append(CheckSummary(
-                name="Wall Thickness", verdict="fail",
-                detail=f"Found: Minimum wall thickness of {thin_wall.min_wall_thickness_mm:.2f}mm ({thin_wall.thin_wall_percentage:.1f}% of model is too thin).\nLimit: Minimum {thin_wall_limit_mm}mm required.\nAction: Thicken walls to avoid fragile parts or printing failures.",
-            ))
-            recommendations.append(
-                f"⛔ Significant thin walls ({thin_wall.thin_wall_percentage:.1f}% of sampled points below "
-                f"{thin_wall_limit_mm}mm). Thicken walls to at least the nozzle diameter."
-            )
-        elif thin_wall.thin_wall_percentage > 5:
-            score -= 10
-            checks.append(CheckSummary(
-                name="Wall Thickness", verdict="warn",
-                detail=f"Found: Minimum wall thickness of {thin_wall.min_wall_thickness_mm:.2f}mm ({thin_wall.thin_wall_percentage:.1f}% of model is too thin).\nLimit: Minimum {thin_wall_limit_mm}mm recommended.\nAction: These areas may be fragile or fail to print properly.",
-            ))
-            recommendations.append(f"⚠️ Some thin wall features found (min {thin_wall.min_wall_thickness_mm:.2f}mm).")
-        else:
-            score -= 5
-            checks.append(CheckSummary(
-                name="Wall Thickness", verdict="warn",
-                detail=f"Found: Minimum wall thickness of {thin_wall.min_wall_thickness_mm:.2f}mm ({thin_wall.thin_wall_percentage:.1f}% of model is too thin).\nLimit: Minimum {thin_wall_limit_mm}mm recommended.",
-            ))
-            recommendations.append(f"ℹ️ Minor thin wall features (min {thin_wall.min_wall_thickness_mm:.2f}mm).")
-    else:
-        checks.append(CheckSummary(name="Wall Thickness", verdict="pass", detail=f"Found: Minimum wall thickness of {thin_wall.min_wall_thickness_mm:.2f}mm."))
-
-    # ── Cavity ───────────────────────────────────────────────────────────────
+    # ── Trapped Cavities (fully sealed void -- a geometric soundness issue,
+    # not a support-strategy one) ──
     if cavity.has_trapped_cavity:
-        deduction = min(15 + 5 * (cavity.cavity_count - 1), 35)
-        score -= deduction
+        structural_severity += min(1.0, 0.4 + 0.1 * (cavity.cavity_count - 1))
         checks.append(CheckSummary(
             name="Trapped Cavities", verdict="fail",
-            detail=f"Found: {cavity.cavity_count} fully-enclosed cavity(ies) totaling {cavity.total_trapped_volume_mm3:.0f}mm³.\nLimit: 0 enclosed cavities required.\nAction: Add a drain/escape hole or fill the cavity to prevent trapping material.",
+            detail=f"Found: {cavity.cavity_count} fully-enclosed cavity(ies) totaling {cavity.total_trapped_volume_mm3:.0f}mm³.\n"
+                   "Required: 0 enclosed cavities with no escape hole.\n"
+                   "Action: Add a drain/escape hole or fill the cavity.",
         ))
         recommendations.append(
             f"⛔ Found {cavity.cavity_count} fully-enclosed hollow section(s) with no escape hole "
@@ -127,19 +139,213 @@ def build_report_summary(
     else:
         checks.append(CheckSummary(name="Trapped Cavities", verdict="pass", detail="Found: 0 enclosed cavities."))
 
-    # ── Build volume (only if bed dimensions were supplied) ────────────────
+    # ══ PRINTABILITY / SUPPORT RISK (30) ═════════════════════════════════════
+
+    # ── Overhang ──
+    if overhang.overhang_percentage > 50:
+        support_severity += 0.7
+        checks.append(CheckSummary(
+            name="Overhang", verdict="fail",
+            detail=f"Found: {overhang.overhang_percentage:.1f}% of surface needs support (angles > {overhang.threshold_angle_deg}°).\n"
+                   "Limit: Under 50.0% overhang recommended without heavy support use.\n"
+                   "Action: Enable support structures or re-orient the model.",
+        ))
+        recommendations.append(
+            f"⚠️ High overhang detected ({overhang.overhang_percentage:.1f}% of surface). "
+            "Enable support structures or re-orient the model."
+        )
+    elif overhang.overhang_percentage > 25:
+        support_severity += 0.3
+        checks.append(CheckSummary(
+            name="Overhang", verdict="warn",
+            detail=f"Found: {overhang.overhang_percentage:.1f}% of surface needs support (angles > {overhang.threshold_angle_deg}°).\n"
+                   "Limit: Under 25.0% overhang recommended.\n"
+                   "Action: Consider adding supports or re-orienting.",
+        ))
+        recommendations.append(f"ℹ️ Moderate overhang detected ({overhang.overhang_percentage:.1f}%). Consider supports.")
+    else:
+        checks.append(CheckSummary(
+            name="Overhang", verdict="pass",
+            detail=f"Found: {overhang.overhang_percentage:.1f}% of surface needs support.",
+        ))
+
+    # ── Cavity access (a real opening exists, but it's too narrow to use).
+    # Uses narrow_opening_count (the TRUE total), NOT len(narrow_openings) --
+    # that list is capped at 20 for payload size, so a mesh with 200 narrow
+    # openings would otherwise score identically to one with 20. ──
+    if cavity.narrow_openings:
+        count = cavity.narrow_opening_count
+        support_severity += min(0.6, 0.3 + 0.1 * (count - 1))
+        worst = cavity.narrow_openings[0]
+        checks.append(CheckSummary(
+            name="Cavity Access", verdict="warn",
+            detail=f"Found: {count} narrow opening(s) — e.g. {worst.estimated_diameter_mm:.1f}mm wide into a "
+                   f"{worst.estimated_depth_mm:.0f}mm-deep cavity.\n"
+                   "Required: Openings should be wide enough to drain material and admit a support-removal tool.\n"
+                   "Action: Widen the opening or add another.",
+        ))
+        recommendations.append(
+            f"⚠️ Found {count} opening(s) too narrow for their cavity depth "
+            "(can't drain resin/powder or fit a support-removal tool through). Widen the opening or add another."
+        )
+    else:
+        checks.append(CheckSummary(name="Cavity Access", verdict="pass", detail="Found: No narrow/inaccessible openings detected."))
+
+    # ── Trapped/unsupportable overhang (O4) -- a support column can never
+    # reach this face from below in this orientation, regardless of how much
+    # support material is used. The single most severe printability issue in
+    # this category. Uses trapped_overhang_count (the TRUE total), NOT
+    # len(trapped_overhangs) -- same capped-list pitfall as Cavity Access. ──
+    if support_risk is not None and support_risk.has_trapped_overhang:
+        count = support_risk.trapped_overhang_count
+        support_severity += min(1.0, 0.6 + 0.15 * (count - 1))
+        checks.append(CheckSummary(
+            name="Trapped Overhang", verdict="fail",
+            detail=f"Found: {count} overhang face(s) blocked from the build plate by other geometry.\n"
+                   "Required: Every overhang must be reachable by a support column in this orientation.\n"
+                   "Action: Re-orient the part or redesign this feature.",
+        ))
+        recommendations.append(
+            f"⛔ {count} overhang region(s) can't be reached by a support column in this orientation "
+            "(other solid geometry is in the way). Re-orient the part or redesign this feature."
+        )
+    elif support_risk is not None:
+        checks.append(CheckSummary(name="Trapped Overhang", verdict="pass", detail="Found: Every overhang can be reached by a support column."))
+
+    # ── Bridge span (O3) -- many bridges print fine with good cooling, so
+    # this contributes less severity than a fully trapped overhang. Uses
+    # bridge_count (the TRUE total), NOT len(bridges). ──
+    if support_risk is not None and support_risk.has_bridge_risk:
+        count = support_risk.bridge_count
+        worst = support_risk.bridges[0]
+        support_severity += min(0.5, 0.25 + 0.1 * (count - 1))
+        checks.append(CheckSummary(
+            name="Bridge Span", verdict="warn",
+            detail=f"Found: {count} bridge(s) — longest spans {worst.span_mm:.0f}mm unsupported.\n"
+                   "Limit: Spans beyond this material's bridging distance sag without support.\n"
+                   "Action: Add supports, split the model, or re-orient to shorten the span.",
+        ))
+        recommendations.append(
+            f"⚠️ {count} unsupported horizontal span(s) found (longest {worst.span_mm:.0f}mm). "
+            "Add supports, split the model, or re-orient to shorten the span."
+        )
+    elif support_risk is not None:
+        checks.append(CheckSummary(name="Bridge Span", verdict="pass", detail="Found: No unsupported spans beyond this material's bridging limit."))
+
+    # ══ DIMENSIONAL (20) ══════════════════════════════════════════════════════
+
+    # ── Thin wall ──
+    if thin_wall.has_thin_walls:
+        if thin_wall.thin_wall_percentage > 20:
+            dimensional_severity += 0.8
+            checks.append(CheckSummary(
+                name="Wall Thickness", verdict="fail",
+                detail=f"Found: Minimum wall thickness {thin_wall.min_wall_thickness_mm:.2f}mm "
+                       f"({thin_wall.thin_wall_percentage:.1f}% of sampled points too thin).\n"
+                       f"Limit: Minimum {thin_wall_limit_mm}mm required.\n"
+                       "Action: Thicken walls to at least the nozzle diameter.",
+            ))
+            recommendations.append(
+                f"⛔ Significant thin walls ({thin_wall.thin_wall_percentage:.1f}% of sampled points below "
+                f"{thin_wall_limit_mm}mm). Thicken walls to at least the nozzle diameter."
+            )
+        elif thin_wall.thin_wall_percentage > 5:
+            dimensional_severity += 0.4
+            checks.append(CheckSummary(
+                name="Wall Thickness", verdict="warn",
+                detail=f"Found: Minimum wall thickness {thin_wall.min_wall_thickness_mm:.2f}mm "
+                       f"({thin_wall.thin_wall_percentage:.1f}% of sampled points too thin).\n"
+                       f"Limit: Minimum {thin_wall_limit_mm}mm recommended.\n"
+                       "Action: These areas may be fragile or fail to print cleanly.",
+            ))
+            recommendations.append(f"⚠️ Some thin wall features found (min {thin_wall.min_wall_thickness_mm:.2f}mm).")
+        else:
+            dimensional_severity += 0.15
+            checks.append(CheckSummary(
+                name="Wall Thickness", verdict="warn",
+                detail=f"Found: Minimum wall thickness {thin_wall.min_wall_thickness_mm:.2f}mm "
+                       f"({thin_wall.thin_wall_percentage:.1f}% of sampled points marginally thin).\n"
+                       f"Limit: Minimum {thin_wall_limit_mm}mm recommended.",
+            ))
+            recommendations.append(f"ℹ️ Minor thin wall features (min {thin_wall.min_wall_thickness_mm:.2f}mm).")
+    else:
+        checks.append(CheckSummary(name="Wall Thickness", verdict="pass", detail=f"Found: Minimum wall thickness {thin_wall.min_wall_thickness_mm:.2f}mm."))
+
+    # ── Build volume (only if bed dimensions were supplied) ──
     if build_volume is not None:
         if not build_volume.fits:
-            score -= 30
+            dimensional_severity += 1.0
             checks.append(CheckSummary(
                 name="Build Volume", verdict="fail",
-                detail=f"Found: Part dimensions {build_volume.part_dimensions_mm}mm.\nLimit: Maximum bed size {build_volume.bed_dimensions_mm}mm.\nAction: Scale the model, split it, or use a larger printer.",
+                detail=f"Found: Part dimensions {build_volume.part_dimensions_mm}mm.\n"
+                       f"Limit: Bed size {build_volume.bed_dimensions_mm}mm (no orientation fits).\n"
+                       "Action: Scale the model, split it, or use a larger printer.",
             ))
             recommendations.append(
                 "⛔ Part does not fit the build volume on any orientation. Split the model or choose a larger printer."
             )
         else:
-            checks.append(CheckSummary(name="Build Volume", verdict="pass", detail=f"Found: Part fits within bed size {build_volume.bed_dimensions_mm}mm."))
+            checks.append(CheckSummary(
+                name="Build Volume", verdict="pass",
+                detail=f"Found: Part fits within bed size {build_volume.bed_dimensions_mm}mm.",
+            ))
+
+    # ══ ADVISORY / DURABILITY (10) ═══════════════════════════════════════════
+
+    # ── Warping risk (S3) ──
+    if warping_risk is not None and warping_risk.has_warping_risk:
+        advisory_severity += 0.4
+        checks.append(CheckSummary(
+            name="Warping Risk", verdict="warn",
+            detail=f"Found: Largest flat base {warping_risk.largest_flat_base_area_mm2:.0f}mm².\n"
+                   f"Limit: {warping_risk.safe_area_threshold_mm2:.0f}mm² safe threshold for this material.\n"
+                   "Action: Use a brim/raft, an enclosure, or add mouse-ear anchors to reduce corner lifting.",
+        ))
+        recommendations.append(
+            f"⚠️ Large flat base ({warping_risk.largest_flat_base_area_mm2:.0f}mm²) on a shrinkage-prone "
+            "material — use a brim/raft, an enclosure, or add mouse-ear anchors to reduce corner lifting."
+        )
+    elif warping_risk is not None:
+        checks.append(CheckSummary(name="Warping Risk", verdict="pass", detail="Found: Flat base area is within a safe range for this material."))
+
+    # ── Sharp corners / fillets ──
+    if sharp_corners is not None and sharp_corners.has_sharp_corners:
+        if sharp_corners.sharp_corner_percentage > 15:
+            advisory_severity += 0.6
+            checks.append(CheckSummary(
+                name="Sharp Corners", verdict="warn",
+                detail=f"Found: {sharp_corners.corner_count} unfilleted internal corner(s).\n"
+                       "Required: Internal corners should carry a fillet to avoid stress concentration.\n"
+                       "Action: Add fillets to reduce crack-initiation risk.",
+            ))
+            recommendations.append(
+                f"⚠️ {sharp_corners.corner_count} sharp internal corner(s) detected — these are stress "
+                "concentration points. Add fillets to reduce crack-initiation risk."
+            )
+        else:
+            advisory_severity += 0.25
+            checks.append(CheckSummary(
+                name="Sharp Corners", verdict="warn",
+                detail=f"Found: {sharp_corners.corner_count} minor unfilleted internal corner(s).\n"
+                       "Action: Consider a fillet if this part will see mechanical load.",
+            ))
+            recommendations.append(
+                f"ℹ️ {sharp_corners.corner_count} minor sharp internal corner(s) found — consider a fillet "
+                "if this part will see mechanical load."
+            )
+    elif sharp_corners is not None:
+        checks.append(CheckSummary(name="Sharp Corners", verdict="pass", detail="Found: No unfilleted sharp internal corners detected."))
+
+    # ══ Composite ═════════════════════════════════════════════════════════════
+    # Each category's severity is capped at 1.0 (its full budget) BEFORE being
+    # weighted -- this is what stops several correlated checks (e.g. Overhang +
+    # Trapped Overhang + Bridge Span all firing on the same feature) from
+    # stacking past what that category could ever fairly contribute.
+    score = 100.0
+    score -= min(1.0, structural_severity) * WEIGHT_STRUCTURAL
+    score -= min(1.0, support_severity) * WEIGHT_SUPPORT
+    score -= min(1.0, dimensional_severity) * WEIGHT_DIMENSIONAL
+    score -= min(1.0, advisory_severity) * WEIGHT_ADVISORY
 
     score_int = max(round(score), 0)
     if not recommendations:

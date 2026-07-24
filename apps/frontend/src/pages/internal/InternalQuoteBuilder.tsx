@@ -53,6 +53,7 @@ export default function InternalQuoteBuilder() {
 
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
+  const projectId = searchParams.get('projectId');
 
   const [isLoadingOrder, setIsLoadingOrder] = useState(false);
   const [showAddLineItem, setShowAddLineItem] = useState(false);
@@ -150,6 +151,74 @@ export default function InternalQuoteBuilder() {
       fetchOrderForQuote();
     }
   }, [orderId]);
+
+  // Parallel branch: build a quote against a Project (a DFM<50 lead) instead
+  // of an Order — same shape, different source endpoint/fields.
+  useEffect(() => {
+    if (!currentInternalQuote) return;
+    if (!projectId || currentInternalQuote.items.length > 0) return;
+
+    const fetchProjectForQuote = async () => {
+      setIsLoadingOrder(true);
+      try {
+        const res = await fetch(`${BACKEND}/api/projects/${projectId}`, {
+          headers: getAuthHeaders(),
+        });
+        if (!res.ok) throw new Error('Failed to load project');
+        const { project } = await res.json();
+
+        if (project.customerEmail) {
+          updateQuote({
+            customer: {
+              existingCustomerId: '',
+              name: '',
+              email: project.customerEmail,
+              company: '',
+            },
+          });
+        }
+
+        if (project.items && project.items.length > 0) {
+          const mappedFiles: AnalyzedFile[] = project.items.map((item: any) => ({
+            id: item.id,
+            name: item.fileName,
+            size: 0,
+            type: '.' + (item.fileName.split('.').pop()?.toLowerCase() || 'stl'),
+            url: item.fileUrl || '',
+            uploadedAt: new Date(),
+            geometryHash: '',
+            volumeMm3: 0,
+            surfaceAreaMm2: 0,
+            boundingBox: [10, 10, 10],
+            triangleCount: 0,
+            isManifold: true,
+            analysisStatus: 'ready' as const,
+          }));
+
+          addItemsToQuote(mappedFiles);
+
+          project.items.forEach((item: any) => {
+            const materials = useAdminStore.getState().materials;
+            const matchedMaterial = materials.find((m) => m.name === item.materialName);
+            const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
+            updateItemConfig(item.id, {
+              materialId: matchedMaterial?.id || defaultMaterialId,
+              color: item.color || 'White',
+              infillPercent: item.infillPercent ?? 20,
+              quantity: item.quantity,
+            });
+            calculateItemPricing(item.id);
+          });
+        }
+      } catch (err) {
+        console.error('Error fetching project for quote:', err);
+      } finally {
+        setIsLoadingOrder(false);
+      }
+    };
+
+    fetchProjectForQuote();
+  }, [projectId, currentInternalQuote]);
 
   // File upload handler removed as requested
 
@@ -264,6 +333,8 @@ export default function InternalQuoteBuilder() {
     const payload = currentInternalQuote.items.map(i => ({
       customerId: customerId,
       orderId: orderId || undefined,
+      projectId: projectId || undefined,
+      status,
       quantity: i.config.quantity,
       folderPath: i.file.url,
       materialId: i.config.materialId || undefined,
@@ -298,7 +369,22 @@ export default function InternalQuoteBuilder() {
 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    
+
+    // A "sent" quote against a Project means the lead has been formally
+    // quoted — auto-flip its status so it drops out of the internal team's
+    // needs-review queue without a second manual click.
+    if (status === 'sent' && projectId) {
+      try {
+        await fetch(`${BACKEND}/api/projects/${projectId}`, {
+          method: 'PATCH',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ status: 'quoted' }),
+        });
+      } catch (err) {
+        console.warn('Quote sent, but failed to auto-flip project status to quoted:', err);
+      }
+    }
+
     // We saved quote line items successfully.
     // Clean up current quote and go back to list
     // clearCurrentQuote();

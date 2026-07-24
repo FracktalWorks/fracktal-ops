@@ -28,10 +28,17 @@ export interface MeshIntegrityResult {
   has_inverted_normals: boolean;
   has_volume: boolean;
   hole_count: number;
+  non_manifold_edge_count: number;
   degenerate_face_count: number;
   volume_mm3: number;
   triangle_count: number;
   issues: string[];
+  hole_locations: [number, number, number][];
+  degenerate_face_locations: [number, number, number][];
+  unit_scale_warning: string | null;
+  /** Original mesh face indices, for solid-highlight rendering (not just the capped location points above). */
+  degenerate_face_indices: number[];
+  non_manifold_face_indices: number[];
 }
 
 export interface ThinWallResult {
@@ -39,17 +46,61 @@ export interface ThinWallResult {
   min_wall_thickness_mm: number;
   thin_wall_percentage: number;
   limit_mm: number;
+  thin_regions: { location: [number, number, number]; measured_thickness_mm: number }[];
+  /** Original mesh face indices underlying every thin sample -- for solid-highlight rendering. */
+  thin_face_indices: number[];
 }
 
 export interface OverhangResult {
   overhang_percentage: number;
   threshold_angle_deg: number;
+  overhang_face_centroids: [number, number, number][];
+  /** Original mesh face indices of every qualifying overhanging face -- for solid-highlight rendering. */
+  overhang_face_indices: number[];
 }
 
 export interface CavityResult {
   has_trapped_cavity: boolean;
   cavity_count: number;
   total_trapped_volume_mm3: number;
+  cavities: { volume_mm3: number; centroid: [number, number, number] }[];
+  /** TRUE total count -- narrow_openings below is capped for payload size. */
+  narrow_opening_count: number;
+  narrow_openings: { location: [number, number, number]; estimated_diameter_mm: number; estimated_depth_mm: number }[];
+  /** Original mesh face indices incident to every narrow opening's rim -- for solid-highlight rendering. */
+  narrow_opening_face_indices: number[];
+}
+
+export interface SharpCornerResult {
+  has_sharp_corners: boolean;
+  sharp_corner_percentage: number;
+  /** TRUE total count -- corners below is capped for payload size. */
+  corner_count: number;
+  corners: { location: [number, number, number]; angle_deg: number; edge_count: number }[];
+  /** Original mesh face indices touching every sharp concave edge -- for solid-highlight rendering. */
+  corner_face_indices: number[];
+}
+
+export interface SupportRiskResult {
+  has_bridge_risk: boolean;
+  has_trapped_overhang: boolean;
+  /** TRUE total counts -- the lists below are capped for payload size. */
+  bridge_count: number;
+  trapped_overhang_count: number;
+  bridges: { location: [number, number, number]; span_mm: number; area_mm2: number }[];
+  trapped_overhangs: { location: [number, number, number]; blocked_at_z_mm: number }[];
+  /** Original mesh face indices -- for solid-highlight rendering. */
+  bridge_face_indices: number[];
+  trapped_overhang_face_indices: number[];
+}
+
+export interface WarpingRiskResult {
+  has_warping_risk: boolean;
+  largest_flat_base_area_mm2: number;
+  safe_area_threshold_mm2: number;
+  location: [number, number, number] | null;
+  /** Original mesh face indices of the largest flat build-plate region -- for solid-highlight rendering. */
+  face_indices: number[];
 }
 
 export interface BuildVolumeResult {
@@ -64,6 +115,7 @@ export interface OrientationCandidate {
   rotation_y_deg: number;
   rotation_z_deg: number;
   overhang_percentage: number;
+  support_volume_mm3?: number;
   is_recommended: boolean;
 }
 
@@ -80,6 +132,9 @@ export interface DFMReport {
   wall_thickness: ThinWallResult;
   overhang: OverhangResult;
   cavity: CavityResult;
+  support_risk: SupportRiskResult;
+  warping_risk: WarpingRiskResult;
+  sharp_corners: SharpCornerResult;
   build_volume: BuildVolumeResult | null;
   auto_orient: AutoOrientResult | null;
   recommendations: string[];
@@ -93,13 +148,25 @@ export interface AnalyzeParams {
   bedY?: number;
   bedZ?: number;
   autoOrient?: boolean;
+  /** e.g. 'pla', 'tpu', 'cf-nylon' — resolves material-specific thin-wall/
+   * overhang thresholds server-side. Ignored per-field wherever an explicit
+   * overhangThreshold/thinWallLimit is also given (explicit always wins). */
+  materialKey?: string;
 }
 
 export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
   const formData = new FormData();
   formData.append('file', params.file);
-  formData.append('overhangThreshold', String(params.overhangThreshold ?? 45));
-  formData.append('thinWallLimit', String(params.thinWallLimit ?? 0.4));
+  if (params.materialKey) formData.append('materialKey', params.materialKey);
+  // Only fall back to the flat 45/0.4 defaults when no material was given --
+  // otherwise let the backend resolve material-specific thresholds instead
+  // of silently overriding them with these defaults on every call.
+  if (params.overhangThreshold !== undefined || !params.materialKey) {
+    formData.append('overhangThreshold', String(params.overhangThreshold ?? 45));
+  }
+  if (params.thinWallLimit !== undefined || !params.materialKey) {
+    formData.append('thinWallLimit', String(params.thinWallLimit ?? 0.4));
+  }
   formData.append('autoOrient', String(params.autoOrient ?? true));
   if (params.bedX) formData.append('bedX', String(params.bedX));
   if (params.bedY) formData.append('bedY', String(params.bedY));

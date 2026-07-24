@@ -1,67 +1,260 @@
 import { Suspense, useRef, useState, useEffect, useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport } from '@react-three/drei';
+import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport, Html } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2 } from 'lucide-react';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 
+/** A marker to plot on the model, e.g. a DFM check's problem location. */
+export interface ModelMarker {
+  /** Raw mm coordinates — same frame as the original loaded STL geometry (pre-scale, pre-center). */
+  position: [number, number, number];
+  color?: string;
+  kind?: 'thin-wall' | 'overhang' | 'cavity' | 'hole' | 'degenerate-face' | 'narrow-opening' | 'sharp-corner' | 'bridge' | 'trapped-overhang' | 'warping-risk';
+  label?: string;
+  radius?: number;
+}
+
+// Every kind gets its own color and plain-English name — 'hole' and
+// 'degenerate-face' used to share a color with 'thin-wall' (all mapped to the
+// same red), so a Mesh Integrity marker and a Wall Thickness marker were
+// visually indistinguishable. Exported so callers can render a legend instead
+// of expecting the color to be self-explanatory on its own.
+export const MARKER_KIND_COLORS: Record<NonNullable<ModelMarker['kind']>, string> = {
+  'thin-wall': '#ef4444',
+  overhang: '#f59e0b',
+  cavity: '#a855f7',
+  hole: '#dc2626',
+  'degenerate-face': '#ec4899',
+  'narrow-opening': '#0ea5e9',
+  'sharp-corner': '#84cc16',
+  bridge: '#f472b6',
+  'trapped-overhang': '#b91c1c',
+  'warping-risk': '#fbbf24',
+};
+export const MARKER_KIND_LABELS: Record<NonNullable<ModelMarker['kind']>, string> = {
+  'thin-wall': 'Thin wall',
+  overhang: 'Overhang',
+  cavity: 'Trapped cavity',
+  hole: 'Hole',
+  'degenerate-face': 'Degenerate face',
+  'narrow-opening': 'Narrow opening',
+  'sharp-corner': 'Sharp corner',
+  bridge: 'Bridge span',
+  'trapped-overhang': 'Trapped overhang',
+  'warping-risk': 'Warping risk',
+};
+const DEFAULT_MARKER_COLOR = '#ef4444';
+const BASE_MESH_COLOR = '#14b8a6';
+
+/** The real affected triangles for the currently-selected check, painted
+ * directly onto the model surface via per-vertex colors -- distinct from
+ * ModelMarker's point dots, which mark a location near a defect but don't
+ * show its true extent/shape. faceIndices are indices into the ORIGINAL
+ * (pre-scale, pre-center) mesh's face array, same frame as ModelMarker's
+ * raw mm coordinates. */
+export interface FaceHighlight {
+  faceIndices: number[];
+  color: string;
+}
+
+/** Scale + center-offset applied to the loaded geometry, captured once at
+ * load time so a marker's raw mm location can be put through the exact same
+ * transform as the mesh's own vertices (see ModelViewer's load callback). */
+export interface ModelTransform {
+  scale: number;
+  /** Pre-scale bounding-box center, in the original raw mm frame. */
+  preScaleCenter: THREE.Vector3;
+}
+
+function toLocalPosition(raw: [number, number, number], transform?: ModelTransform | null): [number, number, number] {
+  if (!transform) return raw;
+  const { scale, preScaleCenter } = transform;
+  return [
+    (raw[0] - preScaleCenter.x) * scale,
+    (raw[1] - preScaleCenter.y) * scale,
+    (raw[2] - preScaleCenter.z) * scale,
+  ];
+}
+
 interface ModelProps {
   geometry: THREE.BufferGeometry | null;
   rotationDeg?: [number, number, number];
+  markers?: ModelMarker[];
+  transform?: ModelTransform | null;
+  highlights?: FaceHighlight[] | null;
 }
 
-function Model({ geometry, rotationDeg }: ModelProps) {
+function Model({ geometry, rotationDeg, markers, transform, highlights }: ModelProps) {
   const groupRef = useRef<THREE.Group>(null);
 
   useFrame(() => {
     // Removed auto-rotation so user can inspect the static real angle
   });
 
+  // vertexColors drives the per-face solid highlight below -- base color is
+  // white so the baked-in vertex colors (teal by default, the highlight
+  // color for affected faces) show through unmultiplied.
   const material = useMemo(() => new THREE.MeshStandardMaterial({
-    color: '#14b8a6',
+    color: '#ffffff',
+    vertexColors: true,
     metalness: 0.3,
     roughness: 0.4,
-    emissive: '#14b8a6',
-    emissiveIntensity: 0.05,
     flatShading: false,
   }), []);
+
+  // Paint the REAL affected triangles directly onto the model surface, not
+  // just a nearby point marker -- a per-vertex color attribute on the
+  // (non-indexed, STLLoader-produced) geometry, so every face's 3 vertices
+  // are exclusively its own and coloring one face can't bleed into a
+  // neighbor that happens to share a position. Defaults every vertex to the
+  // base teal, then overwrites each highlight group's faces with its own
+  // color (more than one group at once, e.g. Mesh Integrity's degenerate
+  // faces and non-manifold faces are two distinct defect types that both
+  // want their own color simultaneously) -- recomputed whenever the geometry
+  // loads or the selected check changes.
+  useEffect(() => {
+    if (!geometry) return;
+    const positionAttr = geometry.getAttribute('position');
+    if (!positionAttr) return;
+    const vertexCount = positionAttr.count;
+
+    const base = new THREE.Color(BASE_MESH_COLOR);
+    const colors = new Float32Array(vertexCount * 3);
+    for (let i = 0; i < vertexCount; i++) {
+      colors[i * 3] = base.r;
+      colors[i * 3 + 1] = base.g;
+      colors[i * 3 + 2] = base.b;
+    }
+
+    if (highlights && highlights.length > 0) {
+      const faceCount = vertexCount / 3;
+      for (const group of highlights) {
+        // Defensive: a server running older code (schema drift between an
+        // in-progress backend deploy and this frontend) can omit the new
+        // face-index fields entirely, arriving as undefined/null rather than
+        // an empty array -- degrade to "skip this group's highlight"
+        // instead of crashing the whole viewer over one missing field.
+        if (!Array.isArray(group.faceIndices)) continue;
+        const hColor = new THREE.Color(group.color);
+        for (const faceIdx of group.faceIndices) {
+          if (faceIdx < 0 || faceIdx >= faceCount) continue; // defensive: ignore stale/out-of-range indices
+          const base3 = faceIdx * 3;
+          for (let v = 0; v < 3; v++) {
+            const vi = (base3 + v) * 3;
+            colors[vi] = hColor.r;
+            colors[vi + 1] = hColor.g;
+            colors[vi + 2] = hColor.b;
+          }
+        }
+      }
+    }
+
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geometry.attributes.color.needsUpdate = true;
+  }, [geometry, highlights]);
 
   if (geometry) {
     // Show the loaded geometry at its real physical size
     geometry.computeBoundingBox();
     geometry.computeVertexNormals();
 
-    const rotationRad: [number, number, number] = rotationDeg 
-      ? [
-          THREE.MathUtils.degToRad(rotationDeg[0]),
-          THREE.MathUtils.degToRad(rotationDeg[1]),
-          THREE.MathUtils.degToRad(rotationDeg[2])
-        ]
-      : [0, 0, 0];
+    // Order matters here, not just the angles: apps/dfm's auto_orient composes
+    // its rotation matrix as Rz . Ry . Rx (checks/orientation.py's
+    // _rotation_matrix -- rx applied to the mesh first, then ry, then rz) and
+    // scores overhang/z-height against THAT composed pose. Three.js's default
+    // Euler order 'XYZ' composes as Rx . Ry . Rz instead (z applied first) --
+    // the OPPOSITE order. Whenever a candidate has more than one non-zero axis
+    // (the common case: both the hull-face and the 45-degree-grid candidates
+    // routinely combine rx and ry), 'XYZ' silently renders a genuinely
+    // different 3D orientation than the one the backend actually verified as
+    // low-overhang -- which is exactly the "sloppy"/tilted-looking mismatch.
+    // 'ZYX' is the Three.js order whose decomposition formula matches Rz.Ry.Rx
+    // exactly, so this reproduces the backend's pose bit-for-bit.
+    const rotationEuler = new THREE.Euler(
+      THREE.MathUtils.degToRad(rotationDeg?.[0] ?? 0),
+      THREE.MathUtils.degToRad(rotationDeg?.[1] ?? 0),
+      THREE.MathUtils.degToRad(rotationDeg?.[2] ?? 0),
+      'ZYX'
+    );
 
     return (
-      <Center top>
+      // cacheKey forces drei's Center to recompute its centering offset.
+      // Center's own useLayoutEffect only re-runs when its OWN props change
+      // (top/left/.../cacheKey) — it has no idea the mesh's rotation changed,
+      // since that lives on a child <group> several levels down. Without
+      // this, auto-orient's rotation (which arrives asynchronously, after
+      // the DFM report finishes — later than the model's first render)
+      // visually rotates the mesh but Center keeps applying the offset it
+      // computed for the PRE-rotation bounding box, so the model ends up
+      // floating/dipping relative to the grid instead of resting on it.
+      <Center top cacheKey={rotationDeg ? rotationDeg.join(',') : 'unrotated'}>
         <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
-          <mesh
-            geometry={geometry}
-            material={material}
-            rotation={rotationRad}
-            castShadow
-            receiveShadow
-          />
+          {/* rotationDeg lives on this inner group (not the mesh) so markers,
+              rendered as siblings of the mesh here, inherit the exact same
+              two-stage rotation (fixed Z-up→Y-up conversion on the outer
+              group, then the auto-orient rotation here) without duplicating
+              the rotation math per-marker. */}
+          <group rotation={rotationEuler}>
+            <mesh
+              geometry={geometry}
+              material={material}
+              castShadow
+              receiveShadow
+            />
+            {markers?.map((m, i) => {
+              const pos = toLocalPosition(m.position, transform);
+              // Default radius is derived from the model's own scale (mm -> local
+              // units), not a fixed local-unit constant -- a fixed constant made
+              // markers balloon into oversized blobs on large parts (e.g. a 170mm
+              // model rendered a 0.035-local-unit sphere as a ~3mm real-world dot)
+              // and vanish on tiny ones. 0.5mm real-world radius reads as a small,
+              // precise point regardless of part size; clamped so it never becomes
+              // imperceptible or comically large at the extremes.
+              const scaleAwareRadius = transform ? THREE.MathUtils.clamp(0.5 * transform.scale, 0.006, 0.045) : 0.035;
+              const radius = m.radius ?? scaleAwareRadius;
+              const color = m.color ?? MARKER_KIND_COLORS[m.kind ?? 'thin-wall'] ?? DEFAULT_MARKER_COLOR;
+              return (
+                <group key={i} position={pos}>
+                  {/* Slightly larger dark sphere behind the colored one so the
+                      marker reads as a distinct "pinned point" against the
+                      teal model regardless of viewing angle/lighting, instead
+                      of a flat dot that can blend into the surface. */}
+                  <mesh renderOrder={0}>
+                    <sphereGeometry args={[radius * 1.4, 12, 12]} />
+                    <meshBasicMaterial color="#0a0a0a" transparent opacity={0.85} depthTest={false} />
+                  </mesh>
+                  <mesh renderOrder={1}>
+                    <sphereGeometry args={[radius, 12, 12]} />
+                    <meshBasicMaterial color={color} depthTest={false} />
+                  </mesh>
+                  {m.label && (
+                    <Html distanceFactor={8} zIndexRange={[10, 0]}>
+                      <div className="px-1.5 py-0.5 rounded bg-background/90 border border-border text-[10px] font-mono text-foreground whitespace-nowrap">
+                        {m.label}
+                      </div>
+                    </Html>
+                  )}
+                </group>
+              );
+            })}
+          </group>
         </group>
       </Center>
     );
   }
 
-  // Placeholder model when no file is loaded
+  // Placeholder model when no file is loaded -- its own plain material, not
+  // the shared vertex-color-driven one above: this geometry has no `color`
+  // attribute, and the loaded-file material's base is white specifically to
+  // let vertex colors show through, which would just render this flat white.
   return (
     <Center>
       <mesh position={[0, 0, 0]} castShadow>
         <torusKnotGeometry args={[0.8, 0.3, 128, 32]} />
-        <primitive object={material} />
+        <meshStandardMaterial color={BASE_MESH_COLOR} metalness={0.3} roughness={0.4} emissive={BASE_MESH_COLOR} emissiveIntensity={0.05} />
       </mesh>
     </Center>
   );
@@ -74,9 +267,12 @@ interface SceneContentProps {
   zoomInTrigger: number;
   zoomOutTrigger: number;
   rotationDeg?: [number, number, number];
+  markers?: ModelMarker[];
+  transform?: ModelTransform | null;
+  highlights?: FaceHighlight[] | null;
 }
 
-function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg }: SceneContentProps) {
+function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg, markers, transform, highlights }: SceneContentProps) {
   const controlsRef = useRef<any>(null);
   const { camera, size: canvasSize } = useThree();
 
@@ -168,7 +364,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       <pointLight position={[0, 5, 0]} intensity={0.3} color="#14b8a6" />
 
       {/* Model */}
-      <Model geometry={geometry} rotationDeg={rotationDeg} />
+      <Model geometry={geometry} rotationDeg={rotationDeg} markers={markers} transform={transform} highlights={highlights} />
 
       {/* Ground */}
       <Grid
@@ -226,6 +422,7 @@ interface CachedModelData {
   stats: {
     volumeCm3: number;
   };
+  transform: ModelTransform;
 }
 const modelCache = new Map<string, CachedModelData>();
 
@@ -235,15 +432,20 @@ export interface ModelViewerProps {
   fileName?: string;
   materialDensity?: number; // g/cm³ — defaults to PLA (1.24)
   rotationDeg?: [number, number, number];
+  markers?: ModelMarker[];
+  /** The real affected triangles for the currently-selected check, painted
+   * solid onto the model surface alongside the point markers above. */
+  highlights?: FaceHighlight[] | null;
   onClose?: () => void;
 }
 
-export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, onClose }: ModelViewerProps) {
+export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, markers, highlights, onClose }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [modelStats, setModelStats] = useState<{
     volumeCm3: number;
   } | null>(null);
+  const [transform, setTransform] = useState<ModelTransform | null>(null);
 
   // Triggers to communicate user control clicks to the Canvas Scene
   const [resetTrigger, setResetTrigger] = useState(0);
@@ -280,16 +482,18 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
     if (!cleanUrl) {
       setGeometry(null);
       setModelStats(null);
+      setTransform(null);
       return;
     }
 
     // Check global cache for instant, zero-delay loading
     if (modelCache.has(cleanUrl)) {
       const cached = modelCache.get(cleanUrl)!;
-      // Evict stale cache entries from before the volumeCm3 change
-      if (cached.stats && 'volumeCm3' in cached.stats) {
+      // Evict stale cache entries from before the volumeCm3/transform fields existed
+      if (cached.stats && 'volumeCm3' in cached.stats && cached.transform) {
         setGeometry(cached.geometry);
         setModelStats(cached.stats);
+        setTransform(cached.transform);
         setIsLoading(false);
         return;
       } else {
@@ -327,6 +531,11 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         const maxDim = Math.max(size.x, size.y, size.z);
         const targetSize = 2; // world units to fit in viewer
         const scale = maxDim > 0 ? targetSize / maxDim : 1;
+        // Captured BEFORE .scale()/.center() mutate the geometry, so a
+        // marker's raw mm location (same frame as this box) can be put
+        // through the identical (L - preScaleCenter) * scale transform the
+        // mesh's own vertices go through — see toLocalPosition() above.
+        const preScaleCenter = box.getCenter(new THREE.Vector3());
 
         loadedGeometry.scale(scale, scale, scale);
         loadedGeometry.center();
@@ -336,15 +545,18 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         const stats = {
           volumeCm3: parseFloat(realVolumeCm3.toFixed(2)),
         };
+        const loadedTransform: ModelTransform = { scale, preScaleCenter };
 
         // Save to global cache — keyed by cleanUrl, matching the has()/get() checks above.
         modelCache.set(cleanUrl, {
           geometry: loadedGeometry,
           stats: stats,
+          transform: loadedTransform,
         });
 
         setModelStats(stats);
         setGeometry(loadedGeometry);
+        setTransform(loadedTransform);
         setIsLoading(false);
       },
       undefined,
@@ -413,9 +625,12 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
           {isLoading && <LoadingSpinner />}
           <Canvas shadows style={{ width: '100%', height: '100%' }}>
             <Suspense fallback={null}>
-              <SceneContent 
-                geometry={geometry} 
+              <SceneContent
+                geometry={geometry}
                 rotationDeg={rotationDeg}
+                markers={markers}
+                transform={transform}
+                highlights={highlights}
                 resetTrigger={resetTrigger}
                 zoomInTrigger={zoomInTrigger}
                 zoomOutTrigger={zoomOutTrigger}

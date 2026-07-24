@@ -35,6 +35,10 @@ export interface SavedProjectItem {
   triangleCount?: number;
   slicer?: any;
   dfm?: any;
+  /** Backend-persisted DFM fields (0-100 int, "pass"|"warn"|"fail", ISO timestamp) */
+  dfmScore?: number;
+  dfmVerdict?: string;
+  dfmCheckedAt?: string;
 }
 
 export interface SavedProject {
@@ -99,6 +103,21 @@ function generateProjectName(existingCount: number): string {
   return `Project ${String(index).padStart(2, '0')}`;
 }
 
+/**
+ * Derives the persisted DFM fields from an item's raw analysis result.
+ * `dfm.printability_score` is 0.0-1.0 (legacy shape, see dfm_adapter.py) —
+ * scaled to 0-100 here to match projects.py's DFM_LEAD_THRESHOLD (50) and
+ * the pass/warn/fail bucketing (>=80 / >=50 / <50) used across the internal
+ * Projects UI.
+ */
+function computeDfmFields(item: SavedProjectItem): Pick<SavedProjectItem, 'dfmScore' | 'dfmVerdict' | 'dfmCheckedAt'> {
+  const rawScore = item.dfm?.printability_score;
+  if (rawScore === undefined || rawScore === null) return {};
+  const dfmScore = Math.round(rawScore * 100);
+  const dfmVerdict = dfmScore >= 80 ? 'pass' : dfmScore >= 50 ? 'warn' : 'fail';
+  return { dfmScore, dfmVerdict, dfmCheckedAt: new Date().toISOString() };
+}
+
 // Debounce timers for auto-patching backend on updateProject
 const _patchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
@@ -151,6 +170,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               quantity: item.quantity,
               unitPrice: item.unitPrice,
               totalPrice: item.totalPrice,
+              ...computeDfmFields(item),
             }));
           }
           if (updates.totalPrice !== undefined) patchPayload.totalPrice = project.totalPrice;
@@ -205,6 +225,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               color: item.color,
               infillPercent: item.infillPercent,
               quantity: item.quantity,
+              ...computeDfmFields(item),
             })),
           });
           const backendId = res.data?.project?.id;
@@ -280,6 +301,9 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
                 quantity: item.quantity || 1,
                 unitPrice: item.unitPrice || undefined,
                 totalPrice: item.totalPrice || undefined,
+                dfmScore: item.dfmScore ?? undefined,
+                dfmVerdict: item.dfmVerdict || undefined,
+                dfmCheckedAt: item.dfmCheckedAt || undefined,
               })),
             };
 

@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye } from 'lucide-react';
+import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import {
@@ -179,7 +179,6 @@ export function InlinePartCard({
 }: InlinePartCardProps) {
   const [isHovered, setIsHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  const rightClickStartRef = useRef<{ x: number, y: number } | null>(null);
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
   const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
 
@@ -189,6 +188,14 @@ export function InlinePartCard({
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
   const localDfm = dfm;
+
+  // DFM<50 lead-routing rule (see projects.py's DFM_LEAD_THRESHOLD): a part
+  // this weak isn't auto-quotable, so Confirm is disabled and Get Help is
+  // promoted instead. printability_score is 0.0-1.0 (legacy shape) — scaled
+  // to the same 0-100 int the internal Projects UI and server-side force
+  // rule use.
+  const dfmScore = localDfm?.printability_score != null ? Math.round(localDfm.printability_score * 100) : undefined;
+  const isDfmFail = dfmScore !== undefined && dfmScore < 50;
 
   // ── Full DFM Report (apps/dfm's raw report, incl. cavity/build-volume) —
   // visible, optional, does NOT affect pricing/DfmRule actions. Deliberately
@@ -409,6 +416,27 @@ export function InlinePartCard({
   const volumeCm3 = volumeMm3 ? volumeMm3 / 1000 : 0;
   const mass = slicerResult?.slicer.filamentGrams ?? slicer?.filamentGrams ?? (volumeCm3 * density);
 
+  // Only rotate the thumbnail/3D-viewer when auto-orient is a genuine
+  // overhang improvement (improvement_percent > 0) -- the engine can
+  // legitimately trade worse overhang% for eliminating a real tip-over
+  // risk, but visually rotating into a higher-overhang pose with no
+  // explanation reads as broken to a user watching that one number.
+  const bestOrientSource = dfmV2Report?.auto_orient ?? localDfm?.auto_orient;
+  const hasImprovingRotation = !!(
+    bestOrientSource &&
+    bestOrientSource.improvement_percent > 0 &&
+    (bestOrientSource.best_orientation.rotation_x_deg !== 0 ||
+      bestOrientSource.best_orientation.rotation_y_deg !== 0 ||
+      bestOrientSource.best_orientation.rotation_z_deg !== 0)
+  );
+  const gatedRotationDeg: [number, number, number] | undefined = hasImprovingRotation
+    ? [
+        bestOrientSource!.best_orientation.rotation_x_deg,
+        bestOrientSource!.best_orientation.rotation_y_deg,
+        bestOrientSource!.best_orientation.rotation_z_deg,
+      ]
+    : undefined;
+
   // ── Calculate handler ─────────────────────────────────────────
   // Real pipeline: fetch/upload the file → real CuraEngine slice at the
   // selected config (material temps/density, layer height, infill) →
@@ -505,52 +533,40 @@ export function InlinePartCard({
         ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
         : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
 
-      const selectedMat = materials.find((m) => m.id === materialId);
+      if (!fileToAnalyze) {
+        throw new Error('No file available to slice.');
+      }
 
-      // --- HARDCODED MOCK DATA FOR UI TESTING ---
-      await new Promise(resolve => setTimeout(resolve, 800)); // Simulate API delay
-
-      const mockSlicer = {
-        printTimeSeconds: 7 * 3600 + 52 * 60, // 7h 52m
-        filamentGrams: 22.63,
-        filamentLengthMm: 10000,
-        filamentMeters: 10.0,
-        supportVolumeMm3: 10,
-        infillVolumeMm3: 10,
-        wallVolumeMm3: 10,
-      } as any;
-
-      const analysis = {
-        geometry: { volume_mm3: 25020, bounding_box: [34.7, 120.0, 21.7] },
-        slicer: mockSlicer
-      } as any;
+      // Real slice: sends the actual file at the selected config (material
+      // temps/density via materialKey, layer height, infill, support) to
+      // CuraEngine via slicer-service, so print time/mass reflect this
+      // specific part rather than a fixed placeholder.
+      const analysis = await slicerAnalyze({
+        file: fileToAnalyze,
+        infillPercent,
+        layerHeight: resolvedLayerHeight,
+        qualityType: resolvedQualityType,
+        supportEnabled: true,
+      });
 
       setSlicerResult(analysis);
       // Persist to the store so config changes can reprice without re-slicing
-      onSlicerAnalyzed?.(analysis.slicer as SlicerData);
+      onSlicerAnalyzed?.(analysis.slicer);
 
-      // Calculate price on frontend based on total mass (base + support)
-      const pricePerGram = selectedMat?.pricePerGram ?? 0;
-      const totalMass = analysis.slicer.filamentGrams; 
-      const unit_price = totalMass * pricePerGram;
-      const total_price = unit_price * quantity;
-
-      const pricing: PricingBreakdown = {
-        material_cost: unit_price,
-        machineTime_price: 0,
-        support_cost: 0,
-        labor_cost: 0,
-        margin_price: 0,
-        marginPercent: 0,
-        unit_price,
-        total_price,
-        shipping_price: 0,
-        calculatedPrice: total_price,
-        minimumApplied: false,
-      };
+      const pricing = await calculatePrice({
+        geometry: analysis.geometry,
+        slicer: analysis.slicer,
+        config: {
+          materialId,
+          infillPercent,
+          precisionId,
+          quantity,
+          processId: selectedProcessKey ?? undefined,
+        },
+      });
 
       setCalcResult(pricing);
-      onPriceCalculated?.(unit_price, total_price, analysis.slicer, localDfm);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
@@ -591,7 +607,7 @@ export function InlinePartCard({
         >
           {/* Header with thumbnail */}
           <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
-            {/* Bulk Selection Checkbox (absolute top-left) */}
+{/* Bulk Selection Checkbox (absolute top-left) */}
             {onSelectForBulk && (
               <div className="absolute top-3 left-3 z-10">
                 <input
@@ -652,30 +668,20 @@ export function InlinePartCard({
                   )}
                 </div>
               ) : (
-                <Dialog>
+                <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
                   <DialogTrigger asChild>
                     <div className="w-full h-full cursor-pointer group/thumb relative">
                       <ModelThumbnail
                         modelUrl={thumbnailUrl}
                         className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden pointer-events-none"
-                        rotationDeg={(dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation) ? [
-                          (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_x_deg,
-                          (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_y_deg,
-                          (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_z_deg
-                        ] : undefined}
+                        rotationDeg={gatedRotationDeg}
                       />
-                      {(() => {
-                        const best = dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation;
-                        if (best && (best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0)) {
-                          return (
-                            <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-bold tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 backdrop-blur-md shadow-sm pointer-events-none flex items-center gap-1 z-20">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 animate-pulse"></span>
-                              OPTIMIZED
-                            </div>
-                          );
-                        }
-                        return null;
-                      })()}
+                      {hasImprovingRotation && (
+                        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-bold tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 backdrop-blur-md shadow-sm pointer-events-none flex items-center gap-1 z-20">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 animate-pulse"></span>
+                          OPTIMIZED
+                        </div>
+                      )}
                     </div>
                   </DialogTrigger>
                   <DialogContent className="max-w-4xl w-[90vw] h-[80vh] p-0 overflow-hidden bg-black/90 border-primary/20">
@@ -684,11 +690,7 @@ export function InlinePartCard({
                       fileUrl={effectiveModelUrl || thumbnailUrl}
                       fileName={name}
                       materialDensity={density}
-                      rotationDeg={(dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation) ? [
-                        (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_x_deg,
-                        (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_y_deg,
-                        (dfmV2Report?.auto_orient?.best_orientation || localDfm?.auto_orient?.best_orientation)!.rotation_z_deg
-                      ] : undefined}
+                      rotationDeg={gatedRotationDeg}
                     />
                   </DialogContent>
                 </Dialog>
@@ -807,7 +809,7 @@ export function InlinePartCard({
                                     c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
                                   )}>
                                     {c.detail}
-                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && thumbnailUrl && (
+                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
                                       <div className="mt-2 grid grid-cols-2 gap-2">
                                         <div className="flex flex-col gap-1 items-center">
                                           <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
@@ -1276,40 +1278,52 @@ export function InlinePartCard({
                     </>
                   )}
 
-                  {/* Price breakdown mini-panel */}
-                  {calcResult && (
-                    <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
-                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
-                      <div className="flex justify-between text-muted-foreground">
-                        <span>Base Material</span>
-                        <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
-                      </div>
-                      {calcResult.support_cost > 0 && (
-                        <div className="flex justify-between text-muted-foreground">
-                          <span>Support Penalty</span>
-                          <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
-                        </div>
-                      )}
-                      {calcResult.machineTime_price > 0 && (
-                        <div className="flex justify-between text-muted-foreground">
-                          <span>Printing Cost</span>
-                          <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
-                        </div>
-                      )}
-                      {calcResult.charges?.map((charge, i) => (
-                        <div key={i} className="flex justify-between text-muted-foreground">
-                          <div className="flex flex-col">
-                            <span>{charge.label}</span>
-                            {charge.description && <span className="text-[10px] text-muted-foreground/70">{charge.description}</span>}
-                          </div>
-                          <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
-                        </div>
-                      ))}
-                      <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
-                        <span>Unit Price</span>
-                        <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
-                      </div>
+              {/* Price breakdown mini-panel */}
+              {calcResult && (
+                <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
+                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Base Material</span>
+                    <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
+                  </div>
+                  {calcResult.support_cost > 0 && (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Support Penalty</span>
+                      <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
                     </div>
+                  )}
+                  {calcResult.machineTime_price > 0 && (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Printing Cost</span>
+                      <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {calcResult.labor_cost > 0 && (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Finishing & Setup</span>
+                      <span className="font-mono text-foreground">₹{calcResult.labor_cost.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {calcResult.margin_price > 0 && (
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Margin ({calcResult.marginPercent.toFixed(0)}%)</span>
+                      <span className="font-mono text-foreground">₹{calcResult.margin_price.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {calcResult.charges?.map((charge, i) => (
+                    <div key={i} className="flex justify-between text-muted-foreground">
+                      <div className="flex flex-col">
+                        <span>{charge.label}</span>
+                        {charge.description && <span className="text-[10px] text-muted-foreground/70">{charge.description}</span>}
+                      </div>
+                      <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
+                    <span>Unit Price</span>
+                    <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
+                  </div>
+                </div>
                   )}
                 </div>
               </div>
@@ -1357,15 +1371,33 @@ export function InlinePartCard({
                 </div>
               )}
 
+              {isCalculating && (
+                <div className="flex items-center gap-2 px-4 py-1.5 border-t border-cyan-500/20 bg-cyan-500/5 text-[11px] text-cyan-300">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Contacting slicer &amp; pricing services…
+                </div>
+              )}
+
+              {/* DFM<50 warning — Confirm is disabled, Get Help is the live CTA */}
+              {isDfmFail && (
+                <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
+                  <p className="text-xs text-red-400">
+                    DFM score {dfmScore}/100 — too low to auto-quote. Use <span className="font-semibold">Get Help</span> for manual review.
+                  </p>
+                </div>
+              )}
+
               {/* Action buttons */}
               <div className="grid grid-cols-2 border-t border-border">
                 {/* Confirm */}
                 <button
                   onClick={onPlaceOrder}
-                  disabled={!calcResult}
+                  disabled={!calcResult || isDfmFail}
+                  title={isDfmFail ? `DFM score ${dfmScore}/100 is below the auto-quote threshold — use Get Help instead` : undefined}
                   className={cn(
                     'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                    calcResult
+                    calcResult && !isDfmFail
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                       : 'bg-secondary text-muted-foreground cursor-not-allowed'
                   )}
@@ -1405,17 +1437,9 @@ export function InlinePartCard({
                   )}
                 </button>
               </div>
-
-              {isCalculating && (
-                <div className="flex items-center gap-2 px-4 py-1.5 border-t border-cyan-500/20 bg-cyan-500/5 text-[11px] text-cyan-300">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  Contacting slicer &amp; pricing services…
-                </div>
-              )}
             </div>
           )}
         </div>
-
 
       </div>
     </div>

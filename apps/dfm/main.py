@@ -15,13 +15,17 @@ Endpoints:
   POST /thin-walls      — Thin wall check only
   POST /manifold         — Mesh integrity check only
   POST /cavity            — Trapped-volume check only
-  POST /build-volume        — Build-volume-fit check only
+  POST /support-risk        — Bridge span (O3) + trapped overhang (O4) only
+  POST /warping-risk         — Warping/flat-base risk (S3) only
+  POST /sharp-corners           — Sharp/unfilleted concave corner check only
+  POST /build-volume              — Build-volume-fit check only
   POST /auto-orient           — Auto-orient analysis only
   GET  /health                  — Health check
 """
 
 import os
 import tempfile
+from typing import Optional
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,8 +34,12 @@ from checks.mesh_integrity import check_mesh_integrity
 from checks.wall_thickness import check_thin_walls
 from checks.overhang import analyze_overhangs
 from checks.cavity import check_cavities
+from checks.sharp_corners import check_sharp_corners
+from checks.support_risk import check_support_risk
+from checks.warping import check_warping_risk
 from checks.build_volume import check_build_volume
 from checks.orientation import auto_orient
+from material_thresholds import resolve_thresholds, resolve_support_thresholds
 from models import DFMReport
 from scoring import build_report_summary
 from rate_limit import RateLimitMiddleware
@@ -86,32 +94,41 @@ def health_check():
 @app.post("/analyze", response_model=DFMReport)
 async def analyze_full(
     file: UploadFile = File(..., description="STL file to analyze"),
-    overhangThreshold: float = Form(45.0),
-    thinWallLimit: float = Form(0.4),
+    overhangThreshold: Optional[float] = Form(None, description="Explicit override — takes precedence over materialKey"),
+    thinWallLimit: Optional[float] = Form(None, description="Explicit override — takes precedence over materialKey"),
     thinWallSamples: int = Form(1000),
     bedX: float = Form(None, description="Optional — bed X dimension in mm, enables the build-volume check"),
     bedY: float = Form(None),
     bedZ: float = Form(None),
     autoOrient: bool = Form(False),
+    materialKey: Optional[str] = Form(None, description="e.g. 'pla', 'tpu', 'cf-nylon' — resolves material-specific thin-wall/overhang thresholds when explicit values aren't given"),
 ):
     """Full DFM report — mesh integrity, overhang, wall thickness, cavity,
-    optional build-volume fit, optional auto-orient, and a composite score."""
+    bridging/trapped-overhang risk, warping risk, sharp corners, optional
+    build-volume fit, optional auto-orient, and a composite score."""
+    thinWallLimit, overhangThreshold = resolve_thresholds(materialKey, thinWallLimit, overhangThreshold)
+    maxBridgeSpan, warpSafeArea = resolve_support_thresholds(materialKey)
     temp_path = await _save_upload_to_temp(file)
     try:
         mesh_integrity, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
             score, checks, recommendations = build_report_summary(
-                mesh_integrity, None, None, None, None, thinWallLimit  # type: ignore[arg-type]
+                mesh_integrity, None, None, None, None, None, None, None, thinWallLimit  # type: ignore[arg-type]
             )
             return DFMReport(
                 score=score, checks=checks, mesh_integrity=mesh_integrity,
                 wall_thickness=_empty_thin_wall(thinWallLimit), overhang=_empty_overhang(overhangThreshold),
-                cavity=_empty_cavity(), build_volume=None, auto_orient=None, recommendations=recommendations,
+                cavity=_empty_cavity(), support_risk=_empty_support_risk(),
+                warping_risk=_empty_warping_risk(warpSafeArea), sharp_corners=_empty_sharp_corners(),
+                build_volume=None, auto_orient=None, recommendations=recommendations,
             )
 
         overhang = analyze_overhangs(mesh, overhangThreshold)
         thin_wall = check_thin_walls(mesh, thinWallLimit, thinWallSamples)
         cavity = check_cavities(mesh)
+        support_risk = check_support_risk(mesh, overhang_angle_limit_deg=overhangThreshold, max_bridge_span_mm=maxBridgeSpan)
+        warping_risk = check_warping_risk(mesh, warp_safe_area_mm2=warpSafeArea)
+        sharp_corners = check_sharp_corners(mesh)
 
         build_volume = None
         if bedX and bedY and bedZ:
@@ -120,7 +137,8 @@ async def analyze_full(
         orient_result = auto_orient(mesh, overhangThreshold) if autoOrient else None
 
         score, checks, recommendations = build_report_summary(
-            mesh_integrity, overhang, thin_wall, cavity, build_volume, thinWallLimit
+            mesh_integrity, overhang, thin_wall, cavity, support_risk, warping_risk, sharp_corners,
+            build_volume, thinWallLimit,
         )
         if orient_result and orient_result.improvement_percent > 10:
             recommendations.append(
@@ -131,7 +149,8 @@ async def analyze_full(
 
         return DFMReport(
             score=score, checks=checks, mesh_integrity=mesh_integrity, wall_thickness=thin_wall,
-            overhang=overhang, cavity=cavity, build_volume=build_volume, auto_orient=orient_result,
+            overhang=overhang, cavity=cavity, support_risk=support_risk, warping_risk=warping_risk,
+            sharp_corners=sharp_corners, build_volume=build_volume, auto_orient=orient_result,
             recommendations=recommendations,
         )
     except HTTPException:
@@ -148,6 +167,7 @@ def _empty_overhang(threshold: float):
     return OverhangResult(
         overhang_percentage=0.0, total_surface_area_mm2=0.0, overhang_surface_area_mm2=0.0,
         threshold_angle_deg=threshold, total_face_count=0, overhang_face_count=0,
+        overhang_face_centroids=[],
     )
 
 
@@ -161,7 +181,28 @@ def _empty_thin_wall(limit: float):
 
 def _empty_cavity():
     from models import CavityResult
-    return CavityResult(has_trapped_cavity=False, cavity_count=0, total_trapped_volume_mm3=0.0, cavities=[])
+    return CavityResult(
+        has_trapped_cavity=False, cavity_count=0, total_trapped_volume_mm3=0.0,
+        cavities=[], narrow_openings=[],
+    )
+
+
+def _empty_sharp_corners():
+    from models import SharpCornerResult
+    return SharpCornerResult(has_sharp_corners=False, sharp_corner_percentage=0.0, corner_count=0, corners=[])
+
+
+def _empty_support_risk():
+    from models import SupportRiskResult
+    return SupportRiskResult(has_bridge_risk=False, has_trapped_overhang=False, bridges=[], trapped_overhangs=[])
+
+
+def _empty_warping_risk(warp_safe_area_mm2: float):
+    from models import WarpingRiskResult
+    return WarpingRiskResult(
+        has_warping_risk=False, largest_flat_base_area_mm2=0.0,
+        safe_area_threshold_mm2=warp_safe_area_mm2, location=None,
+    )
 
 
 @app.post("/overhang")
@@ -209,6 +250,49 @@ async def endpoint_cavity(file: UploadFile = File(...)):
         if mesh is None:
             raise HTTPException(status_code=400, detail="Invalid or unparseable STL file.")
         return check_cavities(mesh)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@app.post("/support-risk")
+async def endpoint_support_risk(
+    file: UploadFile = File(...),
+    overhangThreshold: float = Form(45.0),
+    maxBridgeSpan: float = Form(30.0),
+):
+    temp_path = await _save_upload_to_temp(file)
+    try:
+        _, mesh = check_mesh_integrity(temp_path)
+        if mesh is None:
+            raise HTTPException(status_code=400, detail="Invalid or unparseable STL file.")
+        return check_support_risk(mesh, overhang_angle_limit_deg=overhangThreshold, max_bridge_span_mm=maxBridgeSpan)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@app.post("/warping-risk")
+async def endpoint_warping_risk(file: UploadFile = File(...), warpSafeArea: float = Form(5000.0)):
+    temp_path = await _save_upload_to_temp(file)
+    try:
+        _, mesh = check_mesh_integrity(temp_path)
+        if mesh is None:
+            raise HTTPException(status_code=400, detail="Invalid or unparseable STL file.")
+        return check_warping_risk(mesh, warp_safe_area_mm2=warpSafeArea)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@app.post("/sharp-corners")
+async def endpoint_sharp_corners(file: UploadFile = File(...)):
+    temp_path = await _save_upload_to_temp(file)
+    try:
+        _, mesh = check_mesh_integrity(temp_path)
+        if mesh is None:
+            raise HTTPException(status_code=400, detail="Invalid or unparseable STL file.")
+        return check_sharp_corners(mesh)
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
