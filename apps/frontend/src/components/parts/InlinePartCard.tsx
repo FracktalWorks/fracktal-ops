@@ -526,28 +526,31 @@ export function InlinePartCard({
       } as any;
 
       setSlicerResult(analysis);
-      onSlicerAnalyzed?.(mockSlicer);
+      // Persist to the store so config changes can reprice without re-slicing
+      onSlicerAnalyzed?.(analysis.slicer as SlicerData);
 
-      const pricing = {
-        material_cost: 150.00,
-        support_cost: 50.00,
-        machineTime_price: 250.00,
-        labor_cost: 50.00,
-        margin_price: 100.00,
-        marginPercent: 20,
-        unit_price: 600.00,
-        total_price: 600.00 * quantity,
+      // Calculate price on frontend based on total mass (base + support)
+      const pricePerGram = selectedMat?.pricePerGram ?? 0;
+      const totalMass = analysis.slicer.filamentGrams; 
+      const unit_price = totalMass * pricePerGram;
+      const total_price = unit_price * quantity;
+
+      const pricing: PricingBreakdown = {
+        material_cost: unit_price,
+        machineTime_price: 0,
+        support_cost: 0,
+        labor_cost: 0,
+        margin_price: 0,
+        marginPercent: 0,
+        unit_price,
+        total_price,
         shipping_price: 0,
-        calculatedPrice: 600.00,
+        calculatedPrice: total_price,
         minimumApplied: false,
-        charges: [
-          { key: 'handling', label: 'Handling Fee', description: 'Standard handling & packaging', amount: 50.00 }
-        ]
       };
-      // ------------------------------------------
 
       setCalcResult(pricing);
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm);
+      onPriceCalculated?.(unit_price, total_price, analysis.slicer, localDfm);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =

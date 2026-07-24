@@ -16,7 +16,8 @@ const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || '/slicer-api';
 // rather than a direct client — see analyzeDFM's docstring for why.
 
 const apiClient = axios.create({ baseURL: BACKEND_BASE_URL });
-const slicerClient = axios.create({baseURL: SLICER_BASE_URL});
+const slicerClient = axios.create({ baseURL: SLICER_BASE_URL });
+const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
 apiClient.interceptors.request.use((config) => {
