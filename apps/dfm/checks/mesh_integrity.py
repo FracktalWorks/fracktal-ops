@@ -13,8 +13,11 @@ from typing import Optional
 
 import numpy as np
 import trimesh
+from trimesh.geometry import faces_to_edges
 
 from models import MeshIntegrityResult
+
+MAX_FACE_INDICES = 10_000  # generous cap for plain-int lists (cheap vs. [x,y,z] location arrays)
 
 
 def load_stl_or_none(stl_path: str) -> tuple[Optional[trimesh.Trimesh], Optional[str]]:
@@ -83,12 +86,25 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
     # (overlapping/duplicate geometry) from a hole, that a blanket "open
     # boundaries (holes)" message previously mislabeled identically.
     try:
-        unique_edges, edge_counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
+        # Compute edges + their originating face index directly (rather than
+        # trusting an assumed ordering in mesh.edges_sorted) so non-manifold
+        # face indices can be recovered exactly, not just the edge count.
+        raw_edges, edge_face_index = faces_to_edges(mesh.faces, return_index=True)
+        raw_edges_sorted = np.sort(raw_edges, axis=1)
+        unique_edges, inverse, edge_counts = np.unique(
+            raw_edges_sorted, axis=0, return_inverse=True, return_counts=True
+        )
         non_manifold_edge_count = int(np.sum(edge_counts >= 3))
         boundary_edges_arr = unique_edges[edge_counts == 1]
+
+        non_manifold_row_mask = edge_counts[inverse] >= 3
+        non_manifold_face_indices = sorted(
+            set(int(f) for f in edge_face_index[non_manifold_row_mask])
+        )[:MAX_FACE_INDICES]
     except Exception:
         non_manifold_edge_count = 0
         boundary_edges_arr = np.empty((0, 2), dtype=int)
+        non_manifold_face_indices = []
 
     # ── Watertight (M1) ──
     # Boundary-edge holes get their own precise message further down (with an
@@ -141,15 +157,18 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
     degenerate_mask = face_areas < degenerate_threshold
     degenerate_count = int(np.sum(degenerate_mask))
     degenerate_face_locations: list[list[float]] = []
+    degenerate_face_indices: list[int] = []
     if degenerate_count > 0:
         issues.append(
             f"Found {degenerate_count} degenerate (zero-area) triangle(s). "
             "These can cause slicing artifacts."
         )
-        degenerate_indices = np.where(degenerate_mask)[0][:max_reported_regions]
+        all_degenerate_indices = np.where(degenerate_mask)[0]
         degenerate_face_locations = [
-            [round(float(c), 2) for c in mesh.triangles_center[idx]] for idx in degenerate_indices
+            [round(float(c), 2) for c in mesh.triangles_center[idx]]
+            for idx in all_degenerate_indices[:max_reported_regions]
         ]
+        degenerate_face_indices = [int(i) for i in all_degenerate_indices[:MAX_FACE_INDICES]]
 
     # ── Boundary edges (holes) ──
     hole_locations: list[list[float]] = []
@@ -277,4 +296,6 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         hole_locations=hole_locations,
         degenerate_face_locations=degenerate_face_locations,
         unit_scale_warning=unit_scale_warning,
+        degenerate_face_indices=degenerate_face_indices,
+        non_manifold_face_indices=non_manifold_face_indices,
     ), mesh

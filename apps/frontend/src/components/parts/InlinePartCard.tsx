@@ -620,8 +620,10 @@ export function InlinePartCard({
             <ModelThumbnail 
               modelUrl={thumbnailUrl} 
               className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden" 
-              onClick={() => setIs3DActive(true)} 
-              rotationDeg={localDfm?.auto_orient?.best_orientation ? [
+              onClick={() => setIs3DActive(true)}
+              // Only rotate when auto-orient is a genuine overhang improvement --
+              // see the matching comment in DfmCheckPage.tsx for why.
+              rotationDeg={localDfm?.auto_orient?.best_orientation && localDfm.auto_orient.improvement_percent > 0 ? [
                 localDfm.auto_orient.best_orientation.rotation_x_deg,
                 localDfm.auto_orient.best_orientation.rotation_y_deg,
                 localDfm.auto_orient.best_orientation.rotation_z_deg
@@ -1374,7 +1376,7 @@ export function InlinePartCard({
               fileUrl={effectiveModelUrl || thumbnailUrl}
               fileName={name}
               materialDensity={density}
-              rotationDeg={localDfm?.auto_orient?.best_orientation ? [
+              rotationDeg={localDfm?.auto_orient?.best_orientation && localDfm.auto_orient.improvement_percent > 0 ? [
                 localDfm.auto_orient.best_orientation.rotation_x_deg,
                 localDfm.auto_orient.best_orientation.rotation_y_deg,
                 localDfm.auto_orient.best_orientation.rotation_z_deg

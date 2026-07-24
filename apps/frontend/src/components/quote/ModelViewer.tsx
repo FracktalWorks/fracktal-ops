@@ -47,6 +47,18 @@ export const MARKER_KIND_LABELS: Record<NonNullable<ModelMarker['kind']>, string
   'warping-risk': 'Warping risk',
 };
 const DEFAULT_MARKER_COLOR = '#ef4444';
+const BASE_MESH_COLOR = '#14b8a6';
+
+/** The real affected triangles for the currently-selected check, painted
+ * directly onto the model surface via per-vertex colors -- distinct from
+ * ModelMarker's point dots, which mark a location near a defect but don't
+ * show its true extent/shape. faceIndices are indices into the ORIGINAL
+ * (pre-scale, pre-center) mesh's face array, same frame as ModelMarker's
+ * raw mm coordinates. */
+export interface FaceHighlight {
+  faceIndices: number[];
+  color: string;
+}
 
 /** Scale + center-offset applied to the loaded geometry, captured once at
  * load time so a marker's raw mm location can be put through the exact same
@@ -72,23 +84,77 @@ interface ModelProps {
   rotationDeg?: [number, number, number];
   markers?: ModelMarker[];
   transform?: ModelTransform | null;
+  highlights?: FaceHighlight[] | null;
 }
 
-function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
+function Model({ geometry, rotationDeg, markers, transform, highlights }: ModelProps) {
   const groupRef = useRef<THREE.Group>(null);
 
   useFrame(() => {
     // Removed auto-rotation so user can inspect the static real angle
   });
 
+  // vertexColors drives the per-face solid highlight below -- base color is
+  // white so the baked-in vertex colors (teal by default, the highlight
+  // color for affected faces) show through unmultiplied.
   const material = useMemo(() => new THREE.MeshStandardMaterial({
-    color: '#14b8a6',
+    color: '#ffffff',
+    vertexColors: true,
     metalness: 0.3,
     roughness: 0.4,
-    emissive: '#14b8a6',
-    emissiveIntensity: 0.05,
     flatShading: false,
   }), []);
+
+  // Paint the REAL affected triangles directly onto the model surface, not
+  // just a nearby point marker -- a per-vertex color attribute on the
+  // (non-indexed, STLLoader-produced) geometry, so every face's 3 vertices
+  // are exclusively its own and coloring one face can't bleed into a
+  // neighbor that happens to share a position. Defaults every vertex to the
+  // base teal, then overwrites each highlight group's faces with its own
+  // color (more than one group at once, e.g. Mesh Integrity's degenerate
+  // faces and non-manifold faces are two distinct defect types that both
+  // want their own color simultaneously) -- recomputed whenever the geometry
+  // loads or the selected check changes.
+  useEffect(() => {
+    if (!geometry) return;
+    const positionAttr = geometry.getAttribute('position');
+    if (!positionAttr) return;
+    const vertexCount = positionAttr.count;
+
+    const base = new THREE.Color(BASE_MESH_COLOR);
+    const colors = new Float32Array(vertexCount * 3);
+    for (let i = 0; i < vertexCount; i++) {
+      colors[i * 3] = base.r;
+      colors[i * 3 + 1] = base.g;
+      colors[i * 3 + 2] = base.b;
+    }
+
+    if (highlights && highlights.length > 0) {
+      const faceCount = vertexCount / 3;
+      for (const group of highlights) {
+        // Defensive: a server running older code (schema drift between an
+        // in-progress backend deploy and this frontend) can omit the new
+        // face-index fields entirely, arriving as undefined/null rather than
+        // an empty array -- degrade to "skip this group's highlight"
+        // instead of crashing the whole viewer over one missing field.
+        if (!Array.isArray(group.faceIndices)) continue;
+        const hColor = new THREE.Color(group.color);
+        for (const faceIdx of group.faceIndices) {
+          if (faceIdx < 0 || faceIdx >= faceCount) continue; // defensive: ignore stale/out-of-range indices
+          const base3 = faceIdx * 3;
+          for (let v = 0; v < 3; v++) {
+            const vi = (base3 + v) * 3;
+            colors[vi] = hColor.r;
+            colors[vi + 1] = hColor.g;
+            colors[vi + 2] = hColor.b;
+          }
+        }
+      }
+    }
+
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geometry.attributes.color.needsUpdate = true;
+  }, [geometry, highlights]);
 
   if (geometry) {
     // Show the loaded geometry at its real physical size
@@ -180,12 +246,15 @@ function Model({ geometry, rotationDeg, markers, transform }: ModelProps) {
     );
   }
 
-  // Placeholder model when no file is loaded
+  // Placeholder model when no file is loaded -- its own plain material, not
+  // the shared vertex-color-driven one above: this geometry has no `color`
+  // attribute, and the loaded-file material's base is white specifically to
+  // let vertex colors show through, which would just render this flat white.
   return (
     <Center>
       <mesh position={[0, 0, 0]} castShadow>
         <torusKnotGeometry args={[0.8, 0.3, 128, 32]} />
-        <primitive object={material} />
+        <meshStandardMaterial color={BASE_MESH_COLOR} metalness={0.3} roughness={0.4} emissive={BASE_MESH_COLOR} emissiveIntensity={0.05} />
       </mesh>
     </Center>
   );
@@ -200,9 +269,10 @@ interface SceneContentProps {
   rotationDeg?: [number, number, number];
   markers?: ModelMarker[];
   transform?: ModelTransform | null;
+  highlights?: FaceHighlight[] | null;
 }
 
-function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg, markers, transform }: SceneContentProps) {
+function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg, markers, transform, highlights }: SceneContentProps) {
   const controlsRef = useRef<any>(null);
   const { camera, size: canvasSize } = useThree();
 
@@ -294,7 +364,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       <pointLight position={[0, 5, 0]} intensity={0.3} color="#14b8a6" />
 
       {/* Model */}
-      <Model geometry={geometry} rotationDeg={rotationDeg} markers={markers} transform={transform} />
+      <Model geometry={geometry} rotationDeg={rotationDeg} markers={markers} transform={transform} highlights={highlights} />
 
       {/* Ground */}
       <Grid
@@ -363,10 +433,13 @@ export interface ModelViewerProps {
   materialDensity?: number; // g/cm³ — defaults to PLA (1.24)
   rotationDeg?: [number, number, number];
   markers?: ModelMarker[];
+  /** The real affected triangles for the currently-selected check, painted
+   * solid onto the model surface alongside the point markers above. */
+  highlights?: FaceHighlight[] | null;
   onClose?: () => void;
 }
 
-export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, markers, onClose }: ModelViewerProps) {
+export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, markers, highlights, onClose }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [modelStats, setModelStats] = useState<{
@@ -557,6 +630,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
                 rotationDeg={rotationDeg}
                 markers={markers}
                 transform={transform}
+                highlights={highlights}
                 resetTrigger={resetTrigger}
                 zoomInTrigger={zoomInTrigger}
                 zoomOutTrigger={zoomOutTrigger}

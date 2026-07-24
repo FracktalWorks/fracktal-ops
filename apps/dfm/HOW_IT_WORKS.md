@@ -161,6 +161,24 @@ this was found and fixed; the failure was silently swallowed by a broad
 correctly on the non-watertight-component case (only ever verified against
 fixtures where both shells were already sealed).
 
+**The `inner` component in a candidate pair must also be watertight, and its
+volume must clear `MIN_CAVITY_VOLUME_MM3` (1.0mm³)** — both added after a
+real bug found via manual testing: a badly non-manifold real-world file (52
+non-manifold edges) split into 479 disconnected components, only 11 of them
+watertight. `Trimesh.volume`'s own docstring says this is "garbage" for a
+non-watertight mesh — yet `check_cavities()` was calling `.volume` on every
+`inner` candidate regardless, and several of these degenerate shards
+happened to pass the bounding-box + vertex-containment test purely by
+coincidence, producing **234 false "0.0mm³ trapped" cavities** on that one
+file (confirmed by reproducing the exact split/containment counts directly).
+Requiring `inner.is_watertight` makes the volume meaningful in the first
+place; the minimum-volume floor rejects genuine near-zero numerical noise
+even on a watertight inner shard. `cavities` (the marker list) is now also
+capped at 20 like every other check's location list, with `cavity_count`
+carrying the true total — this was the one check in the whole service
+missing that cap, and was the direct cause of a real-world lag report (200+
+simultaneous `<Html>` labels in the 3D viewer).
+
 **Narrow accessibility (`check_cavity_access`)** — the complementary case: a
 cavity *with* an opening, but one too narrow to be useful (can't drain
 resin/powder, can't fit a support-removal tool through it). Finds boundary
@@ -385,13 +403,48 @@ print"); see the module docstring for the full reasoning.
 
 ## 5. Scoring — `scoring.py`
 
-Starts at 100, deducts per check based on severity, and independently builds
-a `checks: List[CheckSummary]` (name/verdict/detail, what the UI's check rows
-render) and a `recommendations: List[str]` (plain-English, what the UI's
-recommendations panel renders). A parse failure (M8) short-circuits
-immediately to a 0 score. Deductions are hand-tuned constants, not a formula —
-see the function body directly for the current numbers per check, since
-they're the kind of thing that gets retuned as real files are tested against.
+Partitioned by priority category, not a flat point-per-check tally. Each
+category owns a fixed slice of the 100-point budget; each check inside a
+category contributes a 0-1 severity fraction; a category's total severity is
+the **sum** of its checks' fractions, **capped at 1.0** before being weighted.
+
+```
+Structural Integrity        40 pts   Mesh Integrity, Trapped Cavities
+Printability / Support Risk 30 pts   Overhang, Trapped Overhang, Bridge Span, Cavity Access
+Dimensional                 20 pts   Wall Thickness, Build Volume
+Advisory / Durability       10 pts   Sharp Corners, Warping Risk
+
+score = 100 - min(1, structural_severity)*40 - min(1, support_severity)*30
+            - min(1, dimensional_severity)*20 - min(1, advisory_severity)*10
+```
+
+**Why capped-sum-per-category, not flat per-check deductions**: several
+checks correlate on the same underlying geometry — Overhang, Trapped
+Overhang, and Bridge Span can all fire on one physical overhanging feature
+(O3/O4 are, by construction, subsets of O1's general overhang-face test).
+An earlier flat-deduction version let one real defect get counted three
+times (Overhang -10, Trapped Overhang -25, Bridge Span -12 = -47), nearly
+crossing `apps/backend`'s `DFM_LEAD_THRESHOLD = 50` (below which a part is
+force-routed to manual review instead of auto-quoted) for what was one
+design mistake, not three. Capping each category's contribution at its own
+weight means correlated checks still compound (reflecting real, worse-than-
+one-check-alone severity) but can never exceed what that category could
+ever fairly cost — verified directly: the same fixture that scored 53 under
+the old flat-deduction scheme now scores 70.
+
+Category weights (40/30/20/10) and the per-check severity fractions inside
+`build_report_summary()` are still hand-tuned constants, not derived from a
+formula — the kind of thing that gets retuned as real files are tested
+against. A parse failure (M8) short-circuits immediately to a 0 score,
+bypassing category logic entirely.
+
+Priority ordering reasoning: Structural gets the largest budget because
+nothing else matters if the geometry itself isn't sound (an absolute
+blocker). Support Risk is next since it determines whether a *structurally
+sound* part can actually be printed and finished. Dimensional constraints
+matter but are independent of support strategy. Advisory checks (Sharp
+Corners, Warping Risk) get the smallest budget since neither blocks
+printing — they affect long-term part quality only.
 
 ## 6. Click-to-highlight location data
 
@@ -423,6 +476,70 @@ These are proven-real, not placeholder — `test_dfm.py` includes tests that
 inject defects at deliberately known coordinates (e.g. three degenerate
 triangles at `(100,100,100)`/`(200,200,200)`/`(300,100,300)`) and assert the
 engine reports back exactly those coordinates.
+
+**Solid face highlighting (not just point markers)** — every check that
+operates at the face level also exposes the TRUE set of affected face
+indices (into the original mesh's face array), separate from the capped
+point-marker fields above:
+
+| Check | Field |
+|---|---|
+| Mesh Integrity | `degenerate_face_indices`, `non_manifold_face_indices` |
+| Overhang | `overhang_face_indices` |
+| Wall Thickness | `thin_face_indices` |
+| Sharp Corners | `corner_face_indices` |
+| Bridge Span | `SupportRiskResult.bridge_face_indices` |
+| Trapped Overhang | `SupportRiskResult.trapped_overhang_face_indices` |
+| Warping Risk | `face_indices` |
+| Cavity Access | `narrow_opening_face_indices` |
+
+Not capped the same way the location arrays are (20-40 entries) — these are
+plain ints, cheap even at thousands of entries, capped generously at 10,000
+(`MAX_FACE_INDICES` in each check module) purely as a pathological-mesh
+safety valve. Trapped Cavities (`CavityResult.cavities`) is the one check
+without a face-index field: its centroid comes from a `trimesh.split()`
+sub-mesh, which has its own independent local face indexing with no built-in
+mapping back to the parent mesh's face array — remapping that is a real, but
+separately-scoped, follow-up.
+
+The frontend (`ModelViewer.tsx`) renders these as a solid per-vertex color
+overlay directly on the model surface, painted through a `FaceHighlight[]`
+prop: a `Float32Array` color attribute is built once per selected check,
+defaulting every vertex to the base teal and overwriting each highlight
+group's face vertices with that group's color (Mesh Integrity uses two
+groups simultaneously — degenerate faces and non-manifold faces are
+distinct defect types that both want their own color at once). This works
+safely because `STLLoader` produces non-indexed geometry — every triangle
+owns 3 unique vertex entries, so coloring one face's vertices can never
+bleed into a neighboring face that happens to share a position. Point
+markers (above) are kept alongside the solid highlight, not replaced by it:
+they give a precise click target and label even for locations that aren't
+naturally face-shaped (a Wall Thickness sample point, a hole's traced rim).
+
+**Per-marker `<Html>` labels are capped separately from the dots themselves**
+(`MAX_LABELED_MARKERS = 8` in `DfmCheckPage.tsx`) — a real, measured
+performance issue, not a hypothetical one: `<Html>` labels are actual DOM
+nodes drei re-projects into screen space every frame, and 200+ of them
+simultaneously (the Trapped Cavities bug above, before it was fixed, or any
+check with a genuinely large count) visibly stuttered while orbiting/
+zooming on a real file. Past the cap, a check's dots still render (cheap,
+GPU-only, no per-frame DOM cost) but without labels — same reasoning Wall
+Thickness's markers already used for exactly this reason, now applied
+uniformly to every labeled marker kind.
+
+**Capped-list counts vs. true counts** — a real bug, found via manual
+testing, worth understanding precisely: `SharpCornerResult.corner_count`,
+`SupportRiskResult.{bridge_count,trapped_overhang_count}`, and
+`CavityResult.narrow_opening_count` are the TRUE total counts, computed
+BEFORE their corresponding marker lists (`corners`, `bridges`,
+`trapped_overhangs`, `narrow_openings`) get capped at `max_reported` (20)
+for payload size. Scoring, verdict text, and recommendations all read the
+`_count` fields — never `len(list)` — specifically because a mesh with (say)
+200 trapped-overhang faces must not score or read identically to one with
+exactly 20. Confirmed as a real, previously-shipped bug: a real uploaded
+mesh's "20 unfilleted internal corner(s)" and "20 overhang face(s) blocked"
+messages were both silently capped-list artifacts — the true counts were
+201 and 192 respectively.
 
 ## 7. Known limitations / calibration notes
 

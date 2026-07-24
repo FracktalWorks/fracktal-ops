@@ -125,6 +125,9 @@ class TestMeshIntegrity(unittest.TestCase):
             result, _ = check_mesh_integrity(path)
             self.assertGreaterEqual(result.non_manifold_edge_count, 1)
             self.assertTrue(any("non-manifold" in issue for issue in result.issues))
+            # All 3 faces share the one non-manifold edge (v0-v1) -- every
+            # one of them must be reported, for solid-highlight rendering.
+            self.assertEqual(set(result.non_manifold_face_indices), {0, 1, 2})
         finally:
             os.remove(path)
 
@@ -171,6 +174,11 @@ class TestMeshIntegrity(unittest.TestCase):
             self.assertEqual(result.degenerate_face_count, 3)
             reported = {tuple(loc) for loc in result.degenerate_face_locations}
             self.assertEqual(reported, set(known_points))
+            # degenerate_face_indices must be the exact injected face indices
+            # (box.faces has 12 rows, so the 3 appended degenerate faces land
+            # at indices 12, 13, 14) -- for solid-highlight rendering, this
+            # must point at the REAL triangles, not a placeholder/approximation.
+            self.assertEqual(set(result.degenerate_face_indices), {12, 13, 14})
         finally:
             os.remove(path)
 
@@ -223,6 +231,15 @@ class TestOverhang(unittest.TestCase):
         self.assertGreater(len(result.overhang_face_centroids), 0)
         self.assertLessEqual(len(result.overhang_face_centroids), 20)
         self.assertEqual(len(result.overhang_face_centroids[0]), 3)
+        # overhang_face_indices is NOT capped at 20 like the centroids above
+        # (it's for solid-highlight rendering of the true extent) -- every
+        # index must be a real, in-bounds face, and every qualifying face's
+        # own normal must genuinely be past the angle limit.
+        self.assertGreater(len(result.overhang_face_indices), 20)
+        angles = np.degrees(np.arccos(np.clip(mesh.face_normals[:, 2], -1, 1)))
+        for idx in result.overhang_face_indices:
+            self.assertTrue(0 <= idx < len(mesh.faces))
+            self.assertGreater(angles[idx], 135.0)  # 180 - 45deg limit
 
     def test_tiny_sliver_faces_do_not_count_as_overhang(self):
         """Proof the min-face-area filter works: a box flush on the plate
@@ -361,6 +378,31 @@ class TestCavity(unittest.TestCase):
         self.assertFalse(result.has_trapped_cavity)
         self.assertEqual(result.cavity_count, 0)
 
+    def test_non_watertight_debris_is_not_flagged_as_a_trapped_cavity(self):
+        """Proof of a real bug found via manual testing on a genuinely messy
+        real-world file: mesh.split() on a badly non-manifold mesh can
+        produce hundreds of disconnected, non-watertight shards, several of
+        which sit inside a watertight outer shell's bounding box and pass
+        the vertex-containment test purely by coincidence. A non-watertight
+        component's .volume is documented by trimesh itself as "garbage" --
+        treating these as genuine trapped cavities produced 234 false
+        "0.0mm3 trapped" results on one real file. Reproduces the shape of
+        that bug directly: a non-manifold shard (3 faces sharing one edge,
+        splitting into non-watertight fragments) placed fully inside a
+        watertight box must NOT be counted."""
+        box = trimesh.creation.box(extents=[30, 30, 30])
+        v0, v1 = [0, 0, 0], [0, 0, 2]
+        vA, vB, vC = [1, 0, 1], [-1, 0, 1], [0, 1, 1]
+        shard = trimesh.Trimesh(
+            vertices=np.array([v0, v1, vA, vB, vC]),
+            faces=np.array([[0, 1, 2], [0, 1, 3], [0, 1, 4]]),
+            process=False,
+        )
+        mesh = trimesh.util.concatenate([box, shard])
+        result = check_cavities(mesh)
+        self.assertFalse(result.has_trapped_cavity)
+        self.assertEqual(result.cavity_count, 0)
+
     def test_two_separate_side_by_side_boxes_not_flagged(self):
         """Two disconnected components that do NOT nest (side by side, not
         one inside the other) must not be flagged as a trapped cavity."""
@@ -401,8 +443,9 @@ class TestCavity(unittest.TestCase):
         sphere.faces = np.delete(sphere.faces, wide_hole_faces, axis=0)
         sphere.remove_unreferenced_vertices()
 
-        openings = check_cavity_access(sphere)
+        openings, opening_count, _ = check_cavity_access(sphere)
         self.assertEqual(len(openings), 0)
+        self.assertEqual(opening_count, 0)
 
 
 def _l_bracket_mesh(footprint=None, height=10.0):
@@ -482,12 +525,31 @@ class TestSharpCorners(unittest.TestCase):
         gentle_result = check_sharp_corners(gentle)
         self.assertGreater(sharp_result.sharp_corner_percentage, gentle_result.sharp_corner_percentage)
 
+    def test_corner_count_is_not_silently_capped_at_max_reported(self):
+        """Same real bug as support_risk.py's equivalent proof test: the
+        `corners` marker list is deliberately capped at 20 for payload size,
+        but `corner_count` (used for severity/scoring and the recommendation
+        text) must reflect the TRUE total. 25 separate L-brackets, far enough
+        apart that none of their corners cluster together, must report
+        corner_count=25, not a marker-list-length-capped 20."""
+        brackets = [_l_bracket_mesh() for _ in range(25)]
+        for i, b in enumerate(brackets):
+            b.apply_translation([i * 100, 0, 0])
+        mesh = trimesh.util.concatenate(brackets)
+        result = check_sharp_corners(mesh)
+        self.assertEqual(len(result.corners), 20)  # the marker list IS capped
+        self.assertEqual(result.corner_count, 25)  # but the true count is NOT
+
 
 class TestSupportRisk(unittest.TestCase):
     def test_plain_box_has_no_bridge_or_trapped_overhang(self):
         box = trimesh.creation.box(extents=[20, 20, 20])
-        self.assertEqual(len(check_bridge_span(box)), 0)
-        self.assertEqual(len(check_trapped_overhang(box)), 0)
+        bridges, bridge_count, _ = check_bridge_span(box)
+        trapped, trapped_count, _ = check_trapped_overhang(box)
+        self.assertEqual(len(bridges), 0)
+        self.assertEqual(bridge_count, 0)
+        self.assertEqual(len(trapped), 0)
+        self.assertEqual(trapped_count, 0)
 
     def test_wide_bridge_between_two_columns_is_flagged(self):
         """Proof of O3: a slab spanning two columns, with a 40mm gap between
@@ -497,8 +559,9 @@ class TestSupportRisk(unittest.TestCase):
         col_b = trimesh.creation.box(extents=[10, 10, 20]).apply_translation([50, 0, 10])
         slab = trimesh.creation.box(extents=[60, 10, 2]).apply_translation([25, 0, 21])
         mesh = trimesh.util.concatenate([col_a, col_b, slab])
-        bridges = check_bridge_span(mesh, max_bridge_span_mm=30.0)
+        bridges, bridge_count, _ = check_bridge_span(mesh, max_bridge_span_mm=30.0)
         self.assertGreaterEqual(len(bridges), 1)
+        self.assertEqual(bridge_count, len(bridges))
         self.assertGreaterEqual(bridges[0].span_mm, 40.0)
 
     def test_short_bridge_under_threshold_not_flagged(self):
@@ -508,8 +571,9 @@ class TestSupportRisk(unittest.TestCase):
         col_b = trimesh.creation.box(extents=[10, 10, 20]).apply_translation([15, 0, 10])
         slab = trimesh.creation.box(extents=[25, 10, 2]).apply_translation([7.5, 0, 21])
         mesh = trimesh.util.concatenate([col_a, col_b, slab])
-        bridges = check_bridge_span(mesh, max_bridge_span_mm=30.0)
+        bridges, bridge_count, _ = check_bridge_span(mesh, max_bridge_span_mm=30.0)
         self.assertEqual(len(bridges), 0)
+        self.assertEqual(bridge_count, 0)
 
     def test_shelf_above_another_shelf_is_a_trapped_overhang(self):
         """Proof of O4: a column with two cantilevered shelves, the upper
@@ -523,11 +587,32 @@ class TestSupportRisk(unittest.TestCase):
         lower_shelf = trimesh.creation.box(extents=[30, 10, 2]).apply_translation([10, 0, 11])
         upper_shelf = trimesh.creation.box(extents=[30, 10, 2]).apply_translation([10, 0, 21])
         mesh = trimesh.util.concatenate([column, lower_shelf, upper_shelf])
-        trapped = check_trapped_overhang(mesh, overhang_angle_limit_deg=45.0)
+        trapped, trapped_count, _ = check_trapped_overhang(mesh, overhang_angle_limit_deg=45.0)
         self.assertGreaterEqual(len(trapped), 1)
+        self.assertEqual(trapped_count, len(trapped))
         for t in trapped:
             self.assertGreater(t.blocked_at_z_mm, 5.0)  # well above the plate (z=0)
             self.assertLess(t.blocked_at_z_mm, 15.0)  # at the lower shelf, not fabricated higher/lower
+
+    def test_count_is_not_silently_capped_at_max_reported(self):
+        """Proof of a real bug found via manual testing (a Stanford Bunny
+        report showing suspiciously-round '20' counts for both Trapped
+        Overhang and Sharp Corners): the *returned marker list* is
+        deliberately capped at max_reported=20 for payload size, but the
+        *count* used for severity/scoring and the recommendation text must
+        reflect the TRUE total, not the capped list's length -- otherwise a
+        mesh with 200 trapped-overhang faces would score identically to one
+        with exactly 20. Subdividing the upper shelf's underside into many
+        small triangles produces a genuinely-more-than-20-face trapped
+        region."""
+        column = trimesh.creation.box(extents=[10, 10, 30]).apply_translation([0, 0, 15])
+        lower_shelf = trimesh.creation.box(extents=[30, 30, 2]).apply_translation([10, 0, 11])
+        upper_shelf = trimesh.creation.box(extents=[30, 30, 2]).apply_translation([10, 0, 21])
+        upper_shelf = upper_shelf.subdivide().subdivide()
+        mesh = trimesh.util.concatenate([column, lower_shelf, upper_shelf])
+        trapped, trapped_count, _ = check_trapped_overhang(mesh, overhang_angle_limit_deg=45.0)
+        self.assertEqual(len(trapped), 20)  # the marker list IS capped
+        self.assertGreater(trapped_count, 20)  # but the true count is NOT
 
 
 class TestWarpingRisk(unittest.TestCase):

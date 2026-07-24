@@ -89,4 +89,5 @@ def check_warping_risk(
         largest_flat_base_area_mm2=round(largest_area, 2),
         safe_area_threshold_mm2=warp_safe_area_mm2,
         location=[round(float(c), 2) for c in centroid],
+        face_indices=[int(f) for f in largest_cluster],
     )

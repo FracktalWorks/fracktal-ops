@@ -36,6 +36,9 @@ export interface MeshIntegrityResult {
   hole_locations: [number, number, number][];
   degenerate_face_locations: [number, number, number][];
   unit_scale_warning: string | null;
+  /** Original mesh face indices, for solid-highlight rendering (not just the capped location points above). */
+  degenerate_face_indices: number[];
+  non_manifold_face_indices: number[];
 }
 
 export interface ThinWallResult {
@@ -44,12 +47,16 @@ export interface ThinWallResult {
   thin_wall_percentage: number;
   limit_mm: number;
   thin_regions: { location: [number, number, number]; measured_thickness_mm: number }[];
+  /** Original mesh face indices underlying every thin sample -- for solid-highlight rendering. */
+  thin_face_indices: number[];
 }
 
 export interface OverhangResult {
   overhang_percentage: number;
   threshold_angle_deg: number;
   overhang_face_centroids: [number, number, number][];
+  /** Original mesh face indices of every qualifying overhanging face -- for solid-highlight rendering. */
+  overhang_face_indices: number[];
 }
 
 export interface CavityResult {
@@ -57,21 +64,34 @@ export interface CavityResult {
   cavity_count: number;
   total_trapped_volume_mm3: number;
   cavities: { volume_mm3: number; centroid: [number, number, number] }[];
+  /** TRUE total count -- narrow_openings below is capped for payload size. */
+  narrow_opening_count: number;
   narrow_openings: { location: [number, number, number]; estimated_diameter_mm: number; estimated_depth_mm: number }[];
+  /** Original mesh face indices incident to every narrow opening's rim -- for solid-highlight rendering. */
+  narrow_opening_face_indices: number[];
 }
 
 export interface SharpCornerResult {
   has_sharp_corners: boolean;
   sharp_corner_percentage: number;
+  /** TRUE total count -- corners below is capped for payload size. */
   corner_count: number;
   corners: { location: [number, number, number]; angle_deg: number; edge_count: number }[];
+  /** Original mesh face indices touching every sharp concave edge -- for solid-highlight rendering. */
+  corner_face_indices: number[];
 }
 
 export interface SupportRiskResult {
   has_bridge_risk: boolean;
   has_trapped_overhang: boolean;
+  /** TRUE total counts -- the lists below are capped for payload size. */
+  bridge_count: number;
+  trapped_overhang_count: number;
   bridges: { location: [number, number, number]; span_mm: number; area_mm2: number }[];
   trapped_overhangs: { location: [number, number, number]; blocked_at_z_mm: number }[];
+  /** Original mesh face indices -- for solid-highlight rendering. */
+  bridge_face_indices: number[];
+  trapped_overhang_face_indices: number[];
 }
 
 export interface WarpingRiskResult {
@@ -79,6 +99,8 @@ export interface WarpingRiskResult {
   largest_flat_base_area_mm2: number;
   safe_area_threshold_mm2: number;
   location: [number, number, number] | null;
+  /** Original mesh face indices of the largest flat build-plate region -- for solid-highlight rendering. */
+  face_indices: number[];
 }
 
 export interface BuildVolumeResult {

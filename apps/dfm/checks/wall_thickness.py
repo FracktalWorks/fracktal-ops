@@ -10,6 +10,8 @@ import trimesh
 
 from models import ThinRegion, ThinWallResult
 
+MAX_FACE_INDICES = 10_000  # generous cap for plain-int lists (cheap vs. [x,y,z] location arrays)
+
 
 def check_thin_walls(
     mesh: trimesh.Trimesh,
@@ -55,6 +57,7 @@ def check_thin_walls(
     valid_mask = (thicknesses < 1e6) & (thicknesses > offset * 2)
     valid_thicknesses = thicknesses[valid_mask]
     valid_points = points[valid_mask]
+    valid_face_indices = face_indices[valid_mask]
 
     if len(valid_thicknesses) == 0:
         return ThinWallResult(
@@ -70,6 +73,7 @@ def check_thin_walls(
     thin_mask = valid_thicknesses < limit_mm
     thin_count = int(np.sum(thin_mask))
     min_thickness = float(np.min(valid_thicknesses))
+    thin_face_indices = sorted(set(int(f) for f in valid_face_indices[thin_mask]))[:MAX_FACE_INDICES]
 
     # Borderline leniency: a sample at 1.95mm against a 2mm limit is only
     # marginally thin and shouldn't weigh the aggregate percentage the same
@@ -101,4 +105,5 @@ def check_thin_walls(
         sample_count=len(valid_thicknesses),
         thin_sample_count=thin_count,
         thin_regions=thin_regions,
+        thin_face_indices=thin_face_indices,
     )

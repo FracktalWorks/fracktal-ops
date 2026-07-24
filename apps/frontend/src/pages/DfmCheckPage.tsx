@@ -4,7 +4,7 @@ import {
   RotateCcw, Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { ModelViewer, type ModelMarker, MARKER_KIND_COLORS, MARKER_KIND_LABELS } from '@/components/quote/ModelViewer';
+import { ModelViewer, type ModelMarker, type FaceHighlight, MARKER_KIND_COLORS, MARKER_KIND_LABELS } from '@/components/quote/ModelViewer';
 import { analyzeDfm, type DFMReport, type Verdict } from '@/lib/dfmCheckerApi';
 
 const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> = {
@@ -34,6 +34,9 @@ const MATERIAL_OPTIONS: { key: string; label: string }[] = [
   { key: 'pc', label: 'Polycarbonate' },
 ];
 
+// See the per-case comment on 'Trapped Cavities' below for why this exists.
+const MAX_LABELED_MARKERS = 8;
+
 /** Checks with a location payload we can plot on the model. "Build Volume"
  * has no per-region data, so clicking it is a no-op (handled by the caller). */
 function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[] | null {
@@ -49,13 +52,22 @@ function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[]
     case 'Overhang':
       return report.overhang.overhang_face_centroids.map((c) => ({ position: c, kind: 'overhang' }));
     case 'Trapped Cavities':
+      // Labels are real DOM nodes (<Html>) drei re-projects every frame --
+      // fine for a few, a genuine lag source past a few dozen (confirmed on
+      // a real messy file: dozens of simultaneous "N mm³ trapped" labels
+      // visibly stuttered while orbiting/zooming). Past MAX_LABELED_MARKERS,
+      // keep only the (cheap, GPU-only) dots -- same reasoning Wall
+      // Thickness's markers already use.
       return report.cavity.cavities.map((c) => ({
-        position: c.centroid, kind: 'cavity', label: `${c.volume_mm3.toFixed(1)} mm³ trapped`,
+        position: c.centroid, kind: 'cavity',
+        ...(report.cavity.cavities.length <= MAX_LABELED_MARKERS
+          ? { label: `${c.volume_mm3.toFixed(1)} mm³ trapped` } : {}),
       }));
     case 'Cavity Access':
       return report.cavity.narrow_openings.map((o) => ({
         position: o.location, kind: 'narrow-opening',
-        label: `${o.estimated_diameter_mm.toFixed(1)}mm ⌀ into ${o.estimated_depth_mm.toFixed(0)}mm cavity`,
+        ...(report.cavity.narrow_openings.length <= MAX_LABELED_MARKERS
+          ? { label: `${o.estimated_diameter_mm.toFixed(1)}mm ⌀ into ${o.estimated_depth_mm.toFixed(0)}mm cavity` } : {}),
       }));
     case 'Mesh Integrity':
       // Holes and degenerate faces are different defects (missing material vs.
@@ -68,23 +80,60 @@ function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[]
     case 'Sharp Corners':
       return report.sharp_corners.corners.map((c) => ({
         position: c.location, kind: 'sharp-corner',
-        label: `${c.angle_deg.toFixed(0)}° corner`,
+        ...(report.sharp_corners.corners.length <= MAX_LABELED_MARKERS
+          ? { label: `${c.angle_deg.toFixed(0)}° corner` } : {}),
       }));
     case 'Bridge Span':
       return report.support_risk.bridges.map((b) => ({
         position: b.location, kind: 'bridge',
-        label: `${b.span_mm.toFixed(0)}mm span`,
+        ...(report.support_risk.bridges.length <= MAX_LABELED_MARKERS
+          ? { label: `${b.span_mm.toFixed(0)}mm span` } : {}),
       }));
     case 'Trapped Overhang':
       return report.support_risk.trapped_overhangs.map((t) => ({
         position: t.location, kind: 'trapped-overhang',
-        label: `blocked at z=${t.blocked_at_z_mm.toFixed(0)}mm`,
+        ...(report.support_risk.trapped_overhangs.length <= MAX_LABELED_MARKERS
+          ? { label: `blocked at z=${t.blocked_at_z_mm.toFixed(0)}mm` } : {}),
       }));
     case 'Warping Risk':
       return report.warping_risk.location ? [{
         position: report.warping_risk.location, kind: 'warping-risk',
         label: `${report.warping_risk.largest_flat_base_area_mm2.toFixed(0)}mm² flat base`,
       }] : [];
+    default:
+      return null;
+  }
+}
+
+/** The real affected triangles for a check, painted solid onto the model
+ * surface alongside the point markers above -- null for checks with no
+ * face-level data (Wall Thickness's samples aren't tied to one face each in
+ * a way worth solid-highlighting; Trapped Cavities/Build Volume have no
+ * face indices at all; Mesh Integrity's holes are, definitionally, missing
+ * geometry, so only its degenerate/non-manifold faces can be highlighted). */
+function getFaceHighlightsForCheck(report: DFMReport, checkName: string): FaceHighlight[] | null {
+  // `?? []` guards every field: a server running older code (schema drift
+  // during a backend deploy) can omit these new face-index fields entirely,
+  // arriving as undefined rather than an empty array -- fall back to "no
+  // faces to highlight" instead of passing undefined further downstream.
+  switch (checkName) {
+    case 'Overhang':
+      return [{ faceIndices: report.overhang.overhang_face_indices ?? [], color: MARKER_KIND_COLORS.overhang }];
+    case 'Mesh Integrity':
+      return [
+        { faceIndices: report.mesh_integrity.degenerate_face_indices ?? [], color: MARKER_KIND_COLORS['degenerate-face'] },
+        { faceIndices: report.mesh_integrity.non_manifold_face_indices ?? [], color: MARKER_KIND_COLORS.hole },
+      ];
+    case 'Sharp Corners':
+      return [{ faceIndices: report.sharp_corners.corner_face_indices ?? [], color: MARKER_KIND_COLORS['sharp-corner'] }];
+    case 'Bridge Span':
+      return [{ faceIndices: report.support_risk.bridge_face_indices ?? [], color: MARKER_KIND_COLORS.bridge }];
+    case 'Trapped Overhang':
+      return [{ faceIndices: report.support_risk.trapped_overhang_face_indices ?? [], color: MARKER_KIND_COLORS['trapped-overhang'] }];
+    case 'Warping Risk':
+      return [{ faceIndices: report.warping_risk.face_indices ?? [], color: MARKER_KIND_COLORS['warping-risk'] }];
+    case 'Cavity Access':
+      return [{ faceIndices: report.cavity.narrow_opening_face_indices ?? [], color: MARKER_KIND_COLORS['narrow-opening'] }];
     default:
       return null;
   }
@@ -185,6 +234,7 @@ export default function DfmCheckPage() {
   };
 
   const markers = report && selectedCheck ? getMarkersForCheck(report, selectedCheck) ?? undefined : undefined;
+  const highlights = report && selectedCheck ? getFaceHighlightsForCheck(report, selectedCheck) ?? undefined : undefined;
 
   return (
     <div className="min-h-screen bg-background">
@@ -256,12 +306,23 @@ export default function DfmCheckPage() {
                 fileUrl={fileUrl || undefined}
                 fileName={file.name}
                 className="w-full h-full"
-                rotationDeg={report?.auto_orient?.best_orientation ? [
-                  report.auto_orient.best_orientation.rotation_x_deg,
-                  report.auto_orient.best_orientation.rotation_y_deg,
-                  report.auto_orient.best_orientation.rotation_z_deg,
-                ] : undefined}
+                rotationDeg={
+                  // Only rotate the viewer when auto-orient is a genuine
+                  // improvement on overhang -- the engine can legitimately
+                  // recommend a pose that trades worse overhang% for better
+                  // stability (e.g. eliminating a tip-over risk), but a user
+                  // watching the model rotate into a HIGHER-overhang pose
+                  // reasonably reads that as broken, since overhang% is the
+                  // one number they're watching. improvement_percent is
+                  // already clamped to 0 when the pose isn't better.
+                  report?.auto_orient?.best_orientation && report.auto_orient.improvement_percent > 0 ? [
+                    report.auto_orient.best_orientation.rotation_x_deg,
+                    report.auto_orient.best_orientation.rotation_y_deg,
+                    report.auto_orient.best_orientation.rotation_z_deg,
+                  ] : undefined
+                }
                 markers={markers}
+                highlights={highlights}
               />
             </div>
 

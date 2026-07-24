@@ -41,6 +41,13 @@ class MeshIntegrityResult(BaseModel):
     unit_scale_warning: Optional[str] = Field(
         None, description="Set when the bounding box size suggests a units mistake (e.g. inches uploaded as mm)"
     )
+    degenerate_face_indices: List[int] = Field(
+        default_factory=list,
+        description="Original mesh face indices of every degenerate triangle -- for solid-highlight rendering, not just point markers. Cheap (plain ints), capped much higher than the location list.",
+    )
+    non_manifold_face_indices: List[int] = Field(
+        default_factory=list, description="Original mesh face indices touching a non-manifold edge (3+ faces)"
+    )
 
 
 # ── 2. Wall Thickness (W1) ──────────────────────────────────────────────────────
@@ -58,6 +65,10 @@ class ThinWallResult(BaseModel):
     sample_count: int
     thin_sample_count: int
     thin_regions: List[ThinRegion] = Field(default_factory=list)
+    thin_face_indices: List[int] = Field(
+        default_factory=list,
+        description="Original mesh face indices underlying every thin sample (not just the capped thin_regions points) -- for solid-highlight rendering",
+    )
 
 
 # ── 3. Overhang (O1) ────────────────────────────────────────────────────────────
@@ -71,6 +82,10 @@ class OverhangResult(BaseModel):
     overhang_face_count: int
     overhang_face_centroids: List[List[float]] = Field(
         default_factory=list, description="Approximate [x,y,z] mm centroids of the largest overhanging faces (capped)"
+    )
+    overhang_face_indices: List[int] = Field(
+        default_factory=list,
+        description="Original mesh face indices of every qualifying overhanging face -- for solid-highlight rendering, not just the capped centroid points",
     )
 
 
@@ -97,9 +112,15 @@ class CavityResult(BaseModel):
     cavity_count: int
     total_trapped_volume_mm3: float
     cavities: List[TrappedCavity] = Field(default_factory=list)
+    narrow_opening_count: int = Field(
+        0, description="TRUE total count of narrow openings found -- NOT len(narrow_openings), which is capped for payload size"
+    )
     narrow_openings: List[NarrowOpening] = Field(
         default_factory=list,
-        description="Holes whose cavity depth is much greater than the opening's own diameter (poor accessibility)",
+        description="Holes whose cavity depth is much greater than the opening's own diameter (poor accessibility), capped for payload size",
+    )
+    narrow_opening_face_indices: List[int] = Field(
+        default_factory=list, description="Original mesh face indices incident to every narrow opening's rim -- for solid-highlight rendering"
     )
 
 
@@ -128,8 +149,19 @@ class TrappedOverhang(BaseModel):
 class SupportRiskResult(BaseModel):
     has_bridge_risk: bool
     has_trapped_overhang: bool
+    # TRUE total counts, computed BEFORE the bridges/trapped_overhangs lists
+    # below get capped for payload size -- severity/scoring must read these,
+    # not len(bridges)/len(trapped_overhangs), which plateau at the cap.
+    bridge_count: int = 0
+    trapped_overhang_count: int = 0
     bridges: List[Bridge] = Field(default_factory=list)
     trapped_overhangs: List[TrappedOverhang] = Field(default_factory=list)
+    bridge_face_indices: List[int] = Field(
+        default_factory=list, description="Original mesh face indices of every bridge region -- for solid-highlight rendering"
+    )
+    trapped_overhang_face_indices: List[int] = Field(
+        default_factory=list, description="Original mesh face indices of every trapped-overhang face -- for solid-highlight rendering"
+    )
 
 
 # ── 6. Warping Risk (S3) ─────────────────────────────────────────────────────────
@@ -143,6 +175,9 @@ class WarpingRiskResult(BaseModel):
     largest_flat_base_area_mm2: float
     safe_area_threshold_mm2: float
     location: Optional[List[float]] = Field(None, description="Centroid of the largest flat base region, in mm")
+    face_indices: List[int] = Field(
+        default_factory=list, description="Original mesh face indices of the largest contiguous flat build-plate region -- for solid-highlight rendering"
+    )
 
 
 # ── 7. Sharp Corners / Fillets (S1) ─────────────────────────────────────────────
@@ -160,6 +195,9 @@ class SharpCornerResult(BaseModel):
     sharp_corner_percentage: float = Field(..., description="Severity-weighted % of mesh edges that are sharp, unfilleted concave corners")
     corner_count: int
     corners: List[SharpCorner] = Field(default_factory=list)
+    corner_face_indices: List[int] = Field(
+        default_factory=list, description="Original mesh face indices touching every sharp concave edge -- for solid-highlight rendering"
+    )
 
 
 # ── 8. Build Volume (B1) ────────────────────────────────────────────────────────

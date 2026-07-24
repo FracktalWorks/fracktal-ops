@@ -27,12 +27,14 @@ even reach it".
 """
 
 from collections import defaultdict
-from typing import List
+from typing import List, Tuple
 
 import numpy as np
 import trimesh
 
 from models import Bridge, SupportRiskResult, TrappedOverhang
+
+MAX_FACE_INDICES = 10_000  # generous cap for plain-int lists (cheap vs. [x,y,z] location arrays)
 
 
 def _face_angles_from_z_deg(mesh: trimesh.Trimesh) -> np.ndarray:
@@ -80,7 +82,11 @@ def check_bridge_span(
     near_horizontal_deg: float = 15.0,
     min_face_area_mm2: float = 0.05,
     max_reported: int = 20,
-) -> List[Bridge]:
+) -> Tuple[List[Bridge], int, List[int]]:
+    """Returns (capped list for markers, TRUE total bridge count, ALL bridge
+    face indices for solid-highlight rendering) -- the true count must be
+    used for severity/scoring, since the returned list is capped at
+    max_reported for payload size."""
     angles = _face_angles_from_z_deg(mesh)
     face_areas = mesh.area_faces
     on_plate_mask = mesh.triangles_center[:, 2] < (mesh.bounds[0][2] + 0.1)
@@ -92,6 +98,7 @@ def check_bridge_span(
 
     clusters = _cluster_faces(mesh, near_horizontal_mask)
     bridges: List[Bridge] = []
+    bridge_face_indices: List[int] = []
     for cluster in clusters:
         cluster_area = float(np.sum(face_areas[cluster]))
         if cluster_area < 1.0:
@@ -106,9 +113,11 @@ def check_bridge_span(
                 span_mm=round(span, 2),
                 area_mm2=round(cluster_area, 2),
             ))
+            bridge_face_indices.extend(int(f) for f in cluster)
 
     bridges.sort(key=lambda b: b.span_mm, reverse=True)
-    return bridges[:max_reported]
+    true_count = len(bridges)
+    return bridges[:max_reported], true_count, sorted(set(bridge_face_indices))[:MAX_FACE_INDICES]
 
 
 def check_trapped_overhang(
@@ -116,7 +125,11 @@ def check_trapped_overhang(
     overhang_angle_limit_deg: float = 45.0,
     min_face_area_mm2: float = 0.05,
     max_reported: int = 20,
-) -> List[TrappedOverhang]:
+) -> Tuple[List[TrappedOverhang], int, List[int]]:
+    """Returns (capped list for markers, TRUE total trapped-overhang count,
+    ALL trapped-overhang face indices for solid-highlight rendering) -- the
+    true count must be used for severity/scoring, since the returned list is
+    capped at max_reported for payload size."""
     angles = _face_angles_from_z_deg(mesh)
     face_areas = mesh.area_faces
     overhang_limit = 180.0 - overhang_angle_limit_deg
@@ -125,7 +138,7 @@ def check_trapped_overhang(
 
     overhang_indices = np.where(overhang_mask)[0]
     if len(overhang_indices) == 0:
-        return []
+        return [], 0, []
 
     centroids = mesh.triangles_center[overhang_indices]
     normals = mesh.face_normals[overhang_indices]
@@ -145,7 +158,7 @@ def check_trapped_overhang(
             ray_origins=ray_origins, ray_directions=ray_directions, multiple_hits=False,
         )
     except Exception:
-        return []
+        return [], 0, []
 
     hit_z_by_ray: dict[int, float] = {}
     for loc, ray_idx in zip(locations, index_ray):
@@ -157,6 +170,7 @@ def check_trapped_overhang(
             hit_z_by_ray[ray_idx] = z
 
     results: List[TrappedOverhang] = []
+    trapped_face_indices: List[int] = []
     for i, face_idx in enumerate(overhang_indices):
         hit_z = hit_z_by_ray.get(i)
         if hit_z is None:
@@ -166,9 +180,11 @@ def check_trapped_overhang(
                 location=[round(float(c), 2) for c in centroids[i]],
                 blocked_at_z_mm=round(hit_z, 2),
             ))
+            trapped_face_indices.append(int(face_idx))
 
     results.sort(key=lambda t: t.blocked_at_z_mm, reverse=True)
-    return results[:max_reported]
+    true_count = len(results)
+    return results[:max_reported], true_count, trapped_face_indices[:MAX_FACE_INDICES]
 
 
 def check_support_risk(
@@ -176,11 +192,15 @@ def check_support_risk(
     overhang_angle_limit_deg: float = 45.0,
     max_bridge_span_mm: float = 30.0,
 ) -> SupportRiskResult:
-    bridges = check_bridge_span(mesh, max_bridge_span_mm=max_bridge_span_mm)
-    trapped = check_trapped_overhang(mesh, overhang_angle_limit_deg=overhang_angle_limit_deg)
+    bridges, bridge_count, bridge_face_indices = check_bridge_span(mesh, max_bridge_span_mm=max_bridge_span_mm)
+    trapped, trapped_count, trapped_face_indices = check_trapped_overhang(mesh, overhang_angle_limit_deg=overhang_angle_limit_deg)
     return SupportRiskResult(
-        has_bridge_risk=len(bridges) > 0,
-        has_trapped_overhang=len(trapped) > 0,
+        has_bridge_risk=bridge_count > 0,
+        has_trapped_overhang=trapped_count > 0,
+        bridge_count=bridge_count,
+        trapped_overhang_count=trapped_count,
         bridges=bridges,
         trapped_overhangs=trapped,
+        bridge_face_indices=bridge_face_indices,
+        trapped_overhang_face_indices=trapped_face_indices,
     )

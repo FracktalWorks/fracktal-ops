@@ -10,6 +10,8 @@ import trimesh
 
 from models import OverhangResult
 
+MAX_FACE_INDICES = 10_000  # generous cap for plain-int lists (cheap vs. [x,y,z] location arrays)
+
 
 def analyze_overhangs(
     mesh: trimesh.Trimesh,
@@ -93,4 +95,5 @@ def analyze_overhangs(
         total_face_count=len(face_normals),
         overhang_face_count=int(np.sum(final_overhang_mask)),
         overhang_face_centroids=overhang_face_centroids,
+        overhang_face_indices=[int(i) for i in overhang_indices[:MAX_FACE_INDICES]],
     )

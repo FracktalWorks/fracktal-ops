@@ -31,6 +31,8 @@ import trimesh
 
 from models import SharpCorner, SharpCornerResult
 
+MAX_FACE_INDICES = 10_000  # generous cap for plain-int lists (cheap vs. [x,y,z] location arrays)
+
 
 def check_sharp_corners(
     mesh: trimesh.Trimesh,
@@ -84,11 +86,19 @@ def check_sharp_corners(
                 angle_deg=round(float(angles_deg[idx]), 1),
                 edge_count=1,
             ))
+        # corner_count is the TRUE number of sharp edges found (not clustered
+        # into physical corners in this fallback path, and NOT the length of
+        # the capped `corners` marker list) -- reporting len(corners) here
+        # would silently plateau at max_reported regardless of how many
+        # sharp edges actually exist, which previously made severity look
+        # identical for a mesh with 21 sharp edges and one with 2,000.
+        all_face_indices = sorted(set(int(f) for pair in adjacency[sharp_indices] for f in pair))
         return SharpCornerResult(
-            has_sharp_corners=len(corners) > 0,
+            has_sharp_corners=len(sharp_indices) > 0,
             sharp_corner_percentage=round(sharp_percentage, 2),
-            corner_count=len(corners),
+            corner_count=int(len(sharp_indices)),
             corners=corners,
+            corner_face_indices=all_face_indices[:MAX_FACE_INDICES],
         )
 
     if len(sharp_indices) > 0:
@@ -122,6 +132,7 @@ def check_sharp_corners(
 
         # Report the sharpest clusters first when capped.
         clusters.sort(key=lambda c: max(angles_deg[i] for i in c), reverse=True)
+        true_cluster_count = len(clusters)
         for cluster in clusters[:max_reported]:
             verts: set[int] = set()
             for idx in cluster:
@@ -135,10 +146,23 @@ def check_sharp_corners(
                 angle_deg=round(float(max_angle), 1),
                 edge_count=len(cluster),
             ))
+    else:
+        true_cluster_count = 0
 
+    # corner_count is the TRUE number of clustered corners found, computed
+    # BEFORE the `corners` marker list gets capped at max_reported -- using
+    # len(corners) here would silently plateau at 20 regardless of whether
+    # a mesh has 21 real corners or 2,000, which is exactly what happened
+    # before this fix (severity, score deduction, and the "N unfilleted
+    # corner(s) found" recommendation text were all reading the capped
+    # count instead of the true one).
+    # corner_face_indices covers EVERY sharp edge found (not just the capped
+    # `corners` markers) -- for solid-highlight rendering of the true extent.
+    all_face_indices = sorted(set(int(f) for pair in adjacency[sharp_indices] for f in pair)) if len(sharp_indices) > 0 else []
     return SharpCornerResult(
-        has_sharp_corners=len(corners) > 0,
+        has_sharp_corners=true_cluster_count > 0,
         sharp_corner_percentage=round(sharp_percentage, 2),
-        corner_count=len(corners),
+        corner_count=true_cluster_count,
         corners=corners,
+        corner_face_indices=all_face_indices[:MAX_FACE_INDICES],
     )
