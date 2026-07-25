@@ -126,10 +126,16 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             const mesh = new THREE.Mesh(geometry, material);
             
             if (rotationDeg) {
+              // 'ZYX' order matches apps/dfm/checks/orientation.py's own
+              // rotation composition (Rz . Ry . Rx) -- Three.js's default
+              // Euler order composes the opposite way (Rx . Ry . Rz) and
+              // renders a genuinely different pose whenever more than one
+              // axis is non-zero. Same fix as ModelViewer.tsx.
               mesh.rotation.set(
                 THREE.MathUtils.degToRad(rotationDeg[0]),
                 THREE.MathUtils.degToRad(rotationDeg[1]),
-                THREE.MathUtils.degToRad(rotationDeg[2])
+                THREE.MathUtils.degToRad(rotationDeg[2]),
+                'ZYX'
               );
             }
             

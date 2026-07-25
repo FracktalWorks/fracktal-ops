@@ -22,7 +22,7 @@ services:
   slicer-service:
     build:
       context: ./apps/slicer-service
-      dockerfile: dockerfile
+      dockerfile: Dockerfile
     container_name: slicer-service
     ports:
       - "8002:8002"
