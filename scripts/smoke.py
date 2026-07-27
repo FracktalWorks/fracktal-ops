@@ -198,7 +198,75 @@ def main() -> int:
           ok and o.get("total") == 740.0,
           f"total {o.get('total')} (expect 740 = 500 + 90 GST + 150 courier)")
 
-    # ── 9. cleanup (best effort) ──────────────────────────────────────────
+    # ── 9. internal portal: projects, DFM lead-routing, quoting, factory ──
+    project_id = None
+    quote_item_id = None
+
+    # Phase 1 — internal Projects list/detail (role-gated read + file link)
+    r = httpx.post(f"{BACKEND}/projects/", json={
+        "name": "SMOKETEST Project", "customerEmail": email, "status": "configuring",
+        "items": [{"fileName": "smoketest-box.stl", "fileUrl": f"{BACKEND}/files/{stored_name}",
+                   "quantity": 1}] if stored_name else
+                 [{"fileName": "smoketest-box.stl", "quantity": 1}],
+    }, timeout=30)
+    ok = r.status_code == 201
+    project_id = r.json().get("project", {}).get("id") if ok else None
+    check("projects: create returns 201", ok, f"got {r.status_code}")
+
+    r = httpx.get(f"{BACKEND}/projects/", params={"customerEmail": email}, headers=H, timeout=30)
+    found = any(p.get("id") == project_id for p in r.json().get("projects", [])) if r.status_code == 200 else False
+    check("projects: internal list (role-gated) shows it", found, f"got {r.status_code}")
+
+    if stored_name:
+        r = httpx.get(f"{BACKEND}/files/{stored_name}", timeout=30)
+        check("projects: item fileUrl resolves via files proxy", r.status_code == 200,
+              f"got {r.status_code}")
+
+    # Phase 2 — DFM<50 force-rule (server-side, regardless of requested status)
+    r = httpx.post(f"{BACKEND}/projects/", json={
+        "name": "SMOKETEST DFM Force-Rule", "customerEmail": email, "status": "configuring",
+        "items": [{"fileName": "weak-part.stl", "quantity": 1, "dfmScore": 35, "dfmVerdict": "fail"}],
+    }, timeout=30)
+    force_rule_project_id = r.json().get("project", {}).get("id") if r.status_code == 201 else None
+    r = httpx.get(f"{BACKEND}/projects/{force_rule_project_id}", timeout=30) if force_rule_project_id else None
+    check("projects: dfmScore<50 forces needs_help server-side",
+          bool(force_rule_project_id) and r is not None and r.status_code == 200
+          and r.json().get("project", {}).get("status") == "needs_help",
+          f"status={r.json().get('project', {}).get('status') if r else 'n/a'}")
+
+    # Phase 4 — quoting against a Project (projectId/status on QuoteLineItem)
+    r = httpx.post(f"{BACKEND}/quotes/", json=[{
+        "projectId": project_id, "status": "sent", "quantity": 1, "calculatedPrice": 100.0,
+    }], headers=H, timeout=30)
+    ok = r.status_code == 201
+    items = r.json().get("items", []) if ok else []
+    quote_item_id = items[0]["id"] if items else None
+    check("quotes: create with projectId + status persists both",
+          ok and items and items[0].get("projectId") == project_id and items[0].get("status") == "sent",
+          f"got {items[0] if items else r.text}")
+
+    r = httpx.get(f"{BACKEND}/quotes/", params={"project_id": project_id}, headers=H, timeout=30)
+    check("quotes: project_id filter returns the line item",
+          r.status_code == 200 and any(q.get("id") == quote_item_id for q in r.json().get("quotes", [])),
+          f"got {r.status_code}")
+
+    # Simulates saveQuoteToBackend's client-side auto-flip after a 'sent' save
+    httpx.patch(f"{BACKEND}/projects/{project_id}", json={"status": "quoted"}, timeout=30)
+    r = httpx.get(f"{BACKEND}/projects/{project_id}", timeout=30)
+    check("quotes: project auto-flips to quoted after sent quote",
+          r.status_code == 200 and r.json().get("project", {}).get("status") == "quoted",
+          f"status={r.json().get('project', {}).get('status')}")
+
+    # Phase 5 — auth gap fix on order status update
+    r = httpx.patch(f"{BACKEND}/customers/orders/{order_id}/status",
+                     json={"status": "in_production"}, timeout=30)
+    check("orders: unauth status update is 401", r.status_code == 401, f"got {r.status_code}")
+    r = httpx.patch(f"{BACKEND}/customers/orders/{order_id}/status",
+                     json={"status": "in_production"}, headers=H, timeout=30)
+    check("orders: internal-token status update succeeds", r.status_code == 200,
+          f"got {r.status_code}")
+
+    # ── 10. cleanup (best effort) ─────────────────────────────────────────
     try:
         import asyncio
         import asyncpg
@@ -217,6 +285,12 @@ def main() -> int:
             if order_id:
                 await conn.execute('DELETE FROM "order_items" WHERE "orderId" = $1', order_id)
                 await conn.execute('DELETE FROM "orders" WHERE id = $1', order_id)
+            if quote_item_id:
+                await conn.execute('DELETE FROM "quote_line_items" WHERE id = $1', quote_item_id)
+            for pid in (project_id, force_rule_project_id):
+                if pid:
+                    await conn.execute('DELETE FROM "project_items" WHERE "projectId" = $1', pid)
+                    await conn.execute('DELETE FROM "projects" WHERE id = $1', pid)
             await conn.execute("DELETE FROM \"customers\" WHERE email LIKE '%fracktalsmoke.com'")
             await conn.execute("DELETE FROM \"users\" WHERE email LIKE '%fracktalsmoke.com'")
             await conn.execute("DELETE FROM \"uploaded_files\" WHERE \"originalName\" = 'smoketest-box.stl'")

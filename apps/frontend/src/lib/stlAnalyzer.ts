@@ -137,9 +137,26 @@ export function analyzeSTLFile(file: File): Promise<STLAnalysisResult> {
         // Clean up
         geometry.dispose();
 
+        const volumeMm3 = parseFloat(volume.toFixed(2));
+        const surfaceAreaMm2 = parseFloat(surfaceArea.toFixed(2));
+
+        // Degenerate/self-intersecting real-world meshes (dental scans, CAD
+        // exports with zero-area or overlapping triangles) can drive this
+        // computation to NaN or Infinity. JSON.stringify silently turns
+        // either into `null` on the wire, which the pricing API's required
+        // float fields then reject with a 422 that looks unrelated to the
+        // actual cause. Fail loud here instead — same fallback path already
+        // used for unparseable files below — rather than pass bad numbers on.
+        if (
+          !Number.isFinite(volumeMm3) || !Number.isFinite(surfaceAreaMm2) ||
+          !boundingBox.every(Number.isFinite)
+        ) {
+          throw new Error('Geometry computation produced a non-finite value (likely a degenerate or self-intersecting mesh).');
+        }
+
         resolve({
-          volumeMm3: parseFloat(volume.toFixed(2)),
-          surfaceAreaMm2: parseFloat(surfaceArea.toFixed(2)),
+          volumeMm3,
+          surfaceAreaMm2,
           boundingBox,
           triangleCount,
           isManifold,

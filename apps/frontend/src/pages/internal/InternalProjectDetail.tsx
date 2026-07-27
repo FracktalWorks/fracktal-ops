@@ -59,6 +59,7 @@ export default function InternalProjectDetail() {
   const [project, setProject] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
 
   const fetchProject = async () => {
     if (!id) return;
@@ -79,6 +80,32 @@ export default function InternalProjectDetail() {
   };
 
   useEffect(() => { fetchProject(); }, [id]);
+
+  const handleStatusUpdate = async (newStatus: string) => {
+    if (!id) return;
+    try {
+      setUpdating(true);
+      const res = await fetch(`${BACKEND}/api/projects/${id}`, {
+        method: 'PATCH',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ status: newStatus }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      await fetchProject();
+    } catch (err: any) {
+      alert(`Failed to update status: ${err.message}`);
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleBuildQuote = () => {
+    if (!project) return;
+    navigate(`/internal/quote/new?projectId=${project.id}`);
+  };
 
   if (loading) {
     return (
@@ -205,6 +232,22 @@ export default function InternalProjectDetail() {
                 ))
               )}
             </div>
+            {project.items.length > 0 && (project.status === 'needs_help' || project.status === 'configuring' || project.status === 'in_review') && (
+              <div className="p-4 bg-muted/30 border-t border-border flex justify-end gap-3">
+                {(project.status === 'needs_help' || project.status === 'configuring') && (
+                  <button
+                    onClick={() => handleStatusUpdate('in_review')}
+                    disabled={updating}
+                    className="btn-secondary"
+                  >
+                    {updating ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Start Review'}
+                  </button>
+                )}
+                <button onClick={handleBuildQuote} className="btn-primary">
+                  Build Quote
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

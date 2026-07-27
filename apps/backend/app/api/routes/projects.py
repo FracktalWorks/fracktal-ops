@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
@@ -6,6 +7,13 @@ from app.api.routes.auth import require_role
 import typing
 
 router = APIRouter()
+
+# A part this weak isn't auto-quotable — force the project into the same
+# "needs_help" review path the customer's own "Get Help" button already
+# uses, regardless of what status the client requested. This is the
+# server-side enforcement half of the DFM<50 rule (the client-side half is
+# InlinePartCard.tsx disabling "Confirm").
+DFM_LEAD_THRESHOLD = 50
 
 
 # ──────────────────────────────────────────────
@@ -24,6 +32,9 @@ class ProjectItemCreate(BaseModel):
     quantity: int = 1
     unitPrice: Optional[float] = None
     totalPrice: Optional[float] = None
+    dfmScore: Optional[int] = None       # 0-100 composite score from analyzeDFM()
+    dfmVerdict: Optional[str] = None     # "pass" | "warn" | "fail"
+    dfmCheckedAt: Optional[datetime] = None
 
 
 class ProjectCreate(BaseModel):
@@ -79,15 +90,24 @@ async def get_projects(customerEmail: Optional[str] = None):
 # POST  /  — Create a new project
 # ──────────────────────────────────────────────
 
+def _needs_help_override(items: List[ProjectItemCreate]) -> bool:
+    """True if any item's DFM score is below the lead threshold."""
+    return any(
+        item.dfmScore is not None and item.dfmScore < DFM_LEAD_THRESHOLD
+        for item in items
+    )
+
+
 @router.post("/", status_code=status.HTTP_201_CREATED)
 async def create_project(body: ProjectCreate):
     """Save a new project snapshot (called when user clicks Calculate)."""
     try:
+        project_status = "needs_help" if _needs_help_override(body.items) else body.status
         project = await db.project.create(
             data=typing.cast(typing.Any, {
                 "name":                body.name,
                 "customerEmail":       body.customerEmail,
-                "status":              body.status,
+                "status":              project_status,
                 "totalPrice":          body.totalPrice,
                 "notes":               body.notes,
                 "items": {
@@ -133,6 +153,12 @@ async def update_project(project_id: str, body: ProjectUpdate):
         # transaction makes the replace atomic so concurrent PATCHes serialize
         # instead of interleaving.
         if items_to_create is not None:
+            if any(
+                item.get("dfmScore") is not None and item["dfmScore"] < DFM_LEAD_THRESHOLD
+                for item in items_to_create
+            ):
+                update_data["status"] = "needs_help"
+
             async with db.tx() as transaction:
                 await transaction.projectitem.delete_many(where={"projectId": project_id})
                 if len(items_to_create) > 0:

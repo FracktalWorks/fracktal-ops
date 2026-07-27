@@ -19,11 +19,12 @@ Additional CRUD:
 """
 
 import logging
+import typing
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
-import typing
+from app.api.routes.auth import require_role
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -552,6 +553,7 @@ async def list_orders(
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
+        logger.error(f"Failed to fetch orders: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch orders: {str(e)}",
@@ -661,7 +663,7 @@ class OrderStatusUpdate(BaseModel):
     status: str   # placed | confirmed | in_production | quality_check | ready | shipped | delivered
 
 
-@router.patch("/orders/{order_id}/status")
+@router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def update_order_status(order_id: str, body: OrderStatusUpdate):
     """Update the status of an order (called by internal ops team)."""
     valid_statuses = {"placed", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"}

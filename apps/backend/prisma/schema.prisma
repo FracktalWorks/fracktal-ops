@@ -392,6 +392,16 @@ model QuoteLineItem {
   order            Order?       @relation(fields: [orderId], references: [id])
   printer          Printer?     @relation(fields: [printerId], references: [id])
   process          Process?     @relation(fields: [processId], references: [id])
+  // Lets a quote be raised against a Project (a "needs_help" lead) as well as
+  // against an Order — the two are separate customer-facing entry points into
+  // the same internal quoting flow.
+  projectId        String?      @db.Uuid
+  project          Project?     @relation(fields: [projectId], references: [id])
+  // draft | sent | accepted | rejected — the frontend previously computed
+  // this value and silently discarded it (saveQuoteToBackend never sent it,
+  // and this column didn't exist), so "Save Draft" vs "Send to Customer"
+  // were indistinguishable in the DB.
+  status           String?      @default("draft")
 
   @@map("quote_line_items")
 }
@@ -454,14 +464,15 @@ model Project {
   updatedAt           DateTime      @updatedAt
   items               ProjectItem[]
   orders              Order[]
+  quoteLineItems      QuoteLineItem[]
   user                User?         @relation(fields: [userId], references: [id])
 
   @@map("projects")
 }
 
 model ProjectItem {
-  id                  String   @id @default(uuid()) @db.Uuid
-  projectId           String   @db.Uuid
+  id                  String    @id @default(uuid()) @db.Uuid
+  projectId           String    @db.Uuid
   fileName            String
   fileUrl             String?
   materialName        String?
@@ -470,9 +481,17 @@ model ProjectItem {
   subApplication      String?
   color               String?
   infillPercent       Int?
-  quantity            Int      @default(1)
+  quantity            Int       @default(1)
   unitPrice           Float?
   totalPrice          Float?
+  // Captured from analyzeDFM()'s printability_score (0-100) at upload time —
+  // previously computed client-side and discarded before reaching the
+  // backend. Lets internal staff see manufacturability risk per item, and
+  // lets the server enforce "DFM < 50 => needs_help" regardless of what the
+  // client requested.
+  dfmScore            Int?
+  dfmVerdict          String?   // "pass" | "warn" | "fail" (>=80 / 50-79 / <50)
+  dfmCheckedAt         DateTime?
 
   project             Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
 

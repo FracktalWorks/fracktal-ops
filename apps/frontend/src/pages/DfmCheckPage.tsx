@@ -4,7 +4,7 @@ import {
   RotateCcw, Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { ModelViewer } from '@/components/quote/ModelViewer';
+import { ModelViewer, type ModelMarker, type FaceHighlight, MARKER_KIND_COLORS, MARKER_KIND_LABELS } from '@/components/quote/ModelViewer';
 import { analyzeDfm, type DFMReport, type Verdict } from '@/lib/dfmCheckerApi';
 
 const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> = {
@@ -19,6 +19,143 @@ function scoreColor(score: number): string {
   return 'text-destructive';
 }
 
+// Keys match apps/dfm/material_thresholds.py's MATERIAL_THRESHOLDS table.
+// "" (Generic) intentionally omits materialKey entirely, preserving the
+// flat 2mm/45deg default this page has always used.
+const MATERIAL_OPTIONS: { key: string; label: string }[] = [
+  { key: '', label: 'Generic (2mm / 45°)' },
+  { key: 'pla', label: 'PLA' },
+  { key: 'abs', label: 'ABS' },
+  { key: 'petg', label: 'PETG' },
+  { key: 'asa', label: 'ASA' },
+  { key: 'tpu', label: 'TPU' },
+  { key: 'nylon', label: 'Nylon' },
+  { key: 'cf-nylon', label: 'CF-Nylon' },
+  { key: 'pc', label: 'Polycarbonate' },
+];
+
+// See the per-case comment on 'Trapped Cavities' below for why this exists.
+const MAX_LABELED_MARKERS = 8;
+
+/** Checks with a location payload we can plot on the model. "Build Volume"
+ * has no per-region data, so clicking it is a no-op (handled by the caller). */
+function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[] | null {
+  switch (checkName) {
+    case 'Wall Thickness':
+      // No per-point label: up to 20 thin-wall points often cluster tightly
+      // (e.g. along a single thin rib/slot), and a label per dot becomes an
+      // unreadable stack of overlapping boxes. The dots alone show location;
+      // the aggregate min thickness is already shown in the check's detail text.
+      return report.wall_thickness.thin_regions.map((r) => ({
+        position: r.location, kind: 'thin-wall',
+      }));
+    case 'Overhang':
+      return report.overhang.overhang_face_centroids.map((c) => ({ position: c, kind: 'overhang' }));
+    case 'Trapped Cavities':
+      // Labels are real DOM nodes (<Html>) drei re-projects every frame --
+      // fine for a few, a genuine lag source past a few dozen (confirmed on
+      // a real messy file: dozens of simultaneous "N mm³ trapped" labels
+      // visibly stuttered while orbiting/zooming). Past MAX_LABELED_MARKERS,
+      // keep only the (cheap, GPU-only) dots -- same reasoning Wall
+      // Thickness's markers already use.
+      return report.cavity.cavities.map((c) => ({
+        position: c.centroid, kind: 'cavity',
+        ...(report.cavity.cavities.length <= MAX_LABELED_MARKERS
+          ? { label: `${c.volume_mm3.toFixed(1)} mm³ trapped` } : {}),
+      }));
+    case 'Cavity Access':
+      return report.cavity.narrow_openings.map((o) => ({
+        position: o.location, kind: 'narrow-opening',
+        ...(report.cavity.narrow_openings.length <= MAX_LABELED_MARKERS
+          ? { label: `${o.estimated_diameter_mm.toFixed(1)}mm ⌀ into ${o.estimated_depth_mm.toFixed(0)}mm cavity` } : {}),
+      }));
+    case 'Mesh Integrity':
+      // Holes and degenerate faces are different defects (missing material vs.
+      // bad triangle data) — tagged with distinct kinds so they render in
+      // distinct colors instead of both showing as one generic "mesh-issue" dot.
+      return [
+        ...report.mesh_integrity.hole_locations.map((l) => ({ position: l, kind: 'hole' as const })),
+        ...report.mesh_integrity.degenerate_face_locations.map((l) => ({ position: l, kind: 'degenerate-face' as const })),
+      ];
+    case 'Sharp Corners':
+      return report.sharp_corners.corners.map((c) => ({
+        position: c.location, kind: 'sharp-corner',
+        ...(report.sharp_corners.corners.length <= MAX_LABELED_MARKERS
+          ? { label: `${c.angle_deg.toFixed(0)}° corner` } : {}),
+      }));
+    case 'Bridge Span':
+      return report.support_risk.bridges.map((b) => ({
+        position: b.location, kind: 'bridge',
+        ...(report.support_risk.bridges.length <= MAX_LABELED_MARKERS
+          ? { label: `${b.span_mm.toFixed(0)}mm span` } : {}),
+      }));
+    case 'Trapped Overhang':
+      return report.support_risk.trapped_overhangs.map((t) => ({
+        position: t.location, kind: 'trapped-overhang',
+        ...(report.support_risk.trapped_overhangs.length <= MAX_LABELED_MARKERS
+          ? { label: `blocked at z=${t.blocked_at_z_mm.toFixed(0)}mm` } : {}),
+      }));
+    case 'Warping Risk':
+      return report.warping_risk.location ? [{
+        position: report.warping_risk.location, kind: 'warping-risk',
+        label: `${report.warping_risk.largest_flat_base_area_mm2.toFixed(0)}mm² flat base`,
+      }] : [];
+    default:
+      return null;
+  }
+}
+
+/** The real affected triangles for a check, painted solid onto the model
+ * surface alongside the point markers above -- null for checks with no
+ * face-level data (Wall Thickness's samples aren't tied to one face each in
+ * a way worth solid-highlighting; Trapped Cavities/Build Volume have no
+ * face indices at all; Mesh Integrity's holes are, definitionally, missing
+ * geometry, so only its degenerate/non-manifold faces can be highlighted). */
+function getFaceHighlightsForCheck(report: DFMReport, checkName: string): FaceHighlight[] | null {
+  // `?? []` guards every field: a server running older code (schema drift
+  // during a backend deploy) can omit these new face-index fields entirely,
+  // arriving as undefined rather than an empty array -- fall back to "no
+  // faces to highlight" instead of passing undefined further downstream.
+  switch (checkName) {
+    case 'Overhang':
+      return [{ faceIndices: report.overhang.overhang_face_indices ?? [], color: MARKER_KIND_COLORS.overhang }];
+    case 'Mesh Integrity':
+      return [
+        { faceIndices: report.mesh_integrity.degenerate_face_indices ?? [], color: MARKER_KIND_COLORS['degenerate-face'] },
+        { faceIndices: report.mesh_integrity.non_manifold_face_indices ?? [], color: MARKER_KIND_COLORS.hole },
+      ];
+    case 'Sharp Corners':
+      return [{ faceIndices: report.sharp_corners.corner_face_indices ?? [], color: MARKER_KIND_COLORS['sharp-corner'] }];
+    case 'Bridge Span':
+      return [{ faceIndices: report.support_risk.bridge_face_indices ?? [], color: MARKER_KIND_COLORS.bridge }];
+    case 'Trapped Overhang':
+      return [{ faceIndices: report.support_risk.trapped_overhang_face_indices ?? [], color: MARKER_KIND_COLORS['trapped-overhang'] }];
+    case 'Warping Risk':
+      return [{ faceIndices: report.warping_risk.face_indices ?? [], color: MARKER_KIND_COLORS['warping-risk'] }];
+    case 'Cavity Access':
+      return [{ faceIndices: report.cavity.narrow_opening_face_indices ?? [], color: MARKER_KIND_COLORS['narrow-opening'] }];
+    default:
+      return null;
+  }
+}
+
+/** Which marker kinds actually appear for a given check — drives the legend
+ * so it only shows colors that are actually on the model right now. */
+function getKindsForCheck(checkName: string): NonNullable<ModelMarker['kind']>[] {
+  switch (checkName) {
+    case 'Wall Thickness': return ['thin-wall'];
+    case 'Overhang': return ['overhang'];
+    case 'Trapped Cavities': return ['cavity'];
+    case 'Cavity Access': return ['narrow-opening'];
+    case 'Mesh Integrity': return ['hole', 'degenerate-face'];
+    case 'Sharp Corners': return ['sharp-corner'];
+    case 'Bridge Span': return ['bridge'];
+    case 'Trapped Overhang': return ['trapped-overhang'];
+    case 'Warping Risk': return ['warping-risk'];
+    default: return [];
+  }
+}
+
 export default function DfmCheckPage() {
   const [file, setFile] = useState<File | null>(null);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
@@ -26,9 +163,11 @@ export default function DfmCheckPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [selectedCheck, setSelectedCheck] = useState<string | null>(null);
+  const [materialKey, setMaterialKey] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const runAnalysis = useCallback(async (selected: File) => {
+  const runAnalysis = useCallback(async (selected: File, material: string) => {
     if (!selected.name.toLowerCase().endsWith('.stl')) {
       setError('Only STL files are supported right now.');
       return;
@@ -37,9 +176,21 @@ export default function DfmCheckPage() {
     setFileUrl(URL.createObjectURL(selected));
     setReport(null);
     setError(null);
+    setSelectedCheck(null);
     setLoading(true);
     try {
-      const result = await analyzeDfm({ file: selected, autoOrient: true });
+      // With no material selected, keep the explicit 2mm/45deg thresholds so
+      // this public tool's verdict matches the customer portal's (which
+      // passes the same values) — otherwise the same file could show as
+      // printable here (this call's own default was 0.4mm) and flagged
+      // there (2mm), which looks like the DFM engine disagreeing with
+      // itself. With a material selected, let the backend resolve its
+      // specific thresholds instead of overriding them with these defaults.
+      const result = await analyzeDfm(
+        material
+          ? { file: selected, autoOrient: true, materialKey: material }
+          : { file: selected, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 }
+      );
       setReport(result);
     } catch (err: any) {
       if (err?.response?.status === 429) {
@@ -58,21 +209,32 @@ export default function DfmCheckPage() {
     e.preventDefault();
     setDragActive(false);
     const dropped = e.dataTransfer.files?.[0];
-    if (dropped) runAnalysis(dropped);
-  }, [runAnalysis]);
+    if (dropped) runAnalysis(dropped, materialKey);
+  }, [runAnalysis, materialKey]);
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
-    if (selected) runAnalysis(selected);
-  }, [runAnalysis]);
+    if (selected) runAnalysis(selected, materialKey);
+  }, [runAnalysis, materialKey]);
+
+  const handleMaterialChange = (newMaterial: string) => {
+    setMaterialKey(newMaterial);
+    // Re-run against the already-uploaded file so the report reflects the
+    // newly-selected material's thresholds without a re-upload.
+    if (file) runAnalysis(file, newMaterial);
+  };
 
   const reset = () => {
     setFile(null);
     setFileUrl(null);
     setReport(null);
     setError(null);
+    setSelectedCheck(null);
     if (inputRef.current) inputRef.current.value = '';
   };
+
+  const markers = report && selectedCheck ? getMarkersForCheck(report, selectedCheck) ?? undefined : undefined;
+  const highlights = report && selectedCheck ? getFaceHighlightsForCheck(report, selectedCheck) ?? undefined : undefined;
 
   return (
     <div className="min-h-screen bg-background">
@@ -89,6 +251,22 @@ export default function DfmCheckPage() {
             print orientation. No account needed.
           </p>
         </div>
+
+        {!file && (
+          <div className="max-w-sm mx-auto flex items-center justify-center gap-2">
+            <label htmlFor="material-select" className="text-sm text-muted-foreground shrink-0">Material:</label>
+            <select
+              id="material-select"
+              value={materialKey}
+              onChange={(e) => setMaterialKey(e.target.value)}
+              className="input-field text-sm flex-1"
+            >
+              {MATERIAL_OPTIONS.map((m) => (
+                <option key={m.key} value={m.key}>{m.label}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {!file && (
           <div
@@ -124,16 +302,51 @@ export default function DfmCheckPage() {
         {file && (
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="card-industrial overflow-hidden h-[400px]">
-              <ModelViewer fileUrl={fileUrl || undefined} fileName={file.name} className="w-full h-full" />
+              <ModelViewer
+                fileUrl={fileUrl || undefined}
+                fileName={file.name}
+                className="w-full h-full"
+                rotationDeg={
+                  // Only rotate the viewer when auto-orient is a genuine
+                  // improvement on overhang -- the engine can legitimately
+                  // recommend a pose that trades worse overhang% for better
+                  // stability (e.g. eliminating a tip-over risk), but a user
+                  // watching the model rotate into a HIGHER-overhang pose
+                  // reasonably reads that as broken, since overhang% is the
+                  // one number they're watching. improvement_percent is
+                  // already clamped to 0 when the pose isn't better.
+                  report?.auto_orient?.best_orientation && report.auto_orient.improvement_percent > 0 ? [
+                    report.auto_orient.best_orientation.rotation_x_deg,
+                    report.auto_orient.best_orientation.rotation_y_deg,
+                    report.auto_orient.best_orientation.rotation_z_deg,
+                  ] : undefined
+                }
+                markers={markers}
+                highlights={highlights}
+              />
             </div>
 
             <div className="space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <p className="font-mono text-sm text-muted-foreground truncate">{file.name}</p>
                 <button onClick={reset} className="btn-secondary text-sm shrink-0">
                   <RotateCcw className="h-3.5 w-3.5" />
                   New file
                 </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <label htmlFor="material-select-loaded" className="text-xs text-muted-foreground shrink-0">Material:</label>
+                <select
+                  id="material-select-loaded"
+                  value={materialKey}
+                  onChange={(e) => handleMaterialChange(e.target.value)}
+                  disabled={loading}
+                  className="input-field text-xs py-1"
+                >
+                  {MATERIAL_OPTIONS.map((m) => (
+                    <option key={m.key} value={m.key}>{m.label}</option>
+                  ))}
+                </select>
               </div>
 
               {loading && (
@@ -154,8 +367,10 @@ export default function DfmCheckPage() {
                     {report.checks.map((check) => {
                       const style = VERDICT_STYLES[check.verdict];
                       const Icon = style.icon;
-                      return (
-                        <div key={check.name} className="flex items-start gap-3 p-4">
+                      const hasMarkers = getMarkersForCheck(report, check.name) !== null;
+                      const isSelected = selectedCheck === check.name;
+                      const rowContent = (
+                        <>
                           <div className={cn('flex h-8 w-8 items-center justify-center rounded-lg shrink-0', style.bg)}>
                             <Icon className={cn('h-4 w-4', style.color)} />
                           </div>
@@ -163,10 +378,51 @@ export default function DfmCheckPage() {
                             <p className="font-medium text-foreground text-sm">{check.name}</p>
                             <p className="text-xs text-muted-foreground mt-0.5">{check.detail}</p>
                           </div>
-                        </div>
+                        </>
+                      );
+                      if (!hasMarkers) {
+                        return (
+                          <div key={check.name} className="flex items-start gap-3 p-4">
+                            {rowContent}
+                          </div>
+                        );
+                      }
+                      return (
+                        <button
+                          key={check.name}
+                          type="button"
+                          onClick={() => setSelectedCheck((prev) => (prev === check.name ? null : check.name))}
+                          className={cn(
+                            'w-full flex items-start gap-3 p-4 text-left transition-colors hover:bg-secondary/50',
+                            isSelected && 'bg-primary/5 ring-1 ring-inset ring-primary',
+                          )}
+                        >
+                          {rowContent}
+                        </button>
                       );
                     })}
                   </div>
+                  {selectedCheck && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-1">
+                      <p className="text-xs text-muted-foreground">
+                        Highlighting <span className="font-medium text-foreground">{selectedCheck}</span> on the model — click the row again to clear.
+                      </p>
+                      {/* Legend: only the colors actually plotted for this check,
+                          so the dots don't require remembering what each color
+                          means from a prior session. */}
+                      <div className="flex items-center gap-3">
+                        {getKindsForCheck(selectedCheck).map((kind) => (
+                          <div key={kind} className="flex items-center gap-1.5">
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: MARKER_KIND_COLORS[kind] }}
+                            />
+                            <span className="text-xs text-muted-foreground">{MARKER_KIND_LABELS[kind]}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {report.recommendations.length > 0 && (
                     <div className="card-industrial p-4 space-y-2">
