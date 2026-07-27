@@ -172,17 +172,21 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
     total_surface_area = float(mesh.area)
     max_dim = float(max(mesh.extents)) if max(mesh.extents) > 0 else 1.0
 
-    for rot, overhang_pct, z_height, footprint_area in scored:
+    max_vol = float(np.prod(mesh.extents)) if np.prod(mesh.extents) > 0 else 1.0
+
+    for rot, overhang_pct, width_to_height_ratio, z_height, footprint_area, support_volume in scored:
         normalized_oh = overhang_pct / 100.0
         normalized_z = z_height / max_dim
+        normalized_sv = min(support_volume / max_vol, 1.0)
+        tip_over_risk = 1.0 - width_to_height_ratio
+        
         footprint_ratio = (footprint_area / total_surface_area) if total_surface_area > 0 else 0.0
         footprint_penalty = 2.0 if footprint_ratio < 0.005 else 0.0
         normalized_footprint = 1.0 - min(footprint_ratio * 5.0, 1.0)
 
-        # Overhang is critical (0.5), but short z-height (0.3) and large footprint (0.2)
-        # also strongly influence the score to prevent standing up flat plates.
         score = round(
-            0.5 * normalized_oh + 0.3 * normalized_z + 0.2 * normalized_footprint + footprint_penalty, 4
+            0.4 * normalized_oh + 0.2 * normalized_sv + 0.2 * tip_over_risk
+            + 0.1 * normalized_z + 0.1 * normalized_footprint + footprint_penalty, 4
         )
         candidates.append(OrientationCandidate(
             rotation_x_deg=rot["rx"], rotation_y_deg=rot["ry"], rotation_z_deg=rot["rz"],
