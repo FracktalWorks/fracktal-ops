@@ -282,6 +282,9 @@ model JobItem {
   quantity          Int             @default(1)
   unitPrice         Float
   totalPrice        Float
+  rotationX         Float?
+  rotationY         Float?
+  rotationZ         Float?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
   cartItems         CartItem[]
@@ -345,6 +348,9 @@ model OrderItem {
   quantity          Int
   unitPrice         Float
   totalPrice        Float
+  rotationX         Float?
+  rotationY         Float?
+  rotationZ         Float?
   folderPath        String?
   fileName          String?
   materialName      String?
@@ -371,6 +377,9 @@ model QuoteLineItem {
   quantity         Int          @default(1)
   supportType      SupportType  @default(none)
   supportDensity   Float?
+  rotationX        Float?
+  rotationY        Float?
+  rotationZ        Float?
   printTimeSeconds Int?
   filamentGrams    Float?
   layers           Int?

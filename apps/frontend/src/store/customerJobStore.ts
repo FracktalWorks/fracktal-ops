@@ -11,7 +11,7 @@ import type {
   Order,
   CustomerQuote,
   AnalyzedFile,
-  MockPricing,
+  PricingSummary,
   OrderStatus,
   UnitType,
   ViewerState,
@@ -71,10 +71,10 @@ interface CustomerJobActions {
 }
 
 // Calls the real backend pricing engine (/pricing/calculate) and adapts its response
-// into the MockPricing shape consumers already expect. Requires the file to have gone
+// into the PricingSummary shape consumers already expect. Requires the file to have gone
 // through the real slicer analysis (file.slicer) — returns null otherwise rather than
 // fabricating a number, so a stale/rough estimate never gets shown as if it were real.
-const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): Promise<MockPricing | null> => {
+const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): Promise<PricingSummary | null> => {
   if (!file.slicer) {
     // Transient/expected before the first Calculate runs a real slice —
     // the card's Calculate button is the path that populates file.slicer.
@@ -295,7 +295,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         const item = currentJob.items.find((i) => i.id === itemId);
         if (!item) return;
 
-        let pricing: MockPricing | null;
+        let pricing: PricingSummary | null;
         try {
           pricing = await calculateRealPricing(item.file, item.config);
         } catch (err) {

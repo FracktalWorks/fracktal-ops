@@ -180,7 +180,6 @@ export default function OrderPage() {
           })}
         </div>
 
-        {/* Status history mock */}
         {order.placedAt && (
           <div className="mt-6 pt-6 border-t border-border">
             <h3 className="text-sm font-medium text-foreground mb-3">

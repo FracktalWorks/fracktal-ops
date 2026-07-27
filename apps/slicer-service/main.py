@@ -23,6 +23,9 @@ app.add_middleware(
 def health_check():
     return {"status": "ok"}
 
+import trimesh
+import math
+
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
     file: UploadFile = File(...),
@@ -34,6 +37,9 @@ async def analyze_file(
     supportEnabled: bool = Form(False),  # whether to enable support structures
     materialKey: str = Form(None),       # e.g. 'pla', 'abs', 'cf-nylon' — resolves density/diameter/temps from profiles/materials
     materialDensity: float = Form(None), # g/cm³ — explicit override for materials outside the library
+    rotationX: float = Form(0.0),        # degrees
+    rotationY: float = Form(0.0),        # degrees
+    rotationZ: float = Form(0.0),        # degrees
 ):
     if not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
@@ -43,6 +49,17 @@ async def analyze_file(
         with os.fdopen(fd, 'wb') as f:
             while chunk := await file.read(1024 * 1024):
                 f.write(chunk)
+
+        # Apply rotation if any axis is non-zero
+        if rotationX != 0.0 or rotationY != 0.0 or rotationZ != 0.0:
+            mesh = trimesh.load(temp_path, force='mesh')
+            # Convert degrees to radians
+            rx = math.radians(rotationX)
+            ry = math.radians(rotationY)
+            rz = math.radians(rotationZ)
+            matrix = trimesh.transformations.euler_matrix(rx, ry, rz, 'sxyz')
+            mesh.apply_transform(matrix)
+            mesh.export(temp_path)
 
         geometry_data = analyze_geometry(temp_path)
 

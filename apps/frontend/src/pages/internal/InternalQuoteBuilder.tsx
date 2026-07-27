@@ -262,8 +262,16 @@ export default function InternalQuoteBuilder() {
       const blob = await response.blob();
       const file = new File([blob], finalFilename, { type: 'application/octet-stream' });
 
+      // Get current config for rotation
+      const item = currentInternalQuote.items.find(i => i.id === itemId);
+
       // Call slicer API
-      const result = await analyzeFile({ file });
+      const result = await analyzeFile({ 
+        file,
+        rotationX: item?.config.rotationX,
+        rotationY: item?.config.rotationY,
+        rotationZ: item?.config.rotationZ
+      });
 
       // Update item with real geometry
       updateItemFile(itemId, {

@@ -1,9 +1,8 @@
 // Core domain types for Fracktal OPS
 //
 // Note: this file previously also defined Material/Process/Infill/Precision/
-// Printer/SlicerOutput/Quote/UploadedFile/DashboardStats, but those were only
-// ever consumed by dead code (store/quoteStore.ts, lib/mockData.ts,
-// components/dashboard/RecentQuotesTable.tsx — all deleted). The live
+// Printer/SlicerOutput/Quote/UploadedFile/DashboardStats, but those were
+// moved to types/customer.ts and types/internal.ts, scoped to the portal
 // equivalents of those domain types live in types/customer.ts and
 // types/internal.ts, scoped to the portal that actually uses them.
 

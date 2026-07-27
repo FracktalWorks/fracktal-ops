@@ -1311,6 +1311,9 @@ export default function CustomerHomePage() {
                         precisionOptionId={item.config.precisionOptionId ?? null}
                         precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
                         quantity={item.config.quantity}
+                        rotationX={item.config.rotationX}
+                        rotationY={item.config.rotationY}
+                        rotationZ={item.config.rotationZ}
                         processes={processes}
                         applicationCategoryId={item.config.applicationCategoryId ?? null}
                         subApplicationId={item.config.subApplicationId ?? null}

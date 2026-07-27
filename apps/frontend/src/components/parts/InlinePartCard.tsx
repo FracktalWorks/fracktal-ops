@@ -84,6 +84,9 @@ export interface InlinePartCardProps {
   precisionOptionId?: string | null;
   precisionOptions?: PrecisionOption[];
   quantity: number;
+  rotationX?: number;
+  rotationY?: number;
+  rotationZ?: number;
 
   // Process / application (from store)
   processes: Array<{ id: string; name: string }>;
@@ -109,6 +112,9 @@ export interface InlinePartCardProps {
     applicationCategoryId?: string | null;
     subApplicationId?: string | null;
     selectedProcessKey?: string | null;
+    rotationX?: number;
+    rotationY?: number;
+    rotationZ?: number;
   }) => void;
   onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
@@ -155,6 +161,9 @@ export function InlinePartCard({
   precisionOptionId,
   precisionOptions,
   quantity,
+  rotationX,
+  rotationY,
+  rotationZ,
   processes,
   applicationCategoryId,
   subApplicationId,
@@ -181,6 +190,7 @@ export function InlinePartCard({
   const cardRef = useRef<HTMLDivElement>(null);
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
   const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
+  const [isShowingOriginalTop, setIsShowingOriginalTop] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -418,15 +428,10 @@ export function InlinePartCard({
   const volumeCm3 = volumeMm3 ? volumeMm3 / 1000 : 0;
   const mass = slicerResult?.slicer.filamentGrams ?? slicer?.filamentGrams ?? (volumeCm3 * density);
 
-  // Only rotate the thumbnail/3D-viewer when auto-orient is a genuine
-  // overhang improvement (improvement_percent > 0) -- the engine can
-  // legitimately trade worse overhang% for eliminating a real tip-over
-  // risk, but visually rotating into a higher-overhang pose with no
-  // explanation reads as broken to a user watching that one number.
+  // Only rotate the thumbnail/3D-viewer when auto-orient recommends a rotation.
   const bestOrientSource = dfmV2Report?.auto_orient ?? localDfm?.auto_orient;
   const hasImprovingRotation = !!(
     bestOrientSource &&
-    bestOrientSource.improvement_percent > 0 &&
     (bestOrientSource.best_orientation.rotation_x_deg !== 0 ||
       bestOrientSource.best_orientation.rotation_y_deg !== 0 ||
       bestOrientSource.best_orientation.rotation_z_deg !== 0)
@@ -549,6 +554,9 @@ export function InlinePartCard({
         layerHeight: resolvedLayerHeight,
         qualityType: resolvedQualityType,
         supportEnabled: true,
+        rotationX: rotationX ?? gatedRotationDeg?.[0],
+        rotationY: rotationY ?? gatedRotationDeg?.[1],
+        rotationZ: rotationZ ?? gatedRotationDeg?.[2],
       });
 
       setSlicerResult(analysis);
@@ -676,12 +684,26 @@ export function InlinePartCard({
                       <ModelThumbnail
                         modelUrl={thumbnailUrl}
                         className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden pointer-events-none"
-                        rotationDeg={gatedRotationDeg}
+                        rotationDeg={isShowingOriginalTop ? undefined : gatedRotationDeg}
                       />
                       {hasImprovingRotation && (
-                        <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-bold tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 backdrop-blur-md shadow-sm pointer-events-none flex items-center gap-1 z-20">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 animate-pulse"></span>
-                          OPTIMIZED
+                        <div 
+                          className={cn(
+                            "absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-bold tracking-widest backdrop-blur-md shadow-sm z-20 flex items-center gap-1 cursor-pointer transition-colors border",
+                            isShowingOriginalTop 
+                              ? "bg-black/30 text-white/70 border-white/20 hover:bg-black/50 hover:text-white"
+                              : "bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20"
+                          )}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setIsShowingOriginalTop(!isShowingOriginalTop);
+                          }}
+                        >
+                          <span className={cn(
+                            "w-1.5 h-1.5 rounded-full",
+                            isShowingOriginalTop ? "bg-white/40" : "bg-emerald-400/80 animate-pulse"
+                          )}></span>
+                          {isShowingOriginalTop ? 'ORIGINAL' : 'OPTIMIZED'}
                         </div>
                       )}
                     </div>
@@ -692,7 +714,7 @@ export function InlinePartCard({
                       fileUrl={effectiveModelUrl || thumbnailUrl}
                       fileName={name}
                       materialDensity={density}
-                      rotationDeg={gatedRotationDeg}
+                      rotationDeg={isShowingOriginalTop ? undefined : gatedRotationDeg}
                     />
                   </DialogContent>
                 </Dialog>
@@ -811,33 +833,6 @@ export function InlinePartCard({
                                     c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
                                   )}>
                                     {c.detail}
-                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
-                                      <div className="mt-2 grid grid-cols-2 gap-2">
-                                        <div className="flex flex-col gap-1 items-center">
-                                          <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
-                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
-                                            <ModelThumbnail
-                                              modelUrl={thumbnailUrl}
-                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
-                                            />
-                                          </div>
-                                        </div>
-                                        <div className="flex flex-col gap-1 items-center">
-                                          <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
-                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
-                                            <ModelThumbnail
-                                              modelUrl={thumbnailUrl}
-                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
-                                              rotationDeg={[
-                                                dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
-                                                dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
-                                                dfmV2Report.auto_orient.best_orientation.rotation_z_deg
-                                              ]}
-                                            />
-                                          </div>
-                                        </div>
-                                      </div>
-                                    )}
                                   </div>
                                 )}
                               </div>

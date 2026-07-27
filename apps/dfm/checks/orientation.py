@@ -181,7 +181,10 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
         tip_over_risk = 1.0 - width_to_height_ratio
         
         footprint_ratio = (footprint_area / total_surface_area) if total_surface_area > 0 else 0.0
-        footprint_penalty = 2.0 if footprint_ratio < 0.005 else 0.0
+        
+        # Smooth penalty for extremely tiny footprints (e.g. resting on a single vertex/edge).
+        # A hard cliff of 2.0 at 0.005 punished legitimate stable parts with thin rims.
+        footprint_penalty = 0.5 * (1.0 - min(footprint_ratio / 0.01, 1.0))
         normalized_footprint = 1.0 - min(footprint_ratio * 5.0, 1.0)
 
         score = round(

@@ -65,10 +65,16 @@ export interface JobItemConfig {
   /** Process keyword resolved from the sub-application (e.g. 'FDM', 'SLS') */
   selectedProcessKey: string | null;
   fileUrl?: string;
+  /** Rotation around X-axis in degrees */
+  rotationX?: number;
+  /** Rotation around Y-axis in degrees */
+  rotationY?: number;
+  /** Rotation around Z-axis in degrees */
+  rotationZ?: number;
 }
 
-// Mock pricing result
-export interface MockPricing {
+// Pricing result calculated by the backend
+export interface PricingSummary {
   unitPrice: number;
   totalPrice: number;
   breakdown: {
@@ -84,7 +90,7 @@ export interface JobItem {
   id: string;
   file: AnalyzedFile;
   config: JobItemConfig;
-  pricing?: MockPricing;
+  pricing?: PricingSummary;
   viewer: ViewerState;
   revision: number;
   existsInLibrary: boolean;

@@ -80,7 +80,8 @@ const generateQuoteNumber = () => {
   return `Q-${year}${month}-${random}`;
 };
 
-// Mock slicer output
+// Pre-slice estimator simulating slicer output for instant quotes
+// while waiting for the user to explicitly click the "Analyze" button.
 const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemConfig): SlicerOutput => {
   const volumeCm3 = file.volumeMm3 / 1000;
   const infillVolume = volumeCm3 * (config.infillPercent / 100) * 0.8;

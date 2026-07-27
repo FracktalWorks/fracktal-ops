@@ -149,6 +149,12 @@ export interface AnalyzeParams {
   supportEnabled?: boolean;
   /** Material key (e.g. 'pla', 'abs', 'cf-nylon') — slicer resolves real density/diameter/temps from its material library */
   materialKey?: string;
+  /** Rotation around X-axis in degrees */
+  rotationX?: number;
+  /** Rotation around Y-axis in degrees */
+  rotationY?: number;
+  /** Rotation around Z-axis in degrees */
+  rotationZ?: number;
 }
 
 /**
@@ -179,6 +185,15 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
   if (params.materialKey) {
     formData.append('materialKey', params.materialKey);
   }
+  if (params.rotationX !== undefined) {
+    formData.append('rotationX', String(params.rotationX));
+  }
+  if (params.rotationY !== undefined) {
+    formData.append('rotationY', String(params.rotationY));
+  }
+  if (params.rotationZ !== undefined) {
+    formData.append('rotationZ', String(params.rotationZ));
+  }
 
   const response = await slicerClient.post<SlicerAnalysisResult>('/analyze', formData);
   return response.data;
@@ -199,6 +214,12 @@ export interface CalculateConfig {
   printerId?: string;
   /** Process id, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting); defaults to FDM */
   processId?: string;
+  /** Rotation around X-axis in degrees */
+  rotationX?: number;
+  /** Rotation around Y-axis in degrees */
+  rotationY?: number;
+  /** Rotation around Z-axis in degrees */
+  rotationZ?: number;
 }
 
 export interface CalculateRequest {

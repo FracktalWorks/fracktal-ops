@@ -28,6 +28,9 @@ export interface InternalJobItemConfig {
   supportDensity?: number;
   wallThickness?: number;
   topBottomLayers?: number;
+  rotationX?: number;
+  rotationY?: number;
+  rotationZ?: number;
   internalNotes?: string;
 }
 
