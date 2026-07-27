@@ -207,6 +207,8 @@ export function InlinePartCard({
   const [dfmV2Report, setDfmV2Report] = useState<DFMReport | null>(null);
   const [dfmV2Error, setDfmV2Error] = useState<string | null>(null);
 
+  const hasCriticalDfmFailure = isDfmFail || (dfmV2Report?.checks.some(c => c.verdict === 'fail') ?? false);
+
   const runFullDfmReport = async () => {
     if (!rawFile) return;
     setDfmV2Requested(true);
@@ -1232,6 +1234,35 @@ export function InlinePartCard({
                         Please click the trash icon and upload a fresh file.
                       </p>
                     </div>
+                  ) : hasCriticalDfmFailure ? (
+                    <div className="w-full flex flex-col gap-3">
+                      <div className="flex flex-col gap-2 rounded-lg px-4 py-3 bg-red-500/10 border border-red-500/20 text-xs text-red-400">
+                        <div className="flex items-center gap-2 font-medium">
+                          <AlertTriangle className="h-4 w-4 shrink-0" />
+                          Critical Printability Issues
+                        </div>
+                        <p className="leading-relaxed opacity-90">
+                          This model cannot be automatically quoted. Please modify your design and re-upload, or request a manual review from our engineering team.
+                        </p>
+                      </div>
+                      <button
+                        onClick={onGetHelp}
+                        disabled={isHelpLoading || projectStatus === 'needs_help' || projectStatus === 'in_review'}
+                        className={cn(
+                          'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
+                          'bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 border border-amber-500/20',
+                          (isHelpLoading || projectStatus === 'needs_help' || projectStatus === 'in_review') ? 'opacity-50 cursor-not-allowed' : ''
+                        )}
+                      >
+                        {isHelpLoading ? (
+                          <><Loader2 className="h-4 w-4 animate-spin" /> Requesting...</>
+                        ) : projectStatus === 'needs_help' || projectStatus === 'in_review' ? (
+                          <><Check className="h-4 w-4" /> Review Requested</>
+                        ) : (
+                          <><HelpCircle className="h-4 w-4" /> Request Manual Review</>
+                        )}
+                      </button>
+                    </div>
                   ) : (
                     <>
                       <button
@@ -1346,7 +1377,7 @@ export function InlinePartCard({
           </div>
 
           {/* ── Footer: Price + Place Order / Get Help ─── */}
-          {step === 'done' && isReady && (
+          {step === 'done' && isReady && !hasCriticalDfmFailure && (
             <div className="mt-auto border-t border-border bg-card/90">
 
               {/* Price row */}

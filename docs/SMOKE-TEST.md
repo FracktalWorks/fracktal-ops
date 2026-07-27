@@ -41,7 +41,10 @@ restarted after any env change, hard refresh.
    jumps. Set it back.
 6. **Order** — add to cart → checkout → order number appears; order
    visible under `/orders` and in the internal portal.
-7. **Oversize/edge** (optional) — upload a >bed-size model: today this
+7. **DFM Blocker** — upload a model that critically fails DFM (e.g., massive 
+   overhangs or score < 50) → The Calculate button is replaced by a red 
+   "Critical Printability Issues" banner and a "Request Manual Review" button.
+8. **Oversize/edge** (optional) — upload a >bed-size model: today this
    quotes on defaults (fit-check lands with workstream C); note behavior.
 
 Failures: capture console + Network tab + `docker logs slicer-service`

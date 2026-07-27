@@ -437,6 +437,12 @@ InlinePartCard "Calculate"
    role today; do we want a separate `finance` role before this ships?
 5. **Actuals granularity:** per OrderItem (proposed) or per Order? Item-level
    is more useful for calibration but more data entry.
+6. **DFM-failure UX decision:** We will implement the 'Strict Blocker' approach.
+   If a model fails DFM critically (score < 50 or fatal report checks), a red
+   banner will display "This model has critical printability issues and cannot
+   be automatically quoted." The Calculate Price button will be disabled, forcing
+   the user to either fix and re-upload, or click a "Request Manual Review" button
+   that flags the project as `needs_help`.
 
 ---
 

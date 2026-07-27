@@ -352,9 +352,9 @@ files against what CuraEngine's CLI is being given.
 - [ ] E4.4 Target: ≥10 meaningful tests on the money path
 
 ### E5. DFM-failure UX decision — `PM + FE` · ½ day meeting + 1 day build
-- [ ] E5.1 Decide: on `dfmError`/`analysisError`/low printability → block Calculate? banner? auto-`needs_help`?
-- [ ] E5.2 Record decision in `docs/PRICING-ENGINE-V2-PROPOSAL.md` §B10
-- [ ] E5.3 Implement (fields already reach the FE); add to smoke checklist
+- [x] E5.1 Decide: on `dfmError`/`analysisError`/low printability → block Calculate? banner? auto-`needs_help`?
+- [x] E5.2 Record decision in `docs/PRICING-ENGINE-V2-PROPOSAL.md` §B10
+- [x] E5.3 Implement (fields already reach the FE); add to smoke checklist
 
 ---
 

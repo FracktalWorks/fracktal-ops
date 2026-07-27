@@ -822,12 +822,6 @@ export default function CustomerHomePage() {
       } else {
         // Ensure status is needs_help
         updateProject(projectId, { status: 'needs_help' });
-        const proj = projects.find((p) => p.id === projectId);
-        if (proj?.backendId) {
-          await patchBackend(projectId, { status: 'needs_help' });
-        } else {
-          await syncToBackend(projectId);
-        }
       }
 
       toast({
