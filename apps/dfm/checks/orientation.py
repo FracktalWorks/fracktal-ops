@@ -151,7 +151,7 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
         bbox_size = rotated.bounds[1] - rotated.bounds[0]
         z_height = bbox_size[2]
         face_centroids = rotated.triangles_center
-        on_plate_mask = face_centroids[:, 2] < (rotated.bounds[0][2] + 0.1)
+        on_plate_mask = face_centroids[:, 2] < (rotated.bounds[0][2] + 1.0)
         footprint_area = float(np.sum(rotated.area_faces[on_plate_mask]))
 
         # Width-to-height ratio: an absolute tip-over risk measure (how wide
@@ -169,33 +169,20 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
         scored.append((rot, oh_result.overhang_percentage, width_to_height_ratio, z_height, footprint_area, support_volume))
 
     candidates: List[OrientationCandidate] = []
-    overhangs = [s[1] for s in scored]
-    max_oh, min_oh = (max(overhangs), min(overhangs)) if overhangs else (1.0, 0.0)
-    oh_range = max_oh - min_oh if max_oh > min_oh else 1.0
-
-    support_volumes = [s[5] for s in scored]
-    max_sv, min_sv = (max(support_volumes), min(support_volumes)) if support_volumes else (1.0, 0.0)
-    sv_range = max_sv - min_sv if max_sv > min_sv else 1.0
-
     total_surface_area = float(mesh.area)
+    max_dim = float(max(mesh.extents)) if max(mesh.extents) > 0 else 1.0
 
-    for rot, overhang_pct, width_to_height_ratio, z_height, footprint_area, support_volume in scored:
-        normalized_oh = (overhang_pct - min_oh) / oh_range
-        # Support volume matters ALONGSIDE overhang percentage, not instead of
-        # it -- two candidates can have identical overhang surface area but
-        # very different support material cost (an overhang suspended high
-        # above the plate needs far more support than one held close to it),
-        # a distinction overhang_percentage alone can't make.
-        normalized_sv = (support_volume - min_sv) / sv_range
-        tip_over_risk = 1.0 - width_to_height_ratio
+    for rot, overhang_pct, z_height, footprint_area in scored:
+        normalized_oh = overhang_pct / 100.0
+        normalized_z = z_height / max_dim
         footprint_ratio = (footprint_area / total_surface_area) if total_surface_area > 0 else 0.0
         footprint_penalty = 2.0 if footprint_ratio < 0.005 else 0.0
         normalized_footprint = 1.0 - min(footprint_ratio * 5.0, 1.0)
 
+        # Overhang is critical (0.5), but short z-height (0.3) and large footprint (0.2)
+        # also strongly influence the score to prevent standing up flat plates.
         score = round(
-            0.5 * normalized_oh + 0.2 * normalized_sv + 0.2 * tip_over_risk
-            + 0.1 * normalized_footprint + footprint_penalty,
-            4,
+            0.5 * normalized_oh + 0.3 * normalized_z + 0.2 * normalized_footprint + footprint_penalty, 4
         )
         candidates.append(OrientationCandidate(
             rotation_x_deg=rot["rx"], rotation_y_deg=rot["ry"], rotation_z_deg=rot["rz"],

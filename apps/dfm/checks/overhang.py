@@ -47,7 +47,7 @@ def analyze_overhangs(
 
     face_centroids = mesh.triangles_center
     min_z = mesh.bounds[0][2]
-    on_plate_tolerance = 0.1  # mm
+    on_plate_tolerance = 1.0  # mm
     on_plate_mask = face_centroids[:, 2] < (min_z + on_plate_tolerance)
 
     # Ramp from 0 weight right at the limit to full weight 10deg past it,

@@ -3,7 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
 import { loginUser } from '@/lib/api';
 import { useUIStore } from '@/store/uiStore';
-import { Mail, Lock, ArrowRight, Loader2 } from 'lucide-react';
+import { Mail, Lock, ArrowRight, Loader2, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 export default function LoginPage() {
@@ -14,10 +14,12 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
+    setError('');
 
     try {
       const data = await loginUser({ email, password });
@@ -39,11 +41,7 @@ export default function LoginPage() {
         navigate('/');
       }
     } catch (err: any) {
-      addNotification({
-        title: 'Login Failed',
-        message: err.response?.data?.detail || 'Invalid email or password.',
-        type: 'error',
-      });
+      setError(err.response?.data?.detail || 'Invalid email or password. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -66,10 +64,16 @@ export default function LoginPage() {
         </p>
       </div>
 
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-background/50 border border-border backdrop-blur-xl py-8 px-4 shadow sm:rounded-2xl sm:px-10">
-          <form className="space-y-6" onSubmit={handleSubmit}>
-            <div>
+        <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
+          <div className="bg-background/60 backdrop-blur-xl py-8 px-4 shadow-xl sm:rounded-2xl sm:px-10 border border-border/50">
+            <form className="space-y-6" onSubmit={handleSubmit}>
+              {error && (
+                <div className="p-4 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-center gap-3 animate-in fade-in slide-in-from-top-2 duration-300">
+                  <AlertCircle className="h-5 w-5 shrink-0" />
+                  <p>{error}</p>
+                </div>
+              )}
+              <div>
               <label className="block text-sm font-medium text-foreground">Email address</label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">

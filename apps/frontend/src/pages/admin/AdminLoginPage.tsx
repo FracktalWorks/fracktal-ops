@@ -3,7 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
 import { loginAdminUser } from '@/lib/api';
 import { useUIStore } from '@/store/uiStore';
-import { Mail, Lock, ArrowRight, Loader2, Hexagon, Shield } from 'lucide-react';
+import { Mail, Lock, ArrowRight, Loader2, Hexagon, Shield, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 export default function AdminLoginPage() {
@@ -14,10 +14,12 @@ export default function AdminLoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
+    setError('');
 
     try {
       const data = await loginAdminUser({ email, password });
@@ -31,11 +33,7 @@ export default function AdminLoginPage() {
       
       navigate('/admin');
     } catch (err: any) {
-      addNotification({
-        title: 'Login Failed',
-        message: err.response?.data?.detail || 'Invalid email or password.',
-        type: 'error',
-      });
+      setError(err.response?.data?.detail || 'Invalid email or password. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -65,6 +63,12 @@ export default function AdminLoginPage() {
         {/* Form Card */}
         <div className="rounded-2xl border border-destructive/20 bg-background/50 backdrop-blur-xl p-8 shadow-xl shadow-destructive/5">
           <form className="space-y-6" onSubmit={handleSubmit}>
+            {error && (
+              <div className="p-4 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-center gap-3 animate-in fade-in slide-in-from-top-2 duration-300">
+                <AlertCircle className="h-5 w-5 shrink-0" />
+                <p>{error}</p>
+              </div>
+            )}
             <div>
               <label className="block text-sm font-medium text-foreground">Email address</label>
               <div className="mt-2 relative">
