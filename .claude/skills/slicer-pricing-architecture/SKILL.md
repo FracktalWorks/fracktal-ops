@@ -14,8 +14,7 @@ together, or touches the new schema fields below.
 updated as decisions land:**
 - `docs/SLICER-PRICING-ARCHITECTURE.md` — full proposal: pipeline, schema,
   machine tiers, formula reference, decisions made, reachability audit
-- `docs/slicer-pricing-architecture.html` — same content, diagram-first,
-  open directly in a browser
+  (deliberately pure markdown, not HTML — the user's explicit call)
 - `docs/PRICING-ENGINE-V2-PROPOSAL.md` — the broader, all-7-processes
   umbrella this proposal is a concrete FDM-specific delivery of (mainly its
   Goal G2 — quote-time accuracy from a real slice at the customer's actual

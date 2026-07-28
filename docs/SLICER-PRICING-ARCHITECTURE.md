@@ -370,6 +370,3 @@ tasks below are frontend changes for exactly that reason.
 **Deliberately out of scope, don't pick up as part of this list:** Twin Dragon 600 (dimensions unconfirmed, §3), `PostProcessingCharge`/`DfmRule` surcharge evaluation (§6, Phase 2/3 of the older proposal, not this one), `julia_advanced`/`intermediate`/`plus`/`pro_single`/`snowflake` (§7's open question, not decided).
 
 ---
-
-*A visual/diagram-first version of this same document exists at
-`docs/slicer-pricing-architecture.html` (open directly in a browser).*
