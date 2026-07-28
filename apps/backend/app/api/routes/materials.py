@@ -1,9 +1,10 @@
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
+import json
+import typing
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
-import json
 
 router = APIRouter()
 
@@ -80,7 +81,7 @@ async def create_material(body: MaterialCreate):
     """
     try:
         material = await db.material.create(
-            data={
+            data=typing.cast(typing.Any, {
                 "name": body.name,
                 "colors": json.dumps(body.colors),
                 "density": body.density,
@@ -91,10 +92,10 @@ async def create_material(body: MaterialCreate):
                 "pricePerArea": body.pricePerArea,
                 "startupCostBase": body.startupCostBase,
                 "printerCostPerHour": body.printerCostPerHour,
-            }
+                })
         )
-        if hasattr(material, 'colors') and isinstance(material.colors, str):
-            material.colors = json.loads(material.colors)
+        if material and hasattr(material, 'colors') and isinstance(material.colors, str):
+            setattr(material, 'colors', json.loads(material.colors))
         return {"message": "Material created successfully", "material": material}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -141,10 +142,10 @@ async def update_material(material_id: str, body: MaterialUpdate):
 
         material = await db.material.update(
             where={"id": material_id},
-            data=update_data,
+            data=typing.cast(typing.Any, update_data),
         )
-        if hasattr(material, 'colors') and isinstance(material.colors, str):
-            material.colors = json.loads(material.colors)
+        if material and hasattr(material, 'colors') and getattr(material, 'colors') and isinstance(getattr(material, 'colors'), str):
+            setattr(material, 'colors', json.loads(getattr(material, 'colors')))
         return {"message": "Material updated successfully", "material": material}
     except HTTPException:
         raise

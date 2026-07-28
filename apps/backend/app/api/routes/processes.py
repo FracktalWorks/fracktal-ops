@@ -96,9 +96,10 @@ async def update_process(process_id: str, body: ProcessUpdate):
                 detail=f"Process with id '{process_id}' not found.",
             )
 
+        import typing
         process = await db.process.update(
             where={"id": process_id},
-            data=update_data,
+            data=typing.cast(typing.Any, update_data),
         )
         return {"message": "Process updated successfully", "process": process}
     except HTTPException:

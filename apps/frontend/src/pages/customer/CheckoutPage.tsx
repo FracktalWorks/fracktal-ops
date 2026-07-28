@@ -22,6 +22,13 @@ import axios from 'axios';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
+import { ModelViewer } from '@/components/quote/ModelViewer';
 
 const inputShellClass =
   'w-full rounded-xl border border-border/70 bg-background/70 px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-0';
@@ -174,6 +181,7 @@ export default function CheckoutPage() {
   // Component that resolves 3D model URL asynchronously with multiple fallbacks
   function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
     const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
+    const [is3DActive, setIs3DActive] = useState(false);
 
     useEffect(() => {
       let cancelled = false;
@@ -211,15 +219,96 @@ export default function CheckoutPage() {
     }, [item.configFileUrl, item.liveFileUrl, item.cartFileUrl, item.rawFile, item.fileId]);
 
     if (resolvedUrl) {
-      return <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full" />;
+      return (
+        <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
+          <DialogTrigger asChild>
+            <div className="h-full w-full cursor-pointer hover:opacity-80 transition-opacity">
+              <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full" onClick={() => setIs3DActive(true)} />
+            </div>
+          </DialogTrigger>
+          <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
+            <div className="grid md:grid-cols-[1.5fr_1fr] h-[85vh] md:h-[600px]">
+              {/* Left: 3D Viewer */}
+              <div className="relative bg-secondary/10 h-full border-r border-border/50 flex items-center justify-center">
+                <ModelViewer
+                  className="w-full h-full"
+                  fileUrl={resolvedUrl}
+                  fileName={item.name}
+                  onClose={() => setIs3DActive(false)}
+                />
+              </div>
+              
+              {/* Right: Info */}
+              <div className="p-6 flex flex-col gap-6 overflow-y-auto">
+                <div>
+                  <DialogTitle className="text-xl font-bold mb-2">{item.name}</DialogTitle>
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    <span className="px-2.5 py-1 rounded-md bg-primary/10 text-primary font-medium border border-primary/20">
+                      {item.material}
+                    </span>
+                  </div>
+                </div>
+                
+                <div className="space-y-4">
+                  <h4 className="text-sm font-bold border-b border-border/50 pb-2 flex items-center gap-2">
+                    <Package className="h-4 w-4 text-primary" /> Configuration
+                  </h4>
+                  <div className="grid grid-cols-2 gap-4 text-sm bg-secondary/20 p-4 rounded-xl">
+                    <div>
+                      <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Quantity</span>
+                      <span className="font-semibold">{item.quantity}x</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Color</span>
+                      <span className="font-semibold flex items-center gap-1.5">
+                        <span className="w-3 h-3 rounded-full inline-block border border-border/60 shadow-sm" style={{ backgroundColor: item.color === 'Black' ? '#222' : item.color === 'White' ? '#fff' : item.color }}></span>
+                        {item.color}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-auto pt-6 border-t border-border/50">
+                  <div className="flex justify-between items-center bg-primary/5 p-4 rounded-xl border border-primary/10">
+                    <span className="text-sm font-bold text-foreground uppercase tracking-wider">Total Price</span>
+                    <span className="text-2xl font-black text-primary">₹{item.totalPrice?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      );
     }
-    return <Package className="h-8 w-8 text-red-500" />;
+    
+    // If no URL could be resolved (e.g. legacy fetched order without file data),
+    // simply return the original cube icon without any interactive wrapper
+    return <Package className="h-8 w-8" />;
   }
 
   const displayItems: CheckoutDisplayItem[] = orderId && fetchedOrder
     ? fetchedOrder.items.map((i: any) => {
         // Get the file URL from the nested jobItem → file relation
-        const rawUrl = i.jobItem?.file?.fileUrl || i.fileUrl || i.folderPath;
+        // Try all possible field names from the backend response
+        const rawUrl = i.jobItem?.file?.fileUrl 
+          || i.jobItem?.file?.url 
+          || i.fileUrl 
+          || (i.folderPath && i.folderPath.length > 0 ? i.folderPath : null);
+        
+        // For orders where the backend has no file URL, try to find it from the
+        // current in-memory job (which still has rawFile / live blob URLs)
+        const liveJobItem = currentJob?.items.find(j => {
+          // Match by jobItemId if available
+          if (i.jobItemId && j.id === i.jobItemId) return true;
+          // Fall back to matching by filename
+          const itemName = i.fileName?.replace(/\.[^/.]+$/, '');
+          const jobName = j.file.name.replace(/\.[^/.]+$/, '');
+          return itemName === jobName;
+        });
+
+        const resolvedConfigUrl = rawUrl ? getCleanModelUrl(rawUrl) || rawUrl : undefined;
+        const liveUrl = liveJobItem ? (getCleanModelUrl(liveJobItem.file.url) || liveJobItem.config.fileUrl) : undefined;
+
         return {
           id: i.id,
           name: i.fileName,
@@ -227,7 +316,9 @@ export default function CheckoutPage() {
           material: i.materialName || 'Unknown',
           color: i.color || 'White',
           totalPrice: i.totalPrice,
-          configFileUrl: rawUrl ? getCleanModelUrl(rawUrl) || rawUrl : undefined,
+          configFileUrl: resolvedConfigUrl || liveUrl,
+          fileId: i.jobItem?.file?.id || liveJobItem?.file.id || i.jobItemId,
+          rawFile: liveJobItem?.file.rawFile,
         };
       })
     : cart.map(i => ({
@@ -250,7 +341,33 @@ export default function CheckoutPage() {
   const tax = subtotal * 0.18;
   const total = subtotal + selectedDelivery.cost + tax;
 
-  const handleRemoveItem = (itemId: string, itemName: string) => {
+  const handleRemoveItem = async (itemId: string, itemName: string) => {
+    if (orderId && fetchedOrder) {
+      try {
+        const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
+        await axios.delete(`${BACKEND_URL}/customers/orders/${orderId}/items/${itemId}`);
+        addNotification({
+          type: 'success',
+          title: 'Removed from order',
+          message: `${itemName} was removed successfully.`,
+        });
+        
+        // Re-fetch the order to update UI
+        setIsFetchingOrder(true);
+        const res = await axios.get(`${BACKEND_URL}/customers/orders/${orderId}`);
+        setFetchedOrder(res.data);
+        setIsFetchingOrder(false);
+      } catch (error) {
+        console.error('Failed to remove item from order:', error);
+        addNotification({
+          type: 'error',
+          title: 'Error',
+          message: 'Failed to remove item from the order.',
+        });
+      }
+      return;
+    }
+
     const itemExists = cart.some((item) => item.jobItemId === itemId);
 
     if (!itemExists) {
@@ -537,7 +654,7 @@ export default function CheckoutPage() {
                       maximumFractionDigits: 2,
                     })}
                   </p>
-                  {!orderId && (
+                  {(!orderId || (orderId && (fetchedOrder?.status === 'confirmed' || fetchedOrder?.status === 'placed' || fetchedOrder?.status === 'configuring'))) && (
                     <button
                       onClick={() => handleRemoveItem(item.id, item.name)}
                       className="group/btn flex h-7 items-center justify-center gap-1.5 rounded-lg border border-border/50 bg-background/50 px-2 text-xs font-medium text-muted-foreground transition-all hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"

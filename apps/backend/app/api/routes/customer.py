@@ -19,6 +19,7 @@ Additional CRUD:
 """
 
 import logging
+import typing
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel, EmailStr
@@ -156,7 +157,7 @@ async def confirm_order(body: ConfirmOrderRequest):
         total_amount = round(subtotal + tax_amount, 2)
 
         # Build order data
-        order_data = {
+        order_data: typing.Any = {
             "orderNumber":    order_number,
             "status":         "confirmed",
             "deliveryMethod":  "pickup",
@@ -187,6 +188,8 @@ async def confirm_order(body: ConfirmOrderRequest):
         order = await db.order.create(
             data=order_data,
         )
+        if not order:
+            raise HTTPException(status_code=500, detail="Failed to create order")
 
         # Create OrderItems
         order_items_data = []
@@ -216,25 +219,27 @@ async def confirm_order(body: ConfirmOrderRequest):
             order_items_data.append(item_data)
 
 
-        order = await db.order.update(
+        order_updated = await db.order.update(
             where={"id": order.id},
             data={
                 "items": {
-                    "create": order_items_data
+                    "create": typing.cast(typing.Any, order_items_data)
                 }
             },
             include={"items": True, "user": True}
         )
+        if not order_updated:
+            raise HTTPException(status_code=500, detail="Failed to retrieve order after update")
 
         return {
             "message":     "Order confirmed",
-            "orderId":     order.id,
-            "orderNumber": order.orderNumber,
+            "orderId":     order_updated.id,
+            "orderNumber": order_updated.orderNumber,
             "status":      "confirmed",
             "subtotal":    subtotal,
             "taxAmount":   tax_amount,
             "totalAmount":  total_amount,
-            "items":       [{"id": i.id, "fileName": i.fileName, "quantity": i.quantity, "totalPrice": i.totalPrice} for i in order.items],
+            "items":       [{"id": i.id, "fileName": i.fileName, "quantity": i.quantity, "totalPrice": i.totalPrice} for i in (order_updated.items or [])],
         }
 
     except HTTPException:
@@ -292,6 +297,9 @@ async def place_order(body: CheckoutRequest):
                 }
             )
 
+        if not customer:
+            raise HTTPException(status_code=500, detail="Failed to create or update customer")
+
         # ── 2. Compute totals ─────────────────────────────────────────────────
         if body.orderId:
             existing_order = await db.order.find_unique(where={"id": body.orderId})
@@ -313,7 +321,7 @@ async def place_order(body: CheckoutRequest):
         # ── 4. Update existing confirmed order or create new ──────────────────
         if body.orderId:
             # Update confirmed order → order_placed
-            update_data = {
+            update_data: typing.Any = {
                 "status":         "placed",
                 "customerId":     customer.id,
                 "deliveryMethod": delivery_method_enum,
@@ -341,7 +349,7 @@ async def place_order(body: CheckoutRequest):
             order_number = f"FW-{int(time.time() * 1000):X}"
 
             order = await db.order.create(
-                data={
+                data=typing.cast(typing.Any, {
                     "orderNumber":       order_number,
                     "customerId":        customer.id,
                     "status":            "placed",
@@ -354,7 +362,7 @@ async def place_order(body: CheckoutRequest):
                     "totalAmount":       total_amount,
                     "projectName":       body.projectName,
                     "projectId":         body.projectId,
-                },
+                }),
                 include={"customer": True},
             )
 
@@ -390,11 +398,14 @@ async def place_order(body: CheckoutRequest):
                     data={
                         "trackingNumber": body.notes[:500] if body.notes else None,
                         "items": {
-                            "create": order_items_data
+                            "create": typing.cast(typing.Any, order_items_data)
                         }
                     },
                     include={"customer": True, "items": True}
                 )
+
+        if not order:
+            raise HTTPException(status_code=500, detail="Failed to create or update order")
 
         # ── 5. Update linked project status to 'ordered' ─────────────────────
         # Determine the projectId: prefer body.projectId, fall back to what's stored on the order
@@ -403,7 +414,7 @@ async def place_order(body: CheckoutRequest):
             try:
                 await db.project.update(
                     where={"id": resolved_project_id},
-                    data={"status": "ordered"},
+                    data=typing.cast(typing.Any, {"status": "ordered"}),
                 )
             except Exception as e:
                 # Non-fatal: the order is placed either way, but a project stuck in its
@@ -455,7 +466,7 @@ async def list_customers(
 ):
     """Return a paginated list of customers. Optionally filter by email."""
     try:
-        where = {}
+        where: typing.Any = {}
         if email:
             where["email"] = {"contains": email, "mode": "insensitive"}
 
@@ -485,12 +496,12 @@ async def get_customer(customer_id: str):
     try:
         customer = await db.customer.find_unique(
             where={"id": customer_id},
-            include={
+            include=typing.cast(typing.Any, {
                 "orders": {
                     "order": {"createdAt": "desc"},
                     "include":  {"items": True},
                 }
-            },
+            }),
         )
         if not customer:
             raise HTTPException(
@@ -523,7 +534,7 @@ async def list_orders(
 ):
     """Return all orders, newest first. Optionally filter by status."""
     try:
-        where = {}
+        where: typing.Any = {}
         if status_filter:
             where["status"] = status_filter
 
@@ -579,6 +590,72 @@ async def get_order(order_id: str):
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# DELETE /api/customers/orders/{order_id}/items/{item_id}  — remove item from order
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.delete("/orders/{order_id}/items/{item_id}")
+async def remove_item_from_order(order_id: str, item_id: str):
+    """Remove a specific item from an order and recalculate totals."""
+    try:
+        # Check if order exists
+        order = await db.order.find_unique(
+            where={"id": order_id},
+            include={"items": True}
+        )
+        
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{order_id}' not found.",
+            )
+            
+        # Optional: Prevent modifying completed/shipped orders
+        # For now, allow modifying if it's placed/confirmed/configuring
+        
+        # Check if item belongs to this order
+        item_exists = any(item.id == item_id for item in order.items)
+        if not item_exists:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Item '{item_id}' not found in order '{order_id}'.",
+            )
+            
+        # Delete the order item
+        await db.orderitem.delete(
+            where={"id": item_id}
+        )
+        
+        # Recalculate totals
+        remaining_items = await db.orderitem.find_many(
+            where={"orderId": order_id}
+        )
+        
+        new_subtotal = sum(item.totalPrice for item in remaining_items)
+        new_tax = new_subtotal * 0.18
+        new_total = new_subtotal + order.deliveryCost + new_tax
+        
+        # Update order with new totals
+        updated_order = await db.order.update(
+            where={"id": order_id},
+            data={
+                "subtotal": new_subtotal,
+                "taxAmount": new_tax,
+                "totalAmount": new_total
+            }
+        )
+        
+        return {"success": True, "message": "Item removed successfully"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to remove item: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # PATCH /api/customers/orders/{order_id}/status  — update order status
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -605,7 +682,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
 
         order = await db.order.update(
             where={"id": order_id},
-            data={"status": body.status},
+            data={"status": typing.cast(typing.Any, body.status)},
             include={"customer": True},
         )
         return {"message": f"Order status updated to '{body.status}'", "order": order}

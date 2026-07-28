@@ -25,6 +25,7 @@ import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { uploadFiles, analyzeDFM } from '@/lib/api';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
+import { getMaterialsForProcess, type ProcessId } from '@/lib/processConfig';
 import {
   Dialog,
   DialogContent,
@@ -124,6 +125,7 @@ export default function CustomerHomePage() {
   const [submittingHelpId, setSubmittingHelpId] = useState<string | null>(null);
   const [selectedForBulk, setSelectedForBulk] = useState<Set<string>>(new Set());
   const [currentPage, setCurrentPage] = useState(1);
+  const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const ITEMS_PER_PAGE = 10;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -189,9 +191,9 @@ export default function CustomerHomePage() {
           materialId: mat?.id || '1',
           color: item.color || 'White',
           infillPercent: item.infillPercent ?? 20,
-          infillOptionId: null,
-          precisionId: '2',
-          precisionOptionId: null,
+          infillOptionId: item.infillOptionId || null,
+          precisionId: item.precisionId || '2',
+          precisionOptionId: item.precisionOptionId || null,
           quantity: item.quantity || 1,
           applicationCategoryId: item.applicationCategory || null,
           subApplicationId: item.subApplication || null,
@@ -655,11 +657,22 @@ export default function CustomerHomePage() {
     // Pricing is managed in InlinePartCard local state (calcResult); no store update needed.
   };
 
-  // ── Confirm Order ──────────────────────────────────────────────
-  const handlePlaceOrder = async (itemId: string) => {
-    const item = currentJob?.items.find((i) => i.id === itemId);
-    if (!item) return;
+  // ── Confirm Project Order ──────────────────────────────────────────────
+  const handlePlaceProjectOrder = async () => {
+    if (!currentJob || currentJob.items.length === 0 || isPlacingOrder) return;
 
+    // Check if any items are still calculating or unpriced
+    const unpricedItems = currentJob.items.filter(i => !i.pricing || i.pricing.totalPrice === undefined);
+    if (unpricedItems.length > 0) {
+      toast({
+        title: 'Cannot place order yet',
+        description: 'Please wait for all parts to be calculated.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setIsPlacingOrder(true);
     try {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -667,47 +680,42 @@ export default function CustomerHomePage() {
       const { useAuthStore } = await import('@/store/authStore');
       const userId = useAuthStore.getState().user?.id || undefined;
 
-      const selectedMat = materials.find((m) => m.id === item.config.materialId || m.name === item.config.materialId);
-      const selectedInfill = item.config.infillOptionId
-        ? infillOptions.find((o) => o.id === item.config.infillOptionId)
-        : null;
-      const selectedPrecision = item.config.precisionOptionId
-        ? precisionOptions.find((o) => o.id === item.config.precisionOptionId)
-        : null;
-
       const store = useCustomerJobStore.getState();
-      if (item.file.url?.startsWith('blob:') && item.file.rawFile) {
-        try {
-          toast({ title: 'Finalizing upload...', description: 'Please wait a moment while we finish uploading your file.' });
-          const res = await uploadFiles([item.file.rawFile]);
-          const persistentUrl = res.files?.[0]?.url;
-          if (persistentUrl) {
-            store.updateFileInJob(item.file.id, { url: persistentUrl });
-            store.updateItemConfig(item.file.id, { fileUrl: persistentUrl } as any);
-            item.config.fileUrl = persistentUrl;
-            item.file.url = persistentUrl;
+      
+      // Ensure all blob uploads are finalized
+      const itemsPayload = [];
+      
+      for (const item of currentJob.items) {
+        if (item.file.url?.startsWith('blob:') && item.file.rawFile) {
+          try {
+            toast({ title: 'Finalizing uploads...', description: 'Please wait while we finish uploading your files.' });
+            const res = await uploadFiles([item.file.rawFile]);
+            const persistentUrl = res.files?.[0]?.url;
+            if (persistentUrl) {
+              store.updateFileInJob(item.file.id, { url: persistentUrl });
+              store.updateItemConfig(item.file.id, { fileUrl: persistentUrl } as any);
+              item.config.fileUrl = persistentUrl;
+              item.file.url = persistentUrl;
+            }
+          } catch (e) {
+            console.warn('Failed to finalize upload on Confirm:', e);
           }
-        } catch (e) {
-          console.warn('Failed to finalize upload on Confirm:', e);
         }
-      }
 
-      const fileUrl =
-        item.config.fileUrl ||
-        (item.file.url && !item.file.url.startsWith('blob:') ? item.file.url : '') ||
-        '';
+        const fileUrl =
+          item.config.fileUrl ||
+          (item.file.url && !item.file.url.startsWith('blob:') ? item.file.url : '') ||
+          '';
 
-      const activeProjId = useProjectStore.getState().activeSessionProjectId;
-      const activeProj = useProjectStore.getState().projects.find((p) => p.id === activeProjId);
-      const projectName = activeProj?.name;
-      // Use backendId if synced, otherwise the local id (backend ignores it if not a valid UUID in db)
-      const projectId = activeProj?.backendId || activeProjId || undefined;
+        const selectedMat = materials.find((m) => m.id === item.config.materialId || m.name === item.config.materialId);
+        const selectedInfill = item.config.infillOptionId
+          ? infillOptions.find((o) => o.id === item.config.infillOptionId)
+          : null;
+        const selectedPrecision = item.config.precisionOptionId
+          ? precisionOptions.find((o) => o.id === item.config.precisionOptionId)
+          : null;
 
-      const payload = {
-        userId,
-        projectName,
-        projectId,
-        items: [{
+        itemsPayload.push({
           fileName: item.file.name.replace(/\.[^/.]+$/, ''),
           quantity: item.config.quantity,
           unitPrice: item.pricing?.unitPrice || 0,
@@ -724,7 +732,19 @@ export default function CustomerHomePage() {
           precisionLabel: selectedPrecision
             ? selectedPrecision.name
             : null,
-        }],
+        });
+      }
+
+      const activeProjId = useProjectStore.getState().activeSessionProjectId;
+      const activeProj = useProjectStore.getState().projects.find((p) => p.id === activeProjId);
+      const projectName = activeProj?.name;
+      const projectId = activeProj?.backendId || activeProjId || undefined;
+
+      const payload = {
+        userId,
+        projectName,
+        projectId,
+        items: itemsPayload,
       };
 
       const res = await fetch(`${BACKEND}/api/customers/confirm-order`, {
@@ -740,21 +760,25 @@ export default function CustomerHomePage() {
       const confirmedOrder = await res.json();
 
       toast({
-        title: 'Order Confirmed',
-        description: `Order ${confirmedOrder.orderNumber} has been confirmed. View it in "My Quotes".`,
+        title: 'Project Order Confirmed',
+        description: `Project order ${confirmedOrder.orderNumber} has been confirmed. View it in "My Quotes".`,
       });
 
-      // Clear the current configured file since it's confirmed
-      handleRemoveFile(item.file.id);
+      // Clear all items since they're confirmed
+      for (const item of currentJob.items) {
+        handleRemoveFile(item.file.id);
+      }
 
-      navigate('/quotes');
+      navigate(`/checkout?orderId=${confirmedOrder.orderId}`);
     } catch (err: any) {
       console.error('Failed to confirm order:', err);
       toast({
-        title: 'Confirmation Failed',
-        description: err.message || 'Could not confirm order. Please try again.',
+        title: 'Order Failed',
+        description: 'There was an error confirming your order.',
         variant: 'destructive',
       });
+    } finally {
+      setIsPlacingOrder(false);
     }
   };
 
@@ -882,6 +906,11 @@ export default function CustomerHomePage() {
       // CRITICAL FIX: If we JUST auto-created the project and updated currentJob's ID to match, 
       // do NOT reload it from local storage! Reloading strips the physical file (rawFile) from memory.
       if (useCustomerJobStore.getState().currentJob?.id === activeSessionProjectId) {
+        return;
+      }
+
+      // Wait until materials are loaded from the backend before trying to reconstruct the job
+      if (materials.length === 0) {
         return;
       }
 
@@ -1033,13 +1062,16 @@ export default function CustomerHomePage() {
         id: i.id,
         fileId: i.file.id,
         fileName: i.file.name.replace(/\.[^/.]+$/, ''),
-        materialName: mat?.name ?? 'PLA',
-        processName: 'FDM',
+        materialName: mat?.name || 'Unknown Material',
+        processName: i.config.selectedProcessKey || 'Unknown',
+        color: i.config.color || 'White',
+        infillPercent: i.config.infillPercent,
+        infillOptionId: i.config.infillOptionId,
+        precisionId: i.config.precisionId,
+        precisionOptionId: i.config.precisionOptionId,
+        quantity: i.config.quantity,
         applicationCategory: i.config.applicationCategoryId ?? undefined,
         subApplication: i.config.subApplicationId ?? undefined,
-        color: i.config.color,
-        infillPercent: i.config.infillPercent,
-        quantity: i.config.quantity,
         unitPrice: i.pricing?.unitPrice,
         totalPrice: i.pricing?.totalPrice,
         fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
@@ -1327,7 +1359,7 @@ export default function CustomerHomePage() {
                         onConfigChange={(config) => handleConfigChange(item.id, config)}
                         onPriceCalculated={(u, t, s, d) => handlePriceCalculated(item.id, u, t, s, d)}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
-                        onPlaceOrder={() => handlePlaceOrder(item.id)}
+                        onPlaceOrder={() => {}}
                         onGetHelp={() => handleGetHelp(item.id)}
                         isHelpLoading={submittingHelpId === item.id}
                         show3D={active3DId === item.id}
@@ -1362,6 +1394,20 @@ export default function CustomerHomePage() {
                 </div>
               )}
             </div>
+
+            {jobItems.length > 0 && (
+              <div className="mt-8 pt-6 border-t border-border flex justify-end px-2">
+                <button
+                  onClick={handlePlaceProjectOrder}
+                  disabled={isPlacingOrder || jobItems.some(i => !i.pricing || i.pricing.totalPrice === undefined)}
+                  className="group relative inline-flex items-center gap-2 px-6 py-3 rounded-lg font-semibold text-sm transition-colors duration-200 bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isPlacingOrder ? <Loader2 className="h-4 w-4 animate-spin" /> : <Package className="h-4 w-4" />}
+                  <span>{isPlacingOrder ? 'Processing...' : 'Get Quote for Entire Project'}</span>
+                  {!isPlacingOrder && <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

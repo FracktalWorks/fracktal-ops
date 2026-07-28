@@ -83,7 +83,8 @@ async def update_setting(key: str, body: ValueUpdate):
 
 @router.get("/process-parameters")
 async def list_process_parameters(processFamily: Optional[str] = None):
-    where = {"processFamily": processFamily} if processFamily else None
+    import typing
+    where: typing.Any = {"processFamily": processFamily} if processFamily else None
     rows = await db.processparameter.find_many(
         where=where, order=[{"processFamily": "asc"}, {"key": "asc"}])
     return {"parameters": rows}
@@ -160,13 +161,14 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
                             f"severity must be one of {sorted(_VALID_SEVERITIES)}")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
+    import typing
     if "materialId" in data:
         if data["materialId"]:
             material = await db.material.find_unique(where={"id": data["materialId"]})
             if not material:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{data['materialId']}'")
         await _assert_no_duplicate_rule(row.processFamily, row.check, data["materialId"], exclude_id=rule_id)
-    updated = await db.dfmrule.update(where={"id": rule_id}, data=data, include={"material": True})
+    updated = await db.dfmrule.update(where={"id": rule_id}, data=typing.cast(typing.Any, data), include={"material": True})
     engine_config.invalidate()
     return {"rule": updated}
 
@@ -189,6 +191,7 @@ async def update_charge(charge_id: str, body: ChargeUpdate):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "amount must be >= 0")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
-    updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=data)
+    import typing
+    updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=typing.cast(typing.Any, data))
     engine_config.invalidate()
     return {"charge": updated}

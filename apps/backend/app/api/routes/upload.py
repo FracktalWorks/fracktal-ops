@@ -121,8 +121,9 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     try:
         geometry = (analysis_result or {}).get("geometry") if analysis_result else None
         bbox = (geometry or {}).get("boundingBox") or []
+        import typing
         record = await db.uploadedfile.create(
-            data={
+            data=typing.cast(typing.Any, {
                 "originalName": file.filename or unique_filename,
                 "fileUrl": proxy_url,
                 "fileSizeBytes": len(content),
@@ -136,7 +137,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
                 "triangleCount": geometry.get("triangleCount") if geometry else None,
                 "isManifold": geometry.get("isManifold") if geometry else None,
                 "analysisStatus": "ready" if geometry else ("error" if analysis_error else "pending"),
-            }
+            })
         )
         uploaded_file_id = record.id
     except Exception as e:

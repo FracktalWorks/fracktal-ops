@@ -26,17 +26,17 @@ const statusSteps: Array<{
   label: string;
   icon: typeof CheckCircle;
 }> = [
-  { key: 'placed', label: 'Order Placed', icon: CheckCircle },
-  { key: 'review_pending', label: 'Under Review', icon: FileText },
-  { key: 'awaiting_payment', label: 'Awaiting Payment', icon: CreditCard },
-  { key: 'in_production', label: 'In Production', icon: Factory },
-  { key: 'completed', label: 'Completed', icon: Package },
-];
+    { key: 'placed', label: 'Order Placed', icon: CheckCircle },
+    { key: 'review_pending', label: 'Under Review', icon: FileText },
+    { key: 'awaiting_payment', label: 'Awaiting Payment', icon: CreditCard },
+    { key: 'in_production', label: 'In Production', icon: Factory },
+    { key: 'completed', label: 'Completed', icon: Package },
+  ];
 
 export default function OrderPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  
+
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

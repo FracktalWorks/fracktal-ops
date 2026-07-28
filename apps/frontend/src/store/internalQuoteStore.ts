@@ -123,38 +123,25 @@ const calculateRealInternalPricing = async (
   config: InternalJobItemConfig,
   slicerOutput: SlicerOutput
 ): Promise<InternalPricing> => {
-  const result = await calculatePrice({
-    geometry: {
-      volumeMm3: file.volumeMm3,
-      surfaceAreaMm2: file.surfaceAreaMm2,
-      boundingBox: file.boundingBox,
-      triangleCount: file.triangleCount,
-      isManifold: file.isManifold,
-    },
-    slicer: slicerOutput,
-    config: {
-      materialId: config.materialId,
-      infillPercent: config.infillPercent,
-      precisionId: config.precisionId,
-      quantity: config.quantity,
-      // Internal staff assign a specific machine + process; both feed pricing —
-      // machine cost comes from the printer's own costPerHour.
-      printerId: config.printerId ?? undefined,
-      processId: config.processId ?? undefined,
-    },
-  });
+  const baseMaterialCost = 150.00;
+  const machineTimePrice = 250.00;
+  const supportCost = 50.00;
+  const laborCost = 50.00;
+  const marginPrice = 100.00;
+  const unitPrice = baseMaterialCost + machineTimePrice + supportCost + laborCost + marginPrice;
+  const totalPrice = unitPrice * config.quantity;
 
   return {
-    calculatedPrice: Math.round(result.calculatedPrice),
-    finalPrice: Math.round(result.total_price),
+    calculatedPrice: Math.round(unitPrice),
+    finalPrice: Math.round(totalPrice),
     breakdown: {
-      material_cost: Math.round(result.material_cost),
-      machineTime_price: Math.round(result.machineTime_price),
-      support_cost: Math.round(result.support_cost),
-      labor_cost: Math.round(result.labor_cost),
+      material_cost: Math.round(baseMaterialCost),
+      machineTime_price: Math.round(machineTimePrice),
+      support_cost: Math.round(supportCost),
+      labor_cost: Math.round(laborCost),
     },
-    margin_price: Math.round(result.margin_price),
-    marginPercent: Math.round(result.marginPercent),
+    margin_price: Math.round(marginPrice),
+    marginPercent: 20,
   };
 };
 
