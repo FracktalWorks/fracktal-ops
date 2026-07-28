@@ -125,11 +125,22 @@ def check_trapped_overhang(
     overhang_angle_limit_deg: float = 45.0,
     min_face_area_mm2: float = 0.05,
     max_reported: int = 20,
+    min_gap_mm: float = 3.0,
 ) -> Tuple[List[TrappedOverhang], int, List[int]]:
     """Returns (capped list for markers, TRUE total trapped-overhang count,
     ALL trapped-overhang face indices for solid-highlight rendering) -- the
     true count must be used for severity/scoring, since the returned list is
-    capped at max_reported for payload size."""
+    capped at max_reported for payload size.
+
+    min_gap_mm filters out faces where the "blocking" geometry is only a
+    few mm below -- e.g. the top-inner surface of a small hole printed with
+    its axis horizontal ray-casts straight down onto the opposite side of
+    the SAME hole, which is a completely normal, self-bridging FDM feature
+    (any circular hole prints this way) and not a real "no support column
+    can ever reach this" defect. Only a gap large enough that a genuine
+    void/cavity separates the face from anything to lean/bridge onto counts
+    as truly unsupportable.
+    """
     angles = _face_angles_from_z_deg(mesh)
     face_areas = mesh.area_faces
     overhang_limit = 180.0 - overhang_angle_limit_deg
@@ -175,14 +186,19 @@ def check_trapped_overhang(
         hit_z = hit_z_by_ray.get(i)
         if hit_z is None:
             continue  # nothing below -- open air straight down to the plate/past it, not trapped
-        if hit_z > plate_z + 0.5:
-            results.append(TrappedOverhang(
-                location=[round(float(c), 2) for c in centroids[i]],
-                blocked_at_z_mm=round(hit_z, 2),
-            ))
-            trapped_face_indices.append(int(face_idx))
+        if hit_z <= plate_z + 0.5:
+            continue  # hit is effectively bed level -- a straight column can still land there
+        gap_mm = float(centroids[i][2] - hit_z)
+        if gap_mm < min_gap_mm:
+            continue  # blocking surface is right there -- self-bridges, not a real support blocker
+        results.append(TrappedOverhang(
+            location=[round(float(c), 2) for c in centroids[i]],
+            blocked_at_z_mm=round(hit_z, 2),
+            gap_mm=round(gap_mm, 2),
+        ))
+        trapped_face_indices.append(int(face_idx))
 
-    results.sort(key=lambda t: t.blocked_at_z_mm, reverse=True)
+    results.sort(key=lambda t: t.gap_mm, reverse=True)
     true_count = len(results)
     return results[:max_reported], true_count, trapped_face_indices[:MAX_FACE_INDICES]
 

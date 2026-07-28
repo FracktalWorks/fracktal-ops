@@ -81,18 +81,55 @@ def build_report_summary(
     # ══ STRUCTURAL (40) ══════════════════════════════════════════════════════
 
     # ── Mesh integrity ──
+    # Proportional to real extent, not a flat maximum penalty regardless of
+    # scale -- a mesh with a couple of small holes/non-manifold edges out of
+    # thousands (the classic Stanford Bunny is the textbook example) is
+    # routinely auto-healed by any slicer and doesn't print any worse for it;
+    # a mesh that's structurally shredded (thousands of bad edges) genuinely
+    # is unprintable. hole_count/non_manifold_edge_count/degenerate_face_count
+    # are each weighted against the mesh's own scale (triangle_count as a
+    # proxy for total edge count) so the same absolute defect count means
+    # less on a dense mesh and more on a sparse one.
     if not mesh_integrity.is_manifold:
-        structural_severity += 1.0
+        total_edges_estimate = max(1, mesh_integrity.triangle_count * 3 // 2)
+        boundary_ratio = mesh_integrity.boundary_edge_count / total_edges_estimate
+        non_manifold_ratio = mesh_integrity.non_manifold_edge_count / total_edges_estimate
+        degenerate_ratio = mesh_integrity.degenerate_face_count / max(1, mesh_integrity.triangle_count)
+
+        hole_severity = min(1.0, boundary_ratio * 8.0)
+        non_manifold_severity = min(0.6, non_manifold_ratio * 15.0)
+        winding_severity = 0.3 if mesh_integrity.has_inverted_normals else 0.0
+        degenerate_severity = min(0.3, degenerate_ratio * 10.0)
+        structural_severity += min(1.0, hole_severity + non_manifold_severity + winding_severity + degenerate_severity)
+
+        found_parts = []
+        if not mesh_integrity.is_watertight:
+            found_parts.append(f"{mesh_integrity.hole_count} hole(s)")
+        if mesh_integrity.non_manifold_edge_count > 0:
+            found_parts.append(f"{mesh_integrity.non_manifold_edge_count} non-manifold edge(s)")
+        if mesh_integrity.has_inverted_normals:
+            found_parts.append("inverted face normals")
+        if mesh_integrity.degenerate_face_count > 0:
+            found_parts.append(f"{mesh_integrity.degenerate_face_count} degenerate triangle(s)")
+        found_str = ", ".join(found_parts) if found_parts else "topology issues"
+
+        verdict = "fail" if (hole_severity + non_manifold_severity + winding_severity + degenerate_severity) > 0.5 else "warn"
         checks.append(CheckSummary(
-            name="Mesh Integrity", verdict="fail",
-            detail="Found: Mesh is not manifold (non-manifold edges and/or holes).\n"
+            name="Mesh Integrity", verdict=verdict,
+            detail=f"Found: {found_str} (out of {mesh_integrity.triangle_count} triangles).\n"
                    "Required: The model must be perfectly watertight (0 holes, 0 non-manifold edges).\n"
                    "Action: Repair the model using Netfabb, MeshMixer, or your slicer's repair feature.",
         ))
-        recommendations.append(
-            "⛔ CRITICAL: Mesh is not manifold. Repair the model before printing "
-            "(Netfabb, MeshMixer, or your slicer's repair feature)."
-        )
+        if verdict == "fail":
+            recommendations.append(
+                f"⛔ Mesh has {found_str}. Repair the model before printing "
+                "(Netfabb, MeshMixer, or your slicer's repair feature)."
+            )
+        else:
+            recommendations.append(
+                f"⚠️ Minor mesh topology issues found ({found_str}) — small enough that most slicers "
+                "auto-repair this, but worth fixing if you see printing artifacts."
+            )
     else:
         detail = "Found: Watertight, consistent winding, no degenerate faces."
         verdict = "pass"
@@ -172,10 +209,14 @@ def build_report_summary(
     # ── Cavity access (a real opening exists, but it's too narrow to use).
     # Uses narrow_opening_count (the TRUE total), NOT len(narrow_openings) --
     # that list is capped at 20 for payload size, so a mesh with 200 narrow
-    # openings would otherwise score identically to one with 20. ──
+    # openings would otherwise score identically to one with 20. Growth rate
+    # softened (0.05/opening instead of 0.1) so it takes 7 openings to
+    # saturate instead of 4 -- consistent with the Trapped Overhang fix below,
+    # a raw per-item count shouldn't cliff-saturate a whole category budget
+    # regardless of how large or complex the mesh is. ──
     if cavity.narrow_openings:
         count = cavity.narrow_opening_count
-        support_severity += min(0.6, 0.3 + 0.1 * (count - 1))
+        support_severity += min(0.6, 0.2 + 0.05 * (count - 1))
         worst = cavity.narrow_openings[0]
         checks.append(CheckSummary(
             name="Cavity Access", verdict="warn",
@@ -195,30 +236,46 @@ def build_report_summary(
     # reach this face from below in this orientation, regardless of how much
     # support material is used. The single most severe printability issue in
     # this category. Uses trapped_overhang_count (the TRUE total), NOT
-    # len(trapped_overhangs) -- same capped-list pitfall as Cavity Access. ──
+    # len(trapped_overhangs) -- same capped-list pitfall as Cavity Access.
+    #
+    # Severity is proportional to what fraction of THIS PART'S OWN overhanging
+    # surface is additionally unreachable, not a flat per-face count -- the
+    # old formula (0.6 + 0.15*(count-1)) saturated the ENTIRE 30-point Support
+    # Risk budget at just 4 trapped faces, regardless of whether the mesh had
+    # 100 faces or 100,000. A real fixture (Stanford Bunny, 112k triangles,
+    # organic/self-occluding geometry) reported 1412 trapped faces and maxed
+    # out this category on the raw count alone, even though that's a much
+    # more modest fraction once compared against how much of the model
+    # actually overhangs in the first place. ──
     if support_risk is not None and support_risk.has_trapped_overhang:
         count = support_risk.trapped_overhang_count
-        support_severity += min(1.0, 0.6 + 0.15 * (count - 1))
+        trapped_ratio = count / max(1, overhang.overhang_face_count)
+        support_severity += min(1.0, 0.3 + trapped_ratio * 2.5)
         checks.append(CheckSummary(
             name="Trapped Overhang", verdict="fail",
-            detail=f"Found: {count} overhang face(s) blocked from the build plate by other geometry.\n"
+            detail=f"Found: {count} overhang face(s) ({trapped_ratio * 100:.0f}% of this part's overhanging "
+                   "surface) blocked from the build plate by other geometry.\n"
                    "Required: Every overhang must be reachable by a support column in this orientation.\n"
                    "Action: Re-orient the part or redesign this feature.",
         ))
         recommendations.append(
-            f"⛔ {count} overhang region(s) can't be reached by a support column in this orientation "
-            "(other solid geometry is in the way). Re-orient the part or redesign this feature."
+            f"⛔ {count} overhang region(s) ({trapped_ratio * 100:.0f}% of the overhanging surface) can't be "
+            "reached by a support column in this orientation (other solid geometry is in the way). "
+            "Re-orient the part or redesign this feature."
         )
     elif support_risk is not None:
         checks.append(CheckSummary(name="Trapped Overhang", verdict="pass", detail="Found: Every overhang can be reached by a support column."))
 
     # ── Bridge span (O3) -- many bridges print fine with good cooling, so
     # this contributes less severity than a fully trapped overhang. Uses
-    # bridge_count (the TRUE total), NOT len(bridges). ──
+    # bridge_count (the TRUE total), NOT len(bridges). Growth rate softened
+    # (0.05/bridge instead of 0.1) for the same reason as Trapped Overhang and
+    # Cavity Access above -- a raw count shouldn't cliff-saturate regardless
+    # of mesh scale. ──
     if support_risk is not None and support_risk.has_bridge_risk:
         count = support_risk.bridge_count
         worst = support_risk.bridges[0]
-        support_severity += min(0.5, 0.25 + 0.1 * (count - 1))
+        support_severity += min(0.5, 0.2 + 0.05 * (count - 1))
         checks.append(CheckSummary(
             name="Bridge Span", verdict="warn",
             detail=f"Found: {count} bridge(s) — longest spans {worst.span_mm:.0f}mm unsupported.\n"

@@ -209,6 +209,22 @@ files against what CuraEngine's CLI is being given.
       help and didn't hurt. Next step if picked back up: probably needs actual CuraEngine source
       debugging or the Fracktory team directly, not more CLI experimentation from our side —
       diminishing returns on that path tonight.
+      **New lead (2026-07-28, Claude, not yet tested — flagging, not claiming solved)**:
+      `julia_basic.def.json` bakes `speed_print` in as `"value": "50"` — a forced formula at
+      the SKU-definition level (Cura's schema distinguishes `"value"`, always recomputed, from
+      `"default_value"`, only a fallback). If CuraEngine's container-stack precedence resolves
+      a definition's baked-in `"value"` formula *after* CLI `-s` overrides rather than before,
+      that exactly explains B0.7: the quality profile's `-s speed_print=60` would be silently
+      discarded regardless of scope, because the definition itself keeps recomputing its own
+      forced value. Untested — the concrete next step is slicing the same STL with two
+      different `-s speed_print=` values while watching the actual per-move `F` values in the
+      output G-code (not just `printTimeSeconds`), to see whether the CLI value ever reaches
+      the toolpath at all. If confirmed, the fix is likely either (a) don't bake `speed_print`
+      as a forced `"value"` in per-SKU definitions, leave it to the quality profile, or (b) some
+      CuraEngine-specific override syntax this repo hasn't found yet. `infill_sparse_density`
+      doesn't have an equivalent baked `"value"` in `julia_basic.def.json` (checked — it's not
+      overridden there at all), so this lead may only explain half of B0.7; worth checking the
+      other Julia SKU files for the same pattern before assuming it's the whole answer.
 - [x] B0.2 (2026-07-16, Claude) `support_enable` confirmed genuinely working (see scope-narrowed
       note above). Material temps (`material_print_temperature`/`material_bed_temperature`)
       still unverified against a geometry sensitive to them (the flat-box test used for B0's
@@ -224,6 +240,19 @@ files against what CuraEngine's CLI is being given.
 - [ ] B0.5 Reconcile `julia_basic` (used throughout our DB/tests) against Fracktory-5's real
       printer ids (`julia_200`/`julia_250`/etc.) — confirm which real machine `julia_basic` is
       supposed to represent, or whether it's a placeholder that needs replacing
+      **Research done (2026-07-28, Claude), decision still open**: pulled the live
+      `Fracktory-5.9` branch's `resources/definitions/` (29 files) — confirmed `julia_basic`
+      has no upstream equivalent at all. Two real machines are exact/near matches for the two
+      tiers discussed with PM: `julia_250` (250×250×300, single extruder, 0.4mm, no heated
+      bed — worth flagging, its `preferred_material` list includes ABS/Nylon/PC despite that)
+      and `volterra_300_alf` (300×300×400, **heated chamber + ring heater, 450°C print-temp
+      ceiling** — genuinely built for engineering materials, not just a naming coincidence).
+      `volterra_300_alf` is a real find beyond what B4.1's original list named: our own
+      `fracktal_cf-nylon_175.xml.fdm_material` already has a `<machine>` override block
+      targeting it by id, sitting inert since this printer definition was never vendored.
+      Full detail + a 3rd (currently blocked) large-format tier: `docs/SLICER-PRICING-
+      ARCHITECTURE.md` §3. Decision still needed: replace `julia_basic` outright, or keep it
+      as an internal placeholder id and add these as additional real rows?
 
 ### B1. Slice-result cache + estimate→measured UX — `BE + FE` · 3 days · needs A1
 - [ ] B1.1 Prisma: `SliceCache` table (cacheKey unique, result Json, createdAt) — additive push
@@ -237,8 +266,19 @@ files against what CuraEngine's CLI is being given.
 - [ ] B2.2 Add `wallTimeS/infillTimeS/supportTimeS` to SlicerOutput (additive) + frontend types
 - [ ] B2.3 pricing_engine FDM path: support machine-time as explicit cost line
 - [ ] B2.4 TESTS: synthetic G-code fixtures with known F/distances → exact seconds; no-F fallback; per-type sum within 15% of Cura total on the reference box
+- [ ] B2.5 (decision made 2026-07-28, not yet implemented) Rename `pricing_engine.py`'s
+      `labor_cost` → `post_processing_cost` (same formula: surface-area finishing +
+      startup fee) — a separate "true machine-tending labour" line item was considered and
+      deliberately dropped, the existing formula already represents post-processing.
+      **Coordinate the rename with every frontend consumer of the `labor_cost` field name**
+      (`InlinePartCard.tsx`'s price breakdown, `types/index.ts`'s `PricingBreakdown`) in the
+      same PR so the UI doesn't silently break.
 
 ### B3. Orientation persisted quote → production — `FE + BE` · 2 days · needs B1
+*(2026-07-28, Claude: confirmed this is the right existing task for "DFM's auto-orient
+recommendation never reaches the real slice" — found independently while reviewing
+`InlinePartCard.tsx::handleCalculate`, which sends the as-uploaded file unrotated regardless
+of what `apps/dfm`'s auto-orient recommends. No new task needed, B3.1/B3.2 already scope it.)*
 - [ ] B3.1 Slicer `/analyze`: optional `rotationX/Y/Z` form fields; apply trimesh rotation to temp STL pre-slice
 - [ ] B3.2 Store DFM best-orientation (or user override) on item config; include in cache key; pass to Calculate slice
 - [ ] B3.3 Persist orientation on OrderItem; show on internal order detail
@@ -246,9 +286,29 @@ files against what CuraEngine's CLI is being given.
 
 ### B4. Real per-variant quality profiles — `AM + shop floor` · ~1 wk elapsed
 - [ ] B4.1 Measure/confirm real speeds per variant: julia_basic, intermediate, advanced, plus, pro_single, snowflake, twin_dragon_600, volterra_dual
+- [ ] B4.1b (2026-07-28, Claude, research only) `julia_250`/`volterra_300_alf` (B0.5) don't
+      use per-Julia-variant quality dirs at all — both declare `quality_definition:
+      "base_fracktal_printer"` upstream, a dir we don't vendor yet. Its 7 global tiers
+      (`coarse/extra_coarse/high/low/micro/normal/ultra`) fetched and confirmed to exist —
+      not yet copied into `profiles/quality/`. **Naming decision made with PM**: adopt
+      `Normal/High/Ultra` as the canonical 3-tier precision set (not draft/standard/high) —
+      these 3 filenames already exist unchanged across every quality dir checked so far
+      (`julia_extended`, `julia_pro_dual`, `base_fracktal_printer`), so this needs zero
+      per-machine mapping/renaming, unlike any draft/standard/high scheme would have.
 - [ ] B4.2 Author `profiles/quality/<variant>/<variant>_global_{draft,normal,fast,high,coarse}.inst.cfg` per variant
 - [ ] B4.3 Remove each variant's shim entry from `slicer.py::_PRINTER_QUALITY_DIR` as its dir lands
+      **Better fix found (2026-07-28, Claude)**: don't just remove shim entries one at a time —
+      `_PRINTER_QUALITY_DIR` duplicates data already present in every vendored `.def.json`'s own
+      `metadata.quality_definition` field. Read it from there at runtime instead of maintaining
+      a parallel hardcoded Python dict — removes the whole "forgot to add the new machine to the
+      map" failure mode this shim list is exposed to as more machines land.
 - [ ] B4.4 TESTS: parametrized slice of reference box across ALL printerIds → 200 + plausible time (catches profile syntax errors)
+- [ ] B4.5 (new, 2026-07-28) `geometry.py`'s G-code `;TYPE:` parser has no `SKIRT` bucket —
+      skirt/brim extrusion silently accumulates into whichever of SUPPORT/INFILL/SHELL was
+      active before it in the G-code, rather than being excluded or its own category. Real
+      precision bug in the support-cost breakdown specifically (materials like CF-Nylon set
+      `brim_line_count=8`, often printed right after/near a support section). Add a `SKIRT`
+      state and a regression test reproducing the misattribution.
 
 ---
 
@@ -256,7 +316,22 @@ files against what CuraEngine's CLI is being given.
 
 ### C1. Machine-fit analyzer + split plan — `BE` · 2–3 days
 - [ ] C1.1 Prisma `Printer` += `processFamily` (default "fdm"), `slicerId`, `bedMarginMm` (additive); seed julia variants with real build volumes + slicer ids
+      **Additional fields proposed (2026-07-28, Claude) — reconcile before implementing**:
+      `qualityDirName` (which vendored quality dir this machine reads — B4.1b found this isn't
+      always the same as `slicerId`, e.g. `julia_250`'s quality dir is `base_fracktal_printer`,
+      not `julia_250`), `heatedChamber` (bool), `maxNozzleTempC` (nullable float) — both needed
+      for the material-compatibility filter in C1.2 below. Also propose `Material +=
+      slicerMaterialKey` (links a DB Material row to its real `.fdm_material` XML profile —
+      today nothing connects them, so a material's real required print temp is unreachable
+      from pricing code at all). Full schema + rationale: `docs/SLICER-PRICING-
+      ARCHITECTURE.md` §2.
 - [ ] C1.2 `app/services/machine_fit.py`: 6-permutation bbox fit vs usable bed; sorted fits by costPerHour
+      **Scope addition proposed**: also filter by material compatibility —
+      `material.print_temperature_c <= printer.maxNozzleTempC` (+ `heatedChamber` check where
+      the material profile calls for one) — confirmed with PM as auto-derived, not an explicit
+      admin-curated join table. Reuses the exact same permutation-fit algorithm already proven
+      in `apps/dfm/checks/build_volume.py` (written for a different purpose — validating a
+      caller-supplied bed size — same underlying geometry problem as selecting one here).
 - [ ] C1.3 Split plan: best-permutation ceil-division per axis → segments, seams, reference printer
 - [ ] C1.4 TESTS: pure-function suite — permutations, margins, exact-fit edge, degenerate bbox, multi-axis split counts
 
@@ -350,6 +425,24 @@ files against what CuraEngine's CLI is being given.
 - [ ] E4.2 Tests: `calculateRealPricing` adapter (mocked `calculatePrice`); `addToCart` skips unpriced items; InlinePartCard Calculate calls real endpoints (regression for the mock bug)
 - [ ] E4.3 Add `npm test` to CI (E2)
 - [ ] E4.4 Target: ≥10 meaningful tests on the money path
+
+### E6. `apps/slicer-service` repo hygiene — `OPS` · <1 day · found 2026-07-28, Claude
+- [ ] E6.1 Delete stray tracked files: `env_files.txt`/`usr_files.txt` (1.8MB each, a raw
+      `find /` dump of the container filesystem from CuraEngine patchelf debugging, referenced
+      nowhere), `requirements.txt` (0 bytes, dead — `uv sync` via `pyproject.toml`/`uv.lock` is
+      the real dependency source), `tiny.stl` (unreferenced by any test), `.gitkeep` (contains
+      stale placeholder text from before this service was actually built)
+- [ ] E6.2 Delete the 7 loose `profiles/quality/*.inst.cfg` files sitting directly in
+      `quality/` (not inside any machine-family subdirectory) — `slicer.py::
+      _quality_profile_path()` always requires a subdirectory by construction, so these are
+      unreachable by any code path today or in anything currently planned, not just "not yet
+      wired up"
+- [ ] E6.3 (informational, no action) Reachability audit against every real caller
+      (`upload.py`, `InlinePartCard.tsx`, `CustomerHomePage.tsx`, `InternalQuoteBuilder.tsx`):
+      today only 1 of 10 vendored printer defs (`julia_basic`), 1 of 13 extruders, 0 of 42
+      materials, and 7 quality files are actually reachable — none of that is waste, it's
+      exactly what B0.5/B4/C1 above make reachable, just worth knowing the current baseline.
+      Full detail: `docs/SLICER-PRICING-ARCHITECTURE.md` §7.
 
 ### E5. DFM-failure UX decision — `PM + FE` · ½ day meeting + 1 day build
 - [ ] E5.1 Decide: on `dfmError`/`analysisError`/low printability → block Calculate? banner? auto-`needs_help`?
