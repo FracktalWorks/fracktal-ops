@@ -48,6 +48,23 @@ reused) and returns its own typed Pydantic result — the checks don't call each
 other or share mutable state, so each is independently unit-testable
 (`test_dfm.py` exercises every one directly, not just through the endpoint).
 
+**Cache short-circuit (`analysis_cache.py`):** before `check_mesh_integrity`
+runs, `/analyze` hashes the uploaded bytes (SHA-256, computed in the same
+streaming pass as the size-capped write) and checks an in-memory cache keyed
+by that hash. On a hit — the common "upload once, toggle through several
+materials" flow — it reuses the parsed mesh plus every material-INDEPENDENT
+result (mesh integrity, cavity, sharp corners, auto-orient) instead of
+redoing them, and only recomputes the threshold-dependent checks (overhang,
+thin wall, support risk, warping) fresh. This matters most for auto-orient,
+which is the one part of `/analyze` that makes real network calls to
+slicer-service — without the cache, every material toggle re-ran up to 5
+real CuraEngine slices just to re-derive numbers that don't depend on the
+material at all. Deliberately in-process (TTL 15min, capped at 50 entries,
+oldest evicted first) rather than Redis/a DB — apps/dfm stays stateless/
+DB-less by design (§1); this is a soft, best-effort cache, not a durable
+store, and a restart or eviction just means the next request falls back to
+doing the full analysis, same as before this existed.
+
 ## 3. The checks, in detail
 
 ### 3.1 Mesh Integrity — `checks/mesh_integrity.py`
@@ -329,9 +346,28 @@ still get *some* candidates.
 score = 0.5 * normalized_overhang_pct        (min-max normalized across this part's own candidates)
       + 0.2 * normalized_support_volume       (min-max normalized, same convention)
       + 0.2 * (1 - width_to_height_ratio)     (tip-over risk)
-      + 0.1 * normalized_footprint_penalty    (contact-area-with-plate risk)
-      + 2.0                                    (hard penalty if footprint_ratio < 0.5%)
+      + instability_penalty                   (continuous ramp below MIN_STABLE_CONTACT_RATIO -- see below)
 ```
+
+**Stability floor (`base_contact_ratio`, `MIN_STABLE_CONTACT_RATIO = 0.02`) —
+fixed after a real user-reported bug**: a part was shown auto-oriented into a
+pose tipped up and balanced on a single corner, touching the plate at almost
+nothing — yet Overhang read 0.0% and this was the *recommended* orientation.
+The cause: overhang is a face-ANGLE test, and a mostly-vertical pose has
+almost no downward-facing surface at all, so it reads as having virtually no
+overhang regardless of how physically unstable it is. The old footprint
+penalty compared contact area to the part's *total surface area*, which
+conflates "small patch on a complex part" with "genuinely can't stand" and
+wasn't reliable enough to out-weigh overhang's 50% weight. `base_contact_ratio`
+instead compares footprint area to THIS POSE'S OWN bounding-box (X×Y) shadow —
+a stable flat-face rest covers most of its own shadow; a corner-balanced pose
+covers almost none of it, no matter how wide the bounding box looks. Any
+candidate below the 2% floor is now **excluded from ever being recommended**
+(a soft penalty alone wasn't sufficient — see
+`test_never_recommends_a_corner_balanced_pose` in `test_dfm.py`, which
+reproduces the exact shape: a thin 20×20×1 plate tipped 45° on two axes reads
+0% overhang with a ~0 contact ratio). Candidates below the floor still appear
+in the `candidates` list for transparency, just never as `is_recommended`.
 
 **Support volume** (`_estimate_support_volume_mm3`) exists because overhang
 *surface area* alone can't distinguish two candidates that have identical
@@ -571,6 +607,55 @@ messages were both silently capped-list artifacts — the true counts were
   simulation (no consideration of support density, interface layers, or
   tree/organic support geometry) — good enough to *rank* candidate
   orientations relative to each other, not to predict actual support grams.
+- **Severity is now proportional to real extent, not a flat per-defect
+  penalty** (fixed after a user-reported case: a 7mm distance ring standing
+  on its edge scored 54/100 — "Trapped Overhang: 88 overhang face(s)
+  blocked... Re-orient the part or redesign this feature" — despite
+  printing perfectly fine):
+  - `check_trapped_overhang` (O4) now requires a minimum vertical air gap
+    (`min_gap_mm`, default 3.0mm) between the overhang face and the
+    blocking geometry below it before counting it as genuinely
+    unsupportable. Without this, the top-inner surface of ANY small hole
+    printed with its axis horizontal ray-casts straight down onto the
+    opposite side of the same hole a few mm below — geometrically
+    "blocked," but this is exactly how every circular hole prints (the
+    slicer bridges across the shrinking gap near the top) and isn't a
+    real support-strategy problem. `TrappedOverhang.gap_mm` exposes the
+    measured gap. See `test_small_ring_on_edge_is_not_a_trapped_overhang`
+    in `test_dfm.py` for the reproduction (88 → 0 on the real file).
+  - `scoring.py`'s Mesh Integrity severity now scales with
+    `boundary_edge_count`/`non_manifold_edge_count`/`degenerate_face_count`
+    as a *fraction* of the mesh's own edge/triangle count, instead of a
+    flat `+= 1.0` for any non-manifold mesh regardless of scale. This also
+    fixed a real dead-code bug: the old `else` branch's inverted-normals/
+    degenerate-face refinements could never execute, since
+    `is_manifold = is_watertight AND is_winding_consistent AND
+    degenerate_count == 0` means any one of those three failing already
+    routes into the `if not is_manifold` branch — so the "nicer" nuanced
+    severity path was unreachable in every real report.
+  - Both fixes are a first pass, not a final calibration — the
+    multipliers (`hole_severity`'s ×8, `non_manifold_severity`'s ×15,
+    `min_gap_mm`'s 3.0mm) are reasoned defaults, not derived from a real
+    print-outcome corpus, same caveat as the other heuristics in this
+    section.
+- **Trapped Overhang/Bridge Span/Cavity Access severity was still raw-count-
+  based even after the fix above** (found via a follow-up user report: the
+  Stanford Bunny, 112k triangles, reported 1412 trapped-overhang faces and a
+  single degenerate triangle; the user assumed the 1-degenerate-triangle
+  Mesh Integrity warning was tanking the score, but it actually costs
+  ~0.004 points post-fix — the real 30-point hit was Trapped Overhang's old
+  formula, `min(1.0, 0.6 + 0.15*(count-1))`, which saturates the ENTIRE
+  Support Risk category budget at just 4 trapped faces regardless of mesh
+  size). Trapped Overhang's severity is now proportional to
+  `trapped_overhang_count / overhang.overhang_face_count` — what fraction of
+  the part's OWN overhanging surface is additionally unreachable, not an
+  absolute count — so the same 1412 faces costs far less on a 112k-triangle
+  organic mesh than it would on a simple part where that's most of its
+  overhang. Bridge Span and Cavity Access got a lighter-touch fix (halved
+  per-item growth rate) for the same reason, without a full ratio rework.
+  See `test_trapped_overhang_severity_is_proportional_not_raw_count` in
+  `test_dfm.py` — same absolute trapped count (10) against a 2000-face vs.
+  20-face overhang total must NOT produce the same severity.
 
 ## 8. File map
 

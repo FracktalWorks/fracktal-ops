@@ -127,17 +127,21 @@ resets. Ordered by priority — fix top-down.
    cleanly after. **Still open:** needs the same DB-migration step as #1
    above (no local `.env`/DB credentials to apply it).
 8. DFM engine is FDM-only despite PRD mentioning SLS/SLA/MJF/Vacuum Casting.
-   (Not addressed — this is a scope/feature gap, not a bug fix.)
-9. ✅ **Fixed 2026-07-07.** `dfm/dfm_logic.py`'s `auto_orient`: the feature
-   (per-part orientation suggestion, consumed live by `InlinePartCard.tsx`)
-   had to stay working, so instead of a job-queue rewrite, this now (a) scores
-   all ~36 candidates by cheap geometry-only overhang first, then (b) slicer-
-   scores only the top 5 by overhang, (c) concurrently (bounded to 3 at once
-   via a semaphore) instead of sequentially. Cuts slicer calls from ~36 to 5
-   and removes the sequential-wait multiplier on top. Added a mocked test
-   (`test_auto_orient_slicer_scoring_only_hits_top_k_concurrently`) proving
-   only 5 candidates get slicer-scored and calls genuinely overlap — full
-   `apps/dfm` suite (20 tests) passes.
+   (Still not addressed — scope/feature gap, not a bug fix. See the new
+   "DFM Engine" section below for everything that HAS changed in this area
+   since this item was written — the service itself was fully consolidated
+   and hardened, just not extended to other processes yet.)
+9. ⚠️ **Superseded — this entry describes dead code.** `apps/dfm-v2` was
+   later renamed to `apps/dfm` and the OLD `apps/dfm`/`dfm_logic.py` service
+   this entry refers to was deleted outright (`4694937b`, "rename
+   apps/dfm-v2 to apps/dfm, delete the old (now fully consolidated)
+   service") — there is no more shadow-mode dual-service setup, and
+   `auto_orient` is a from-scratch, geometry-only rewrite in
+   `apps/dfm/checks/orientation.py` (no slicer calls at all anymore — see
+   the new "DFM Engine" section below for why and how it actually scores
+   candidates today). Kept here only so the historical fix this entry
+   documents (~36→5 slicer calls) isn't silently erased; it no longer
+   describes live code.
 10. ✅ **Fixed 2026-07-07.** `apps/slicer-service/main.py`'s direct-run
     fallback now uses port 8002, matching the Dockerfile/docker-compose/docs
     (was 8003).
@@ -251,6 +255,132 @@ Phasio because its parametric equations "hallucinated" prices):
     wire a printer picker (customer side is auto-only).
 22. Wire `materialKey` into the live analyze calls (InternalQuoteBuilder
     knows the selected material; customer flow re-analyzes on material
-    change) so slicer temps/density match the chosen material.
+    change) so slicer temps/density match the chosen material. **Partially
+    done 2026-07-2x**: the public `/dfm-check` tool (`DfmCheckPage.tsx`)
+    now has a material dropdown that resolves real per-material thresholds
+    via `apps/dfm/material_thresholds.py` (see "DFM Engine" section below).
+    **Still open**: `InlinePartCard.tsx`'s customer-flow "Full DFM Report"
+    call never passes `materialKey` — it's still on the global 2mm/45°
+    default regardless of the customer's selected material.
 23. Per-process DFM rules (SLS/SLA/MJF have different min-wall/clearance
     constraints than FDM) — extends backlog item 8.
+
+## DFM Engine — hardening pass (2026-07-25 to 2026-07-27)
+
+`apps/dfm` (10 checks: Mesh Integrity, Trapped Cavities, Overhang, Cavity
+Access, Trapped Overhang, Bridge Span, Wall Thickness, Build Volume, Warping
+Risk, Sharp Corners) went through a multi-round accuracy/scoring hardening
+pass, all user-report-driven. **`apps/dfm/HOW_IT_WORKS.md` is the living,
+line-by-line technical reference — read it first for anything DFM-related,
+this section is just the changelog + pointers.** A companion `dfm-engine`
+project skill (`.claude/skills/dfm-engine/SKILL.md`) packages the same
+knowledge for quick recall in future sessions — invoke it before touching
+`apps/dfm`.
+
+**Scoring redesign**: flat per-check point deductions replaced with 4
+weighted categories (Structural 40 / Support Risk 30 / Dimensional 20 /
+Advisory 10), each capped at its own weight regardless of how many
+correlated checks fire on one physical defect. Severity within each
+category was THEN made proportional to real extent (not raw counts) across
+two rounds, both from real user reports of implausible scores:
+- Mesh Integrity: severity scales with `boundary_edge_count`/
+  `non_manifold_edge_count`/`degenerate_face_count` as a fraction of the
+  mesh's own scale — a couple of bad edges on a 100k-triangle mesh barely
+  moves the needle now, vs. an earlier flat `+= 1.0` for any non-manifold
+  mesh regardless of scale (which also had a real dead-code bug: the
+  "nuanced" branch could never execute).
+- Trapped Overhang/Bridge Span/Cavity Access: severity now scales with
+  `trapped_overhang_count / overhang.overhang_face_count` (what fraction of
+  the part's OWN overhanging surface is unreachable), replacing a raw-count
+  formula that saturated the entire 30-point Support Risk budget at just
+  4 faces regardless of mesh size (a 112k-triangle organic mesh with 1412
+  real trapped faces was maxing this out identically to a trivial part).
+
+**Real detection bugs fixed** (not just scoring): `check_trapped_overhang`
+now requires a minimum 3mm vertical gap before counting a face as
+genuinely unsupportable — without it, ANY small hole's top-inner surface
+(ray-casting onto the opposite side of the same hole a few mm below) read
+as "blocked," which tanked a 7mm ring's score for a completely normal,
+self-bridging feature. `check_cavities` requires both sides of a
+containment pair to be watertight + a 1mm³ volume floor (a badly
+non-manifold file was producing hundreds of false "0mm³ trapped cavity"
+results from mesh debris). Auto-orient (`orientation.py`) now excludes any
+candidate pose below a 2% base-contact-ratio (footprint vs. that pose's own
+bounding-box shadow) from ever being recommended — overhang alone can't
+tell a stable flat rest from a part tipped up and balanced on one corner
+(near-vertical surfaces read as ~0% overhang either way).
+
+**Performance**: `apps/dfm/analysis_cache.py` — an in-memory, TTL+size-
+bounded cache keyed by uploaded-file SHA-256 — skips re-parsing the STL and
+re-running auto-orient's candidate search when only `materialKey` changes
+(the common "upload once, toggle through materials" flow was previously
+re-running everything, including auto-orient, on every toggle).
+
+**Pricing integration status (verified against code, not docs)**:
+- Customer portal: DFM score is real (backend-mediated call to apps/dfm)
+  and gates the UI (Confirm disabled <50, Get Help promoted). Real
+  server-side enforcement exists on the Project/"Get Help" lead-routing
+  snapshot (`projects.py`'s `DFM_LEAD_THRESHOLD`) — but **the actual
+  order-confirmation endpoint (`POST /api/customers/confirm-order`) never
+  checks a DFM score at all**, so the gate is bypassable by calling that
+  endpoint directly. Not yet closed — flagged, not fixed.
+- Internal portal: read-only display of the pre-computed score/verdict
+  (badge, a fail-filter, quote-builder routing for flagged leads) — no live
+  DFM call, nothing internal is gated by it.
+- `dfm_policy.py`'s pass/warn/surcharge/consult/block pricing-gate logic is
+  scaffolding only — its own docstring says wiring it into
+  `/pricing/calculate` is unscheduled, and it's exercised only by its own
+  unit test. `pricing.py` has zero DFM references today.
+
+Test suite grew from 46 → 58 (`apps/dfm/test_dfm.py`) across this pass, all
+regression-tested against the exact reported bug shape, not just synthetic
+happy paths.
+
+**Next up**: apps/slicer-service (the CuraEngine wrapper) — DFM engine work
+is paused here, not abandoned; backlog items 8/20/23 above are still open
+whenever DFM work resumes.
+
+## Slicer Service — full pass (2026-07-27)
+
+`apps/slicer-service` (real CuraEngine slicing, not an estimate formula) got
+the same read-the-actual-code treatment DFM did. **`.claude/skills/
+slicer-service/SKILL.md` is the fast-recall reference — load it before
+touching this service.** No code changes landed this pass (investigation +
+documentation only); the findings below are real, verified gaps, not yet
+fixed.
+
+**Pipeline**: geometry summary (`trimesh`, watertight-only — NOT the same
+"manifold" definition apps/dfm uses) → material profile resolution
+(`.xml.fdm_material`, same files the Fracktory GUI uses) → a single
+CuraEngine CLI command assembled from printer/extruder defs → quality
+profile → material `<cura:setting>` overrides → explicit caller overrides
+(that precedence order matters and is enforced) → stdout+G-code parsing for
+print time/mass/filament/per-type extrusion breakdown.
+
+**Verified admin-config reality — the big finding**: two separate calls
+reach this service, and NEITHER is meaningfully admin-configurable:
+- `upload.py`'s upload-time preview call sends only `printerId`/
+  `infillPercent="20"`/`layerHeight="0.2"` hardcoded — no quality, no
+  material, no supports. Every upload previews as PLA regardless of anything.
+- `InlinePartCard.tsx`'s calculate-time call (the real, pricing-determining
+  slice) DOES correctly thread the customer's actual infill/layer-height/
+  quality selection — but despite its own comment claiming otherwise,
+  **never sends `materialKey`**. Print time is always PLA's speed/cooling
+  behavior; mass still comes out correct only because pricing re-masses the
+  density-independent `filamentVolumeMm3` with the real material's DB
+  density afterward. This is the exact "wire materialKey into the live
+  analyze calls" backlog item (#22 above) — now confirmed on BOTH the DFM
+  side and this one.
+- DB `Printer`/`Material` tables have full admin CRUD but are structurally
+  disconnected from this service's own `printerId`/`materialKey` concepts —
+  editing them in Admin has zero effect on what CuraEngine actually runs.
+
+**Other known gaps** (documented in the skill, not fixed): real per-
+material/per-nozzle-size quality profiles exist under `profiles/quality/`
+but are never read (only the generic global quality file applies); a
+material XML's `<machine>` override block is parsed out of scope; no rate
+limiting (acceptable today only because this isn't a public surface, unlike
+apps/dfm).
+
+A companion Field Manual artifact (published, ask the user for the link)
+covers the same material visually with diagrams per pipeline stage.

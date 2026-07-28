@@ -265,6 +265,8 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         hole_count = 0  # trust trimesh's watertight check over the edge-counting approximation
         hole_locations = []
 
+    boundary_edge_count = 0 if is_watertight else len(boundary_edges_arr)
+
     if hole_count > 0:
         qualifier = "" if hole_count_is_exact else "approximately "
         issues.append(
@@ -288,6 +290,7 @@ def check_mesh_integrity(stl_path: str) -> tuple[MeshIntegrityResult, Optional[t
         has_inverted_normals=has_inverted_normals,
         has_volume=has_volume,
         hole_count=hole_count,
+        boundary_edge_count=boundary_edge_count,
         non_manifold_edge_count=non_manifold_edge_count,
         degenerate_face_count=degenerate_count,
         volume_mm3=round(volume, 2),

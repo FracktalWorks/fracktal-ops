@@ -24,6 +24,8 @@ from checks.build_volume import check_build_volume
 from checks.orientation import auto_orient
 from scoring import build_report_summary
 from material_thresholds import resolve_thresholds, DEFAULT_MIN_WALL_THICKNESS_MM, DEFAULT_MAX_OVERHANG_ANGLE_DEG
+import analysis_cache
+from models import MeshIntegrityResult, OverhangResult, ThinWallResult, CavityResult, SupportRiskResult, WarpingRiskResult, SharpCornerResult, TrappedOverhang
 
 
 def _write_stl(mesh: trimesh.Trimesh) -> str:
@@ -614,6 +616,24 @@ class TestSupportRisk(unittest.TestCase):
         self.assertEqual(len(trapped), 20)  # the marker list IS capped
         self.assertGreater(trapped_count, 20)  # but the true count is NOT
 
+    def test_small_ring_on_edge_is_not_a_trapped_overhang(self):
+        """Proof of a real bug found via a user-reported score: a small ring
+        (washer/distance-ring, ~7mm OD) standing on its edge ray-casts from
+        the top-inner surface of its hole straight down onto the OPPOSITE
+        side of the same hole, just a few mm below -- geometrically
+        "blocked" by other solid, but this is exactly how every circular
+        hole prints with its axis horizontal (the slicer bridges across the
+        shrinking gap near the top, same as any small hole) and isn't a real
+        support-strategy problem. Before the min_gap_mm filter, this scored
+        as ~88 "trapped" faces on a real user file and tanked the score to
+        54/100 despite the part printing fine."""
+        ring = trimesh.creation.annulus(r_min=1.5, r_max=3.5, height=2.0, sections=64)
+        # Stand the ring on its edge (hole axis horizontal) and rest it on the plate.
+        ring.apply_transform(trimesh.transformations.rotation_matrix(math.pi / 2, [1, 0, 0]))
+        ring.apply_translation([0, 0, -ring.bounds[0][2]])
+        _, trapped_count, _ = check_trapped_overhang(ring, overhang_angle_limit_deg=45.0)
+        self.assertEqual(trapped_count, 0)
+
 
 class TestWarpingRisk(unittest.TestCase):
     def test_small_box_has_no_warping_risk(self):
@@ -672,6 +692,29 @@ class TestAutoOrient(unittest.TestCase):
         # on a long face gives z_height ~10mm. Assert it picked the latter.
         self.assertLess(result.best_orientation.z_height_mm, 20.0)
 
+    def test_never_recommends_a_corner_balanced_pose(self):
+        """Proof of a real bug found via a user-reported case: a part shown
+        tipped up and balanced on a single corner, touching the plate at
+        almost nothing -- yet Overhang read 0.0% and the auto-orient
+        recommendation was exactly that precarious pose. A mostly-vertical
+        surface has almost no DOWNWARD-facing area, so face-angle overhang%
+        alone can't see that the part can't physically stand like that.
+        A 20x20x1 plate tipped 45 deg on two axes is exactly this shape:
+        0% overhang (nothing is facing down) but a near-zero base contact
+        ratio (only one corner touches). No candidate this unstable may
+        ever be the recommendation, regardless of its overhang number."""
+        plate = trimesh.creation.box(extents=[20, 20, 1])
+        result = auto_orient(plate, threshold_angle_deg=45.0)
+        corner_balanced = next(
+            c for c in result.candidates
+            if c.rotation_x_deg == 45.0 and c.rotation_y_deg == 45.0
+        )
+        self.assertLess(corner_balanced.base_contact_ratio, 0.02)
+        self.assertFalse(corner_balanced.is_recommended)
+        for c in result.candidates:
+            if c.is_recommended:
+                self.assertGreaterEqual(c.base_contact_ratio, 0.02)
+
 
 class TestScoring(unittest.TestCase):
     def test_clean_box_scores_high(self):
@@ -708,6 +751,56 @@ class TestScoring(unittest.TestCase):
         self.assertLessEqual(score, 60)
         self.assertTrue(any(c.verdict == "fail" for c in checks))
 
+    def _clean_supporting_results(self):
+        """Minimal, all-passing results for every OTHER check, so a test can
+        vary just one check's inputs and see its isolated effect on the score."""
+        mesh_integrity = MeshIntegrityResult(
+            is_valid_format=True, is_watertight=True, is_manifold=True, has_inverted_normals=False,
+            has_volume=True, hole_count=0, degenerate_face_count=0, volume_mm3=1000.0, triangle_count=1000,
+        )
+        thin_wall = ThinWallResult(
+            has_thin_walls=False, min_wall_thickness_mm=2.0, thin_wall_percentage=0.0,
+            limit_mm=0.4, sample_count=500, thin_sample_count=0,
+        )
+        cavity = CavityResult(has_trapped_cavity=False, cavity_count=0, total_trapped_volume_mm3=0.0)
+        warping_risk = WarpingRiskResult(has_warping_risk=False, largest_flat_base_area_mm2=0.0, safe_area_threshold_mm2=5000.0)
+        sharp_corners = SharpCornerResult(has_sharp_corners=False, sharp_corner_percentage=0.0, corner_count=0)
+        return mesh_integrity, thin_wall, cavity, warping_risk, sharp_corners
+
+    def test_trapped_overhang_severity_is_proportional_not_raw_count(self):
+        """Proof of a real bug found via a user-reported score: the Stanford
+        Bunny (112k triangles) reported 1412 trapped-overhang faces and
+        maxed out the entire 30-point Support Risk category on the raw count
+        alone -- the same absolute count means something very different on a
+        mesh with 2,000 overhanging faces (a lot of genuinely unreachable
+        surface) vs one with 200,000 (almost all of it is still fine). Same
+        trapped_overhang_count (10) against two different overhang_face_count
+        totals must NOT produce the same severity."""
+        mesh_integrity, thin_wall, cavity, warping_risk, sharp_corners = self._clean_supporting_results()
+
+        def _score_with(overhang_face_count, trapped_count):
+            overhang = OverhangResult(
+                overhang_percentage=10.0, total_surface_area_mm2=1000.0, overhang_surface_area_mm2=100.0,
+                threshold_angle_deg=45.0, total_face_count=overhang_face_count * 10, overhang_face_count=overhang_face_count,
+            )
+            trapped = [TrappedOverhang(location=[0, 0, i], blocked_at_z_mm=1.0, gap_mm=5.0) for i in range(trapped_count)]
+            support_risk = SupportRiskResult(
+                has_bridge_risk=False, has_trapped_overhang=True,
+                trapped_overhang_count=trapped_count, trapped_overhangs=trapped,
+            )
+            score, _, _ = build_report_summary(
+                mesh_integrity, overhang, thin_wall, cavity, support_risk, warping_risk, sharp_corners, None, 0.4
+            )
+            return score
+
+        # Same 10 trapped faces: a small fraction of 2000 overhanging faces
+        # (0.5%) should score far better than a small fraction of 20 (50%).
+        score_low_ratio = _score_with(overhang_face_count=2000, trapped_count=10)
+        score_high_ratio = _score_with(overhang_face_count=20, trapped_count=10)
+        self.assertGreater(score_low_ratio, score_high_ratio)
+        self.assertGreaterEqual(score_low_ratio, 90)  # 0.5% trapped shouldn't meaningfully hurt
+        self.assertLessEqual(score_high_ratio, 75)  # 50% trapped is a real, heavy penalty
+
 
 class TestMaterialThresholds(unittest.TestCase):
     def test_no_material_no_explicit_uses_global_defaults(self):
@@ -737,6 +830,73 @@ class TestMaterialThresholds(unittest.TestCase):
         thin, overhang = resolve_thresholds("  TPU  ", None, None)
         self.assertEqual(thin, 1.2)
         self.assertEqual(overhang, 30.0)
+
+
+class TestAnalysisCache(unittest.TestCase):
+    """Proof of the /analyze speedup: re-analyzing the same uploaded file
+    with only a different materialKey must reuse the parsed mesh and every
+    material-independent check result (mesh integrity, cavity, sharp
+    corners, auto-orient) instead of redoing them -- see analysis_cache.py's
+    docstring for why (auto-orient's slicer-service calls are the expensive
+    part this is meant to skip)."""
+
+    def setUp(self):
+        # Each test gets a clean slate -- these are process-global caches.
+        analysis_cache._cache.clear()
+
+    def test_hash_is_deterministic_and_content_sensitive(self):
+        self.assertEqual(analysis_cache.hash_file(b"abc"), analysis_cache.hash_file(b"abc"))
+        self.assertNotEqual(analysis_cache.hash_file(b"abc"), analysis_cache.hash_file(b"abd"))
+
+    def test_put_then_get_returns_the_same_entry(self):
+        mesh = trimesh.creation.box(extents=[10, 10, 10])
+        mesh_integrity, _ = check_mesh_integrity(_write_stl(mesh))
+        cavity = check_cavities(mesh)
+        sharp_corners = check_sharp_corners(mesh)
+        analysis_cache.put("key1", mesh, mesh_integrity, cavity, sharp_corners)
+        cached = analysis_cache.get("key1")
+        self.assertIsNotNone(cached)
+        self.assertIs(cached.mesh, mesh)
+        self.assertIsNone(cached.auto_orient)  # not requested yet
+
+    def test_unknown_key_is_a_miss(self):
+        self.assertIsNone(analysis_cache.get("never-inserted"))
+
+    def test_set_auto_orient_updates_an_existing_entry_lazily(self):
+        """A first request without autoOrient must not force a second,
+        different-material request for the SAME file to also skip it."""
+        mesh = trimesh.creation.box(extents=[10, 10, 10])
+        mesh_integrity, _ = check_mesh_integrity(_write_stl(mesh))
+        cavity = check_cavities(mesh)
+        sharp_corners = check_sharp_corners(mesh)
+        analysis_cache.put("key1", mesh, mesh_integrity, cavity, sharp_corners, auto_orient=None)
+        result = auto_orient(mesh, 45.0)
+        analysis_cache.set_auto_orient("key1", result)
+        self.assertIs(analysis_cache.get("key1").auto_orient, result)
+
+    def test_expired_entry_is_evicted_on_read(self):
+        mesh = trimesh.creation.box(extents=[10, 10, 10])
+        mesh_integrity, _ = check_mesh_integrity(_write_stl(mesh))
+        cavity = check_cavities(mesh)
+        sharp_corners = check_sharp_corners(mesh)
+        analysis_cache.put("key1", mesh, mesh_integrity, cavity, sharp_corners)
+        analysis_cache._cache["key1"].inserted_at -= (analysis_cache.CACHE_TTL_SECONDS + 1)
+        self.assertIsNone(analysis_cache.get("key1"))
+        self.assertNotIn("key1", analysis_cache._cache)
+
+    def test_cache_is_bounded_and_evicts_the_oldest_entry(self):
+        mesh = trimesh.creation.box(extents=[10, 10, 10])
+        mesh_integrity, _ = check_mesh_integrity(_write_stl(mesh))
+        cavity = check_cavities(mesh)
+        sharp_corners = check_sharp_corners(mesh)
+        for i in range(analysis_cache.MAX_CACHE_ENTRIES):
+            analysis_cache.put(f"key{i}", mesh, mesh_integrity, cavity, sharp_corners)
+            analysis_cache._cache[f"key{i}"].inserted_at = i  # force a stable insertion order
+        self.assertEqual(len(analysis_cache._cache), analysis_cache.MAX_CACHE_ENTRIES)
+        analysis_cache.put("one-more", mesh, mesh_integrity, cavity, sharp_corners)
+        self.assertEqual(len(analysis_cache._cache), analysis_cache.MAX_CACHE_ENTRIES)
+        self.assertNotIn("key0", analysis_cache._cache)  # the oldest was evicted
+        self.assertIn("one-more", analysis_cache._cache)
 
 
 if __name__ == "__main__":

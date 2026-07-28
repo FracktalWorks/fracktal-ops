@@ -27,6 +27,7 @@ class MeshIntegrityResult(BaseModel):
     has_inverted_normals: bool = Field(..., description="Some face normals point inward")
     has_volume: bool = Field(..., description="Encloses a valid positive volume")
     hole_count: int = Field(..., description="Number of boundary loops (holes)")
+    boundary_edge_count: int = Field(0, description="M1 — total edges shared by only 1 face (the hole loops' actual size, unlike hole_count which only counts loops)")
     non_manifold_edge_count: int = Field(0, description="M2 — edges shared by 3+ faces (distinct from a hole/boundary edge)")
     degenerate_face_count: int = Field(..., description="M4 — zero-area triangles")
     volume_mm3: float
@@ -141,9 +142,17 @@ class TrappedOverhang(BaseModel):
     hits other solid geometry before reaching the build plate (O4) -- a
     support column can never reach it from below, regardless of how much
     support material is used. Strictly worse than an ordinary overhang,
-    which CAN be supported."""
+    which CAN be supported.
+
+    gap_mm is the vertical air gap between the face and the blocking
+    surface -- a small gap (e.g. the top-inner surface of a small hole
+    printed with its axis horizontal, where the "blocker" is just the
+    opposite side of the same hole a few mm below) self-bridges exactly
+    like any short overhang and isn't a real support-strategy problem;
+    only a large gap represents a genuinely unreachable void."""
     location: List[float] = Field(..., description="Approximate [x, y, z] centroid of the trapped face, in mm")
     blocked_at_z_mm: float = Field(..., description="Z height of the solid geometry blocking a vertical support column")
+    gap_mm: float = Field(..., description="Vertical air gap between the face and the blocking surface below it")
 
 
 class SupportRiskResult(BaseModel):
@@ -222,6 +231,11 @@ class OrientationCandidate(BaseModel):
     footprint_area_mm2: Optional[float] = None
     support_volume_mm3: Optional[float] = Field(
         None, description="Estimated support material volume (drop-height x area, summed over overhang faces)"
+    )
+    base_contact_ratio: Optional[float] = Field(
+        None, description="Footprint area as a fraction of this pose's own bounding-box (X*Y) shadow -- "
+                           "near 0 means the part rests on a precarious point/edge/corner, not a stable "
+                           "flat contact, even if its overall footprint area or width:height looks fine"
     )
     composite_score: float = Field(..., description="Lower = better")
     is_recommended: bool = False

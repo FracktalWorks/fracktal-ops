@@ -23,6 +23,7 @@ Endpoints:
   GET  /health                  — Health check
 """
 
+import hashlib
 import os
 import tempfile
 from typing import Optional
@@ -43,6 +44,7 @@ from material_thresholds import resolve_thresholds, resolve_support_thresholds
 from models import DFMReport
 from scoring import build_report_summary
 from rate_limit import RateLimitMiddleware
+import analysis_cache
 
 app = FastAPI(
     title="Fracktal DFM Checker",
@@ -67,10 +69,14 @@ app.add_middleware(
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50MB
 
 
-async def _save_upload_to_temp(file: UploadFile) -> str:
+async def _save_upload_to_temp(file: UploadFile) -> tuple[str, str]:
+    """Returns (temp_path, sha256_hex) -- the hash is computed in the same
+    streaming pass as the size-capped write, so callers get a cache key for
+    free instead of re-reading the file to hash it separately."""
     if not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported.")
     fd, temp_path = tempfile.mkstemp(suffix=".stl")
+    hasher = hashlib.sha256()
     try:
         size = 0
         with os.fdopen(fd, "wb") as f:
@@ -78,12 +84,13 @@ async def _save_upload_to_temp(file: UploadFile) -> str:
                 size += len(chunk)
                 if size > MAX_UPLOAD_BYTES:
                     raise HTTPException(status_code=413, detail="File exceeds the 50MB limit.")
+                hasher.update(chunk)
                 f.write(chunk)
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(status_code=400, detail="Failed to read uploaded file.")
-    return temp_path
+    return temp_path, hasher.hexdigest()
 
 
 @app.get("/health")
@@ -108,33 +115,49 @@ async def analyze_full(
     build-volume fit, optional auto-orient, and a composite score."""
     thinWallLimit, overhangThreshold = resolve_thresholds(materialKey, thinWallLimit, overhangThreshold)
     maxBridgeSpan, warpSafeArea = resolve_support_thresholds(materialKey)
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, cache_key = await _save_upload_to_temp(file)
     try:
-        mesh_integrity, mesh = check_mesh_integrity(temp_path)
-        if mesh is None:
-            score, checks, recommendations = build_report_summary(
-                mesh_integrity, None, None, None, None, None, None, None, thinWallLimit  # type: ignore[arg-type]
-            )
-            return DFMReport(
-                score=score, checks=checks, mesh_integrity=mesh_integrity,
-                wall_thickness=_empty_thin_wall(thinWallLimit), overhang=_empty_overhang(overhangThreshold),
-                cavity=_empty_cavity(), support_risk=_empty_support_risk(),
-                warping_risk=_empty_warping_risk(warpSafeArea), sharp_corners=_empty_sharp_corners(),
-                build_volume=None, auto_orient=None, recommendations=recommendations,
-            )
+        # Same file re-analyzed with only a different materialKey (the common
+        # "toggle through materials" flow) skips STL re-parsing and, most
+        # importantly, auto-orient's slicer-service network calls -- see
+        # analysis_cache.py. Only the threshold-dependent checks below get
+        # recomputed fresh every time.
+        cached = analysis_cache.get(cache_key)
+        if cached is not None:
+            mesh = cached.mesh
+            mesh_integrity = cached.mesh_integrity
+            cavity = cached.cavity
+            sharp_corners = cached.sharp_corners
+            orient_result = cached.auto_orient
+            if autoOrient and orient_result is None:
+                orient_result = auto_orient(mesh, overhangThreshold)
+                analysis_cache.set_auto_orient(cache_key, orient_result)
+        else:
+            mesh_integrity, mesh = check_mesh_integrity(temp_path)
+            if mesh is None:
+                score, checks, recommendations = build_report_summary(
+                    mesh_integrity, None, None, None, None, None, None, None, thinWallLimit  # type: ignore[arg-type]
+                )
+                return DFMReport(
+                    score=score, checks=checks, mesh_integrity=mesh_integrity,
+                    wall_thickness=_empty_thin_wall(thinWallLimit), overhang=_empty_overhang(overhangThreshold),
+                    cavity=_empty_cavity(), support_risk=_empty_support_risk(),
+                    warping_risk=_empty_warping_risk(warpSafeArea), sharp_corners=_empty_sharp_corners(),
+                    build_volume=None, auto_orient=None, recommendations=recommendations,
+                )
+            cavity = check_cavities(mesh)
+            sharp_corners = check_sharp_corners(mesh)
+            orient_result = auto_orient(mesh, overhangThreshold) if autoOrient else None
+            analysis_cache.put(cache_key, mesh, mesh_integrity, cavity, sharp_corners, orient_result)
 
         overhang = analyze_overhangs(mesh, overhangThreshold)
         thin_wall = check_thin_walls(mesh, thinWallLimit, thinWallSamples)
-        cavity = check_cavities(mesh)
         support_risk = check_support_risk(mesh, overhang_angle_limit_deg=overhangThreshold, max_bridge_span_mm=maxBridgeSpan)
         warping_risk = check_warping_risk(mesh, warp_safe_area_mm2=warpSafeArea)
-        sharp_corners = check_sharp_corners(mesh)
 
         build_volume = None
         if bedX and bedY and bedZ:
             build_volume = check_build_volume(mesh, bedX, bedY, bedZ)
-
-        orient_result = auto_orient(mesh, overhangThreshold) if autoOrient else None
 
         score, checks, recommendations = build_report_summary(
             mesh_integrity, overhang, thin_wall, cavity, support_risk, warping_risk, sharp_corners,
@@ -207,7 +230,7 @@ def _empty_warping_risk(warp_safe_area_mm2: float):
 
 @app.post("/overhang")
 async def endpoint_overhang(file: UploadFile = File(...), threshold: float = Form(45.0)):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         _, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
@@ -220,7 +243,7 @@ async def endpoint_overhang(file: UploadFile = File(...), threshold: float = For
 
 @app.post("/thin-walls")
 async def endpoint_thin_walls(file: UploadFile = File(...), limit: float = Form(0.4), samples: int = Form(1000)):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         _, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
@@ -233,7 +256,7 @@ async def endpoint_thin_walls(file: UploadFile = File(...), limit: float = Form(
 
 @app.post("/manifold")
 async def endpoint_manifold(file: UploadFile = File(...)):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         result, _ = check_mesh_integrity(temp_path)
         return result
@@ -244,7 +267,7 @@ async def endpoint_manifold(file: UploadFile = File(...)):
 
 @app.post("/cavity")
 async def endpoint_cavity(file: UploadFile = File(...)):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         _, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
@@ -261,7 +284,7 @@ async def endpoint_support_risk(
     overhangThreshold: float = Form(45.0),
     maxBridgeSpan: float = Form(30.0),
 ):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         _, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
@@ -274,7 +297,7 @@ async def endpoint_support_risk(
 
 @app.post("/warping-risk")
 async def endpoint_warping_risk(file: UploadFile = File(...), warpSafeArea: float = Form(5000.0)):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         _, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
@@ -287,7 +310,7 @@ async def endpoint_warping_risk(file: UploadFile = File(...), warpSafeArea: floa
 
 @app.post("/sharp-corners")
 async def endpoint_sharp_corners(file: UploadFile = File(...)):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         _, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
@@ -302,7 +325,7 @@ async def endpoint_sharp_corners(file: UploadFile = File(...)):
 async def endpoint_build_volume(
     file: UploadFile = File(...), bedX: float = Form(...), bedY: float = Form(...), bedZ: float = Form(...)
 ):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         _, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
@@ -315,7 +338,7 @@ async def endpoint_build_volume(
 
 @app.post("/auto-orient")
 async def endpoint_auto_orient(file: UploadFile = File(...), threshold: float = Form(45.0)):
-    temp_path = await _save_upload_to_temp(file)
+    temp_path, _ = await _save_upload_to_temp(file)
     try:
         _, mesh = check_mesh_integrity(temp_path)
         if mesh is None:
