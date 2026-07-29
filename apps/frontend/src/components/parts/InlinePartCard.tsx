@@ -110,7 +110,7 @@ export interface InlinePartCardProps {
     subApplicationId?: string | null;
     selectedProcessKey?: string | null;
   }) => void;
-  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any) => void;
+  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
   onSlicerAnalyzed?: (slicer: SlicerData) => void;
   /** Called with the persistent Supabase URL once the file has been uploaded */
@@ -552,7 +552,7 @@ export function InlinePartCard({
       });
 
       setCalcResult(pricing);
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm, analysis.geometry);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
@@ -656,7 +656,13 @@ export function InlinePartCard({
               ) : (
                 <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
                   <DialogTrigger asChild>
-                    <div className="w-full h-full cursor-pointer group/thumb relative">
+                    <div 
+                      className="w-full h-full cursor-pointer group/thumb relative"
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setIs3DActive(false);
+                      }}
+                    >
                       <ModelThumbnail
                         modelUrl={thumbnailUrl}
                         className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden pointer-events-none"
@@ -670,13 +676,14 @@ export function InlinePartCard({
                       )}
                     </div>
                   </DialogTrigger>
-                  <DialogContent className="max-w-4xl w-[90vw] h-[80vh] p-0 overflow-hidden bg-black/90 border-primary/20">
+                  <DialogContent hideCloseButton className="max-w-4xl w-[90vw] h-[80vh] p-0 overflow-hidden bg-black/90 border-primary/20 animate-modal-flip">
                     <ModelViewer
                       className="w-full h-full"
                       fileUrl={effectiveModelUrl || thumbnailUrl}
                       fileName={name}
                       materialDensity={density}
                       rotationDeg={gatedRotationDeg}
+                      onClose={() => setIs3DActive(false)}
                     />
                   </DialogContent>
                 </Dialog>

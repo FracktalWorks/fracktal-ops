@@ -152,8 +152,29 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               : p
           ),
         }));
-        // Auto-patch backend with debounce (1s) — skip if only setting backendId to avoid loop
-        if (updates.backendId && Object.keys(updates).length === 1) return;
+        // Auto-patch backend with debounce (1s) — skip if only setting backendId to avoid loop, but sync items once to save any uploads that completed during creation
+        if (updates.backendId && Object.keys(updates).length === 1) {
+          const project = get().projects.find((p) => p.id === id);
+          if (project) {
+            get().patchBackend(id, {
+              items: project.items.map((item) => ({
+                fileName: item.fileName,
+                fileUrl: item.fileUrl,
+                materialName: item.materialName,
+                processName: item.processName,
+                applicationCategory: item.applicationCategory,
+                subApplication: item.subApplication,
+                color: item.color,
+                infillPercent: item.infillPercent,
+                quantity: item.quantity,
+                unitPrice: item.unitPrice,
+                totalPrice: item.totalPrice,
+                ...computeDfmFields(item),
+              })),
+            });
+          }
+          return;
+        }
         clearTimeout(_patchTimers[id]);
         _patchTimers[id] = setTimeout(() => {
           const project = get().projects.find((p) => p.id === id);

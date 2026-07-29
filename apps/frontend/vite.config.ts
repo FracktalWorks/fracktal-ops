@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       // Proxy /slicer-api → slicer-service
       "/slicer-api": {
-        target: "http://127.0.0.1:8003",
+        target: "http://127.0.0.1:8002",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/slicer-api/, ""),
       },
@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => ({
       // Proxy /dfm-api → the DFM engine on 8006 (also serves the public
       // /dfm-check tool's direct calls in dfmCheckerApi.ts)
       "/dfm-api": {
-        target: "http://127.0.0.1:8005",
+        target: "http://127.0.0.1:8006",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/dfm-api/, ""),
       },

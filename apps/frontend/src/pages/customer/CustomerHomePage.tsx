@@ -179,13 +179,15 @@ export default function CustomerHomePage() {
           type: '.stl',
           url: item.fileUrl || '',
           uploadedAt: new Date(proj.savedAt),
-          volumeMm3: 0,
-          surfaceAreaMm2: 0,
-          boundingBox: [0, 0, 0] as [number, number, number],
-          triangleCount: 0,
-          isManifold: true,
+          volumeMm3: item.volumeMm3 || 0,
+          surfaceAreaMm2: item.surfaceAreaMm2 || 0,
+          boundingBox: item.boundingBox || [0, 0, 0] as [number, number, number],
+          triangleCount: item.triangleCount || 0,
+          isManifold: item.isManifold ?? true,
           geometryHash: '',
           analysisStatus: 'ready' as const,
+          slicer: item.slicer,
+          dfm: item.dfm,
         },
         config: {
           materialId: mat?.id || '1',
@@ -593,7 +595,8 @@ export default function CustomerHomePage() {
     unitPrice: number,
     totalPrice: number,
     slicerData?: any,
-    dfmData?: any
+    dfmData?: any,
+    geometryData?: any
   ) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
@@ -612,6 +615,13 @@ export default function CustomerHomePage() {
                     ...i.file,
                     ...(slicerData ? { slicer: slicerData } : {}),
                     ...(dfmData ? { dfm: dfmData } : {}),
+                    ...(geometryData ? {
+                      volumeMm3: geometryData.volumeMm3,
+                      surfaceAreaMm2: geometryData.surfaceAreaMm2,
+                      boundingBox: geometryData.boundingBox,
+                      triangleCount: geometryData.triangleCount,
+                      isManifold: geometryData.isManifold,
+                    } : {}),
                   },
                   pricing: {
                     unitPrice,
@@ -936,6 +946,31 @@ export default function CustomerHomePage() {
             rawFile = cachedFile;
             fileUrl = URL.createObjectURL(cachedFile);
           }
+
+          // Look up rich local metadata from the local project store to prevent backend updates from wiping it
+          const localItem = localProj?.items?.find((i) => i.id === item.id || i.fileName === item.fileName);
+
+          let volumeMm3 = item.volumeMm3 || localItem?.volumeMm3 || 0;
+          let surfaceAreaMm2 = item.surfaceAreaMm2 || localItem?.surfaceAreaMm2 || 0;
+          let boundingBox = item.boundingBox || localItem?.boundingBox || [0, 0, 0];
+          let triangleCount = item.triangleCount || localItem?.triangleCount || 0;
+          let isManifold = item.isManifold ?? localItem?.isManifold ?? true;
+          const slicer = item.slicer || localItem?.slicer;
+          const dfm = item.dfm || localItem?.dfm;
+
+          // Fallback: If we have the raw file cached but volume/boundingBox are 0, re-analyze it locally
+          if (rawFile && (volumeMm3 === 0 || boundingBox[0] === 0)) {
+            try {
+              const localAnalysis = await analyzeSTLFile(rawFile);
+              volumeMm3 = localAnalysis.volumeMm3;
+              surfaceAreaMm2 = localAnalysis.surfaceAreaMm2;
+              boundingBox = localAnalysis.boundingBox;
+              triangleCount = localAnalysis.triangleCount;
+              isManifold = localAnalysis.isManifold;
+            } catch (err) {
+              console.warn('Failed to re-analyze cached file:', err);
+            }
+          }
           
           return {
             id: item.id || crypto.randomUUID(),
@@ -947,15 +982,15 @@ export default function CustomerHomePage() {
               url: fileUrl,
               rawFile: rawFile,
               uploadedAt: new Date(projData?.savedAt || new Date()),
-              volumeMm3: item.volumeMm3 || 0,
-              surfaceAreaMm2: item.surfaceAreaMm2 || 0,
-              boundingBox: item.boundingBox || [0, 0, 0],
-              triangleCount: item.triangleCount || 0,
-              isManifold: item.isManifold ?? true,
+              volumeMm3,
+              surfaceAreaMm2,
+              boundingBox,
+              triangleCount,
+              isManifold,
               geometryHash: '',
               analysisStatus: 'ready' as const,
-              slicer: item.slicer,
-              dfm: item.dfm,
+              slicer,
+              dfm,
             },
             config: {
               materialId: mat?.id || (materials[0]?.id || '1'),
@@ -1357,7 +1392,7 @@ export default function CustomerHomePage() {
                         totalPrice={item.pricing?.totalPrice}
                         onRemove={() => handleRemoveFile(item.file.id)}
                         onConfigChange={(config) => handleConfigChange(item.id, config)}
-                        onPriceCalculated={(u, t, s, d) => handlePriceCalculated(item.id, u, t, s, d)}
+                        onPriceCalculated={(u, t, s, d, g) => handlePriceCalculated(item.id, u, t, s, d, g)}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                         onPlaceOrder={() => {}}
                         onGetHelp={() => handleGetHelp(item.id)}

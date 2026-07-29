@@ -509,4 +509,38 @@
   .step-number-pending {
     @apply bg-secondary text-muted-foreground border border-border;
   }
+
+  /* 3D Flip Modal Animations */
+  @keyframes modal-flip-in {
+    from {
+      opacity: 0;
+      transform: perspective(1200px) rotateY(-90deg) scale(0.9);
+    }
+    to {
+      opacity: 1;
+      transform: perspective(1200px) rotateY(0deg) scale(1);
+    }
+  }
+
+  @keyframes modal-flip-out {
+    from {
+      opacity: 1;
+      transform: perspective(1200px) rotateY(0deg) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: perspective(1200px) rotateY(90deg) scale(0.9);
+    }
+  }
+
+  .animate-modal-flip {
+    transform-style: preserve-3d;
+    backface-visibility: hidden;
+  }
+  .animate-modal-flip[data-state='open'] {
+    animation: modal-flip-in 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+  }
+  .animate-modal-flip[data-state='closed'] {
+    animation: modal-flip-out 0.35s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  }
 }
