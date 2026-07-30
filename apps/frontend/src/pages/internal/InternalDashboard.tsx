@@ -7,10 +7,9 @@ import {
   Package,
   Plus,
   ArrowRight,
-  DollarSign,
+  IndianRupee,
   Loader2,
   TrendingUp,
-  IndianRupee,
   CheckCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -149,7 +148,7 @@ export default function InternalDashboard() {
                 <div className="absolute -right-4 -top-4 w-24 h-24 bg-primary/10 rounded-full blur-2xl pointer-events-none"></div>
                 <div className="flex items-start justify-between">
                   <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                    <DollarSign className="h-5 w-5" />
+                    <IndianRupee className="h-5 w-5" />
                   </div>
                 </div>
                 <div className="mt-4">
