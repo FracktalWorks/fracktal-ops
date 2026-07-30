@@ -146,6 +146,52 @@ until a customer gets a wrong price.
 `depreciation + power × electricity + overhead` resolve to one number without
 doing the arithmetic themselves.
 
+### 4.2b Volume-pricing rates — the non-FDM config surface
+
+Every rate the volume path multiplies by. All editable, all validated, all
+audited. Full reference: `../PRICING-ENGINE-SPEC.md` §4.3.
+
+```jsonc
+// GET /api/admin/engine/settings?scope=process&processId=<sls>
+{ "settings": [
+  { "key": "costing_mode", "value": "volume_plus_time", "type": "enum",
+    "options": ["volume_only", "volume_plus_time", "build_allocation"],
+    "label": "Costing mode",
+    "description": "volume_only folds machine cost into the ₹/cc rate. volume_plus_time bills them separately. Pick one — billing both double-counts." },
+  { "key": "cost_basis", "value": "bounding_box", "type": "enum",
+    "options": ["part_volume", "bounding_box", "max_of_both", "blend"] },
+  { "key": "build_volume_cost_per_cc", "value": 1.90, "unit": "₹/cc",
+    "minValue": 0, "maxValue": 500,
+    "label": "Build-volume cost per cc",
+    "description": "Charged on the part's bounding box — the chamber space it blocks, solid or hollow." },
+  { "key": "time_per_layer_seconds", "value": 10.0, "unit": "s/layer",
+    "description": "Recoat + spread + heat. Multiplied by height ÷ layer height." },
+  { "key": "time_per_cc_seconds", "value": 4.0, "unit": "s/cc",
+    "description": "Scan/laser work per cc of part volume. Set to 0 for DLP and MJF — those are height-driven only." },
+  { "key": "packing_efficiency", "value": 0.10, "unit": "ratio",
+    "warning": "still at the seeded default — measure this before going live" }
+] }
+```
+
+**Mode-aware forms.** The UI **greys out fields the selected `costing_mode` does
+not use**, so a double-count is structurally impossible rather than merely
+discouraged:
+
+| `costing_mode` | Enabled | Disabled |
+|---|---|---|
+| `volume_only` | `*_cost_per_cc`, `build_volume_cost_per_cc` | machine time rates |
+| `volume_plus_time` | all volume rates **and** all time rates | `packing_efficiency` |
+| `build_allocation` | all, plus `packing_efficiency` and per-build costs | — |
+
+**Unit conversion at the form.** Materials are bought per litre (resin) or per
+kilogram (powder), never per cc. The form accepts ₹/L or ₹/kg and converts using
+density, showing the resulting ₹/cc live. Staff must never do that arithmetic.
+
+**Machine time is derived, never entered.** There is no "hours per part" field
+anywhere. Time comes from `height ÷ layerHeight × timePerLayer + cc × timePerCc`,
+so shrinking the layer height correctly increases both time and price with no code
+change. The preview (§3) shows the resulting hours so the rate can be sanity-checked.
+
 ### 4.3 Go-live checklist
 
 ```http

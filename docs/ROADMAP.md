@@ -297,7 +297,7 @@ Ticket E7. `ESTIMATION-ENGINE.md` §3.6.
 - [ ] Machine rate split into depreciation + power × electricity + overhead
 - [ ] All money in integer paise
 - [ ] Persists the `QuoteLine` with a full input + config snapshot
-- **AC:** the worked example in `PRICING-ENGINE-SPEC.md` §4.3 reproduces exactly;
+- **AC:** the FDM worked example in `PRICING-ENGINE-SPEC.md` §4.4 reproduces exactly;
   changing any one config row moves the price in the expected direction.
 
 ### P2-9 · DFM gate, confidence routing & human hand-off — `BE + FE` · 3 d 🔒
@@ -353,16 +353,24 @@ Broadens the engine across technologies, accepts the files customers actually
 send, and turns a quoting tool into a business system. This is where Fracktal's
 ownership of the Julia fleet becomes an advantage no competitor can copy.
 
-### P3-0 · SLA, DLP, SLS, MJF, DMLS models — `BE + FE` · 12 d
-Estimator tickets E8–E10, pricing tickets PE9–PE12.
-- [ ] Estimator: vat models (laser-area vs projector), powder-bed build-share
-      allocation, DMLS scan-area model
-- [ ] Pricing: per-process cost models per `PRICING-ENGINE-SPEC.md` §3.2–3.6,
-      including MJF agents and the full DMLS post-processing chain
-- [ ] Build-economics view for powder-bed processes in the internal portal
-- [ ] Per-process go-live checklist; **DMLS ships as quote-on-request**
-- **AC:** each technology quotes end to end, and none can be published to
-  customers until its checklist passes.
+### P3-0 · SLA, DLP, SLS, MJF, DMLS — the volume path — `BE + FE` · 13 d
+Estimator ticket B3-0, pricing tickets B3-1…B3-3b.
+**These processes are quoted from volume, not from slicing.** The estimator
+returns part volume, bounding-box volume, height and surface area; the pricing
+engine applies admin-set rates (₹/cc for material, ₹/cc of bounding box for
+chamber occupancy, and machine time derived as
+`layers × ₹/layer-time + cc × s/cc`).
+- [ ] Shared volume estimator — four quantities, no layer profile, sub-100 ms
+- [ ] Shared volume cost model with `costingMode` and `costBasis` so machine cost
+      cannot be double-counted against a blended ₹/cc rate
+- [ ] Per-process parameterisation as **config rows, not code branches**
+- [ ] Powder-bed packing, quantity build-rounding, and the project-level batch pass
+- [ ] DMLS: metal support, hours of manual removal, argon, plate, stress relief
+- [ ] Build-economics view in the internal portal
+- [ ] Per-process go-live checklist; **DMLS ships quote-on-request**
+- **AC:** the SLS worked example in `PRICING-ENGINE-SPEC.md` §4.5 reproduces
+  exactly; a hollow part prices its chamber occupancy above its material cost; no
+  technology can be published to customers until its checklist passes.
 
 ### P3-8 · STEP / IGES ingestion — `AM + BE` · 8 d
 `ESTIMATION-ENGINE.md` §9.1. Today these are accepted and never analysed — every

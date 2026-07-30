@@ -136,7 +136,7 @@ real slice whenever one is available.
 - [ ] **B2-2 · Universal cost skeleton** · 3 d — the eight terms; machine rate
   split into depreciation + power × electricity + overhead; integer paise.
 - [ ] **B2-3 · FDM cost model + `price_quote_line`** · 3 d 🔒 — the frozen
-  signature. **AC:** the worked example in `PRICING-ENGINE-SPEC.md` §4.3
+  signature. **AC:** the worked example in `PRICING-ENGINE-SPEC.md` §4.4
   reproduces exactly.
 - [ ] **B2-4 · DFM gate & confidence routing** · 2 d — block / auto / warn /
   review, thresholds per process; route `extrapolating`, tier-disagreement, and
@@ -156,13 +156,46 @@ real slice whenever one is available.
 
 ### Phase 3 — processes & ingestion *(weeks 13–18)*
 
-- [ ] **B3-1 · SLA + DLP models** · 2 d — laser-area vs projector time laws.
-- [ ] **B3-2 · SLS + MJF** · 3 d — build-share allocation, powder refresh, MJF
-  agents. **Includes the project-level batch pass** so ten parts in one project
-  are priced as a packed build rather than ten independent ones (G-12), and
-  `builds_needed = ceil(qty / parts_per_build)` for quantity (G-13).
-- [ ] **B3-3 · DMLS** · 4 d — scan-area time, structural support, the full
-  post-processing chain. **Ships quote-on-request; do not enable auto-pricing.**
+- [ ] **B3-0 · Volume path — the shared non-FDM estimator** · 3 d
+  `ESTIMATION-ENGINE.md` §4.2. **SLA/DLP/SLS/MJF/DMLS do not use the layer
+  profile.** Return `partVolumeMm3`, `boundingBoxVolumeMm3` (AABB in the print
+  orientation), `orientedBoundingBoxVolumeMm3`, `heightMm`, `surfaceAreaMm2`,
+  `packingRatio`, `partsPerBuild`. A handful of trimesh calls, sub-100 ms.
+  ⚠️ The **bounding box is the billing basis for powder beds and is
+  orientation-dependent** — a 45° rotation can double it. Use the AABB in the
+  print orientation; report the OBB for reference only.
+  **AC:** volume and bbox within 0.1 % of trimesh ground truth on the corpus;
+  `packingRatio` sane on a hollow enclosure (≈0.1) and a solid block (≈0.9).
+
+- [ ] **B3-1 · Volume cost model — the shared skeleton** · 3 d
+  `PRICING-ENGINE-SPEC.md` §3.2. One model, five processes:
+  `material = volume_basis × costPerCc × (1+waste)`, `occupancy = bbox_cc ×
+  buildVolumeCostPerCc`, `machine = (layers × timePerLayer + cc × timePerCc +
+  setup) × costPerHour`.
+  Implement `costingMode` (`volume_only` / `volume_plus_time` /
+  `build_allocation`) and `costBasis` (`part_volume` / `bounding_box` /
+  `max_of_both` / `blend`) — **these exist specifically to make double-counting
+  impossible**; the machine term is disabled in `volume_only`.
+  **AC:** the SLS worked example in `PRICING-ENGINE-SPEC.md` §4.5 reproduces
+  exactly (₹2,785.4/unit).
+
+- [ ] **B3-2 · Per-process parameterisation** · 2 d
+  SLA (both time terms + touch-point supports), DLP (`timePerCcSeconds = 0`),
+  SLS (bbox occupancy, zero support, `refreshFactor`), MJF (`timePerCcSeconds =
+  0`, fusing ₹/cc + detailing ₹/cm² agents). **No per-process code branches** —
+  these are all rows in `ProcessParameter`.
+
+- [ ] **B3-3 · Powder-bed packing & quantity** · 2 d
+  `partsPerBuild = floor(buildVolumeCc × packingEfficiency / bboxCc)`,
+  `buildsNeeded = ceil(qty / partsPerBuild)`, per-build costs allocated. Plus the
+  **project-level batch pass**: parts sharing a process and material pack into one
+  estimated build rather than each carrying a full share (G-12, G-13).
+
+- [ ] **B3-3b · DMLS** · 3 d
+  Same volume model plus what dominates it: metal support at full material cost,
+  **hours** of skilled support removal, argon per build hour, build plate, stress
+  relief, plate removal. **Ships quote-on-request — do not enable auto-pricing.**
+
 - [ ] **B3-4 · STEP / IGES ingestion** · 8 d — OpenCascade in its own container;
   exact B-rep volume; **explicit units** (kills G-1 for these formats); assembly
   tree → N parts; tessellation deviation as a pinned admin setting (G-4).

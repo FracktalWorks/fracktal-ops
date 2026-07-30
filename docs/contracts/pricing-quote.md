@@ -123,6 +123,27 @@ the record. Preview lines expire in an hour and are never orderable.
 - `cost + margin` may not equal `unitPrice` when `minimumApplied` is true. Say so
   in the UI rather than letting it read as an arithmetic error.
 
+### 3.1b Volume-based breakdowns
+
+Non-FDM lines carry the same eight terms, derived from volume. The `basis` string
+must show the arithmetic so staff can check it:
+
+```jsonc
+{ "term": "material",  "amount": 71140,
+  "basis": "62.4 cc × ₹7.60/cc × 1.50 refresh", "resolvedFrom": "material:PA12" },
+{ "term": "occupancy", "amount": 92340,
+  "basis": "486.0 cc bounding box × ₹1.90/cc",  "resolvedFrom": "process:sls" },
+{ "term": "machine",   "amount": 44440,
+  "basis": "375 layers × 10 s + 62.4 cc × 4 s = 1.11 h × ₹400/h",
+  "resolvedFrom": "machine:SLS #1" },
+{ "term": "support",   "amount": 0,
+  "basis": "powder bed is self-supporting",     "resolvedFrom": "process:sls" }
+```
+
+`estimate` additionally carries `boundingBoxVolumeMm3`, `partVolumeMm3`,
+`packingRatio` and `partsPerBuild` for these processes, so the UI can explain why
+a hollow part costs what it does.
+
 ### 3.2 `resolvedFrom`
 
 Every term names the config level that supplied its rate — `global`,
