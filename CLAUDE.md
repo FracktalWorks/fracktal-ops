@@ -35,6 +35,47 @@ longer exists; the real apps are under `apps/`.
 
 ## Docs
 
+**👉 `docs/START-HERE.md` is the entry point for any product/scope-level work.**
+It orders the reading, assigns tracks, and carries the agent prompt. The set below
+is what it points at.
+
+**Planning set (2026-07-30):**
+- `docs/START-HERE.md` — reading order, track assignment, document map, and the
+  five things to know before writing code.
+- `docs/WORK-PLAN.md` — how 2–3 engineers work in parallel: the seam-based track
+  split, the ownership map, collision rules (**Track A owns `schema.prisma`
+  exclusively**), the schedule, and weekly integration checkpoints.
+- `docs/tracks/TRACK-{A-PLATFORM,B-ENGINES,C-EXPERIENCE}.md` — per-engineer
+  briefs. Each is an ordered ticket list with acceptance criteria and doubles as
+  the status board. **This is what an agent should be pointed at.**
+- `docs/contracts/*.md` — the frozen interface boundaries between tracks
+  (`estimate`, `pricing-quote`, `dfm`, `orders`, `admin-config`). Changing one
+  requires all three track owners to approve.
+- `docs/RISKS-AND-GOTCHAS.md` — 30 end-to-end holes; §0 is the top five. Notably:
+  **no units handling exists in the live flow** (an inch STL quotes 16,387× wrong)
+  and **DFM's recommended orientation never reaches the slicer**.
+- `docs/AUDIT-2026-07-30.md` — full system audit: inventory, P0/P1/P2 findings
+  with `file:line` evidence, competitor gap analysis, OSS prior art.
+- `docs/TARGET-ARCHITECTURE.md` — where the system should land: the
+  server-authoritative `QuoteLine` record, anonymous-session ownership, canonical
+  data model, config-to-slicer binding. Also lists what explicitly does *not*
+  change (slicer pipeline, DFM engine, Pricing V2 config layer).
+- `docs/ESTIMATION-ENGINE.md` — **the Cura-independence design.** Two tiers behind
+  one contract: an in-house geometry estimator (mesh cross-sections → per-layer
+  area/perimeter → volume, support, time) for all 5 processes and live feedback,
+  with the CuraEngine slicer demoted to a *pluggable Tier 2 backend* that still
+  produces the binding FDM number. Also specs STEP/IGES ingestion, mesh repair
+  and part splitting.
+- `docs/PRICING-ENGINE-SPEC.md` — the 8-term universal cost skeleton, per-process
+  models for FDM/SLA/DLP/SLS/MJF/DMLS, the 6-level config resolution chain, the
+  admin console structure (one tab per technology), and the DFM gate.
+- `docs/UX-SPEC.md` — wireframes + interaction specs for all three portals,
+  including how admins change pricing/machines/processes.
+- `docs/ROADMAP.md` — phased work plan (P0 foundation → P1 launch gate → P2
+  config truth → P3 ops/CRM → P4 growth), tickets with acceptance criteria.
+  Sits *above* `docs/TEAM-TASKS.md`, which stays the day-to-day board.
+
+**Reference docs:**
 - `docs/WORKFLOW.md` — frontend flow doc, refreshed 2026-07-08 (backend now
   documented as live, routes/stores/file-structure corrected).
 - `README.md` — updated 2026-07-08 to match reality (per-app `uv`/npm setup,
@@ -209,8 +250,19 @@ Domain decisions made with the user (they MANUFACTURE the Julia printers —
 in-house FDM machines with several industry-specific variants; they left
 Phasio because its parametric equations "hallucinated" prices):
 
+- ⚠️ **AMENDED 2026-07-30 — read `docs/ESTIMATION-ENGINE.md` §1.0 before acting
+  on the next bullet.** The stance is now *two tiers behind one contract*: an
+  in-house geometry estimator (Tier 1) covers all five processes and serves live
+  feedback; the CuraEngine slicer (Tier 2) stays and still produces the **binding
+  FDM number**, but as a pluggable backend, not a hard dependency. The original
+  "never parametric" rule was aimed at *bulk-heuristic* estimation
+  (volume ÷ rate), which does hallucinate; Tier 1 is cross-section-derived,
+  calibrated against actuals, and refuses to quote outside its envelope.
+  Also new: DFM moves to its own repository; processes at launch are FDM
+  (primary), SLA, SLS, MJF, DMLS.
 - **FDM quotes are slicer-backed** (real CuraEngine slice = measured time/
-  mass) — never replace this with parametric time formulas.
+  mass) — never replace this with parametric time formulas. *(Superseded in part
+  — see the amendment above.)*
 - **Mass = extruded volume × material density.** The slicer returns
   density-independent `filamentVolumeMm3`; `pricing_engine.py` re-masses it
   with the chosen DB material's density. `filamentGrams` is a PLA-normalized
