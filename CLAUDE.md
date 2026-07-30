@@ -35,7 +35,25 @@ longer exists; the real apps are under `apps/`.
 
 ## Docs
 
-**Planning set (2026-07-30) — read these first for anything product/scope-level:**
+**👉 `docs/START-HERE.md` is the entry point for any product/scope-level work.**
+It orders the reading, assigns tracks, and carries the agent prompt. The set below
+is what it points at.
+
+**Planning set (2026-07-30):**
+- `docs/START-HERE.md` — reading order, track assignment, document map, and the
+  five things to know before writing code.
+- `docs/WORK-PLAN.md` — how 2–3 engineers work in parallel: the seam-based track
+  split, the ownership map, collision rules (**Track A owns `schema.prisma`
+  exclusively**), the schedule, and weekly integration checkpoints.
+- `docs/tracks/TRACK-{A-PLATFORM,B-ENGINES,C-EXPERIENCE}.md` — per-engineer
+  briefs. Each is an ordered ticket list with acceptance criteria and doubles as
+  the status board. **This is what an agent should be pointed at.**
+- `docs/contracts/*.md` — the frozen interface boundaries between tracks
+  (`estimate`, `pricing-quote`, `dfm`, `orders`, `admin-config`). Changing one
+  requires all three track owners to approve.
+- `docs/RISKS-AND-GOTCHAS.md` — 30 end-to-end holes; §0 is the top five. Notably:
+  **no units handling exists in the live flow** (an inch STL quotes 16,387× wrong)
+  and **DFM's recommended orientation never reaches the slicer**.
 - `docs/AUDIT-2026-07-30.md` — full system audit: inventory, P0/P1/P2 findings
   with `file:line` evidence, competitor gap analysis, OSS prior art.
 - `docs/TARGET-ARCHITECTURE.md` — where the system should land: the

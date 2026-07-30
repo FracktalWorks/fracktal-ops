@@ -21,6 +21,17 @@ never using a slicer. A slicer gives the most realistic FDM number available, an
 we keep it for exactly that. What changes is its status: it stops being the only
 path to a price and becomes **one pluggable backend behind a single contract.**
 
+> **The policy, stated plainly: for FDM, CuraEngine is primary and the parametric
+> estimator is the fallback.** Live preview uses the parametric tier because a
+> slice is too slow to sit behind a slider, but whenever a slice is available the
+> binding number is the slice. For SLA/DLP/SLS/MJF/DMLS there is no slicer to
+> call, so the parametric tier is the only engine.
+>
+> The wire-level contract, including the fallback response block and the required
+> policy for handling it, is [`contracts/estimate.md`](./contracts/estimate.md).
+> **A fallback that silently produces a different number is a new problem, not a
+> solution** — read §4 there before implementing it.
+
 | | **Tier 1 — geometry estimator** | **Tier 2 — slicer backend** |
 |---|---|---|
 | Built on | mesh cross-sections, in-house | CuraEngine (swappable) |
@@ -530,16 +541,42 @@ contract as the Tier 2 backend rather than being called directly by the frontend
 | `bin/squashfs-root/**` (vendored Cura AppImage) | **Keep, but isolate** — confined to the Tier 2 container so the estimator image stays small and the rest of the stack builds without it |
 | `test_geometry.py` | **Keep and extend** into the estimator's shared test suite |
 
-**Fixes carried over from the audit** (they matter more now that this is the
-authoritative FDM number):
+### 6.1 What must actually be sent to CuraEngine
 
-- `materialKey` must actually be sent — today it never is, so every slice runs
-  PLA thermal and speed behaviour. Now that Tier 2 *is* the binding number, this
-  goes from an accuracy bug to a pricing-correctness bug.
-- Native per-variant quality profiles for the eight Julia machines currently
-  borrowing `julia_extended`.
-- The upload-time preview call stops hardcoding 20 % / 0.2 mm — that job belongs
-  to Tier 1 now, which is faster and actually reflects the customer's parameters.
+Today `/analyze` accepts nine fields — `file`, `printerId`, `infillPercent`,
+`layerHeight`, `qualityType`, `speedPrint`, `supportEnabled`, `materialKey`,
+`materialDensity` — and `materialKey` is **never sent by any caller.** Now that
+Tier 2 is the *binding* number, every gap here is a pricing-correctness bug.
+
+| Missing parameter | Impact if wrong |
+|---|---|
+| **Mesh orientation** — nothing rotates the mesh before slicing today | 30 %+ on time and support |
+| **Scale / units** — no units concept exists in the live flow | catastrophic (16,387× on volume) |
+| `materialKey` | 10–25 % on time for engineering materials |
+| Wall count | 15–30 % |
+| Top/bottom layer count | 10–20 % |
+| Support angle / density / pattern / type *(only a boolean today)* | up to 2× on support material |
+| Build-plate adhesion (skirt/brim/raft) | up to 20 % on small parts |
+| Nozzle diameter, initial layer settings | line width, hence everything |
+
+Two rules that must ship with the parameter set:
+
+1. **An unknown parameter is a `400`, never a silent default.** Silent-ignore is
+   how the `materialKey` bug survived for months.
+2. **Verify the settings took effect.** Parse the G-code header after each slice
+   and compare against what was requested. `TEAM-TASKS.md` B0 records byte-identical
+   G-code from `infillPercent=5` and `infillPercent=80` — CuraEngine will ignore
+   settings it does not recognise and report success. A slicer that silently
+   ignores input is worse than one that crashes.
+
+Full field list and error semantics: [`contracts/estimate.md`](./contracts/estimate.md)
+§2 and §5. Rationale and severity: [`RISKS-AND-GOTCHAS.md`](./RISKS-AND-GOTCHAS.md)
+G-1, G-2, G-10, G-11.
+
+**Also carried over:** native per-variant quality profiles for the eight Julia
+machines borrowing `julia_extended`, and dropping the upload-time preview's
+hardcoded 20 % / 0.2 mm — that job belongs to Tier 1 now, which is faster and
+actually reflects the customer's parameters.
 
 **Net effect:** the deployment keeps four services, the estimator becomes the
 single entry point for "how long, how much", and the frontend stops calling the
