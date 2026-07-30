@@ -123,11 +123,16 @@ Identical shape from both tiers.
   "geometry": {
     "volumeMm3": 12432.5,
     "surfaceAreaMm2": 9821.3,
-    "boundingBoxMm": [84.1, 40.2, 22.0],       // in the given orientation and scale
+    "boundingBoxMm": [84.1, 40.2, 22.0],          // AABB in the given orientation + scale
+    "boundingBoxVolumeMm3": 74387.0,              // ← billing basis for powder beds
+    "orientedBoundingBoxMm": [84.1, 40.2, 21.4],  // minimal OBB, reference only
+    "orientedBoundingBoxVolumeMm3": 72354.6,
+    "heightMm": 22.0,                             // → layer count
+    "packingRatio": 0.167,                        // volumeMm3 / boundingBoxVolumeMm3
     "triangleCount": 18204,
     "isWatertight": true,
-    "geometryHash": "sha256:…",                // of the ORIENTED, SCALED mesh
-    "unitWarning": null                         // set when the bbox looks implausible
+    "geometryHash": "sha256:…",                   // of the ORIENTED, SCALED mesh
+    "unitWarning": null                            // set when the bbox looks implausible
   },
   "estimate": {
     "printTimeSeconds": 15120,
@@ -138,6 +143,8 @@ Identical shape from both tiers.
     "supportMassGrams": 6.1,
     "buildSharePercent": null,                  // powder-bed only
     "partsPerBuild": null,                      // powder-bed only, for G-13
+    "estimatedMachineTimeSeconds": null,        // volume path — convenience only,
+                                                // the pricing engine is authoritative
     "timeByFeature": { "wall": 6420, "skin": 3110, "infill": 3980,
                        "support": 1180, "travel": 430 },
     "volumeByFeature": { "wall": 5210, "skin": 2980, "infill": 3700 }
@@ -160,6 +167,26 @@ Identical shape from both tiers.
   "cacheHit": false
 }
 ```
+
+### 3.0 Two response shapes, one schema
+
+Which fields are populated depends on the process, not on the caller.
+
+| Process | Populated | Null |
+|---|---|---|
+| **FDM** | `printTimeSeconds`, `layers`, `partVolumeMm3`, `supportVolumeMm3`, `massGrams`, `timeByFeature`, `volumeByFeature` | `buildSharePercent`, `partsPerBuild` |
+| **SLA · DLP · SLS · MJF · DMLS** | `geometry.*` (all volumes), `layers`, `partsPerBuild`, `estimatedMachineTimeSeconds` | `timeByFeature`, `volumeByFeature`, `massGrams` *(mass is derived by pricing from volume × density)* |
+
+**The volume path returns geometry, not money and not time-as-truth.** The four
+quantities that matter are `volumeMm3`, `boundingBoxVolumeMm3`, `heightMm` and
+`surfaceAreaMm2`; the pricing engine turns them into cost using admin rates
+(`../PRICING-ENGINE-SPEC.md` §3.2). `estimatedMachineTimeSeconds` is returned as a
+convenience when time rates are passed in, but **the pricing engine owns those
+rates and its number is authoritative.**
+
+For volume-based processes the request needs far less: `parameters` reduces to
+`layerHeightMm` (for layer count) plus any process-specific toggles. Sending FDM
+keys such as `wallCount` or `infillPercent` on an SLS request is a `400`.
 
 ### 3.1 Cache key
 

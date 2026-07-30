@@ -34,7 +34,7 @@ path to a price and becomes **one pluggable backend behind a single contract.**
 
 | | **Tier 1 — geometry estimator** | **Tier 2 — slicer backend** |
 |---|---|---|
-| Built on | mesh cross-sections, in-house | CuraEngine (swappable) |
+| Built on | FDM: mesh cross-sections · everything else: **volume + bounding box** (§4.2) | CuraEngine (swappable) |
 | Latency | sub-second | seconds to minutes |
 | Processes | FDM, SLA, DLP, SLS, MJF, DMLS | **FDM only** |
 | Used for | live feedback while configuring; every non-FDM quote; fallback when Tier 2 is unavailable | the binding FDM number on the saved quote |
@@ -78,7 +78,12 @@ ignore the two things that actually drive FDM cost — **surface area topology**
 enclosure versus a solid block of the same volume.
 
 The fix is not to add fudge factors. It is to compute the quantities that actually
-determine cost:
+determine cost.
+
+**This section is about FDM.** For the volume-based processes (§4.2) the failure
+mode does not apply the same way: SLA/SLS/MJF/DMLS cost genuinely *is* dominated
+by volume and chamber occupancy, which is why bureaus price them that way. The
+table below is the FDM path.
 
 | Bulk estimate (fails) | This engine |
 |---|---|
@@ -158,8 +163,12 @@ frontend asks for an estimate and reads `source` to label it.
 {
   "geometry": {
     "volumeMm3": 12432.5, "surfaceAreaMm2": 9821.3,
-    "boundingBoxMm": [84.1, 40.2, 22.0],      // in the given orientation
-    "orientedBoundingBoxMm": [84.1, 40.2, 21.4],
+    "boundingBoxMm": [84.1, 40.2, 22.0],          // AABB in the print orientation
+    "boundingBoxVolumeMm3": 74387.0,              // ← billing basis for powder beds
+    "orientedBoundingBoxMm": [84.1, 40.2, 21.4],  // minimal OBB, reference only
+    "orientedBoundingBoxVolumeMm3": 72354.6,
+    "heightMm": 22.0,                             // → layer count
+    "packingRatio": 0.167,                        // partVolume / bboxVolume
     "triangleCount": 18204, "isWatertight": true,
     "geometryHash": "sha256:…"
   },
@@ -344,135 +353,133 @@ the engine knows when it is guessing, and refuses.**
 
 All five share §3's layer profile. They differ in what they do with it.
 
-### 4.1 FDM — *the priority; everything else follows this pattern*
+### 4.1 FDM — the layer-profile path
 
-Exactly §3.2 – §3.6. The only process where wall/skin/infill decomposition, travel,
-and the cooling floor all matter simultaneously. Supports are consumable and cheap
-to remove.
+Exactly §3.2 – §3.6: wall/skin/infill decomposition, extruded volume, ray-cast
+support, acceleration-de-rated time with the cooling floor. The only process where
+all of that matters simultaneously, and the only one with a slicer (Tier 2) to
+check it against.
 
 **Multi-material / dual extruder:** per-extruder volumes and a tool-change time
-constant. Deferred until FDM single-extruder is calibrated.
+constant. Deferred until single-extruder FDM is calibrated.
 
-### 4.2 SLA — laser vat photopolymerisation
+### 4.2 Everything else — the volume path
 
-The laser traces each layer, so time depends on cross-section area *and* perimeter:
+**SLA, DLP, SLS, MJF and DMLS are quoted from volume.** They do **not** use the
+layer profile. The estimator returns geometric quantities; the pricing engine
+applies admin-set rates (`PRICING-ENGINE-SPEC.md` §3.2).
 
-```
-t_layer_i = recoat_s + peel_s + lift_s
-          + P_i / v_border                       (contour trace)
-          + A_i / (hatchSpacing × v_hatch)       (area fill)
-T         = Σ t_layer_i
-```
+This is a deliberate simplification, and a large one: **§3's cross-section
+machinery is needed only for FDM.** For the other five processes the estimator is
+a thin, fast, well-understood geometry summary.
 
-Support volume from §3.4 with a resin-specific angle and a **touch-point** model
-(SLA supports are thin pillars with small contact tips, not dense walls) — a
-distinct `interfaceFactor`. Resin consumed = part + support volume + a per-job vat
-residue allowance. Post-processing: wash, UV cure, support removal, all per part.
-
-*Improvement over the current code:* today's `_vat_model` approximates layer area
-as `volume ÷ height`, which is badly wrong for anything non-prismatic. Real `A_i`
-replaces it directly.
-
-### 4.3 DLP / MSLA — projector vat
-
-Time is **area-independent** — the whole layer cures at once:
+#### 4.2.1 What the estimator returns
 
 ```
-T = n_layers × (exposure_s + lift_s + settle_s)
+partVolumeMm3              mesh.volume  (watertight; else convex-hull fallback + warning)
+boundingBoxVolumeMm3       AABB in the print orientation — X × Y × Z
+orientedBoundingBoxMm3     minimal OBB, reported for reference/nesting
+boundingBoxMm              [x, y, z] in the print orientation
+heightMm                   Z extent → layer count
+surfaceAreaMm2             finishing, MJF detailing agent
+packingRatio               partVolume / boundingBoxVolume
 ```
 
-So time depends only on **Z height**, which makes nesting multiple parts per build
-almost free and is a genuine commercial insight to expose to the customer: on DLP,
-ten copies cost barely more machine time than one. Material and support follow SLA.
+All of it is a handful of trimesh calls. No sectioning, no ray casting, **no
+slicer**, sub-100 ms on any mesh we accept.
 
-### 4.4 SLS — powder bed fusion, polymer
+#### 4.2.2 Why both volumes
 
-No support structures — the powder bed is the support. The economics are **build
-allocation**, not per-part time:
+They price different things, and the distinction is the whole model:
 
-```
-build_layers   = build_height_mm / layerHeight        (height of the packed build)
-build_time_s   = build_layers × (recoat_s + fuse_s_per_layer)
-                 fuse_s_per_layer ∝ scanned area at that height
-part_share     = max( part_bbox_volume / (build_volume × packingEfficiency),
-                      part_height / build_height × height_dominance_factor )
-machine_cost   = build_cost × part_share
-powder_consumed_g = part_mass_g × refreshFactor
-```
-
-`packingEfficiency` (typically 8–12 % volumetric) and `refreshFactor` (virgin
-powder blended per build) are the two admin numbers that dominate SLS margin.
-Height dominance matters because one tall part forces a taller build for everyone
-in it — that cost has to land somewhere, and pretending it doesn't is how
-powder-bed quoting goes wrong.
-
-### 4.5 MJF — multi jet fusion
-
-Powder-bed structure as SLS, with two differences:
-
-- **Per-layer time is area-independent** (a full-width carriage pass), so build
-  time ∝ build height alone.
-- **Agent consumption** is a real, separately-priced input:
-  `agent_cost = partVolume × fusingAgentCostPerCm3 + surfaceArea × detailingAgentCostPerCm2`.
-
-MJF also reuses powder better than SLS — a lower `refreshFactor`, typically ~1.25
-against SLS's ~1.5.
-
-### 4.6 DMLS — metal laser sintering *(new)*
-
-Structurally different enough to deserve its own model, and the most expensive
-process to get wrong.
-
-```
-layers      = height / layerHeight            (0.03–0.06 mm → 1000+ layers is normal)
-t_layer_i   = recoat_s
-            + A_i / (hatchSpacing × v_scan)   (bulk fill)
-            + P_i / v_contour                 (contour)
-T           = Σ t_layer_i
-```
-
-**Support is structural, not merely anchoring.** It conducts heat away, resists
-recoater collision, and prevents warping — so:
-
-- a lower overhang threshold than polymer processes (≈40–45°),
-- much higher support density,
-- and supports must be **machined or cut off**, which is skilled manual labour
-  measured in hours, not minutes.
-
-**Costs the polymer models don't have:**
-
-| Term | Basis |
+| Volume | Pays for |
 |---|---|
-| Metal powder | ₹8,000–25,000/kg — dominates. Consumed = part + support + refresh |
-| Inert gas (argon) | per build hour |
-| Build plate | consumed/refaced per build, allocated per part |
-| Stress relief | furnace cycle, per build |
-| Plate removal | wire EDM or bandsaw, per build |
-| Support removal | manual, per part, hours |
-| HIP *(optional)* | per build, toggled per quote |
-| Machining / finishing | per part, from the post-processing catalogue |
-| Powder handling | sieving, inerting, PPE — labour per build |
-| Machine rate | ₹2,500–6,000/hr, an order above FDM |
+| **Part volume** | material actually consumed — resin cured, powder fused, metal melted |
+| **Bounding-box volume** | space blocked in the build chamber, whether solid or hollow |
 
-Build-plate-level costs are allocated by the same `part_share` mechanism as
-powder-bed polymer.
+A hollow enclosure with `packingRatio = 0.13` consumes little powder and blocks a
+lot of chamber. On a powder bed the occupancy term is frequently **larger than the
+material term** — see the worked example in `PRICING-ENGINE-SPEC.md` §4.5. Pricing
+such a part on part volume alone loses money on every unit.
 
-> **Recommendation:** ship DMLS as *quote-on-request* first — estimator computes
-> time and mass, but a human confirms the price before it goes out. The cost of a
-> wrong metal quote is measured in lakhs, and the model deserves calibration data
-> before it quotes unattended. The go-live checklist in `UX-SPEC.md` §3.5 enforces
-> this.
+> ⚠️ **The bounding box is orientation-dependent.** A part rotated 45° can double
+> its bbox and therefore its price. The **axis-aligned box in the print
+> orientation** is the billing basis; the minimal OBB is reported for reference
+> only. One more reason the orientation must be recorded on the quote
+> (`RISKS-AND-GOTCHAS.md` G-2).
+
+#### 4.2.3 Machine time is derived, not measured
+
+The estimator returns the geometry; the pricing engine derives time from two
+admin rates so it scales correctly with part size:
+
+```
+layers       = heightMm / layerHeightMm
+machineTime  = layers × timePerLayerSeconds        ← recoat, peel, lift, spread
+             + partVolumeCc × timePerCcSeconds     ← laser / scan work
+             + setupTimeSeconds
+```
+
+Setting `timePerCcSeconds = 0` expresses "this process is height-driven only" —
+which is exactly true for **DLP** (the projector cures a whole layer at once) and
+**MJF** (a full-width carriage pass). No special-casing in code.
+
+The estimator may return `estimatedMachineTimeSeconds` as a convenience using the
+rates passed in, but **the pricing engine is authoritative** — it owns the rates.
+
+#### 4.2.4 Per-process notes
+
+| Process | Volume basis | Support | Height term | Volume term | Notes |
+|---|---|---|---|---|---|
+| **SLA** | part volume | touch-point pillars, ≈15 % of part volume | peel + recoat + lift | laser trace | resin priced per litre; wash + UV cure per part |
+| **DLP** | part volume | as SLA | exposure + lift + settle | **0** | nesting copies is nearly free — expose that commercially |
+| **SLS** | **bbox** for occupancy, part volume for powder | **none** — the bed supports | spread + heat | scan | `refreshFactor` ≈1.5; depowder + blast |
+| **MJF** | **bbox** for occupancy, part volume for powder | **none** | carriage pass | **0** | plus fusing (₹/cc) and detailing (₹/cm²) agents; `refreshFactor` ≈1.25 |
+| **DMLS** | **bbox** for occupancy, part volume for metal | **structural, expensive, same metal** | recoat | laser scan | argon, build plate, stress relief, plate removal, hours of manual support removal |
+
+#### 4.2.5 Quantity and packing
+
+Powder-bed quantity is not linear:
+
+```
+partsPerBuild = floor(buildVolumeCc × packingEfficiency / bboxCc)
+buildsNeeded  = ceil(quantity / partsPerBuild)
+```
+
+The estimator returns `partsPerBuild` so the pricing engine can allocate per-build
+costs and surface "quantity 47 costs the same as 50" (G-13). A **project-level
+batch pass** packs parts sharing a process and material into one estimated build
+rather than charging each a full share (G-12).
+
+#### 4.2.6 Accuracy posture
+
+Volume and bounding box are **near-exact** — this path's material cost is more
+reliable than FDM's. The uncertainty lives entirely in the admin's rates, which is
+where it belongs and where it can be calibrated against real invoices.
+
+Machine time is the weak term, because `timePerLayerSeconds` and
+`timePerCcSeconds` start as engineering estimates. Capture actuals on the first
+jobs of each process and tune them (`ROADMAP.md` P4-7). Until a process has
+samples it ships **quote-on-request**, and DMLS keeps that posture regardless.
+
+*Upgrade path, not v1:* the §3 layer profile could later supply true per-layer
+area to SLA and DMLS scan-time models. Volume-based is deliberately what ships
+first — it is simpler, it is what bureaus actually use, and it is good enough once
+the rates are calibrated.
 
 ### 4.7 Summary of what drives cost per process
 
-| Process | Time driver | Support | Allocation | Dominant cost |
-|---|---|---|---|---|
-| **FDM** | path length ÷ speed, cooling floor | consumable, cheap | per part | machine time |
-| **SLA** | layer count × (area scan + peel) | touch-point pillars | per part | machine time + resin |
-| **DLP** | layer count only | touch-point pillars | per part (nest free) | machine time |
-| **SLS** | build height × recoat | none | build share | powder + build share |
-| **MJF** | build height × pass | none | build share | powder + agents |
-| **DMLS** | layer count × scan area | structural, expensive | build share + per part | powder + machine + finishing |
+| Process | Path | Time driver | Support | Billing volume | Dominant cost |
+|---|---|---|---|---|---|
+| **FDM** | slicer (Tier 2), layer profile (Tier 1) | path length ÷ speed, cooling floor | consumable, cheap | mass from extruded volume | machine time |
+| **SLA** | volume | layers × (peel+recoat) + cc × laser | touch-point pillars | part volume | machine time + resin |
+| **DLP** | volume | layers only | touch-point pillars | part volume | machine time |
+| **SLS** | volume | layers × spread + cc × scan | **none** | **bbox** (occupancy) + part (powder) | powder + occupancy |
+| **MJF** | volume | layers only | **none** | **bbox** + part | powder + agents |
+| **DMLS** | volume | layers × recoat + cc × scan | structural, expensive | **bbox** + part | metal + machine + finishing |
+
+**The whole non-FDM engine is four numbers:** part volume, bounding-box volume,
+height, surface area. Everything else is an admin-set rate.
 
 ---
 

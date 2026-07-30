@@ -136,10 +136,15 @@ structure.
   delta and 30-day backtest **before** committing. This is what makes it a
   console rather than a settings form.
 
-- [ ] **C2-3 · Technology tabs** · 4 d
+- [ ] **C2-3 · Technology tabs** · 5 d
   One tab per process, identical inner structure, generated from
   `ProcessParameter`. Machines, materials, parameter sets, post-processing, DFM
   gate. Adding a sixth technology must require **no frontend change**.
+  Volume-based processes (SLA/SLS/MJF/DMLS) show the rate set in `UX-SPEC.md`
+  §3.2b: **`costingMode` radio that disables the fields it doesn't use** (so
+  machine cost can't be double-counted), billing-basis selector, ₹/kg → ₹/cc
+  conversion at the form, and the **derived machine-time arithmetic shown live**
+  — there is no "hours per part" input anywhere.
 
 - [ ] **C2-4 · Machine & material editors** · 3 d
   Validated profile-key dropdowns from `GET /estimator/profiles` — never free
@@ -162,8 +167,10 @@ structure.
 - [ ] **C3-3 · Production board** · 5 d — the Kanban from `UX-SPEC.md` §2.5, with
   **the quoted orientation on every job card** (G-24) and actuals capture on
   completion.
-- [ ] **C3-4 · Build economics view** · 2 d — for powder-bed: "this part occupies
-  6 % of a build costing ₹42,000", plus the batch re-quote action (G-12).
+- [ ] **C3-4 · Build economics & volume breakdown** · 2 d — for powder-bed:
+  "this part occupies 6 % of a build costing ₹42,000", the **packing ratio** next
+  to part vs bounding-box volume (0.13 explains why occupancy exceeds material
+  cost), and the batch re-quote action (G-12).
 - [ ] **C3-5 · Orders list + board + tracking** · 3 d
 - [ ] **C3-6 · CRM UI** · 4 d
 - [ ] **C3-7 · Component decomposition** · 5 d — `CustomerHomePage` (1641 lines)

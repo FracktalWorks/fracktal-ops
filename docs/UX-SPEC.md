@@ -576,6 +576,70 @@ Today `AdminEngine.tsx` (571 lines) has 4 tabs over `EngineSetting`,
   ⚠ Rules are stored but not yet evaluated in /pricing/calculate (ROADMAP C2).
 ```
 
+### 3.2b Volume-based technology tab — SLA · SLS · MJF · DMLS
+
+Non-FDM processes are priced from volume, so their tab shows a different rate set
+(`PRICING-ENGINE-SPEC.md` §3.2). Same layout, different fields.
+
+```
+┌──────────────────────────────────────────────────────────────────────────┐
+│  Pricing Engine ▸ Technologies ▸ SLS                    Status ⟨Draft ▾⟩ │
+│  [Parameters] [Machines] [Materials] [Parameter sets] [Post] [DFM] [Live]│
+├──────────────────────────────────────────────────────────────────────────┤
+│  COSTING MODE                                                            │
+│  ( ) Volume only        one blended ₹/cc, machine cost included          │
+│  (•) Volume + time      material by volume, machine by derived time      │
+│  ( ) Build allocation   full build economics — needs measured packing    │
+│  ⓘ Fields the selected mode doesn't use are disabled below, so you can't │
+│    accidentally charge machine cost twice.                               │
+│                                                                          │
+│  BILLING BASIS        ⟨Bounding box ▾⟩                                   │
+│  ⓘ You charge for chamber space blocked, not just powder fused.          │
+│                                                                          │
+│  MATERIAL                                                                │
+│  Powder cost      ⟨ 7,600 ⟩ ₹/kg   →  ₹7.60/cc  at 1.00 g/cm³            │
+│  Refresh factor   ⟨ 1.50 ⟩ ×        virgin powder blended per build      │
+│                                                                          │
+│  BUILD OCCUPANCY                                                         │
+│  Build-volume cost ⟨ 1.90 ⟩ ₹/cc    charged on the bounding box          │
+│  Packing efficiency⟨ 10 ⟩ %    ⚠ still the seeded default — measure it   │
+│                                                                          │
+│  MACHINE TIME            ⓘ derived from geometry, never entered directly │
+│  Layer height     ⟨ 0.12 ⟩ mm                                            │
+│  Time per layer   ⟨ 10.0 ⟩ s/layer   recoat + spread + heat              │
+│  Time per cc      ⟨  4.0 ⟩ s/cc      scan work · set 0 for DLP and MJF   │
+│  Machine rate     ⟨  400 ⟩ ₹/h       from Machines tab                   │
+│      → a 45 mm part = 375 layers × 10 s + 62 cc × 4 s = 1.11 h = ₹444    │
+│                                                                          │
+│  ── IMPACT PREVIEW ────────────────────────────────────────────────────  │
+│  Sample ⟨housing.stl ▾⟩ PA12 · 62.4 cc part · 486 cc bbox · ratio 0.13   │
+│      material ₹711 · occupancy ₹923 · machine ₹444 · post ₹60           │
+│      current ₹2,650        with your changes ₹2,785   (+5.1 %)          │
+│      Build: ₹42,000 · 17 parts/build · this part 6 %                    │
+│                                                                          │
+│                                 [Discard]  [ ▪ Save 3 changes ]          │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+**Rules that matter here**
+
+- **Machine time is never a field.** There is no "hours per part" input anywhere.
+  It is derived as `height ÷ layerHeight × timePerLayer + cc × timePerCc`, and the
+  form shows the worked arithmetic live so the rate can be sanity-checked.
+- **Enter rates in purchase units.** Powder is bought per kg, resin per litre.
+  The form accepts ₹/kg or ₹/L and converts to ₹/cc using density, showing both.
+  Staff should never do that arithmetic.
+- **Costing mode disables the fields it doesn't use**, so double-counting machine
+  cost against a blended ₹/cc rate is structurally impossible rather than merely
+  discouraged.
+- **Show the packing ratio on the sample part.** `0.13` immediately explains why
+  occupancy (₹923) exceeds material (₹711) — it is a hollow part blocking chamber
+  space it doesn't fill. That one number prevents most "why is this so expensive?"
+  conversations.
+- **Flag seeded defaults.** `packingEfficiency` and the two time rates start as
+  engineering estimates; mark them until someone measures them, and block go-live
+  on it.
+
 ### 3.3 Machines — `/admin/pricing → ⟨technology⟩ → Machines`
 
 Scoped to the selected technology. `Printer` is renamed `Machine` because an SLA

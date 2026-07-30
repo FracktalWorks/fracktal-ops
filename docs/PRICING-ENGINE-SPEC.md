@@ -15,15 +15,25 @@ thing configurable.
    ESTIMATION ENGINE                    PRICING ENGINE
    "how much, how long"        ──▶      "what does that cost"
    ─────────────────────               ────────────────────────
-   print time      seconds             × machine rate      → machine cost
-   part volume     mm³                 × material price    → material cost
-   support volume  mm³                 × support price     → support cost
-   layers          count               → per-layer charges
-   build share     %                   × build cost        → allocated machine cost
-   surface area    mm²                 × agent / finish    → consumables, finishing
+   part volume       mm³               × cost per cc       → material cost
+   bounding-box vol  mm³               × build-volume ₹/cc → chamber occupancy
+   height            mm                → layers × ₹/layer-time
+   surface area      mm²               × agent / finish    → consumables, finishing
+   print time        seconds           × cost per hour     → machine cost   [FDM]
+   support volume    mm³               × support ₹/cc      → support cost
                                        + labour, overhead, post-processing
                                        × margin  → price
 ```
+
+**Two derivation paths, one cost skeleton:**
+
+| | Time & material come from | Processes |
+|---|---|---|
+| **Slicer-derived** | a real CuraEngine slice (parametric fallback) | **FDM** |
+| **Volume-derived** | part volume, bounding-box volume, height, area | **SLA · DLP · SLS · MJF · DMLS** |
+
+Both produce the same eight cost terms in §2. The pricing engine does not care
+which path fed it — it multiplies quantities by admin-set rates either way.
 
 **The rule:** the estimator knows physics and geometry and **nothing about money**.
 The pricing engine knows money and **nothing about geometry**. Every number the
@@ -43,10 +53,16 @@ is derived, never in which terms exist. That uniformity is what lets one admin U
 configure five technologies.
 
 ```
-  1  material        part mass  × material price/g × (1 + waste)
-  2  support         support mass × support price/g          [0 for powder bed]
+  1  material        FDM     part mass  × material price/g × (1 + waste)
+                     volume  volume_basis_cc × cost per cc  × (1 + waste)
+  2  support         FDM     support mass × support price/g
+                     volume  part_cc × supportVolumeFactor × support ₹/cc
+                                                             [0 for powder bed]
   3  machine         machine time × machine rate
                      machine rate = depreciation/h + power_kW × electricity + overhead/h
+                     FDM     time from the slicer
+                     volume  time = layers × ₹/layer-time + part_cc × s/cc
+  3b occupancy       bbox_cc × build-volume cost per cc      [powder bed only]
   4  consumables     process-specific: agents, argon, build plate, vat/tank wear,
                      powder refresh, filters
   5  setup           per-job: file prep, machine setup, plate prep
@@ -98,89 +114,158 @@ otherwise (`ESTIMATION-ENGINE.md` §1.0). **The quote records which**, because a
 sliced number and an estimated number carry different confidence and the customer
 sees a different label.
 
-### 3.2 SLA — laser vat photopolymerisation
+### 3.2 Volume-based processes — SLA · DLP · SLS · MJF · DMLS
+
+**Everything that is not FDM is quoted from volume.** No slicing, no toolpath
+estimation. The estimator returns four geometric quantities and the pricing engine
+turns them into money using rates the admin sets.
+
+#### 3.2.1 The four inputs
+
+| Quantity | Symbol | What it drives |
+|---|---|---|
+| **Part volume** | `part_cc` | material actually consumed |
+| **Bounding-box volume** | `bbox_cc` | space occupied in the build chamber |
+| **Height** (Z in print orientation) | `height_mm` | layer count → machine time |
+| **Surface area** | `area_cm2` | finishing, MJF detailing agent |
+
+`packingRatio = part_cc / bbox_cc` is reported alongside — a hollow enclosure at
+0.08 and a solid block at 0.95 have very different economics on a powder bed, and
+staff should be able to see which they are looking at.
+
+> **Bounding box is orientation-dependent.** A part rotated 45° can double its
+> bbox volume and therefore its powder-bed price. The engine uses the
+> **axis-aligned box in the print orientation** as the billing basis and reports
+> the minimal oriented box for reference. This is another reason orientation must
+> be a recorded, priced parameter (`RISKS-AND-GOTCHAS.md` G-2).
+
+#### 3.2.2 The cost model
 
 ```
-material    = (partVolume + supportVolume) × resinDensity × resinPricePerGram
-              + vatResiduePerJob
-machine     = printTimeHours × machineRate
-consumables = vatFilmAmortisation (₹ per print) + IPA/wash consumption per part
-setup       = setupCost / quantity
-post        = washMinutes + cureMinutes + supportRemovalMinutes, × labourRate
-scrap       = ÷ (1 − slaScrapRate)                  (typ. 5–8 % — adhesion failures)
+part_cc   = partVolumeMm3   / 1000
+bbox_cc   = boundingBoxVolumeMm3 / 1000
+
+material  = volume_basis × materialCostPerCc × (1 + wasteFactor)
+support   = part_cc × supportVolumeFactor × supportCostPerCc     [SLA/DLP/DMLS]
+                                                                  [0 for SLS/MJF]
+occupancy = bbox_cc × buildVolumeCostPerCc                        [powder bed]
+machine   = machineHours × machineCostPerHour
+              machineHours = ( height_mm / layerHeightMm × timePerLayerSeconds
+                             + part_cc × timePerCcSeconds
+                             + setupTimeSeconds ) / 3600
+agents    = part_cc × fusingAgentCostPerCc
+          + area_cm2 × detailingAgentCostPerCm2                   [MJF]
+labour    = Σ enabled post-processing steps
+overhead  = machineHours × overheadCostPerHour
+scrap     = ÷ (1 − scrapRate)
 ```
 
-Resin is priced per litre commercially; the admin form takes ₹/L and converts —
-staff should never have to do that arithmetic.
+`volume_basis` is itself configurable — see §3.2.4.
 
-### 3.3 DLP / MSLA
+#### 3.2.3 Machine time from height and volume
 
-Identical to SLA except **machine time is area-independent** — it depends only on
-Z height. The commercial consequence is worth surfacing in the internal portal:
-**nesting copies on a DLP build is nearly free.** Quantity pricing should reflect
-that with a `nestingDiscount` when parts fit one build.
-
-### 3.4 SLS — polymer powder bed
+Machine time is **not** an admin-entered constant; it is derived from geometry
+using admin-entered rates, so it scales correctly with part size:
 
 ```
-buildShare  = from the estimator (§4.4 of ESTIMATION-ENGINE.md)
-machine     = buildCost × buildShare
-              buildCost = buildTimeHours × machineRate
-                        + inertGasPerBuild + buildChamberPrepPerBuild
-material    = partMass × refreshFactor × powderPricePerGram
-support     = 0                                   ← the powder bed is the support
-consumables = sievingLabourPerBuild × buildShare + filterCostPerBuild × buildShare
-post        = depowderMinutes + beadBlastMinutes + optional dye/seal, × labourRate
-scrap       = ÷ (1 − slsScrapRate)
+layers        = height_mm / layerHeightMm
+time_layers   = layers × timePerLayerSeconds      ← recoat, peel, lift, spread
+time_volume   = part_cc × timePerCcSeconds        ← laser/scan work, ∝ material fused
+machineHours  = (time_layers + time_volume + setupTimeSeconds) / 3600
 ```
 
-The two numbers that dominate SLS margin, both admin-set:
-**`packingEfficiency`** (how much of the build volume real parts occupy — typically
-8–12 %) and **`refreshFactor`** (virgin powder blended in per build — typically
-1.4–1.6). Get these wrong and every SLS quote is wrong in the same direction.
+The two terms let one formula cover processes with very different physics:
 
-> **Recommendation:** show internal staff the *build economics* alongside the part
-> price — "this part occupies 6 % of a build costing ₹42,000". It makes the
-> allocation legible and lets sales batch intelligently.
+| Process | `timePerLayerSeconds` | `timePerCcSeconds` | Why |
+|---|---|---|---|
+| **SLA** (laser) | peel + recoat + lift | laser trace time | both matter |
+| **DLP / MSLA** | exposure + lift + settle | **0** | the whole layer cures at once — time depends on height alone |
+| **SLS** | powder spread + heat | scan time | both matter |
+| **MJF** | full-width carriage pass | **0** | area-independent per layer |
+| **DMLS** | recoat | laser scan | scan dominates; layers are 0.03–0.06 mm so counts are large |
 
-### 3.5 MJF
+Setting `timePerCcSeconds = 0` is how an admin expresses "this process is
+height-driven only". No code change, no special case.
 
-SLS structure, three differences:
+#### 3.2.4 Costing mode — *read this before configuring anything*
+
+The most common way to get volume pricing wrong is **double-counting**: charging
+`buildVolumeCostPerCc` for chamber occupancy *and* `machineCostPerHour` for time,
+when the occupancy rate already had machine cost baked into it. Each process
+therefore declares a **costing mode**:
+
+| `costingMode` | Formula | When to use |
+|---|---|---|
+| `volume_only` | material + occupancy, **machine term disabled** | simplest. One blended ₹/cc that already includes machine and overhead. How most bureaus start. |
+| `volume_plus_time` *(recommended)* | material by volume + machine by derived time | separates consumables from capacity. Accurate and still easy to reason about. |
+| `build_allocation` | full build economics: `buildCost × part_share` | most accurate for powder beds once real build data exists. Needs `packingEfficiency` measured, not guessed. |
+
+The admin UI **greys out the fields that the selected mode does not use**, so it is
+structurally impossible to configure a double-count.
+
+#### 3.2.5 Volume basis — which volume do we bill?
+
+Industry practice differs, and both are defensible, so it is configurable per
+process:
+
+| `costBasis` | `volume_basis` = | Typical use |
+|---|---|---|
+| `part_volume` | `part_cc` | SLA/DLP — you pay for the resin you cure |
+| `bounding_box` | `bbox_cc` | SLS/MJF — you pay for the chamber space you block |
+| `max_of_both` | `max(part_cc × k, bbox_cc)` | protects against both a dense small part and a sparse large one |
+| `blend` | `w × part_cc + (1−w) × bbox_cc` | with `blendPartWeight` = `w` |
+
+**Defaults:** SLA/DLP → `part_volume`. SLS/MJF/DMLS → `bounding_box` for the
+occupancy term and `part_volume` for the material term (they are separate lines,
+which is why the model has both).
+
+#### 3.2.6 Quantity and build packing
+
+Powder-bed quantity is not linear — parts share builds:
 
 ```
-machine     = buildCost × buildShare        (build time ∝ height only, not area)
-agents      = partVolumeCm3 × fusingAgentPerCm3
-            + surfaceAreaCm2 × detailingAgentPerCm2      ← MJF-specific
-material    = partMass × refreshFactor × powderPricePerGram   (refresh ≈ 1.25)
+parts_per_build = floor( buildVolumeCc × packingEfficiency / bbox_cc )
+builds_needed   = ceil( quantity / parts_per_build )
+per_build_costs = (setup + inert gas + chamber prep + plate) × builds_needed
 ```
 
-### 3.6 DMLS — metal
+Two consequences worth surfacing to the customer, both genuinely useful:
 
-The most complex model and the one where a mistake is most expensive.
+- **"Quantity 47 costs the same as 50"** when the last build is partly empty.
+- **A project-level batch pass**: ten parts sharing a process and material are
+  packed into one estimated build and re-allocated, rather than each carrying its
+  own full share. Quoting them independently over-charges badly, and customers who
+  know the process will notice (`RISKS-AND-GOTCHAS.md` G-12, G-13).
 
-```
-machine     = printTimeHours × machineRate        (₹2,500–6,000/h)
-material    = (partMass + supportMass) × metalPowderPricePerGram × (1 + refreshLoss)
-support     = supportMass × metalPowderPricePerGram        ← support is the same metal
-consumables = argonPerBuildHour × buildHours × buildShare
-            + buildPlateCost × buildShare
-            + filterAndSievePerBuild × buildShare
-post        = stressReliefPerBuild × buildShare            (furnace cycle)
-            + plateRemovalPerBuild × buildShare            (wire EDM / bandsaw)
-            + supportRemovalHours × skilledLabourRate      ← per part, often hours
-            + optional HIP  (per build, toggled per quote)
-            + optional machining / surface finish (from the charge catalogue)
-scrap       = ÷ (1 − dmlsScrapRate)                        (typ. 8–15 %)
-```
+#### 3.2.7 Per-process notes on top of the shared model
 
-**Support is not a rounding error in DMLS.** It is the same expensive metal, it is
-structurally required for thermal management, and removing it is skilled manual
-work. A model that treats metal support like FDM support under-prices by a wide
-margin.
+**SLA / DLP** — supports are thin touch-point pillars; `supportVolumeFactor`
+defaults ~0.15. Resin is bought per litre, so the admin form takes ₹/L and
+converts to ₹/cc. Add a per-job vat residue allowance and per-part wash + UV cure
+labour. Scrap rate 5–8 % is realistic (adhesion failures).
 
-**Launch posture: quote-on-request.** The engine computes the number; a human
-approves it before it reaches the customer, until calibration data exists. This is
-enforced by the process go-live checklist, not by convention.
+**SLS / MJF** — `supportCostPerCc` is **zero**: the powder bed is the support, and
+that is a real commercial advantage worth showing on the breakdown. Powder
+consumed is `part_cc × refreshFactor` (≈1.5 SLS, ≈1.25 MJF). MJF adds the two
+agent terms. Depowder + bead blast labour per part; optional dye or vapour smooth.
+
+**DMLS** — same volume model, but the extras dominate and none of them are
+optional:
+
+| Term | Basis |
+|---|---|
+| Metal powder | ₹8,000–25,000/kg — `materialCostPerCc` is large; convert from ₹/kg × density |
+| Support | **same expensive metal**, structurally required, higher `supportVolumeFactor` |
+| Support removal | manual, skilled, **hours per part** — not minutes |
+| Argon | per build hour |
+| Build plate | consumed/refaced per build |
+| Stress relief, plate removal (wire EDM) | per build, allocated |
+| HIP, machining, finishing | optional per quote, from the charge catalogue |
+| Machine rate | ₹2,500–6,000/h, an order above FDM |
+| Scrap | 8–15 % |
+
+**DMLS ships as quote-on-request.** The engine computes; a human approves before
+the customer sees it. Enforced by the go-live checklist (§5.3), not by convention.
 
 ### 3.7 What each process needs from the customer
 
@@ -246,7 +331,85 @@ an SLA vat and a DMLS system are not "printers" in the FDM sense but occupy the
 same role. `PricingConfiguration` (the duplicate from the `backend` branch) is
 deleted after reconciliation.
 
-### 4.3 Worked example — how a number reaches the customer
+### 4.3 Every rate the admin sets — the complete list
+
+**Nothing below is hardcoded.** If a number multiplies a quantity to produce
+money, it lives in one of these rows and is editable in the admin console. This
+is the authoritative checklist for the config schema.
+
+#### Global — `EngineSetting`
+
+| Key | Unit | Used by |
+|---|---|---|
+| `default_margin_percent` | % | all |
+| `minimum_unit_price` | ₹ | all |
+| `labour_rate_per_hour` | ₹/h | post-processing steps |
+| `skilled_labour_rate_per_hour` | ₹/h | DMLS support removal, machining |
+| `electricity_rate_per_kwh` | ₹/kWh | machine rate |
+| `overhead_cost_per_hour` | ₹/h | machine rate |
+| `gst_percent`, place-of-supply table | % | tax |
+| `shipping_rate_per_kg`, `shipping_minimum`, `packaging_buffer`, `volumetric_divisor` | ₹, ratio | shipping |
+| `fallback_margin_buffer_percent` | % | Cura-fallback policy |
+| `fallback_manual_review_threshold` | ₹ | Cura-fallback policy |
+| `quote_validity_days` | days | quote expiry |
+
+#### Per process — `ProcessParameter`
+
+| Key | Unit | Applies to | Notes |
+|---|---|---|---|
+| `costing_mode` | enum | volume-based | `volume_only` / `volume_plus_time` / `build_allocation` — §3.2.4 |
+| `cost_basis` | enum | volume-based | `part_volume` / `bounding_box` / `max_of_both` / `blend` |
+| `blend_part_weight` | ratio | volume-based | only when `cost_basis = blend` |
+| **`layer_height_mm`** | mm | volume-based | drives layer count |
+| **`time_per_layer_seconds`** | s/layer | volume-based | recoat + peel + lift + spread |
+| **`time_per_cc_seconds`** | s/cc | volume-based | scan/laser work; **0** for DLP and MJF |
+| `setup_time_seconds` | s | all | per build |
+| **`build_volume_cost_per_cc`** | ₹/cc | powder bed | chamber occupancy |
+| `packing_efficiency` | ratio | powder bed | measure it; do not leave defaulted |
+| `refresh_factor` | × | powder bed | virgin powder blended per build |
+| `support_volume_factor` | ratio | SLA/DLP/DMLS | support as a fraction of part volume |
+| `fusing_agent_cost_per_cc` | ₹/cc | MJF | |
+| `detailing_agent_cost_per_cm2` | ₹/cm² | MJF | |
+| `inert_gas_cost_per_build_hour` | ₹/h | SLS, DMLS | |
+| `build_plate_cost_per_build` | ₹ | DMLS | |
+| `chamber_prep_cost_per_build` | ₹ | powder bed | |
+| `scrap_rate` | % | all | FDM 2–5, SLA 5–8, DMLS 8–15 |
+| `dfm_auto_threshold`, `dfm_warn_threshold` | score | all | gate thresholds, per process |
+
+#### Per machine — `Machine`
+
+| Field | Unit | Notes |
+|---|---|---|
+| **`machine_cost_per_hour`** | ₹/h | *or* derived from the two below |
+| `depreciation_per_hour` | ₹/h | split form — preferred, easier for staff to validate |
+| `power_watts` | W | × `electricity_rate_per_kwh` |
+| `build_volume_cc` | cc | drives `parts_per_build` |
+| `build_volume_mm` | mm | fit check and auto-selection |
+| `layer_height_range` | mm | validates the parameter set |
+
+#### Per material — `Material`
+
+| Field | Unit | Notes |
+|---|---|---|
+| **`cost_per_cc`** | ₹/cc | volume-based processes. Entry may be ₹/L or ₹/kg — the form converts using density |
+| `price_per_gram` | ₹/g | FDM |
+| `density_g_cm3` | g/cm³ | conversions, and FDM re-massing |
+| `support_cost_per_cc` | ₹/cc | when support material differs from part material |
+| `waste_factor` | ratio | purge, prime, failed-layer allowance |
+| overrides: `margin_percent`, `machine_cost_per_hour`, `startup_cost` | | exceptions, not the norm |
+
+#### Per parameter set / post-processing / charges
+
+`ParameterSet` — layer height, quality tier, multiplier.
+`PostProcessingStep` — name, per-part or per-build, minutes or flat ₹, default-on.
+`PostProcessingCharge` — one-off catalogue: joining, rush, custom finish.
+`CustomerPricingAgreement` — per-customer margin, discount %, terms.
+
+> **Rule for reviewers:** a PR that introduces a numeric constant into a cost path
+> is rejected. It belongs in one of the tables above, with a unit, a valid range,
+> and a description.
+
+### 4.4 Worked example — how a number reaches the customer
 
 *A CF-Nylon bracket, FDM, quantity 2.*
 
@@ -280,6 +443,59 @@ unit price                                   = ₹ 1,299.8
 
 Every one of those eleven numbers is editable in the admin panel, and the
 breakdown records which level supplied each.
+
+### 4.5 Worked example — volume-based (SLS)
+
+*A PA12 housing, SLS, quantity 3. `costingMode = volume_plus_time`,
+`costBasis = bounding_box` for occupancy, `part_volume` for material.*
+
+| Input | Value | From |
+|---|---|---|
+| Part volume | 62.4 cc | estimator |
+| Bounding-box volume | 486.0 cc (120 × 90 × 45 mm) | estimator |
+| Height | 45 mm | estimator |
+| Surface area | 384 cm² | estimator |
+| Packing ratio | 0.13 | derived — a hollow part |
+
+| Rate | Value | Resolved from |
+|---|---|---|
+| Powder cost per cc | ₹7.60/cc | `Material` PA12 |
+| Refresh factor | 1.50 × | `ProcessParameter` sls |
+| Build-volume cost per cc | ₹1.90/cc | `ProcessParameter` sls |
+| Layer height | 0.12 mm | `ProcessParameter` sls |
+| Time per layer | 10.0 s | `ProcessParameter` sls |
+| Time per cc | 4.0 s | `ProcessParameter` sls |
+| Machine cost per hour | ₹400/h | `Machine` SLS #1 |
+| Depowder + blast | 12 min @ ₹300/h | `PostProcessingStep` |
+| Scrap rate | 4 % | `ProcessParameter` sls |
+| Margin | 25 % | global |
+
+```
+material    62.4 cc × ₹7.60 × 1.50 refresh        = ₹  711.4
+support     powder bed is the support             = ₹    0.0
+occupancy   486.0 cc × ₹1.90                      = ₹  923.4
+machine     layers = 45 / 0.12          = 375
+            time   = 375 × 10 s + 62.4 × 4 s
+                   = 3750 + 250 = 4000 s = 1.11 h
+            1.11 h × ₹400/h                       = ₹  444.4
+post        12 min × ₹300/h                       = ₹   60.0
+                                                    ─────────
+subtotal                                          = ₹ 2139.2
+scrap       ÷ (1 − 0.04)                          = ₹ 2228.3
+margin      × 25 %                                = ₹  557.1
+                                                    ─────────
+unit price                                        = ₹ 2785.4
+× 3                                               = ₹ 8356.2
+```
+
+Two things this example shows that a naive `volume × rate` model cannot:
+
+- **Occupancy is the largest single term** (₹923 vs ₹711 of powder) because the
+  part is hollow — it blocks 486 cc of chamber while consuming 62 cc of powder.
+  Pricing this part on part volume alone would lose money on every unit.
+- **Machine time is derived, not entered.** 375 layers came from height ÷ layer
+  height; the volume term added 250 s of scan time. An admin who shortens the
+  layer height sees the time and the price move, correctly, with no code change.
 
 ---
 
