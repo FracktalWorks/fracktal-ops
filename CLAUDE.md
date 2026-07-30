@@ -35,6 +35,20 @@ longer exists; the real apps are under `apps/`.
 
 ## Docs
 
+**Planning set (2026-07-30) — read these first for anything product/scope-level:**
+- `docs/AUDIT-2026-07-30.md` — full system audit: inventory, P0/P1/P2 findings
+  with `file:line` evidence, competitor gap analysis, OSS prior art.
+- `docs/TARGET-ARCHITECTURE.md` — where the system should land: the
+  server-authoritative `QuoteLine` record, anonymous-session ownership, canonical
+  data model, config-to-slicer binding. Also lists what explicitly does *not*
+  change (slicer pipeline, DFM engine, Pricing V2 config layer).
+- `docs/UX-SPEC.md` — wireframes + interaction specs for all three portals,
+  including how admins change pricing/printers/processes.
+- `docs/ROADMAP.md` — phased work plan (P0 foundation → P1 launch gate → P2
+  config truth → P3 ops/CRM → P4 growth), tickets with acceptance criteria.
+  Sits *above* `docs/TEAM-TASKS.md`, which stays the day-to-day board.
+
+**Reference docs:**
 - `docs/WORKFLOW.md` — frontend flow doc, refreshed 2026-07-08 (backend now
   documented as live, routes/stores/file-structure corrected).
 - `README.md` — updated 2026-07-08 to match reality (per-app `uv`/npm setup,
