@@ -7,6 +7,7 @@ from models import GeometryOutput, AnalyzeResponse
 from slicer import slice_object
 from geometry import analyze_geometry, parse_print_statistics
 from materials import load_material
+from printer_registry import PRINTER_REGISTRY
 
 app = FastAPI()
 
@@ -19,6 +20,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.on_event("startup")
+async def _log_printer_registry():
+    ids = sorted(PRINTER_REGISTRY)
+    logger.info(
+        "Printer registry loaded: %d machine(s) — %s",
+        len(ids), ", ".join(ids),
+    )
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
@@ -26,17 +35,18 @@ def health_check():
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
     file: UploadFile = File(...),
-    printerId: str = Form("julia_basic"),
+    printerId: str = Form("julia_200"),
     infillPercent: int = Form(20),
     layerHeight: float = Form(0.2),
     qualityType: str = Form("normal"),   # e.g. 'normal', 'fast', 'draft', 'high'
-    speedPrint: float = Form(None),      # mm/s — overrides quality profile speed
     supportEnabled: bool = Form(False),  # whether to enable support structures
     materialKey: str = Form(None),       # e.g. 'pla', 'abs', 'cf-nylon' — resolves density/diameter/temps from profiles/materials
-    materialDensity: float = Form(None), # g/cm³ — explicit override for materials outside the library
 ):
     if not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
+
+    if materialKey:
+        materialKey = materialKey.upper()
 
     fd, temp_path = tempfile.mkstemp(suffix=".stl")
     try:
@@ -49,14 +59,13 @@ async def analyze_file(
         # Resolve the material's physical profile (density, diameter, temps).
         # Falls back to PLA defaults when no key given — same as legacy behavior.
         material = load_material(materialKey)
-        density = materialDensity if materialDensity else material.density_g_cm3
+        density = material.density_g_cm3
 
         config = {
             "printerId": printerId,
             "infillPercent": infillPercent,
             "layerHeight": layerHeight,
             "qualityType": qualityType,
-            "speedPrint": speedPrint,
             "supportEnabled": supportEnabled,
             "printTemperature": material.print_temperature_c,
             "bedTemperature": material.bed_temperature_c,

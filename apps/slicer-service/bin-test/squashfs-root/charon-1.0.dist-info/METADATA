@@ -1,0 +1,13 @@
+Metadata-Version: 2.4
+Name: Charon
+Version: 1.0
+Summary: Library to read and write file packages.
+Home-page: https://github.com/Ultimaker/libCharon
+Author: Ultimaker
+Author-email: plugins@ultimaker.com
+License-File: LICENSE
+Dynamic: author
+Dynamic: author-email
+Dynamic: home-page
+Dynamic: license-file
+Dynamic: summary

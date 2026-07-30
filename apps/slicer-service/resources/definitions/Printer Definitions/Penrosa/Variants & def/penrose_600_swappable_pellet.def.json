@@ -1,0 +1,41 @@
+{
+    "version": 2,
+    "name": "Penrose 600 Swappable (Pellet)",
+    "inherits": "base_penrose_pellet",
+    "id": "penrose_600_swappable_pellet",
+    "metadata":
+    {
+        "visible": true,
+        "machine_extruder_trains": { "0": "penrose_600_swappable_pellet_extruder_0" },
+        "machine_variant_shortcode": "PE",
+        "platform_offset": [
+            0,
+            0,
+            0
+        ],
+        "post_processing_scripts": "[DiagonalZHop]\\\nextruder_nb = 1\\\n\\\n[CreateThumbnail]\\\nwidth = 128\\\nheight = 128\\\n\\\n[MixHopper]\\\nextrusion_interval = 2000.0\\\nmix_gcode = MIX_HOPPER\\\n\\\n"
+    },
+    "overrides":
+    {
+        "machine_acceleration": { "value": 2500 },
+        "machine_depth": { "default_value": 600 },
+        "machine_end_gcode": { "default_value": ";--- Penrose 600 Swappable (Pellet) Pellet Extruder End GCode ---\nM104 T0 S0 ;nozzle 0 heater off\nM104 H0 S0 ;barrel heater 0 off\nM140 S0 ;heated bed heater off\nG91 ;relative positioning\nG1 Z+0.5 E-2 F3000 ;move Z up a bit and retract slightly\nG28 ;move to home\nM84 ;steppers off\nM107 ;fan off\nG90 ;absolute positioning\n\nM300 S0 P333\nM300 S880 P166\nM300 S880 P166\nM300 S1318 P166\nM300 S1567 P166\nM300 S0 P166\nM300 S880 P166\nM300 S0 P166\nM300 S880 P166\nM300 S0 P166\nM300 S880 P166\nM300 S0 P166\nM300 S1567 P166\nM300 S0 P166\nM300 S880 P166\n" },
+        "machine_extruder_count": { "default_value": 1 },
+        "machine_height": { "default_value": 400 },
+        "machine_max_acceleration_e": { "value": 400 },
+        "machine_max_acceleration_x": { "value": 2500 },
+        "machine_max_acceleration_y": { "value": 2500 },
+        "machine_max_acceleration_z": { "value": 100 },
+        "machine_max_feedrate_e": { "value": 50 },
+        "machine_max_feedrate_x": { "value": 300 },
+        "machine_max_feedrate_y": { "value": 300 },
+        "machine_max_feedrate_z": { "value": 20 },
+        "machine_max_jerk_xy": { "value": 4 },
+        "machine_max_jerk_z": { "value": 0.4 },
+        "machine_max_print_speed": { "value": "120" },
+        "machine_name": { "default_value": "Penrose 600 Swappable (Pellet)" },
+        "machine_start_gcode": { "default_value": ";Machine Model: {machine_name}\n;Nozzle Size: {machine_nozzle_size}\n;Sliced at: {day} {date} {time}\n;--- Penrose 600 Swappable (Pellet) Pellet Extruder Start GCode ---\nM140 S{material_bed_temperature_layer_0} \t;Heat build surface\nM104 T0 S{material_print_temperature_layer_0} \t;Heat nozzle\nM104 H0 S{material_barrel_temperature_layer_0} \t;Heat barrel\nM190 S{material_bed_temperature_layer_0} \t;Wait for bed temperature\nM109 T0 S{material_print_temperature_layer_0} \t;Wait for nozzle temperature\nM109 H0 S{material_barrel_temperature_layer_0} \t;Wait for barrel temperature\nG21 ;metric values\nM107 ;fan off\nG28 ;home all axes\nM420 S1 ;restore bed level mesh\nG90 ;absolute positioning\nG1 X0 Y0 Z5 F5000 ;move nozzle up 5mm for safe homing\nG29 ;auto bed leveling\nM500 ;save settings\nM82 ;set extruder to absolute mode\nM107 ;start with the fan off\nG1 X{machine_width / 2 - 50} Y0 Z15.0 F5000 ;move to purge start (front center of bed)\n\n; Pellet extruder purge sequence\nG92 E0 ;reset extruder position\nG0 Z0.4 F500 ;move to purge height\nG0 X{machine_width / 2 - 20} E5 F300 ;slow purge\nG92 E0 ;reset extruder position\nG0 X{machine_width / 2 + 10} E5 F500 ;medium purge\nG92 E0 ;reset extruder position\nG0 X{machine_width / 2 + 50} E5 F800 ;fast purge\nG92 E0 ;reset extruder position\nG0 X{machine_width / 2 + 55} Z{0.1} F{8000} ;wipe move close to bed\nG0 X{machine_width / 2 + 60} Z0.4 F{8000} ;wipe move away from bed\n\nG92 E0 ;zero the extruded length\nM117 Printing...\n\nM300 S880 P166\nM300 S0 P166\nM300 S880 P166\nM300 S1318 P166\nM300 S1567 P166\nM300 S0 P166\n" },
+        "machine_visual_print_speed": { "value": "60" },
+        "machine_width": { "default_value": 700 }
+    }
+}

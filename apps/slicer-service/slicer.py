@@ -2,12 +2,12 @@ import subprocess
 import tempfile
 import os
 from fastapi import HTTPException
+from printer_registry import get_printer_definition_path
 
 # Maps printer ID to the global quality profile directory name.
 # CuraEngine inherits from a parent definition; the quality profiles
 # are stored under the parent's name in /app/profiles/quality/.
 _PRINTER_QUALITY_DIR = {
-    "julia_basic":        "julia_extended",
     "julia_extended":     "julia_extended",
     "julia_intermediate": "julia_extended",
     "julia_advanced":     "julia_extended",
@@ -31,7 +31,7 @@ def _quality_profile_path(printer_id: str, quality_type: str) -> str | None:
     """
     dir_name = _PRINTER_QUALITY_DIR.get(printer_id, printer_id)
     filename = f"{dir_name}_global_{quality_type}.inst.cfg"
-    path = f"/app/profiles/quality/{dir_name}/{filename}"
+    path = f"/app/resources/quality/{dir_name}/{filename}"
     return path if os.path.exists(path) else None
 
 
@@ -60,7 +60,7 @@ def slice_object(stl_path: str, config: dict) -> dict:
 
     import json
     
-    printer_def_path = f"/app/profiles/definitions/{printer_id}.def.json"
+    printer_def_path = get_printer_definition_path(printer_id)
     cmd = [
         "/app/bin/CuraEngine",
         "slice",
@@ -77,41 +77,83 @@ def slice_object(stl_path: str, config: dict) -> dict:
     # Confirmed live 2026-07-16: identical output across layerHeight
     # 0.1/0.2/0.3 before this fix; correct, large, physically-sensible time
     # differences after moving these two settings here instead.
+
     bed_temp = config.get('bedTemperature') or 60
-    cmd += [
-        "-s", f"layer_height={config['layerHeight']}",
-        "-s", f"material_bed_temperature={bed_temp}",
+    nozzle_size = None
+    print_temp = config.get('printTemperature') or 200
+
+    extruder_settings = []
+    
+    # Load extruder definitions (required for multi-extruder printers and correct nozzle limits)
+    # printer_def_path is guaranteed to exist by the registry — no existence check needed.
+    try:
+        from printer_registry import resolve_inheritance_chain, DEFINITIONS_DIR
+        chain = resolve_inheritance_chain(printer_id)
+        extruders = {}
+        for ancestor in chain:
+            ancestor_path = os.path.join(DEFINITIONS_DIR, f"{ancestor}.def.json")
+            with open(ancestor_path, 'r', encoding='utf-8') as af:
+                ancestor_data = json.load(af)
+                trains = ancestor_data.get("metadata", {}).get("machine_extruder_trains", {})
+                if trains:
+                    extruders = trains
+                    break
+        with open(printer_def_path, 'r', encoding='utf-8') as f:
+            printer_data = json.load(f)
+            for idx in sorted(extruders.keys(), key=int):
+                extruder_id = extruders[idx]
+                extruder_path = f"/app/resources/extruders/{extruder_id}.def.json"
+                if os.path.exists(extruder_path):
+                    cmd += ["-j", extruder_path]
+                    # --- BYPASS PLAN (Extruder) ---
+                    with open(extruder_path, 'r', encoding='utf-8') as ef:
+                        e_data = json.load(ef)
+                        for k, v in e_data.get("overrides", {}).items():
+                            if isinstance(v, dict) and "value" not in v:
+                                extruder_settings.append(f"{k}={v.get('default_value', 0)}")
+            
+            # Extract the nozzle size from the preferred variant (e.g., "Model 0.6 mm" -> 0.6)
+            variant_name = printer_data.get("metadata", {}).get("preferred_variant_name", "")
+            import re
+            match = re.search(r'([\d\.]+)', variant_name)
+            if match:
+                nozzle_size = float(match.group(1))
+    except Exception:
+        pass
+
+    # ─── Build the global settings block (must come BEFORE -l / -g / -e flags) ──
+    # The GUI's JSON resources use "default_value" instead of "value" for overrides.
+    # CuraEngine CLI crashes with "no value given" when "value" is missing.
+    # We parse the definitions and inject all missing values as command-line arguments to satisfy the engine instantly!
+
+    global_settings = [
+        ("-s", f"layer_height={config['layerHeight']}"),
+        ("-s", f"material_bed_temperature={bed_temp}"),
     ]
 
-    # Load extruder definitions (required for multi-extruder printers and correct nozzle limits)
-    if os.path.exists(printer_def_path):
-        try:
-            with open(printer_def_path, 'r', encoding='utf-8') as f:
-                printer_data = json.load(f)
-                extruders = printer_data.get("metadata", {}).get("machine_extruder_trains", {})
-                for idx in sorted(extruders.keys(), key=int):
-                    extruder_id = extruders[idx]
-                    extruder_path = f"/app/profiles/extruders/{extruder_id}.def.json"
-                    if os.path.exists(extruder_path):
-                        cmd += ["-j", extruder_path]
-                
-                # Extract the nozzle size from the preferred variant (e.g., "Model 0.6 mm" -> 0.6)
-                variant_name = printer_data.get("metadata", {}).get("preferred_variant_name", "")
-                import re
-                match = re.search(r'([\d\.]+)', variant_name)
-                if match:
-                    nozzle_size = float(match.group(1))
-                    # These must apply to the extruder, so we prepend -e0
-                    cmd += [
-                        "-e0",
-                        "-s", f"machine_nozzle_size={nozzle_size}",
-                        "-s", f"line_width={nozzle_size}"
-                    ]
-        except Exception:
-            pass
+    try:
+        with open(printer_def_path, 'r', encoding='utf-8') as f:
+            p_data = json.load(f)
+            for k, v in p_data.get("overrides", {}).items():
+                if isinstance(v, dict) and "value" not in v:
+                    global_settings.append(("-s", f"{k}={v.get('default_value', 0)}"))
+    except Exception:
+        pass
 
-    # Load the global quality profile so CuraEngine uses the same speed/layer
-    # settings as the Fracktory GUI, which gives a much closer time estimate.
+    # CuraEngine's CLI scopes every -s to the "current object" at the time it
+    # global or extruder stacks. That means fdmprinter.def.json is used for
+    # global resolution, and since overrides use "value" (which the C++ engine
+    # ignores at load time), the engine crashes with "no value given" for any
+    # setting that is only defined via "value" in the override chain.
+    #
+    # Correct order: -j defs → -s globals → -g → -s extruder0 → -e0 → -l stl
+
+    global_settings = [
+        ("-s", f"layer_height={config['layerHeight']}"),
+        ("-s", f"material_bed_temperature={bed_temp}"),
+    ]
+
+    # Load the global quality profile settings
     quality_path = _quality_profile_path(printer_id, quality_type)
     if quality_path:
         import configparser
@@ -120,41 +162,37 @@ def slice_object(stl_path: str, config: dict) -> dict:
         cfg.read(quality_path)
         if 'values' in cfg:
             for key, val in cfg['values'].items():
-                cmd += ["-s", f"{key}={val}"]
+                global_settings.append(("-s", f"{key}={val}"))
 
-    # Material overrides (speed_print, cool_fan_speed, brim_line_count, ...)
-    # come from the material's <cura:setting> XML entries — applied AFTER
-    # the quality profile so material wins, matching real Cura's precedence
-    # (material > quality). E.g. CF-Nylon caps speed_print and disables
-    # cooling; PLA runs the fan at 100% with no speed cap. Without this,
-    # every material slices at the quality profile's speed regardless of
-    # what's actually loaded.
+    # Material overrides
     for key, val in (config.get('materialSettings') or {}).items():
-        cmd += ["-s", f"{key}={val}"]
+        global_settings.append(("-s", f"{key}={val}"))
 
-    # material_print_temperature IS settable_per_extruder:true (unlike
-    # material_bed_temperature above), so extruder scope is correct for it.
-    # infill_sparse_density is extruder-scoped here too — this is where it's
-    # always lived; it's still unresolved as of 2026-07-16 despite testing
-    # every scope CuraEngine's CLI supports (general/extruder/mesh, with and
-    # without explicit infill_extruder_nr) — see TEAM-TASKS.md B0.7. Left
-    # here rather than moved, since moving it did not fix it either.
-    print_temp = config.get('printTemperature') or 200
-    cmd += [
-        "-s", f"infill_sparse_density={config['infillPercent']}",
-        "-s", f"material_print_temperature={print_temp}",
-    ]
-    
+    # Infill and temperature (extruder-scoped, but safe to put in global too)
+    global_settings.append(("-s", f"infill_sparse_density={config['infillPercent']}"))
+    global_settings.append(("-s", f"material_print_temperature={print_temp}"))
+
     if 'supportEnabled' in config and config['supportEnabled']:
-        cmd += ["-s", "support_enable=True"]
+        global_settings.append(("-s", "support_enable=True"))
 
-    # If the caller supplies an explicit speed, forward it so it overrides
-    # whatever the quality profile defines.
-    if config.get('speedPrint'):
-        cmd += ["-s", f"speed_print={config['speedPrint']}"]
+    # Apply all global settings BEFORE the -g scope switch
+    for flag, val in global_settings:
+        cmd += [flag, val]
 
-    # If -e0 was not added by the nozzle size logic, add it now
-    if "-e0" not in cmd:
+    # Switch to global scope then extruder scope, THEN attach the STL
+    cmd += ["-g"]
+
+    # Extruder 0 settings (nozzle size etc.)
+    if nozzle_size:
+        extruder_settings += [
+            f"machine_nozzle_size={nozzle_size}",
+            f"line_width={nozzle_size}",
+        ]
+    if extruder_settings:
+        cmd += ["-e0"]
+        for s in extruder_settings:
+            cmd += ["-s", s]
+    elif "-e0" not in cmd:
         cmd += ["-e0"]
 
     cmd += [
