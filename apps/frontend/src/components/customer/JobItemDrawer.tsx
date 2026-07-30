@@ -29,6 +29,7 @@ export function JobItemDrawer({ item, isOpen, onClose }: JobItemDrawerProps) {
     materialId: '1',
     color: 'White',
     infillPercent: 20,
+<<<<<<< HEAD
     infillOptionId: null,
     precisionId: '2',
     precisionOptionId: null,
@@ -36,6 +37,10 @@ export function JobItemDrawer({ item, isOpen, onClose }: JobItemDrawerProps) {
     applicationCategoryId: null,
     subApplicationId: null,
     selectedProcessKey: null,
+=======
+    precisionId: '2',
+    quantity: 1,
+>>>>>>> 0e844a61 (first commit)
   });
   const [isSaving, setIsSaving] = useState(false);
 

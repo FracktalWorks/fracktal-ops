@@ -8,6 +8,7 @@ export default defineConfig(({ mode }) => ({
   server: {
     host: "::",
     port: 8080,
+<<<<<<< HEAD
     proxy: {
       // Proxy /slicer-api → slicer-service
       "/slicer-api": {
@@ -34,6 +35,8 @@ export default defineConfig(({ mode }) => ({
         changeOrigin: true,
       },
     },
+=======
+>>>>>>> 0e844a61 (first commit)
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),
   resolve: {

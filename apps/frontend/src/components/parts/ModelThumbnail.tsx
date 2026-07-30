@@ -1,15 +1,13 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
-import { Box, RotateCcw } from 'lucide-react';
+import { Box } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 interface ModelThumbnailProps {
   modelUrl?: string;
   className?: string;
-  rotationDeg?: [number, number, number];
-  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onClick?: () => void;
 }
 
 // Cache for rendered thumbnails to avoid re-rendering
@@ -33,27 +31,28 @@ function processRenderQueue() {
   }
 }
 
-// Share a single WebGLRenderer across all thumbnails to prevent "Too many WebGL contexts" crash
+// Single shared renderer instance - created lazily and disposed when not needed
 let sharedRenderer: THREE.WebGLRenderer | null = null;
+
 function getOrCreateRenderer(): THREE.WebGLRenderer {
   if (!sharedRenderer) {
     const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 192;
+    canvas.width = 128;
+    canvas.height = 128;
     sharedRenderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true, // Enable for super smooth curves and edges
-      alpha: true,
+      antialias: false, // Disable for performance
+      alpha: false,
       preserveDrawingBuffer: true,
       powerPreference: 'low-power',
     });
-    sharedRenderer.setSize(256, 192);
-    sharedRenderer.setClearColor(0x000000, 0); // Transparent
+    sharedRenderer.setSize(128, 128);
+    sharedRenderer.setClearColor(0x2a2a2a, 1);
   }
   return sharedRenderer;
 }
 
-export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: ModelThumbnailProps) {
+export function ModelThumbnail({ modelUrl, className, onClick }: ModelThumbnailProps) {
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [hasError, setHasError] = useState(false);
@@ -65,17 +64,15 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
   }, []);
 
   useEffect(() => {
-    const cacheKey = modelUrl + (rotationDeg ? `_rot_${rotationDeg.join(',')}` : '');
-    const cached = thumbnailCache.get(cacheKey);
-    if (cached) {
-      setThumbnailUrl(cached);
+    if (!modelUrl) {
+      setThumbnailUrl(null);
+      setHasError(false);
       return;
     }
 
-    const cleanUrl = getCleanModelUrl(modelUrl);
-    if (!cleanUrl) {
-      setThumbnailUrl(null);
-      setHasError(modelUrl ? true : false);
+    // Check cache first
+    if (thumbnailCache.has(modelUrl)) {
+      setThumbnailUrl(thumbnailCache.get(modelUrl)!);
       return;
     }
 
@@ -87,7 +84,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
       const loader = new STLLoader();
 
       loader.load(
-        cleanUrl,
+        modelUrl,
         (geometry) => {
           if (!mountedRef.current) {
             geometry.dispose();
@@ -97,8 +94,8 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
           try {
             // Setup scene
             const scene = new THREE.Scene();
-            scene.background = null;
-            const camera = new THREE.PerspectiveCamera(45, 256 / 192, 0.1, 1000);
+            scene.background = new THREE.Color(0x2a2a2a);
+            const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
 
             // Center and scale geometry
             geometry.center();
@@ -111,51 +108,29 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
               bbox.getSize(size);
               const maxDim = Math.max(size.x, size.y, size.z);
               if (maxDim > 0) {
-                const scale = 1.85 / maxDim; // Scaled up from 1.5 to fill the preview square beautifully
+                const scale = 1.5 / maxDim;
                 geometry.scale(scale, scale, scale);
               }
             }
 
-            // Create mesh with high-tech cyan material to match the theme
-            const material = new THREE.MeshStandardMaterial({
-              color: 0x14b8a6,
-              metalness: 0.5,
-              roughness: 0.3,
-              flatShading: false,
+            // Create mesh with basic material for better visibility
+            const material = new THREE.MeshPhongMaterial({
+              color: 0xcccccc,
+              specular: 0x111111,
+              shininess: 50,
             });
             const mesh = new THREE.Mesh(geometry, material);
-            
-            if (rotationDeg) {
-              // 'ZYX' order matches apps/dfm/checks/orientation.py's own
-              // rotation composition (Rz . Ry . Rx) -- Three.js's default
-              // Euler order composes the opposite way (Rx . Ry . Rz) and
-              // renders a genuinely different pose whenever more than one
-              // axis is non-zero. Same fix as ModelViewer.tsx.
-              mesh.rotation.set(
-                THREE.MathUtils.degToRad(rotationDeg[0]),
-                THREE.MathUtils.degToRad(rotationDeg[1]),
-                THREE.MathUtils.degToRad(rotationDeg[2]),
-                'ZYX'
-              );
-            }
-            
-            // Map STL's Z-up to ThreeJS's Y-up
-            const group = new THREE.Group();
-            group.rotation.x = -Math.PI / 2;
-            group.add(mesh);
-            scene.add(group);
+            scene.add(mesh);
 
             // Lighting
-            const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
             scene.add(ambientLight);
-
             const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
-            directionalLight.position.set(5, 5, 5);
+            directionalLight.position.set(2, 3, 2);
             scene.add(directionalLight);
-
-            const fillLight = new THREE.DirectionalLight(0x60a5fa, 0.45);
-            fillLight.position.set(-5, 3, -5);
-            scene.add(fillLight);
+            const backLight = new THREE.DirectionalLight(0xffffff, 0.3);
+            backLight.position.set(-2, -1, -2);
+            scene.add(backLight);
 
             // Camera position
             camera.position.set(1.8, 1.2, 1.8);
@@ -168,10 +143,8 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             // Get image data
             const dataUrl = r.domElement.toDataURL('image/png');
 
-            const cacheKey = modelUrl + (rotationDeg ? `_rot_${rotationDeg.join(',')}` : '');
-
             // Cache it
-            thumbnailCache.set(cacheKey, dataUrl);
+            thumbnailCache.set(modelUrl, dataUrl);
 
             if (mountedRef.current) {
               setThumbnailUrl(dataUrl);
@@ -201,37 +174,27 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     };
 
     loadModel();
-  }, [modelUrl, rotationDeg?.join(',')]);
+  }, [modelUrl]);
 
   return (
     <button
       onClick={onClick}
       className={cn(
-        'w-32 h-24 rounded-lg bg-secondary flex items-center justify-center shrink-0 relative overflow-hidden group border border-border/50 hover:border-primary hover:-translate-y-1 transition-all duration-300 cursor-pointer shadow-sm hover:shadow-[0_8px_30px_rgb(242,94,80,0.2)]',
+        'w-16 h-16 rounded-lg bg-[#2a2a2a] flex items-center justify-center shrink-0',
+        'hover:bg-[#333] transition-colors cursor-pointer overflow-hidden',
         className
       )}
     >
-      {/* HUD viewfinder corner brackets */}
-      <div className="hud-corner hud-corner-tl" />
-      <div className="hud-corner hud-corner-tr" />
-      <div className="hud-corner hud-corner-bl" />
-      <div className="hud-corner hud-corner-br" />
-
       {isLoading ? (
         <div className="w-6 h-6 border-2 border-gray-500 border-t-transparent rounded-full animate-spin" />
+      ) : thumbnailUrl && !hasError ? (
+        <img
+          src={thumbnailUrl}
+          alt="Model preview"
+          className="w-full h-full object-contain"
+        />
       ) : (
-        <>
-          {thumbnailUrl && !hasError ? (
-            <img
-              src={thumbnailUrl}
-              alt="Model preview"
-              className="absolute inset-0 w-full h-full object-contain group-hover:scale-110 group-hover:rotate-2 transition-transform duration-500"
-            />
-          ) : (
-            <Box className="h-12 w-12 text-purple-500 group-hover:text-primary/70 transition-colors" />
-          )}
-
-        </>
+        <Box className="h-8 w-8 text-gray-500" />
       )}
     </button>
   );

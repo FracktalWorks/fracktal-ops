@@ -10,9 +10,29 @@ import {
   Clock,
   ArrowLeft,
   Calendar,
-  IndianRupee,
+  DollarSign,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+
+// Mock quote data for demo
+const mockQuotes = [
+  {
+    id: '1',
+    quoteNumber: 'Q-2401-ABC1',
+    items: [
+      { id: '1', description: 'Bracket Assembly', fileName: 'bracket_v2.stl', quantity: 10, unitPrice: 450, totalPrice: 4500 },
+      { id: '2', description: 'Housing Cover', fileName: 'housing.step', quantity: 5, unitPrice: 1200, totalPrice: 6000 },
+    ],
+    subtotal: 10500,
+    discount: 525,
+    tax: 1795,
+    total: 11770,
+    validUntil: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000),
+    status: 'pending' as const,
+    createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+    notes: 'Special pricing for bulk order. Valid for 30 days.',
+  },
+];
 
 export default function QuoteDetailPage() {
   const { id } = useParams();
@@ -20,7 +40,11 @@ export default function QuoteDetailPage() {
   const { quotes, approveQuote, rejectQuote } = useCustomerJobStore();
   const { addNotification } = useUIStore();
 
-  const quote = quotes.find((q) => q.id === id);
+  // Try to find in store first, then use mock data
+  let quote = quotes.find((q) => q.id === id);
+  if (!quote) {
+    quote = mockQuotes.find((q) => q.id === id);
+  }
 
   if (!quote) {
     return (

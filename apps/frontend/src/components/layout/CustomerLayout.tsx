@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import { useState, useEffect } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
@@ -699,6 +700,132 @@ export function CustomerLayout() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+=======
+import { useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { cn } from '@/lib/utils';
+import { useCustomerJobStore } from '@/store/customerJobStore';
+import {
+  LayoutDashboard,
+  Upload,
+  Package,
+  ShoppingCart,
+  FileText,
+  ChevronLeft,
+  ChevronRight,
+  Hexagon,
+  Menu,
+} from 'lucide-react';
+
+const customerNavItems = [
+  { icon: Upload, label: 'Get Quote', path: '/' },
+  { icon: Package, label: 'My Orders', path: '/orders' },
+];
+
+export function CustomerLayout() {
+  const [collapsed, setCollapsed] = useState(false);
+  const location = useLocation();
+  const { cart } = useCustomerJobStore();
+
+  return (
+    <div className="flex h-screen bg-background">
+      {/* Sidebar */}
+      <aside
+        className={cn(
+          'flex flex-col border-r border-sidebar-border bg-sidebar transition-all duration-300 ease-in-out',
+          collapsed ? 'w-[72px]' : 'w-64'
+        )}
+      >
+        {/* Logo */}
+        <div className="flex h-16 items-center justify-between border-b border-sidebar-border px-4">
+          <div className={cn('flex items-center gap-3 overflow-hidden', collapsed && 'justify-center')}>
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg gradient-primary shadow-glow shrink-0">
+              <Hexagon className="h-5 w-5 text-primary-foreground" />
+            </div>
+            <div className={cn(
+              'transition-all duration-300 overflow-hidden whitespace-nowrap',
+              collapsed ? 'w-0 opacity-0' : 'w-auto opacity-100'
+            )}>
+              <p className="font-bold text-foreground">Fracktal</p>
+              <p className="text-xs text-muted-foreground font-mono">Customer Portal</p>
+            </div>
+          </div>
+          <button
+            onClick={() => setCollapsed(!collapsed)}
+            className={cn(
+              'flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-all duration-200 shrink-0',
+              collapsed && 'absolute right-2'
+            )}
+          >
+            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+          </button>
+        </div>
+
+        {/* Navigation */}
+        <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
+          {customerNavItems.map((item) => (
+            <NavLink
+              key={item.path}
+              to={item.path}
+              end={item.path === '/'}
+              className={({ isActive }) =>
+                cn(
+                  'nav-item group relative',
+                  isActive && 'nav-item-active',
+                  collapsed && 'justify-center px-2'
+                )
+              }
+            >
+              <div className="relative">
+                <item.icon className="h-5 w-5 shrink-0" />
+                {item.badge && cart.length > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-primary text-[10px] font-bold text-primary-foreground flex items-center justify-center">
+                    {cart.length}
+                  </span>
+                )}
+              </div>
+              <span className={cn(
+                'transition-all duration-300 whitespace-nowrap',
+                collapsed ? 'w-0 opacity-0 ml-0' : 'w-auto opacity-100 ml-3'
+              )}>
+                {item.label}
+              </span>
+              
+              {/* Tooltip for collapsed state */}
+              {collapsed && (
+                <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
+                  {item.label}
+                  {item.badge && cart.length > 0 && ` (${cart.length})`}
+                </div>
+              )}
+            </NavLink>
+          ))}
+        </nav>
+
+        {/* Footer */}
+        <div className="border-t border-sidebar-border p-4">
+          <div className={cn(
+            'transition-all duration-300 overflow-hidden',
+            collapsed ? 'opacity-0 h-0' : 'opacity-100'
+          )}>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <div className="h-2 w-2 rounded-full bg-success animate-pulse" />
+              <span>Online</span>
+            </div>
+            <p className="font-mono text-[10px] text-muted-foreground/50 mt-1">
+              © 2025 Fracktal Works
+            </p>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 overflow-auto">
+        <div className="p-6">
+          <Outlet />
+        </div>
+      </main>
+>>>>>>> 0e844a61 (first commit)
     </div>
   );
 }

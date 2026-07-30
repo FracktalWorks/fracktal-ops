@@ -1,29 +1,41 @@
+<<<<<<< HEAD
 import { ThemeProvider } from "next-themes";
+=======
+>>>>>>> 0e844a61 (first commit)
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createBrowserRouter, RouterProvider, Outlet } from "react-router-dom";
+<<<<<<< HEAD
 import { useEffect } from "react";
 import { useAdminStore } from "@/store/adminStore";
 import { SplashScreen } from "@/components/ui/splash-screen";
+=======
+>>>>>>> 0e844a61 (first commit)
 
 // Layouts
 import { CustomerLayout } from "@/components/layout/CustomerLayout";
 import { InternalLayout } from "@/components/layout/InternalLayout";
 import { AdminLayout } from "@/components/layout/AdminLayout";
 
+<<<<<<< HEAD
 // Auth
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 
+=======
+>>>>>>> 0e844a61 (first commit)
 // Customer pages
 import CustomerHomePage from "@/pages/customer/CustomerHomePage";
 import CheckoutPage from "@/pages/customer/CheckoutPage";
 import OrderPage from "@/pages/customer/OrderPage";
 import OrdersListPage from "@/pages/customer/OrdersListPage";
+<<<<<<< HEAD
 import CustomerQuotesPage from "@/pages/customer/CustomerQuotesPage";
 import QuoteDetailPage from "@/pages/customer/QuoteDetailPage";
 import ProjectsPage from "@/pages/customer/ProjectsPage";
+=======
+>>>>>>> 0e844a61 (first commit)
 
 // Internal pages
 import InternalDashboard from "@/pages/internal/InternalDashboard";
@@ -31,9 +43,12 @@ import InternalQuoteBuilder from "@/pages/internal/InternalQuoteBuilder";
 import InternalQuoteDetail from "@/pages/internal/InternalQuoteDetail";
 import InternalQuotesList from "@/pages/internal/InternalQuotesList";
 import InternalOrdersList from "@/pages/internal/InternalOrdersList";
+<<<<<<< HEAD
 import InternalOrderDetail from "@/pages/internal/InternalOrderDetail";
 import InternalProjectsList from "@/pages/internal/InternalProjectsList";
 import InternalProjectDetail from "@/pages/internal/InternalProjectDetail";
+=======
+>>>>>>> 0e844a61 (first commit)
 
 // Admin pages
 import AdminDashboard from "@/pages/admin/AdminDashboard";
@@ -41,6 +56,7 @@ import AdminMaterials from "@/pages/admin/AdminMaterials";
 import AdminProcesses from "@/pages/admin/AdminProcesses";
 import AdminPrinters from "@/pages/admin/AdminPrinters";
 import AdminInfill from "@/pages/admin/AdminInfill";
+<<<<<<< HEAD
 import AdminEngine from "@/pages/admin/AdminEngine";
 import AdminSettings from "@/pages/admin/AdminSettings";
 
@@ -55,13 +71,24 @@ import InternalRegister from "@/pages/internal/InternalRegister";
 import InternalLoginPage from "@/pages/internal/InternalLoginPage";
 import AdminLoginPage from "@/pages/admin/AdminLoginPage";
 import AdminRegisterPage from "@/pages/admin/AdminRegisterPage";
+=======
+import AdminPricing from "@/pages/admin/AdminPricing";
+import AdminSettings from "@/pages/admin/AdminSettings";
+
+// Other
+import NotFound from "@/pages/NotFound";
+>>>>>>> 0e844a61 (first commit)
 
 const queryClient = new QueryClient();
 
 // Create router with future flags to suppress warnings
 const router = createBrowserRouter(
   [
+<<<<<<< HEAD
     // Customer Portal (open to all)
+=======
+    // Customer Portal
+>>>>>>> 0e844a61 (first commit)
     {
       element: <CustomerLayout />,
       children: [
@@ -69,6 +96,7 @@ const router = createBrowserRouter(
         { path: "/checkout", element: <CheckoutPage /> },
         { path: "/orders", element: <OrdersListPage /> },
         { path: "/order/:id", element: <OrderPage /> },
+<<<<<<< HEAD
         { path: "/quotes", element: <CustomerQuotesPage /> },
         { path: "/login", element: <LoginPage /> },
         { path: "/register", element: <RegisterPage /> },
@@ -89,12 +117,21 @@ const router = createBrowserRouter(
           <InternalLayout />
         </ProtectedRoute>
       ),
+=======
+      ],
+    },
+    // Internal Portal
+    {
+      path: "/internal",
+      element: <InternalLayout />,
+>>>>>>> 0e844a61 (first commit)
       children: [
         { index: true, element: <InternalDashboard /> },
         { path: "quote/new", element: <InternalQuoteBuilder /> },
         { path: "quote/:id", element: <InternalQuoteDetail /> },
         { path: "quotes", element: <InternalQuotesList /> },
         { path: "orders", element: <InternalOrdersList /> },
+<<<<<<< HEAD
         { path: "orders/:id", element: <InternalOrderDetail /> },
         { path: "projects", element: <InternalProjectsList /> },
         { path: "projects/:id", element: <InternalProjectDetail /> },
@@ -111,13 +148,25 @@ const router = createBrowserRouter(
           <AdminLayout />
         </ProtectedRoute>
       ),
+=======
+      ],
+    },
+    // Admin Portal
+    {
+      path: "/admin",
+      element: <AdminLayout />,
+>>>>>>> 0e844a61 (first commit)
       children: [
         { index: true, element: <AdminDashboard /> },
         { path: "materials", element: <AdminMaterials /> },
         { path: "processes", element: <AdminProcesses /> },
         { path: "printers", element: <AdminPrinters /> },
         { path: "infill", element: <AdminInfill /> },
+<<<<<<< HEAD
         { path: "engine", element: <AdminEngine /> },
+=======
+        { path: "pricing", element: <AdminPricing /> },
+>>>>>>> 0e844a61 (first commit)
         { path: "settings", element: <AdminSettings /> },
       ],
     },
@@ -133,6 +182,7 @@ const router = createBrowserRouter(
   }
 );
 
+<<<<<<< HEAD
 const App = () => {
   const fetchConfigs = useAdminStore((state) => state.fetchConfigurations);
 
@@ -153,5 +203,16 @@ const App = () => {
     </ThemeProvider>
   );
 };
+=======
+const App = () => (
+  <QueryClientProvider client={queryClient}>
+    <TooltipProvider>
+      <Toaster />
+      <Sonner />
+      <RouterProvider router={router} />
+    </TooltipProvider>
+  </QueryClientProvider>
+);
+>>>>>>> 0e844a61 (first commit)
 
 export default App;

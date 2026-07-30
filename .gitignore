@@ -47,6 +47,7 @@ venv/
 uploads/
 temp/
 
+<<<<<<< HEAD
 # Agent tooling — local state (config files .mcp.json/codegraph.json/.claude are committed)
 .codegraph/
 .claude/settings.local.json
@@ -61,3 +62,8 @@ temp/
 
 # TypeScript incremental build info
 *.tsbuildinfo
+=======
+# Lock files (keep in workspaces)
+# package-lock.json
+# bun.lockb
+>>>>>>> 0e844a61 (first commit)

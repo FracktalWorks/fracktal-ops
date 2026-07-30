@@ -1,5 +1,9 @@
+<<<<<<< HEAD
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Montserrat:wght@400;500;600;700&display=swap');
 
+=======
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap');
+>>>>>>> 0e844a61 (first commit)
 
 @tailwind base;
 @tailwind components;
@@ -7,6 +11,7 @@
 
 @layer base {
   :root {
+<<<<<<< HEAD
     --background: 0 0% 100%;
     --foreground: 0 0% 23.5%;
 
@@ -86,10 +91,33 @@
 
     --accent: 5 86% 63%;
     --accent-foreground: 0 0% 100%;
+=======
+    --background: 220 20% 7%;
+    --foreground: 210 20% 95%;
+
+    --card: 220 18% 10%;
+    --card-foreground: 210 20% 95%;
+
+    --popover: 220 18% 10%;
+    --popover-foreground: 210 20% 95%;
+
+    --primary: 175 80% 45%;
+    --primary-foreground: 220 20% 7%;
+
+    --secondary: 220 15% 15%;
+    --secondary-foreground: 210 20% 85%;
+
+    --muted: 220 15% 18%;
+    --muted-foreground: 215 15% 55%;
+
+    --accent: 175 60% 35%;
+    --accent-foreground: 210 20% 95%;
+>>>>>>> 0e844a61 (first commit)
 
     --destructive: 0 72% 51%;
     --destructive-foreground: 210 40% 98%;
 
+<<<<<<< HEAD
     --success: 142 76% 47%;
     --success-foreground: 210 40% 98%;
 
@@ -116,6 +144,45 @@
     --shadow-glow: 0 0 30px hsl(5 86% 63% / 0.30);
     --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.5);
     --shadow-elevated: 0 12px 40px rgba(0, 0, 0, 0.65);
+=======
+    --success: 142 76% 36%;
+    --success-foreground: 210 40% 98%;
+
+    --warning: 38 92% 50%;
+    --warning-foreground: 220 20% 7%;
+
+    --border: 220 15% 18%;
+    --input: 220 15% 15%;
+    --ring: 175 80% 45%;
+
+    --radius: 0.5rem;
+
+    --sidebar-background: 220 20% 5%;
+    --sidebar-foreground: 210 20% 85%;
+    --sidebar-primary: 175 80% 45%;
+    --sidebar-primary-foreground: 220 20% 7%;
+    --sidebar-accent: 220 15% 12%;
+    --sidebar-accent-foreground: 210 20% 95%;
+    --sidebar-border: 220 15% 15%;
+    --sidebar-ring: 175 80% 45%;
+
+    /* Custom design tokens */
+    --gradient-primary: linear-gradient(135deg, hsl(175 80% 45%) 0%, hsl(195 80% 40%) 100%);
+    --gradient-card: linear-gradient(180deg, hsl(220 18% 12%) 0%, hsl(220 18% 8%) 100%);
+    --gradient-hero: linear-gradient(135deg, hsl(220 20% 10%) 0%, hsl(220 25% 5%) 100%);
+    
+    --shadow-glow: 0 0 40px hsl(175 80% 45% / 0.15);
+    --shadow-card: 0 4px 24px hsl(0 0% 0% / 0.4);
+    --shadow-elevated: 0 8px 32px hsl(0 0% 0% / 0.5);
+
+    --font-mono: 'JetBrains Mono', monospace;
+    --font-sans: 'Inter', system-ui, sans-serif;
+  }
+
+  .dark {
+    --background: 220 20% 7%;
+    --foreground: 210 20% 95%;
+>>>>>>> 0e844a61 (first commit)
   }
 }
 
@@ -131,6 +198,11 @@
 
   body {
     @apply bg-background text-foreground antialiased;
+<<<<<<< HEAD
+=======
+    background-image: 
+      radial-gradient(ellipse 80% 50% at 50% -20%, hsl(175 80% 45% / 0.08), transparent);
+>>>>>>> 0e844a61 (first commit)
   }
 
   /* Selection styling */
@@ -209,6 +281,7 @@
     background-image: radial-gradient(hsl(var(--muted-foreground) / 0.15) 1px, transparent 1px);
     background-size: 16px 16px;
   }
+<<<<<<< HEAD
 
   /* Light mode card depth enhancement */
   :root .card-enhanced {
@@ -224,6 +297,8 @@
     height: 1px;
     background: linear-gradient(90deg, transparent 0%, hsl(var(--border)) 30%, hsl(var(--border)) 70%, transparent 100%);
   }
+=======
+>>>>>>> 0e844a61 (first commit)
 }
 
 @layer components {
@@ -233,6 +308,7 @@
   }
 
   .btn-primary {
+<<<<<<< HEAD
     @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-all duration-300;
     background: var(--gradient-primary);
     box-shadow: 0 4px 14px 0 hsl(var(--primary) / 0.39), inset 0 1px 1px 0 rgba(255, 255, 255, 0.3);
@@ -258,6 +334,15 @@
   .btn-3d:active {
     @apply transform translate-y-0.5;
     box-shadow: 0 2px 8px 0 hsl(var(--primary) / 0.3), inset 0 1px 0 0 rgba(0, 0, 0, 0.1), 0 0 0 0 hsl(5 86% 43%);
+=======
+    @apply inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-all;
+    background: var(--gradient-primary);
+    @apply text-primary-foreground shadow-glow hover:opacity-90 active:scale-[0.98];
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-md border border-border bg-secondary px-4 py-2 text-sm font-medium text-secondary-foreground transition-all hover:bg-muted active:scale-[0.98];
+>>>>>>> 0e844a61 (first commit)
   }
 
   .input-field {
@@ -273,6 +358,7 @@
   }
 
   .nav-item {
+<<<<<<< HEAD
     @apply flex items-center gap-3 rounded-md px-3 py-2 text-sm text-muted-foreground transition-all duration-300 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground;
   }
 
@@ -300,6 +386,13 @@
     background-color: hsl(var(--primary));
     box-shadow: 0 0 12px hsl(var(--primary) / 0.7);
     transition: all 0.3s ease;
+=======
+    @apply flex items-center gap-3 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground;
+  }
+
+  .nav-item-active {
+    @apply bg-sidebar-accent text-primary;
+>>>>>>> 0e844a61 (first commit)
   }
 
   /* Animations */
@@ -321,6 +414,7 @@
     }
   }
 
+<<<<<<< HEAD
   @keyframes price-recalc-glow {
     0% {
       box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.16), 0 0 0 rgba(34, 211, 238, 0.2);
@@ -363,6 +457,8 @@
     }
   }
 
+=======
+>>>>>>> 0e844a61 (first commit)
   .animate-fade-in {
     animation: fade-in 0.3s ease-out;
   }
@@ -370,6 +466,7 @@
   .animate-slide-up {
     animation: slide-up 0.3s ease-out;
   }
+<<<<<<< HEAD
 
   .animate-price-recalc-glow {
     animation: price-recalc-glow 300ms ease-out;
@@ -509,4 +606,6 @@
   .step-number-pending {
     @apply bg-secondary text-muted-foreground border border-border;
   }
+=======
+>>>>>>> 0e844a61 (first commit)
 }

@@ -2,7 +2,11 @@
 // INTERNAL PORTAL TYPES
 // ===========================================
 
+<<<<<<< HEAD
 import type { AnalyzedFile, CustomerInfo, SlicerData } from './customer';
+=======
+import type { AnalyzedFile, CustomerInfo } from './customer';
+>>>>>>> 0e844a61 (first commit)
 
 // Internal quote status
 export type InternalQuoteStatus = 
@@ -33,12 +37,16 @@ export interface InternalJobItemConfig {
 
 // Internal pricing with overrides
 export interface InternalPricing {
+<<<<<<< HEAD
   /** Flat margin amount used by newer internal UI; margin_price kept for the pricing-engine shape */
   margin?: number;
+=======
+>>>>>>> 0e844a61 (first commit)
   calculatedPrice: number;
   overridePrice?: number;
   finalPrice: number;
   breakdown: {
+<<<<<<< HEAD
     material_cost: number;
     machineTime_price: number;
     support_cost: number;
@@ -53,6 +61,28 @@ export interface InternalPricing {
 // before one is available); kept as a named re-export so existing internal
 // code doesn't need to change its imports.
 export type SlicerOutput = SlicerData;
+=======
+    materialCost: number;
+    machineTimeCost: number;
+    supportCost: number;
+    laborCost: number;
+    overheadCost: number;
+  };
+  margin: number;
+  marginPercent: number;
+}
+
+// Mock slicer output
+export interface SlicerOutput {
+  printTimeSeconds: number;
+  filamentGrams: number;
+  filamentMeters: number;
+  layers: number;
+  supportVolumeMm3: number;
+  infillVolumeMm3: number;
+  shellVolumeMm3: number;
+}
+>>>>>>> 0e844a61 (first commit)
 
 // Internal quote item
 export interface InternalQuoteItem {

@@ -1,6 +1,6 @@
 import { Suspense, useRef, useState, useEffect } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
-import { OrbitControls, GizmoHelper, GizmoViewcube, GizmoViewport, Center, Environment } from '@react-three/drei';
+import { OrbitControls, GizmoHelper, GizmoViewcube, Center, Environment } from '@react-three/drei';
 import { Box, Circle, Info } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { STLModel, PlaceholderModel } from './STLModel';
@@ -93,12 +93,12 @@ export function ThreeModelViewer({
   return (
     <div className={cn('relative rounded-lg overflow-hidden', className)}>
       {/* 3D Canvas */}
-      <div className="w-full aspect-[4/3] bg-secondary/60">
+      <div className="w-full aspect-[4/3] bg-[#1a1a1a]">
         <Canvas
           shadows
           camera={{ position: [3, 2, 3], fov: 45 }}
           gl={{ antialias: true, alpha: true }}
-          style={{ background: 'transparent' }}
+          style={{ background: '#1a1a1a' }}
         >
           <Suspense fallback={null}>
             {/* Lighting */}
@@ -129,9 +129,6 @@ export function ThreeModelViewer({
                 strokeColor="#555"
                 hoverColor="#10b981"
               />
-              <group position={[-1.5, -1.5, 0]} scale={0.6}>
-                <GizmoViewport axisColors={['#ff3366', '#33ff66', '#3366ff']} labelColor="white" />
-              </group>
             </GizmoHelper>
 
             {/* Camera controller for orientation */}
@@ -145,10 +142,10 @@ export function ThreeModelViewer({
         <button
           onClick={() => setIsWireframe(false)}
           className={cn(
-            'w-10 h-10 rounded-xl flex items-center justify-center transition-all shadow-sm',
+            'w-10 h-10 rounded-lg flex items-center justify-center transition-colors',
             !isWireframe
-              ? 'bg-primary text-primary-foreground shadow-glow scale-105'
-              : 'bg-secondary/90 text-muted-foreground hover:bg-secondary hover:text-foreground'
+              ? 'bg-[#333] text-white'
+              : 'bg-[#222] text-gray-500 hover:bg-[#2a2a2a]'
           )}
           title="Solid View"
         >
@@ -157,10 +154,10 @@ export function ThreeModelViewer({
         <button
           onClick={() => setIsWireframe(true)}
           className={cn(
-            'w-10 h-10 rounded-xl flex items-center justify-center transition-all shadow-sm',
+            'w-10 h-10 rounded-lg flex items-center justify-center transition-colors',
             isWireframe
-              ? 'bg-primary text-primary-foreground shadow-glow scale-105'
-              : 'bg-secondary/90 text-muted-foreground hover:bg-secondary hover:text-foreground'
+              ? 'bg-[#333] text-white'
+              : 'bg-[#222] text-gray-500 hover:bg-[#2a2a2a]'
           )}
           title="Wireframe View"
         >

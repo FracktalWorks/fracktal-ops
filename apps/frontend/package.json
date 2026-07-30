@@ -42,7 +42,10 @@
     "@react-three/drei": "^9.122.0",
     "@react-three/fiber": "^8.18.0",
     "@tanstack/react-query": "^5.83.0",
+<<<<<<< HEAD
     "axios": "^1.16.1",
+=======
+>>>>>>> 0e844a61 (first commit)
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",

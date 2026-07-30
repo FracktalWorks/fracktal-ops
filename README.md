@@ -9,6 +9,7 @@ A fully automated, ultra-accurate quoting system for Fracktal Works that generat
 ```
 fracktal-quotes/
 ├── apps/
+<<<<<<< HEAD
 │   ├── frontend/          # React + Vite + Tailwind
 │   ├── backend/           # FastAPI (Python) + Prisma/Postgres
 │   ├── slicer-service/    # CuraEngine microservice
@@ -21,10 +22,25 @@ Each app manages its own dependencies independently (no root npm workspace) —
 `apps/frontend` via npm, `apps/backend`/`apps/dfm`/`apps/slicer-service` via
 `uv`. See `CLAUDE.md` for per-app run/test commands.
 
+=======
+│   ├── frontend/          # React + Vite + Tailwind (ACTIVE)
+│   ├── backend/           # FastAPI (Python) - TODO
+│   ├── slicer-service/    # CuraEngine microservice - TODO
+│   └── pricing-engine/    # TypeScript pricing sandbox - TODO
+├── packages/
+│   ├── types/             # Shared TypeScript types - TODO
+│   └── utils/             # Shared utilities - TODO
+├── infra/
+│   └── docker/            # Docker configs - TODO
+└── scripts/               # Dev automation - TODO
+```
+
+>>>>>>> 0e844a61 (first commit)
 ## 🚀 Quick Start
 
 ### Prerequisites
 
+<<<<<<< HEAD
 - Node.js >= 18, npm >= 9 (frontend)
 - Python >= 3.11, [uv](https://docs.astral.sh/uv/) (backend, dfm, slicer-service)
 
@@ -45,6 +61,33 @@ Each is a `uv`-managed Python project:
 cd apps/backend   # or apps/dfm, apps/slicer-service
 uv sync
 uv run uvicorn main:app --reload --port 8001   # port varies per service, see CLAUDE.md
+=======
+- Node.js >= 18
+- npm >= 9
+
+### Development
+
+```bash
+# Install dependencies
+npm install
+
+# Start frontend dev server
+npm run dev
+
+# Build for production
+npm run build
+```
+
+### Frontend Only
+
+```bash
+# Navigate to frontend
+cd apps/frontend
+
+# Install and run
+npm install
+npm run dev
+>>>>>>> 0e844a61 (first commit)
 ```
 
 ## 🔧 Tech Stack
@@ -57,17 +100,29 @@ uv run uvicorn main:app --reload --port 8001   # port varies per service, see CL
 | State | Zustand |
 | Routing | React Router v6 |
 
+<<<<<<< HEAD
 ## 📦 Apps
 
 - `apps/frontend` - React frontend
 - `apps/backend` - FastAPI backend
 - `apps/slicer-service` - CuraEngine slicer microservice
 - `apps/dfm` - Design-for-Manufacturing analysis service
+=======
+## 📦 Workspaces
+
+This is a monorepo managed with npm workspaces.
+
+- `apps/frontend` - React frontend (active)
+- `apps/backend` - FastAPI backend (planned)
+- `apps/slicer-service` - Slicer microservice (planned)
+- `apps/pricing-engine` - Pricing sandbox (planned)
+>>>>>>> 0e844a61 (first commit)
 
 ## 📄 License
 
 MIT © Fracktal Works
 
+<<<<<<< HEAD
 ---
 
 ## 📋 Product Requirements Document (PRD)
@@ -178,3 +233,5 @@ MIT © Fracktal Works
    - **Approves** → Active orders
    - **Rejects** → Redirect to helpline
 7. Final updated quotation is updated in DB
+=======
+>>>>>>> 0e844a61 (first commit)

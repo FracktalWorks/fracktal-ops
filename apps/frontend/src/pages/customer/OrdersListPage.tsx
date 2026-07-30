@@ -1,31 +1,23 @@
-import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight } from 'lucide-react';
+import { useCustomerJobStore } from '@/store/customerJobStore';
+import { Package, Clock, CheckCircle, Truck, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useAuthStore } from '@/store/authStore';
 
-const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-
-const statusConfig: Record<string, { label: string; icon: any; color: string }> = {
-  placed: {
-    label: 'Placed',
+const statusConfig = {
+  pending: {
+    label: 'Pending',
+    icon: Clock,
+    color: 'bg-yellow-100 text-yellow-800',
+  },
+  confirmed: {
+    label: 'Confirmed',
     icon: CheckCircle,
-    color: 'bg-green-100 text-green-800',
+    color: 'bg-blue-100 text-blue-800',
   },
   in_production: {
     label: 'In Production',
     icon: Package,
     color: 'bg-purple-100 text-purple-800',
-  },
-  quality_check: {
-    label: 'Quality Check',
-    icon: CheckCircle,
-    color: 'bg-yellow-100 text-yellow-800',
-  },
-  ready: {
-    label: 'Ready',
-    icon: Package,
-    color: 'bg-blue-100 text-blue-800',
   },
   shipped: {
     label: 'Shipped',
@@ -37,198 +29,63 @@ const statusConfig: Record<string, { label: string; icon: any; color: string }> 
     icon: CheckCircle,
     color: 'bg-green-100 text-green-800',
   },
+  cancelled: {
+    label: 'Cancelled',
+    icon: XCircle,
+    color: 'bg-red-100 text-red-800',
+  },
 };
-
-interface OrderItem {
-  id: string;
-  fileName: string;
-  quantity: number;
-}
-
-interface Order {
-  id: string;
-  orderNumber: string;
-  status: string;
-  totalAmount: number;
-  placedAt: string;
-  items: OrderItem[];
-  projectName?: string;
-}
 
 export default function OrdersListPage() {
   const navigate = useNavigate();
-  const { user } = useAuthStore();
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const fetchOrders = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      // We want to fetch all orders EXCEPT 'confirmed' (which are basically draft quotes)
-      // Since the backend doesn't support 'not_status' filtering easily, we'll fetch all and filter in JS.
-      // Alternatively, we could fetch by the user ID.
-      // For now, let's fetch all and filter out 'confirmed'.
-      
-      const res = await fetch(`${BACKEND}/api/customers/orders/all?limit=200`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      
-      // Filter out 'confirmed' and 'draft' orders, and only show orders belonging to the current user if authenticated
-      const validOrders = (data.orders || []).filter((o: any) => {
-        if (o.status === 'confirmed' || o.status === 'draft') return false;
-        // If user is logged in, only show their orders. If not, show all (for testing/demo)
-        // Ideally the backend should filter this based on auth token.
-        if (user && o.userId && o.userId !== user.id) return false;
-        return true;
-      });
-      
-      setOrders(validOrders);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load orders');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchOrders();
-  }, [user]);
-
-  if (loading) {
-    return (
-      <div className="max-w-4xl mx-auto flex flex-col items-center justify-center py-24 text-muted-foreground">
-        <Loader2 className="h-8 w-8 animate-spin mb-4" />
-        <p>Loading your orders...</p>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="max-w-4xl mx-auto">
-        <div className="group relative rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-destructive/30 p-8 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] overflow-hidden animate-fade-in">
-          {/* Background glow */}
-          <div className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 h-32 w-32 rounded-full bg-destructive/15 blur-[60px]" />
-
-          <div className="relative z-10 flex flex-col items-center gap-3">
-            <div className="relative mb-1">
-              <div className="absolute inset-0 rounded-xl bg-destructive/20 blur-lg animate-pulse" />
-              <div className="relative flex h-14 w-14 items-center justify-center rounded-xl bg-destructive/10 border border-destructive/30">
-                <AlertCircle className="h-7 w-7 text-destructive" />
-              </div>
-            </div>
-
-            <h3 className="text-lg font-bold text-foreground">Failed to Load Orders</h3>
-            <p className="text-sm text-muted-foreground max-w-sm">{error}</p>
-
-            <button
-              onClick={fetchOrders}
-              className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm gradient-primary text-primary-foreground shadow-glow hover:shadow-[0_0_25px_hsl(var(--primary)/0.5)] hover:scale-[1.03] active:scale-[0.97] transition-all duration-300"
-            >
-              <RefreshCw className="h-4 w-4" />
-              Try Again
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const { orders } = useCustomerJobStore();
 
   if (orders.length === 0) {
     return (
-      <div className="py-6 w-full">
-        <div className="group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-border/80 p-10 sm:p-16 text-center shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
-          {/* Background ambient neon orbs */}
-          <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
-          <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-accent/20 blur-[80px] transition-all duration-700 group-hover:bg-accent/30 group-hover:scale-125 opacity-40" />
-
-          {/* Glowing decorative grid pattern */}
-          <div className="absolute inset-0 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:24px_24px] pointer-events-none opacity-50" />
-
-          <div className="relative z-10 flex flex-col items-center">
-            {/* Multi-layered neon pulsing icon container */}
-            <div className="relative mb-6">
-              <div className="absolute inset-0 rounded-2xl bg-primary/20 blur-xl transition-all duration-500 group-hover:bg-primary/40" />
-              <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-card via-card/90 to-secondary border border-primary/30 shadow-[0_0_25px_hsl(var(--primary)/0.15)] transition-transform duration-500">
-                <Package className="h-9 w-9 text-primary drop-shadow-[0_0_10px_hsl(var(--primary)/0.5)] transition-transform duration-300" />
-              </div>
-            </div>
-
-            {/* Typography */}
-            <h2 className="text-2xl font-extrabold text-foreground tracking-tight mb-2 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
-              No Orders Placed Yet
-            </h2>
-            <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
-              You haven't submitted any manufacturing orders yet. Get an instant quote on your 3D models to start production.
-            </p>
-
-            {/* Interactive Action Button */}
-            <button
-              onClick={() => navigate('/')}
-              className="btn-3d group/btn relative inline-flex items-center gap-3 px-8 py-3.5 rounded-2xl font-semibold text-sm transition-all duration-300 shadow-[0_0_25px_hsl(var(--primary)/0.3)] hover:shadow-[0_0_35px_hsl(var(--primary)/0.5)] hover:scale-105 active:scale-95 overflow-hidden border border-primary/40 bg-gradient-to-r from-primary via-primary to-primary/90 text-primary-foreground"
-            >
-              <span>Get an Instant Quote</span>
-              <ChevronRight className="h-4 w-4 transition-transform duration-300 group-hover/btn:translate-x-1" />
-            </button>
-          </div>
+      <div className="max-w-2xl mx-auto text-center py-16">
+        <div className="w-20 h-20 mx-auto bg-[#1a1a1a] rounded-full flex items-center justify-center mb-4">
+          <Package className="h-10 w-10 text-gray-600" />
         </div>
+        <h1 className="text-2xl font-bold text-white mb-2">No orders yet</h1>
+        <p className="text-gray-400 mb-6">
+          Your orders will appear here once you place them
+        </p>
+        <button
+          onClick={() => navigate('/')}
+          className="px-6 py-2.5 bg-primary text-primary-foreground rounded-lg font-medium hover:opacity-90 transition-all"
+        >
+          Get a Quote
+        </button>
       </div>
     );
   }
 
   return (
     <div className="max-w-4xl mx-auto">
-      {/* Simple Header Card */}
-      <div className="sticky top-4 z-30 mb-6 transition-all duration-300">
-        <div className="rounded-2xl bg-card border border-border p-6 shadow-sm hover:border-primary/60 transition-colors duration-300">
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">My Orders</h1>
-              <p className="text-sm text-muted-foreground mt-1">
-                Track your orders and view details
-              </p>
-            </div>
-            <button
-              onClick={fetchOrders}
-              disabled={loading}
-              className="px-4 py-2 text-sm rounded-xl transition-all shadow-sm flex items-center gap-2 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
-            >
-              <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
-              Refresh
-            </button>
-          </div>
-        </div>
+      <div className="mb-6">
+        <h1 className="text-2xl font-bold text-white">My Orders</h1>
+        <p className="text-sm text-gray-400 mt-1">
+          Track your orders and view details
+        </p>
       </div>
 
       <div className="space-y-4">
         {orders.map((order) => {
-          const status = statusConfig[order.status] ?? {
-            label: order.status.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
-            icon: Clock,
-            color: 'bg-secondary text-foreground',
-          };
+          const status = statusConfig[order.status];
           const StatusIcon = status.icon;
-          const itemCount = order.items?.length || 0;
 
           return (
             <div
               key={order.id}
               onClick={() => navigate(`/order/${order.id}`)}
-              className="bg-card rounded-xl border border-border p-5 hover:shadow-elevated hover:border-primary/50 transition-all cursor-pointer shadow-card"
+              className="bg-[#1a1a1a] rounded-lg border border-[#333] p-4 hover:shadow-md transition-shadow cursor-pointer"
             >
               <div className="flex items-start justify-between mb-3">
                 <div>
-                  <p className="font-mono text-sm font-semibold text-foreground">
+                  <p className="font-mono text-sm font-semibold text-white">
                     {order.orderNumber}
                   </p>
-                  {order.projectName && (
-                    <p className="text-xs font-semibold text-primary mt-1">
-                      {order.projectName}
-                    </p>
-                  )}
-                  <p className="text-xs text-muted-foreground mt-1">
+                  <p className="text-xs text-gray-400 mt-1">
                     Placed on {new Date(order.placedAt).toLocaleDateString('en-IN', {
                       day: 'numeric',
                       month: 'short',
@@ -238,7 +95,7 @@ export default function OrdersListPage() {
                 </div>
                 <span
                   className={cn(
-                    'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5 shadow-sm border border-border/40',
+                    'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5',
                     status.color
                   )}
                 >
@@ -247,12 +104,12 @@ export default function OrdersListPage() {
                 </span>
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-border">
-                <div className="text-sm text-muted-foreground font-medium">
-                  {itemCount} {itemCount === 1 ? 'item' : 'items'}
+              <div className="flex items-center justify-between pt-3 border-t border-[#333]">
+                <div className="text-sm text-gray-400">
+                  {order.items.length} {order.items.length === 1 ? 'item' : 'items'}
                 </div>
-                <div className="text-lg font-bold text-foreground font-mono">
-                  ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                <div className="text-lg font-bold text-white">
+                  ₹{order.total.toLocaleString('en-IN')}
                 </div>
               </div>
             </div>

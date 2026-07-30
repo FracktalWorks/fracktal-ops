@@ -1,5 +1,8 @@
 import type { Config } from "tailwindcss";
+<<<<<<< HEAD
 import tailwindcssAnimate from "tailwindcss-animate";
+=======
+>>>>>>> 0e844a61 (first commit)
 
 export default {
   darkMode: ["class"],
@@ -15,7 +18,11 @@ export default {
     },
     extend: {
       fontFamily: {
+<<<<<<< HEAD
         sans: ['Montserrat', 'system-ui', 'sans-serif'],
+=======
+        sans: ['Inter', 'system-ui', 'sans-serif'],
+>>>>>>> 0e844a61 (first commit)
         mono: ['JetBrains Mono', 'monospace'],
       },
       colors: {
@@ -75,9 +82,12 @@ export default {
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
+<<<<<<< HEAD
         xl: "var(--radius)",
         "2xl": "var(--radius)",
         "3xl": "var(--radius)",
+=======
+>>>>>>> 0e844a61 (first commit)
       },
       keyframes: {
         "accordion-down": {
@@ -124,10 +134,13 @@ export default {
           "0%, 100%": { transform: "translateY(0)" },
           "50%": { transform: "translateY(-5px)" },
         },
+<<<<<<< HEAD
         "blink-fast": {
           "0%, 100%": { opacity: "1" },
           "50%": { opacity: "0.2" },
         },
+=======
+>>>>>>> 0e844a61 (first commit)
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
@@ -141,9 +154,16 @@ export default {
         "spin-slow": "spin-slow 8s linear infinite",
         "shimmer": "shimmer 2s linear infinite",
         "float": "float 3s ease-in-out infinite",
+<<<<<<< HEAD
         "blink-fast": "blink-fast 1s ease-in-out infinite",
       },
     },
   },
   plugins: [tailwindcssAnimate],
+=======
+      },
+    },
+  },
+  plugins: [require("tailwindcss-animate")],
+>>>>>>> 0e844a61 (first commit)
 } satisfies Config;

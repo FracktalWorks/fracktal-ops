@@ -1,11 +1,10 @@
-import { useEffect, useState, useMemo } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
-import { useProjectStore } from '@/store/projectStore';
 import { useUIStore } from '@/store/uiStore';
-import { useAdminStore } from '@/store/adminStore';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
-import { CreditCard,
+import {
+  CreditCard,
   ArrowRight,
   ArrowLeft,
   Truck,
@@ -15,25 +14,8 @@ import { CreditCard,
   Building2,
   Check,
   AlertCircle,
-  Trash2,
 } from 'lucide-react';
-import { uploadFiles } from '@/lib/api';
-import axios from 'axios';
 import { cn } from '@/lib/utils';
-import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
-import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog';
-import { ModelViewer } from '@/components/quote/ModelViewer';
-
-const inputShellClass =
-  'w-full rounded-xl border border-border/70 bg-background/70 px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-0';
-
-const labelClass = 'text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground';
 
 const deliveryOptions = [
   {
@@ -72,14 +54,8 @@ interface FormErrors {
 
 export default function CheckoutPage() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const orderId = searchParams.get('orderId');
-  const { cart, getCartTotal, placeOrderWithCheckout, removeFromCart, clearCart, currentJob } = useCustomerJobStore();
+  const { cart, getCartTotal, setCheckoutInfo, placeOrder } = useCustomerJobStore();
   const { addNotification } = useUIStore();
-  const { infillOptions, precisionOptions } = useAdminStore();
-
-  const [fetchedOrder, setFetchedOrder] = useState<any>(null);
-  const [isFetchingOrder, setIsFetchingOrder] = useState(false);
 
   const [customer, setCustomer] = useState<CustomerInfo>({
     fullName: '',
@@ -108,303 +84,16 @@ export default function CheckoutPage() {
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  useEffect(() => {
-    // Only redirect home if no orderId AND cart is empty
-    if (!orderId && cart.length === 0 && !isSubmitting) {
-      navigate('/');
-    }
-  }, [cart.length, isSubmitting, navigate, orderId]);
-
-  useEffect(() => {
-    if (orderId) {
-      const fetchOrder = async () => {
-        try {
-          setIsFetchingOrder(true);
-          const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-          const res = await axios.get(`${BACKEND}/api/customers/orders/${orderId}`);
-          setFetchedOrder(res.data);
-          
-          if (res.data.customer) {
-            setCustomer({
-              fullName: res.data.customer.name || '',
-              company: res.data.customer.company || '',
-              email: res.data.customer.email || '',
-              phone: res.data.customer.phone || '',
-            });
-            if (res.data.customer.address) {
-              setDelivery(prev => ({
-                ...prev,
-                address: {
-                  ...prev.address,
-                  line1: res.data.customer.address || '',
-                  city: res.data.customer.city || '',
-                  state: res.data.customer.state || '',
-                  postalCode: res.data.customer.pincode || '',
-                }
-              }));
-            }
-          }
-        } catch (err) {
-          console.error('Failed to fetch order', err);
-          addNotification({
-            type: 'error',
-            title: 'Error',
-            message: 'Failed to load order details.',
-          });
-        } finally {
-          setIsFetchingOrder(false);
-        }
-      };
-      fetchOrder();
-    }
-  }, [orderId, addNotification]);
-
-  if (!orderId && cart.length === 0) {
+  // Redirect if cart is empty
+  if (cart.length === 0) {
+    navigate('/cart');
     return null;
   }
 
-  interface CheckoutDisplayItem {
-    id: string;
-    name: string;
-    quantity: number;
-    material: string;
-    color: string;
-    totalPrice: number;
-    fileUrl?: string;
-    fileId?: string;
-    configFileUrl?: string;
-    cartFileUrl?: string;
-    liveFileUrl?: string;
-    rawFile?: File;
-  }
-
-  // Component that resolves 3D model URL asynchronously with multiple fallbacks
-  function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
-    const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
-    const [is3DActive, setIs3DActive] = useState(false);
-
-    useEffect(() => {
-      let cancelled = false;
-
-      // Try sync sources first
-      const syncUrl =
-        getCleanModelUrl(item.configFileUrl) ||
-        getCleanModelUrl(item.liveFileUrl) ||
-        getCleanModelUrl(item.cartFileUrl) ||
-        (item.rawFile ? URL.createObjectURL(item.rawFile) : null);
-
-      console.log('[CheckoutItemThumbnail] Sync URL resolved:', syncUrl, 'from sources:', item);
-
-      if (syncUrl) {
-        setResolvedUrl(syncUrl);
-        return;
-      }
-
-      // Async fallback: try IndexedDB LocalFileCache
-      if (item.fileId) {
-        console.log('[CheckoutItemThumbnail] Trying IndexedDB fallback for fileId:', item.fileId);
-        LocalFileCache.getFile(item.fileId).then((cachedFile) => {
-          if (cancelled) return;
-          console.log('[CheckoutItemThumbnail] IndexedDB returned:', cachedFile);
-          if (cachedFile) {
-            const blobUrl = URL.createObjectURL(cachedFile);
-            setResolvedUrl(blobUrl);
-          }
-        }).catch((e) => {
-          console.error('[CheckoutItemThumbnail] IndexedDB error:', e);
-        });
-      }
-
-      return () => { cancelled = true; };
-    }, [item.configFileUrl, item.liveFileUrl, item.cartFileUrl, item.rawFile, item.fileId]);
-
-    if (resolvedUrl) {
-      return (
-        <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
-          <DialogTrigger asChild>
-            <div className="h-full w-full cursor-pointer hover:opacity-80 transition-opacity">
-              <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full" onClick={() => setIs3DActive(true)} />
-            </div>
-          </DialogTrigger>
-          <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
-            <div className="grid md:grid-cols-[1.5fr_1fr] h-[85vh] md:h-[600px]">
-              {/* Left: 3D Viewer */}
-              <div className="relative bg-secondary/10 h-full border-r border-border/50 flex items-center justify-center">
-                <ModelViewer
-                  className="w-full h-full"
-                  fileUrl={resolvedUrl}
-                  fileName={item.name}
-                  onClose={() => setIs3DActive(false)}
-                />
-              </div>
-              
-              {/* Right: Info */}
-              <div className="p-6 flex flex-col gap-6 overflow-y-auto">
-                <div>
-                  <DialogTitle className="text-xl font-bold mb-2">{item.name}</DialogTitle>
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    <span className="px-2.5 py-1 rounded-md bg-primary/10 text-primary font-medium border border-primary/20">
-                      {item.material}
-                    </span>
-                  </div>
-                </div>
-                
-                <div className="space-y-4">
-                  <h4 className="text-sm font-bold border-b border-border/50 pb-2 flex items-center gap-2">
-                    <Package className="h-4 w-4 text-primary" /> Configuration
-                  </h4>
-                  <div className="grid grid-cols-2 gap-4 text-sm bg-secondary/20 p-4 rounded-xl">
-                    <div>
-                      <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Quantity</span>
-                      <span className="font-semibold">{item.quantity}x</span>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Color</span>
-                      <span className="font-semibold flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-full inline-block border border-border/60 shadow-sm" style={{ backgroundColor: item.color === 'Black' ? '#222' : item.color === 'White' ? '#fff' : item.color }}></span>
-                        {item.color}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-auto pt-6 border-t border-border/50">
-                  <div className="flex justify-between items-center bg-primary/5 p-4 rounded-xl border border-primary/10">
-                    <span className="text-sm font-bold text-foreground uppercase tracking-wider">Total Price</span>
-                    <span className="text-2xl font-black text-primary">₹{item.totalPrice?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-      );
-    }
-    
-    // If no URL could be resolved (e.g. legacy fetched order without file data),
-    // simply return the original cube icon without any interactive wrapper
-    return <Package className="h-8 w-8" />;
-  }
-
-  const displayItems: CheckoutDisplayItem[] = orderId && fetchedOrder
-    ? fetchedOrder.items.map((i: any) => {
-        // Get the file URL from the nested jobItem → file relation
-        // Try all possible field names from the backend response
-        const rawUrl = i.jobItem?.file?.fileUrl 
-          || i.jobItem?.file?.url 
-          || i.fileUrl 
-          || (i.folderPath && i.folderPath.length > 0 ? i.folderPath : null);
-        
-        // For orders where the backend has no file URL, try to find it from the
-        // current in-memory job (which still has rawFile / live blob URLs)
-        const liveJobItem = currentJob?.items.find(j => {
-          // Match by jobItemId if available
-          if (i.jobItemId && j.id === i.jobItemId) return true;
-          // Fall back to matching by filename
-          const itemName = i.fileName?.replace(/\.[^/.]+$/, '');
-          const jobName = j.file.name.replace(/\.[^/.]+$/, '');
-          return itemName === jobName;
-        });
-
-        const resolvedConfigUrl = rawUrl ? getCleanModelUrl(rawUrl) || rawUrl : undefined;
-        const liveUrl = liveJobItem ? (getCleanModelUrl(liveJobItem.file.url) || liveJobItem.config.fileUrl) : undefined;
-
-        return {
-          id: i.id,
-          name: i.fileName,
-          quantity: i.quantity,
-          material: i.materialName || 'Unknown',
-          color: i.color || 'White',
-          totalPrice: i.totalPrice,
-          configFileUrl: resolvedConfigUrl || liveUrl,
-          fileId: i.jobItem?.file?.id || liveJobItem?.file.id || i.jobItemId,
-          rawFile: liveJobItem?.file.rawFile,
-        };
-      })
-    : cart.map(i => ({
-        id: i.jobItemId,
-        name: i.jobItem.file.name.replace(/\.[^/.]+$/, ''),
-        quantity: i.quantity,
-        material: i.jobItem.config.materialId || 'Unknown',
-        color: i.jobItem.config.color || 'White',
-        totalPrice: i.totalPrice,
-        // Pass all possible URL sources for the component to resolve async
-        fileId: i.jobItem.file.id,
-        configFileUrl: i.jobItem.config.fileUrl,
-        cartFileUrl: i.jobItem.file.url,
-        liveFileUrl: currentJob?.items.find(j => j.id === i.jobItemId)?.file.url,
-        rawFile: currentJob?.items.find(j => j.id === i.jobItemId)?.file.rawFile || i.jobItem.file.rawFile,
-      }));
-
-  const subtotal = orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
+  const subtotal = getCartTotal();
   const selectedDelivery = deliveryOptions.find((d) => d.method === delivery.method)!;
   const tax = subtotal * 0.18;
   const total = subtotal + selectedDelivery.cost + tax;
-
-  const handleRemoveItem = async (itemId: string, itemName: string) => {
-    if (orderId && fetchedOrder) {
-      try {
-        const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
-        await axios.delete(`${BACKEND_URL}/customers/orders/${orderId}/items/${itemId}`);
-        addNotification({
-          type: 'success',
-          title: 'Removed from order',
-          message: `${itemName} was removed successfully.`,
-        });
-        
-        // Re-fetch the order to update UI
-        setIsFetchingOrder(true);
-        const res = await axios.get(`${BACKEND_URL}/customers/orders/${orderId}`);
-        setFetchedOrder(res.data);
-        setIsFetchingOrder(false);
-      } catch (error) {
-        console.error('Failed to remove item from order:', error);
-        addNotification({
-          type: 'error',
-          title: 'Error',
-          message: 'Failed to remove item from the order.',
-        });
-      }
-      return;
-    }
-
-    const itemExists = cart.some((item) => item.jobItemId === itemId);
-
-    if (!itemExists) {
-      addNotification({
-        type: 'error',
-        title: 'Item not found',
-        message: 'This part is no longer in the cart.',
-      });
-      return;
-    }
-
-    removeFromCart(itemId);
-    addNotification({
-      type: 'success',
-      title: 'Removed from cart',
-      message: `${itemName} was removed successfully.`,
-    });
-  };
-
-  const handleClearCart = () => {
-    if (cart.length === 0) {
-      addNotification({
-        type: 'warning',
-        title: 'Cart already empty',
-        message: 'There is nothing left to clear.',
-      });
-      return;
-    }
-
-    clearCart();
-    addNotification({
-      type: 'info',
-      title: 'Cart cleared',
-      message: 'All items were removed from the cart.',
-    });
-    navigate('/');
-  };
 
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
@@ -415,10 +104,14 @@ export default function CheckoutPage() {
 
     if (!customer.email.trim()) {
       newErrors.email = 'Email is required';
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)) {
+      newErrors.email = 'Invalid email address';
     }
 
     if (!customer.phone.trim()) {
       newErrors.phone = 'Phone number is required';
+    } else if (!/^[+]?[\d\s-]{10,}$/.test(customer.phone)) {
+      newErrors.phone = 'Invalid phone number';
     }
 
     if (delivery.method === 'courier') {
@@ -452,300 +145,191 @@ export default function CheckoutPage() {
 
     setIsSubmitting(true);
 
-    try {
-      // 1. Gather files from cart
-      const filesToUpload: File[] = [];
-      console.log("Cart contents during checkout:", cart);
-      
-      cart.forEach((item) => {
-        console.log("Checking item file:", item.jobItem.file);
-        if (item.jobItem.file.rawFile && item.jobItem.file.url.startsWith('blob:')) {
-          filesToUpload.push(item.jobItem.file.rawFile);
-        }
+    // Save checkout info
+    setCheckoutInfo({
+      customer,
+      delivery,
+      payment,
+      notes,
+    });
+
+    // Simulate API call
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    // Place order
+    const order = placeOrder();
+
+    if (order) {
+      addNotification({
+        type: 'success',
+        title: 'Order Placed!',
+        message: `Your order ${order.orderNumber} has been placed successfully`,
       });
-      
-      console.log("Files collected to upload (only local blobs):", filesToUpload);
-
-      // 2. Upload if there are any
-      const uploadedFileUrls: Record<string, string> = {};
-      if (filesToUpload.length > 0) {
-        const uploadRes = await uploadFiles(filesToUpload);
-        uploadRes.files.forEach(f => {
-          uploadedFileUrls[f.original_name] = f.url;
-        });
-      }
-
-      const { projects, updateProject } = useProjectStore.getState();
-      const currentProject = projects.find((p) => p.id === currentJob?.id);
-      const activeProjectName = currentProject?.name;
-      const checkoutProjectName = activeProjectName || fetchedOrder?.projectName;
-      // Use backendId if the project has been synced, otherwise the local id
-      const checkoutProjectId = currentProject?.backendId || currentProject?.id || undefined;
-
-      // 3. POST customer details + cart to backend
-      const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
-        const checkoutPayload = {
-          orderId: orderId || undefined,
-          customer,
-          delivery,
-          payment,
-          notes,
-          projectName: checkoutProjectName,
-          projectId: checkoutProjectId,
-          cart: orderId ? [] : cart.map((item) => {
-          const originalName = item.jobItem.file.name;
-          const fileNameWithoutExt = originalName.replace(/\.[^/.]+$/, '');
-          // If the file was just uploaded, we have a URL from the response.
-          // Otherwise check config.fileUrl (persistent URL) or file.url
-          const persistentUrl = (item.jobItem.config as any).fileUrl || item.jobItem.file.url;
-          const folderPath = uploadedFileUrls[originalName] || (persistentUrl?.startsWith('http') ? persistentUrl : undefined);
-          
-          const selectedInfill = item.jobItem.config.infillOptionId
-            ? infillOptions.find((o) => o.id === item.jobItem.config.infillOptionId)
-            : null;
-          const selectedPrecision = item.jobItem.config.precisionOptionId
-            ? precisionOptions.find((o) => o.id === item.jobItem.config.precisionOptionId)
-            : null;
-
-          return {
-            jobItemId:  item.jobItemId,
-            quantity:   item.quantity,
-            unitPrice:  item.unitPrice,
-            totalPrice: item.totalPrice,
-            fileName:   fileNameWithoutExt,
-            materialId: item.jobItem.config.materialId,
-            materialName: item.jobItem.config.materialId, 
-            color:      item.jobItem.config.color,
-            folderPath: folderPath,
-            infillOptionId: item.jobItem.config.infillOptionId || null,
-            precisionOptionId: item.jobItem.config.precisionOptionId || null,
-            infillLabel: selectedInfill
-              ? `${selectedInfill.name} (${selectedInfill.percent}%)`
-              : item.jobItem.config.infillPercent != null ? `Custom (${item.jobItem.config.infillPercent}%)` : null,
-            precisionLabel: selectedPrecision
-              ? selectedPrecision.name
-              : null,
-          };
-        }),
-      };
-
-      const { data: apiOrder } = await axios.post(
-        `${BACKEND_URL}/customers/checkout`,
-        checkoutPayload,
-      );
-      console.log('Order saved to backend:', apiOrder);
-
-      // 4. Update local project status to 'ordered' immediately for instant UI feedback
-      if (currentProject?.id) {
-        updateProject(currentProject.id, { status: 'ordered' });
-      }
-
-      // 5. Place order in local store (for UI / order detail page)
-      const order = placeOrderWithCheckout({
-        customer,
-        delivery,
-        payment,
-        notes,
-      });
-
-      if (order || orderId) {
-        addNotification({
-          type: 'success',
-          title: 'Order Placed!',
-          message: `Your order ${apiOrder.orderNumber || (order && order.orderNumber) || ''} has been placed successfully`,
-        });
-        if (orderId) clearCart();
-        navigate('/orders');
-        return;
-      }
-
-
+      navigate(`/order/${order.id}`);
+    } else {
       addNotification({
         type: 'error',
         title: 'Error',
-        message: 'Something went wrong while placing the order.',
+        message: 'Failed to place order. Please try again.',
       });
-      setIsSubmitting(false);
-    } catch (err: any) {
-      console.error("Order placement failed:", err);
-      const backendError = err.response?.data?.detail || err.message;
-      addNotification({
-        type: 'error',
-        title: 'Error',
-        message: backendError || 'Something went wrong while placing the order.',
-      });
-      setIsSubmitting(false);
     }
+
+    setIsSubmitting(false);
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-8 pb-10">
+    <div className="max-w-5xl mx-auto space-y-6">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4 rounded-3xl border border-border/70 bg-gradient-to-br from-card/90 via-card/75 to-background/60 p-6 shadow-card">
+      <div className="flex items-center justify-between">
         <div className="animate-fade-in">
-          <div className="flex items-center gap-3 mb-2">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/20">
-              <CreditCard className="h-5 w-5" />
+          <div className="flex items-center gap-3 mb-1">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
+              <CreditCard className="h-5 w-5 text-primary" />
             </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-primary/90">Checkout</p>
-              <h1 className="text-3xl font-bold text-foreground">Complete your order</h1>
-            </div>
+            <h1 className="text-3xl font-bold text-foreground">Checkout</h1>
           </div>
-          <p className="max-w-xl text-sm text-muted-foreground sm:ml-[56px]">
-            Review your cart, choose delivery, and enter contact details in one clean step.
+          <p className="text-muted-foreground ml-[52px]">
+            Complete your order details
           </p>
         </div>
-        <button onClick={() => navigate('/')} className="btn-secondary shrink-0 self-start">
+        <button onClick={() => navigate('/cart')} className="btn-secondary">
           <ArrowLeft className="h-4 w-4" />
-          Back to Upload
+          Back to Cart
         </button>
       </div>
 
-      <div className="space-y-8">
-        <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card backdrop-blur-sm">
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Cart</p>
-              <h2 className="mt-1 text-lg font-semibold text-foreground">Review your parts</h2>
-            </div>
-            <span className="rounded-full border border-border bg-background/70 px-3 py-1 text-sm text-muted-foreground font-mono">
-              {displayItems.length} items
-            </span>
-          </div>
+      <div className="grid gap-6 lg:grid-cols-3">
+        {/* Form */}
+        <div className="lg:col-span-2 space-y-6">
+          {/* Contact Information */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Contact Information</h2>
 
-          <div className="space-y-3">
-            {displayItems.map((item, index) => (
-              <div
-                key={item.id}
-                className="relative grid grid-cols-[88px_minmax(0,1fr)] items-center gap-4 rounded-2xl border border-border/70 bg-background/40 px-4 py-4 pr-24 shadow-sm transition-transform duration-200 hover:-translate-y-0.5 hover:border-primary/30"
-                style={{ animationDelay: `${index * 50}ms` }}
-              >
-                <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-border/70 bg-gradient-to-br from-muted/90 to-muted/40 text-muted-foreground shadow-inner overflow-hidden">
-                  <CheckoutItemThumbnail item={item} />
-                </div>
-
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <p className="truncate text-base font-semibold text-foreground">
-                      {item.name}
-                    </p>
-                    <span className="inline-flex shrink-0 items-center rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-primary">
-                      x{item.quantity}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
-                      {item.material}
-                    </span>
-                    <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
-                      {item.color}
-                    </span>
-                    <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
-                      Qty {item.quantity}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-end gap-2">
-                  <p className="font-mono text-base font-semibold text-foreground">
-                    ₹{item.totalPrice.toLocaleString('en-IN', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="text-sm font-medium text-foreground">
+                  Full Name *
+                </label>
+                <input
+                  type="text"
+                  value={customer.fullName}
+                  onChange={(e) =>
+                    setCustomer({ ...customer, fullName: e.target.value })
+                  }
+                  className={cn('input-field mt-1.5', errors.fullName && 'border-destructive')}
+                  placeholder="John Doe"
+                />
+                {errors.fullName && (
+                  <p className="text-xs text-destructive mt-1 flex items-center gap-1">
+                    <AlertCircle className="h-3 w-3" />
+                    {errors.fullName}
                   </p>
-                  {(!orderId || (orderId && (fetchedOrder?.status === 'confirmed' || fetchedOrder?.status === 'placed' || fetchedOrder?.status === 'configuring'))) && (
-                    <button
-                      onClick={() => handleRemoveItem(item.id, item.name)}
-                      className="group/btn flex h-7 items-center justify-center gap-1.5 rounded-lg border border-border/50 bg-background/50 px-2 text-xs font-medium text-muted-foreground transition-all hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
-                      title="Remove item"
-                    >
-                      <Trash2 className="h-3.5 w-3.5 transition-transform group-hover/btn:scale-110" />
-                      <span>Remove</span>
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
-          <div className="space-y-6">
-            <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">
-              <div className="mb-5 flex items-start justify-between gap-4">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Contact</p>
-                  <h2 className="mt-1 text-lg font-semibold text-foreground">Customer details</h2>
-                  <p className="mt-1 text-sm text-muted-foreground">Tell us who to contact about this order.</p>
-                </div>
-                <span className="rounded-full border border-primary/20 bg-primary/10 px-3 py-1 text-xs font-medium text-primary">
-                  Required
-                </span>
+              <div>
+                <label className="text-sm font-medium text-foreground">
+                  Company (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={customer.company}
+                  onChange={(e) =>
+                    setCustomer({ ...customer, company: e.target.value })
+                  }
+                  className="input-field mt-1.5"
+                  placeholder="ACME Corp"
+                />
               </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-2 sm:col-span-2">
-                  <span className={labelClass}>Full name</span>
-                  <input
-                    type="text"
-                    value={customer.fullName}
-                    onChange={(e) => setCustomer({ ...customer, fullName: e.target.value })}
-                    className={inputShellClass}
-                    placeholder="Enter full name"
-                  />
-                </label>
-
-                <label className="space-y-2 sm:col-span-2">
-                  <span className={labelClass}>Company</span>
-                  <input
-                    type="text"
-                    value={customer.company}
-                    onChange={(e) => setCustomer({ ...customer, company: e.target.value })}
-                    className={inputShellClass}
-                    placeholder="Company name (optional)"
-                  />
-                </label>
-
-                <label className="space-y-2">
-                  <span className={labelClass}>Email</span>
-                  <input
-                    type="email"
-                    value={customer.email}
-                    onChange={(e) => setCustomer({ ...customer, email: e.target.value })}
-                    className={inputShellClass}
-                    placeholder="name@company.com"
-                  />
-                </label>
-
-                <label className="space-y-2">
-                  <span className={labelClass}>Phone</span>
-                  <input
-                    type="tel"
-                    value={customer.phone}
-                    onChange={(e) => setCustomer({ ...customer, phone: e.target.value })}
-                    className={inputShellClass}
-                    placeholder="Phone number"
-                  />
-                </label>
+              <div>
+                <label className="text-sm font-medium text-foreground">Email *</label>
+                <input
+                  type="email"
+                  value={customer.email}
+                  onChange={(e) =>
+                    setCustomer({ ...customer, email: e.target.value })
+                  }
+                  className={cn('input-field mt-1.5', errors.email && 'border-destructive')}
+                  placeholder="john@example.com"
+                />
+                {errors.email && (
+                  <p className="text-xs text-destructive mt-1 flex items-center gap-1">
+                    <AlertCircle className="h-3 w-3" />
+                    {errors.email}
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Phone *</label>
+                <input
+                  type="tel"
+                  value={customer.phone}
+                  onChange={(e) =>
+                    setCustomer({ ...customer, phone: e.target.value })
+                  }
+                  className={cn('input-field mt-1.5', errors.phone && 'border-destructive')}
+                  placeholder="+91 98765 43210"
+                />
+                {errors.phone && (
+                  <p className="text-xs text-destructive mt-1 flex items-center gap-1">
+                    <AlertCircle className="h-3 w-3" />
+                    {errors.phone}
+                  </p>
+                )}
               </div>
             </div>
+          </div>
 
-            <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">
-              <div className="mb-5 flex items-start justify-between gap-4">
+          {/* Delivery Method */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Delivery Method</h2>
+
+            <div className="grid gap-3">
+              {deliveryOptions.map((option) => (
+                <button
+                  key={option.method}
+                  onClick={() => setDelivery({ ...delivery, method: option.method })}
+                  className={cn(
+                    'flex items-center gap-4 p-4 rounded-lg border transition-all text-left',
+                    delivery.method === option.method
+                      ? 'border-primary bg-primary/10'
+                      : 'border-border hover:border-primary/50'
+                  )}
+                >
+                  <div
+                    className={cn(
+                      'h-10 w-10 rounded-lg flex items-center justify-center',
+                      delivery.method === option.method
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-muted text-muted-foreground'
+                    )}
+                  >
+                    <option.icon className="h-5 w-5" />
+                  </div>
+                  <div className="flex-1">
+                    <p className="font-medium text-foreground">{option.label}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {option.description}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="font-mono font-semibold text-foreground">
+                      {option.cost === 0 ? 'Free' : `₹${option.cost}`}
+                    </p>
+                  </div>
+                  {delivery.method === option.method && (
+                    <Check className="h-5 w-5 text-primary" />
+                  )}
+                </button>
+              ))}
+            </div>
+
+            {/* Address fields for courier */}
+            {delivery.method === 'courier' && (
+              <div className="grid gap-4 pt-4 border-t border-border">
                 <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Delivery</p>
-                  <h2 className="mt-1 text-lg font-semibold text-foreground">Address and method</h2>
-                  <p className="mt-1 text-sm text-muted-foreground">Pickup does not require a full delivery address.</p>
-                </div>
-                <span className="rounded-full border border-border bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground">
-                  Optional for pickup
-                </span>
-              </div>
-
-              <div className="grid gap-4">
-                <label className="space-y-2">
-                  <span className={labelClass}>Address line 1</span>
+                  <label className="text-sm font-medium text-foreground">
+                    Address Line 1 *
+                  </label>
                   <input
                     type="text"
                     value={delivery.address?.line1}
@@ -755,13 +339,20 @@ export default function CheckoutPage() {
                         address: { ...delivery.address!, line1: e.target.value },
                       })
                     }
-                    className={inputShellClass}
-                    placeholder="Street address, building, suite"
+                    className={cn(
+                      'input-field mt-1.5',
+                      errors.addressLine1 && 'border-destructive'
+                    )}
+                    placeholder="123 Main Street"
                   />
-                </label>
-
-                <label className="space-y-2">
-                  <span className={labelClass}>Address line 2</span>
+                  {errors.addressLine1 && (
+                    <p className="text-xs text-destructive mt-1">{errors.addressLine1}</p>
+                  )}
+                </div>
+                <div>
+                  <label className="text-sm font-medium text-foreground">
+                    Address Line 2
+                  </label>
                   <input
                     type="text"
                     value={delivery.address?.line2}
@@ -771,14 +362,13 @@ export default function CheckoutPage() {
                         address: { ...delivery.address!, line2: e.target.value },
                       })
                     }
-                    className={inputShellClass}
-                    placeholder="Landmark, area, floor"
+                    className="input-field mt-1.5"
+                    placeholder="Apt, Suite, Building"
                   />
-                </label>
-
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <label className="space-y-2 sm:col-span-1 lg:col-span-2">
-                    <span className={labelClass}>City</span>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="text-sm font-medium text-foreground">City *</label>
                     <input
                       type="text"
                       value={delivery.address?.city}
@@ -788,13 +378,15 @@ export default function CheckoutPage() {
                           address: { ...delivery.address!, city: e.target.value },
                         })
                       }
-                      className={inputShellClass}
-                      placeholder="City"
+                      className={cn('input-field mt-1.5', errors.city && 'border-destructive')}
+                      placeholder="Bangalore"
                     />
-                  </label>
-
-                  <label className="space-y-2 sm:col-span-1 lg:col-span-2">
-                    <span className={labelClass}>State</span>
+                    {errors.city && (
+                      <p className="text-xs text-destructive mt-1">{errors.city}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="text-sm font-medium text-foreground">State *</label>
                     <input
                       type="text"
                       value={delivery.address?.state}
@@ -804,13 +396,17 @@ export default function CheckoutPage() {
                           address: { ...delivery.address!, state: e.target.value },
                         })
                       }
-                      className={inputShellClass}
-                      placeholder="State"
+                      className={cn('input-field mt-1.5', errors.state && 'border-destructive')}
+                      placeholder="Karnataka"
                     />
-                  </label>
-
-                  <label className="space-y-2">
-                    <span className={labelClass}>PIN</span>
+                    {errors.state && (
+                      <p className="text-xs text-destructive mt-1">{errors.state}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="text-sm font-medium text-foreground">
+                      PIN Code *
+                    </label>
                     <input
                       type="text"
                       value={delivery.address?.postalCode}
@@ -820,120 +416,153 @@ export default function CheckoutPage() {
                           address: { ...delivery.address!, postalCode: e.target.value },
                         })
                       }
-                      className={inputShellClass}
-                      placeholder="PIN"
+                      className={cn(
+                        'input-field mt-1.5',
+                        errors.postalCode && 'border-destructive'
+                      )}
+                      placeholder="560001"
                     />
-                  </label>
-
-                  <label className="space-y-2">
-                    <span className={labelClass}>Method</span>
-                    <select
-                      value={delivery.method}
-                      onChange={(e) => setDelivery({ ...delivery, method: e.target.value as DeliveryInfo['method'] })}
-                      className={inputShellClass}
-                    >
-                      <option value="pickup">Pickup</option>
-                      <option value="courier">Courier</option>
-                    </select>
-                  </label>
+                    {errors.postalCode && (
+                      <p className="text-xs text-destructive mt-1">{errors.postalCode}</p>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
+          </div>
 
-            <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">
-              <div className="mb-4 flex items-start justify-between gap-4">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Shipping</p>
-                  <h2 className="mt-1 text-lg font-semibold text-foreground">Delivery option</h2>
-                </div>
-              </div>
-              <div className="grid gap-3 md:grid-cols-2">
-                {deliveryOptions.map((option) => (
-                  <button
-                    key={option.method}
-                    onClick={() => setDelivery({ ...delivery, method: option.method })}
+          {/* Payment Method */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Payment Method</h2>
+
+            <div className="grid gap-2">
+              {paymentOptions.map((option) => (
+                <button
+                  key={option.method}
+                  onClick={() => setPayment({ method: option.method })}
+                  className={cn(
+                    'flex items-center gap-3 p-3 rounded-lg border transition-all text-left',
+                    payment.method === option.method
+                      ? 'border-primary bg-primary/10'
+                      : 'border-border hover:border-primary/50'
+                  )}
+                >
+                  <div
                     className={cn(
-                      'flex items-center justify-between rounded-2xl border px-4 py-4 text-left transition-all',
-                      delivery.method === option.method
-                        ? 'border-primary/40 bg-primary/10 shadow-sm'
-                        : 'border-border bg-background/40 hover:border-primary/50 hover:bg-background'
+                      'h-4 w-4 rounded-full border-2 flex items-center justify-center',
+                      payment.method === option.method
+                        ? 'border-primary'
+                        : 'border-muted-foreground'
                     )}
                   >
-                    <div className="flex items-center gap-3">
-                      <div className={cn('flex h-10 w-10 items-center justify-center rounded-xl', delivery.method === option.method ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>
-                        <option.icon className="h-5 w-5" />
-                      </div>
-                      <div>
-                        <p className="font-medium text-foreground">{option.label}</p>
-                        <p className="text-xs text-muted-foreground">{option.description}</p>
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <p className="font-mono text-sm text-foreground">{option.cost === 0 ? 'Free' : `₹${option.cost}`}</p>
-                    </div>
-                  </button>
-                ))}
-              </div>
+                    {payment.method === option.method && (
+                      <div className="h-2 w-2 rounded-full bg-primary" />
+                    )}
+                  </div>
+                  <div>
+                    <p className="font-medium text-foreground">{option.label}</p>
+                    <p className="text-xs text-muted-foreground">{option.description}</p>
+                  </div>
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="space-y-4">
-            <div className="sticky top-6 rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card backdrop-blur-sm">
-              <div className="mb-4 flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Summary</p>
-                  <h2 className="mt-1 text-lg font-semibold text-foreground">Order total</h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleClearCart}
-                  className="rounded-full border border-border bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-destructive/30 hover:text-destructive"
+          {/* Notes */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Order Notes (Optional)</h2>
+            <textarea
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="input-field min-h-[100px] resize-none"
+              placeholder="Any special instructions for your order..."
+            />
+          </div>
+        </div>
+
+        {/* Order Summary */}
+        <div className="space-y-4">
+          <div className="card-industrial p-5 space-y-4 sticky top-6">
+            <h2 className="font-semibold text-foreground">Order Summary</h2>
+
+            {/* Items preview */}
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {cart.map((item) => (
+                <div
+                  key={item.jobItemId}
+                  className="flex items-center gap-3 p-2 rounded bg-muted/30"
                 >
-                  Clear all
-                </button>
-              </div>
-
-              <div className="space-y-3 rounded-2xl border border-border/60 bg-background/40 p-4 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Subtotal</span>
-                  <span className="font-mono text-foreground">₹{subtotal.toLocaleString()}</span>
+                  <div className="h-10 w-10 rounded bg-muted flex items-center justify-center shrink-0">
+                    <Package className="h-4 w-4 text-muted-foreground" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs font-mono truncate">
+                      {item.jobItem.file.name}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Qty: {item.quantity}
+                    </p>
+                  </div>
+                  <p className="text-xs font-mono">
+                    ₹{item.totalPrice.toLocaleString()}
+                  </p>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Shipping</span>
-                  <span className="font-mono text-foreground">{selectedDelivery.cost === 0 ? 'Free' : `₹${selectedDelivery.cost}`}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">GST (18%)</span>
-                  <span className="font-mono text-foreground">₹{tax.toLocaleString()}</span>
-                </div>
-              </div>
-
-              <div className="mt-4 border-t border-border/70 pt-4">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-foreground">Total</span>
-                  <span className="font-mono text-2xl font-bold text-foreground">₹{total.toLocaleString()}</span>
-                </div>
-              </div>
-
-              <button
-                onClick={handleSubmit}
-                disabled={isSubmitting}
-                className="mt-6 w-full py-3.5 text-sm font-bold uppercase tracking-wider rounded-2xl bg-primary/80 backdrop-blur-md border border-primary/50 text-primary-foreground hover:bg-primary/90 hover:-translate-y-0.5 transition-all duration-300 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {isSubmitting ? (
-                  <span className="inline-flex items-center gap-2">
-                    <Clock className="h-4 w-4 animate-spin" />
-                    Processing...
-                  </span>
-                ) : (
-                  'Place Order'
-                )}
-              </button>
-
-              <p className="mt-3 text-center text-xs text-muted-foreground">
-                By placing this order, you agree to our terms and conditions
-              </p>
+              ))}
             </div>
+
+            <div className="space-y-3 text-sm pt-4 border-t border-border">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Subtotal</span>
+                <span className="font-mono text-foreground">
+                  ₹{subtotal.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Shipping</span>
+                <span className="font-mono text-foreground">
+                  {selectedDelivery.cost === 0
+                    ? 'Free'
+                    : `₹${selectedDelivery.cost}`}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">GST (18%)</span>
+                <span className="font-mono text-foreground">
+                  ₹{tax.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-border">
+              <div className="flex justify-between items-center">
+                <span className="font-semibold text-foreground">Total</span>
+                <span className="font-mono font-bold text-2xl text-foreground">
+                  ₹{total.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            <button
+              onClick={handleSubmit}
+              disabled={isSubmitting}
+              className="w-full btn-primary group"
+            >
+              {isSubmitting ? (
+                <>
+                  <Clock className="h-4 w-4 animate-spin" />
+                  Processing...
+                </>
+              ) : (
+                <>
+                  Place Order
+                  <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
+                </>
+              )}
+            </button>
+
+            <p className="text-xs text-center text-muted-foreground">
+              By placing this order, you agree to our terms and conditions
+            </p>
           </div>
         </div>
       </div>

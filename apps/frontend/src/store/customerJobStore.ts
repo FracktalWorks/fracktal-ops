@@ -1,7 +1,10 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+<<<<<<< HEAD
 import { useAdminStore } from './adminStore';
 import { calculatePrice } from '@/lib/api';
+=======
+>>>>>>> 0e844a61 (first commit)
 import type {
   Job,
   JobItem,
@@ -24,6 +27,7 @@ import type {
 interface CustomerJobState {
   // Current job being built
   currentJob: Job | null;
+<<<<<<< HEAD
 
   // Cart
   cart: CartItem[];
@@ -34,6 +38,18 @@ interface CustomerJobState {
   // Orders history
   orders: Order[];
 
+=======
+  
+  // Cart
+  cart: CartItem[];
+  
+  // Checkout info
+  checkoutInfo: Partial<CheckoutInfo> | null;
+  
+  // Orders history
+  orders: Order[];
+  
+>>>>>>> 0e844a61 (first commit)
   // Customer quotes (received from internal)
   quotes: CustomerQuote[];
 }
@@ -46,6 +62,7 @@ interface CustomerJobActions {
   updateItemConfig: (itemId: string, config: Partial<JobItemConfig>) => void;
   updateItemViewer: (itemId: string, viewer: Partial<ViewerState>) => void;
   updateItemComments: (itemId: string, comments: string) => void;
+<<<<<<< HEAD
   calculateItemPricing: (itemId: string) => Promise<void>;
   /** Save the real slicer-calculated price into the item so addToCart uses it */
   updateItemPricing: (itemId: string, pricing: { unitPrice: number; totalPrice: number }) => void;
@@ -53,23 +70,37 @@ interface CustomerJobActions {
   updateFileInJob: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
   clearJob: () => void;
 
+=======
+  calculateItemPricing: (itemId: string) => void;
+  clearJob: () => void;
+  
+>>>>>>> 0e844a61 (first commit)
   // Cart actions
   addToCart: (itemIds: string[]) => void;
   removeFromCart: (itemId: string) => void;
   updateCartQuantity: (itemId: string, quantity: number) => void;
   clearCart: () => void;
   getCartTotal: () => number;
+<<<<<<< HEAD
 
   // Checkout actions
   setCheckoutInfo: (info: Partial<CheckoutInfo>) => void;
   placeOrderWithCheckout: (info: Partial<CheckoutInfo>) => Order | null;
   placeOrder: () => Order | null;
 
+=======
+  
+  // Checkout actions
+  setCheckoutInfo: (info: Partial<CheckoutInfo>) => void;
+  placeOrder: () => Order | null;
+  
+>>>>>>> 0e844a61 (first commit)
   // Quote actions
   approveQuote: (quoteId: string) => void;
   rejectQuote: (quoteId: string) => void;
 }
 
+<<<<<<< HEAD
 // Calls the real backend pricing engine (/pricing/calculate) and adapts its response
 // into the MockPricing shape consumers already expect. Requires the file to have gone
 // through the real slicer analysis (file.slicer) — returns null otherwise rather than
@@ -84,13 +115,31 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
   const totalPrice = unitPrice * config.quantity;
   const volumeCm3 = file.volumeMm3 ? file.volumeMm3 / 1000 : 125;
 
+=======
+// Mock pricing calculation
+const calculateMockPricing = (file: AnalyzedFile, config: JobItemConfig): MockPricing => {
+  const volumeCm3 = file.volumeMm3 / 1000;
+  const materialCost = volumeCm3 * 2.5 * (config.infillPercent / 100);
+  const printingCost = volumeCm3 * 1.5;
+  const finishingCost = config.precisionId === '1' ? 50 : config.precisionId === '2' ? 100 : 150;
+  
+  const unitPrice = materialCost + printingCost + finishingCost;
+  const totalPrice = unitPrice * config.quantity;
+  
+>>>>>>> 0e844a61 (first commit)
   return {
     unitPrice: Math.round(unitPrice),
     totalPrice: Math.round(totalPrice),
     breakdown: {
+<<<<<<< HEAD
       materialCost: Math.round(baseMaterialCost),
       printingCost: Math.round(machineTimePrice),
       finishingCost: Math.round(supportCost + laborCost),
+=======
+      materialCost: Math.round(materialCost),
+      printingCost: Math.round(printingCost),
+      finishingCost: Math.round(finishingCost),
+>>>>>>> 0e844a61 (first commit)
     },
     estimatedDays: Math.ceil(volumeCm3 / 50) + 2,
   };
@@ -126,7 +175,12 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
 
       addFilesToJob: (files) => {
         const { currentJob } = get();
+<<<<<<< HEAD
 
+=======
+        
+        // Create job if doesn't exist
+>>>>>>> 0e844a61 (first commit)
         if (!currentJob) {
           const newJob: Job = {
             id: crypto.randomUUID(),
@@ -135,7 +189,11 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             createdAt: new Date(),
             updatedAt: new Date(),
           };
+<<<<<<< HEAD
 
+=======
+          
+>>>>>>> 0e844a61 (first commit)
           const newItems: JobItem[] = files.map((file) => ({
             id: crypto.randomUUID(),
             file,
@@ -143,6 +201,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
               materialId: '1',
               color: 'White',
               infillPercent: 20,
+<<<<<<< HEAD
               infillOptionId: null,
               precisionId: '2',
               precisionOptionId: null,
@@ -150,6 +209,10 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
               applicationCategoryId: null,
               subApplicationId: null,
               selectedProcessKey: null,
+=======
+              precisionId: '2',
+              quantity: 1,
+>>>>>>> 0e844a61 (first commit)
             },
             viewer: {
               units: 'mm' as UnitType,
@@ -160,7 +223,11 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             existsInLibrary: false,
             addedAt: new Date(),
           }));
+<<<<<<< HEAD
 
+=======
+          
+>>>>>>> 0e844a61 (first commit)
           set({
             currentJob: {
               ...newJob,
@@ -176,6 +243,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
               materialId: '1',
               color: 'White',
               infillPercent: 20,
+<<<<<<< HEAD
               infillOptionId: null,
               precisionId: '2',
               precisionOptionId: null,
@@ -183,6 +251,10 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
               applicationCategoryId: null,
               subApplicationId: null,
               selectedProcessKey: null,
+=======
+              precisionId: '2',
+              quantity: 1,
+>>>>>>> 0e844a61 (first commit)
             },
             viewer: {
               units: 'mm' as UnitType,
@@ -193,7 +265,11 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             existsInLibrary: false,
             addedAt: new Date(),
           }));
+<<<<<<< HEAD
 
+=======
+          
+>>>>>>> 0e844a61 (first commit)
           set({
             currentJob: {
               ...currentJob,
@@ -208,11 +284,19 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       removeFileFromJob: (itemId) => {
         const { currentJob } = get();
         if (!currentJob) return;
+<<<<<<< HEAD
 
         set({
           currentJob: {
             ...currentJob,
             items: currentJob.items.filter((item) => item.id !== itemId && item.file.id !== itemId),
+=======
+        
+        set({
+          currentJob: {
+            ...currentJob,
+            items: currentJob.items.filter((item) => item.id !== itemId),
+>>>>>>> 0e844a61 (first commit)
             updatedAt: new Date(),
           },
         });
@@ -221,12 +305,20 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       updateItemConfig: (itemId, config) => {
         const { currentJob } = get();
         if (!currentJob) return;
+<<<<<<< HEAD
 
+=======
+        
+>>>>>>> 0e844a61 (first commit)
         set({
           currentJob: {
             ...currentJob,
             items: currentJob.items.map((item) =>
+<<<<<<< HEAD
               (item.file.id === itemId || item.id === itemId)
+=======
+              item.id === itemId
+>>>>>>> 0e844a61 (first commit)
                 ? { ...item, config: { ...item.config, ...config } }
                 : item
             ),
@@ -238,7 +330,11 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       updateItemViewer: (itemId, viewer) => {
         const { currentJob } = get();
         if (!currentJob) return;
+<<<<<<< HEAD
 
+=======
+        
+>>>>>>> 0e844a61 (first commit)
         set({
           currentJob: {
             ...currentJob,
@@ -255,7 +351,11 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       updateItemComments: (itemId, comments) => {
         const { currentJob } = get();
         if (!currentJob) return;
+<<<<<<< HEAD
 
+=======
+        
+>>>>>>> 0e844a61 (first commit)
         set({
           currentJob: {
             ...currentJob,
@@ -269,6 +369,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         });
       },
 
+<<<<<<< HEAD
       calculateItemPricing: async (itemId) => {
         const { currentJob } = get();
         if (!currentJob) return;
@@ -304,10 +405,22 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         const { currentJob } = get();
         if (!currentJob) return;
 
+=======
+      calculateItemPricing: (itemId) => {
+        const { currentJob } = get();
+        if (!currentJob) return;
+        
+        const item = currentJob.items.find((i) => i.id === itemId);
+        if (!item) return;
+        
+        const pricing = calculateMockPricing(item.file, item.config);
+        
+>>>>>>> 0e844a61 (first commit)
         set({
           currentJob: {
             ...currentJob,
             items: currentJob.items.map((i) =>
+<<<<<<< HEAD
               i.id === itemId
                 ? {
                   ...i,
@@ -319,6 +432,9 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
                   },
                 }
                 : i
+=======
+              i.id === itemId ? { ...i, pricing } : i
+>>>>>>> 0e844a61 (first commit)
             ),
             updatedAt: new Date(),
           },
@@ -329,6 +445,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         set({ currentJob: null });
       },
 
+<<<<<<< HEAD
       updateFileInJob: (itemId, fileUpdate) => {
         const { currentJob } = get();
         if (!currentJob) return;
@@ -345,10 +462,13 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         });
       },
 
+=======
+>>>>>>> 0e844a61 (first commit)
       // Cart actions
       addToCart: (itemIds) => {
         const { currentJob, cart } = get();
         if (!currentJob) return;
+<<<<<<< HEAD
 
         const itemsToAdd = currentJob.items.filter((item) => itemIds.includes(item.id));
 
@@ -378,12 +498,32 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             };
           });
 
+=======
+        
+        const itemsToAdd = currentJob.items.filter(
+          (item) => itemIds.includes(item.id) && item.pricing
+        );
+        
+        const newCartItems: CartItem[] = itemsToAdd.map((item) => ({
+          jobItemId: item.id,
+          jobItem: item,
+          quantity: item.config.quantity,
+          unitPrice: item.pricing!.unitPrice,
+          totalPrice: item.pricing!.totalPrice,
+          addedToCartAt: new Date(),
+        }));
+        
+>>>>>>> 0e844a61 (first commit)
         // Filter out duplicates
         const existingIds = cart.map((c) => c.jobItemId);
         const filteredNew = newCartItems.filter(
           (item) => !existingIds.includes(item.jobItemId)
         );
+<<<<<<< HEAD
 
+=======
+        
+>>>>>>> 0e844a61 (first commit)
         set({ cart: [...cart, ...filteredNew] });
       },
 
@@ -398,10 +538,17 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
           cart: state.cart.map((item) =>
             item.jobItemId === itemId
               ? {
+<<<<<<< HEAD
                 ...item,
                 quantity,
                 totalPrice: item.unitPrice * quantity,
               }
+=======
+                  ...item,
+                  quantity,
+                  totalPrice: item.unitPrice * quantity,
+                }
+>>>>>>> 0e844a61 (first commit)
               : item
           ),
         }));
@@ -422,6 +569,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         }));
       },
 
+<<<<<<< HEAD
       placeOrderWithCheckout: (info) => {
         const { cart, checkoutInfo } = get();
         const mergedCheckout = { ...checkoutInfo, ...info };
@@ -469,11 +617,24 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
           return null;
         }
 
+=======
+      placeOrder: () => {
+        const { cart, checkoutInfo } = get();
+        
+        if (cart.length === 0 || !checkoutInfo?.customer || !checkoutInfo?.delivery) {
+          return null;
+        }
+        
+>>>>>>> 0e844a61 (first commit)
         const subtotal = cart.reduce((sum, item) => sum + item.totalPrice, 0);
         const tax = subtotal * 0.18;
         const deliveryCost = checkoutInfo.delivery.method === 'courier' ? 150 : 0;
         const total = subtotal + tax + deliveryCost;
+<<<<<<< HEAD
 
+=======
+        
+>>>>>>> 0e844a61 (first commit)
         const order: Order = {
           id: crypto.randomUUID(),
           orderNumber: generateOrderNumber(),
@@ -492,14 +653,22 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             { status: 'placed', timestamp: new Date() },
           ],
         };
+<<<<<<< HEAD
 
+=======
+        
+>>>>>>> 0e844a61 (first commit)
         set((state) => ({
           orders: [...state.orders, order],
           cart: [],
           checkoutInfo: null,
           currentJob: null,
         }));
+<<<<<<< HEAD
 
+=======
+        
+>>>>>>> 0e844a61 (first commit)
         return order;
       },
 
@@ -522,11 +691,14 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
     }),
     {
       name: 'fracktal-customer-store',
+<<<<<<< HEAD
       version: 2,
       migrate: (persistedState: unknown) => ({
         ...(persistedState as object),
         cart: [],
       }),
+=======
+>>>>>>> 0e844a61 (first commit)
       partialize: (state) => ({
         // Don't persist currentJob since blob URLs expire
         // currentJob: state.currentJob,

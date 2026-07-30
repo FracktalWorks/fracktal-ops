@@ -2,30 +2,22 @@ import { useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
 import { useAdminStore } from '@/store/adminStore';
-import { useAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import type { AnalyzedFile } from '@/types/customer';
-import type { InternalPricing } from '@/types/internal';
 import {
   FileText,
   Plus,
-  Package,
+  Upload,
   Save,
   Send,
   User,
-  IndianRupee,
+  DollarSign,
   Percent,
   MessageSquare,
-  Loader2,
-  AlertCircle,
   ArrowRight,
+  Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/api';
-import { useSearchParams} from 'react-router-dom';
-
-const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILE_SIZE = 40 * 1024 * 1024;
@@ -40,22 +32,16 @@ export default function InternalQuoteBuilder() {
     removeItemFromQuote,
     updateItemConfig,
     calculateItemPricing,
-    updateItemPricing,
     addCustomLineItem,
     setDiscount,
     recalculateTotals,
+    saveQuoteDraft,
     sendToCustomer,
-    updateItemFile,
-    updateItemSlicerOutput,
   } = useInternalQuoteStore();
 
   const { printers, processes } = useAdminStore();
 
-  const [searchParams] = useSearchParams();
-  const orderId = searchParams.get('orderId');
-  const projectId = searchParams.get('projectId');
-
-  const [isLoadingOrder, setIsLoadingOrder] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
   const [showAddLineItem, setShowAddLineItem] = useState(false);
   const [newLineItem, setNewLineItem] = useState({
     description: '',
@@ -64,163 +50,59 @@ export default function InternalQuoteBuilder() {
     category: 'other' as const,
   });
 
-  // Create quote on mount if none exists, or fetch order
+  // Create quote on mount if none exists
   useEffect(() => {
     if (!currentInternalQuote) {
       createQuote();
     }
-    
-    if (orderId && (!currentInternalQuote || currentInternalQuote.items.length === 0)) {
-      const fetchOrderForQuote = async () => {
-        setIsLoadingOrder(true);
-        try {
-          const res = await fetch(`${BACKEND}/api/customers/orders/${orderId}`, {
-            headers: getAuthHeaders(),
-          });
-          if (!res.ok) throw new Error('Failed to load order');
-          const order = await res.json();
-          
-          // Populate customer
-          if (order.customer) {
-            updateQuote({
-              customer: {
-                existingCustomerId: order.customerId || order.customer.id || '',
-                name: order.customer.name || '',
-                email: order.customer.email || '',
-                company: order.customer.company || '',
-              }
-            });
-          }
-          
-          // Map order items to AnalyzedFiles
-          if (order.items && order.items.length > 0) {
-            const mappedFiles: AnalyzedFile[] = order.items.map((item: any) => {
-              const url = item.folderPath || item.jobItem?.file?.url || '';
-              const fileName = item.fileName || item.jobItem?.file?.originalName || 'unknown.stl';
-              
-              return {
-                id: item.id, // we can use the order item ID
-                name: fileName,
-                size: 0,
-                type: '.' + fileName.split('.').pop()?.toLowerCase(),
-                url,
-                uploadedAt: new Date(),
-                geometryHash: '',
-                volumeMm3: 0,
-                surfaceAreaMm2: 0,
-                boundingBox: [10, 10, 10],
-                triangleCount: 0,
-                isManifold: true,
-                analysisStatus: 'ready' as const,
-              };
-            });
-            
-            addItemsToQuote(mappedFiles);
-            
-            order.items.forEach((item: any) => {
-              const materials = useAdminStore.getState().materials;
-              const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
-              const materialId = item.jobItem?.materialId || defaultMaterialId;
-              updateItemConfig(item.id, {
-                materialId: materialId,
-                color: item.color || item.jobItem?.color || 'White',
-                infillPercent: item.jobItem?.infillOption?.percent || 20,
-                quantity: item.quantity,
-              });
-              calculateItemPricing(item.id);
-            });
-          }
-          
-          if (order.deliveryMethod === 'standard') {
-            addCustomLineItem({
-              description: 'Standard Shipping',
-              quantity: 1,
-              unitPrice: 150,
-              totalPrice: 150,
-              category: 'shipping'
-            });
-          }
-          
-        } catch (err) {
-          console.error("Error fetching order for quote:", err);
-        } finally {
-          setIsLoadingOrder(false);
-        }
-      };
-      
-      fetchOrderForQuote();
-    }
-  }, [orderId]);
+  }, []);
 
-  // Parallel branch: build a quote against a Project (a DFM<50 lead) instead
-  // of an Order — same shape, different source endpoint/fields.
-  useEffect(() => {
-    if (!currentInternalQuote) return;
-    if (!projectId || currentInternalQuote.items.length > 0) return;
+  // File upload handler
+  const handleFileUpload = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(e.target.files || []);
+      const validFiles = files.filter((file) => {
+        const ext = '.' + file.name.split('.').pop()?.toLowerCase();
+        return ACCEPTED_TYPES.includes(ext) && file.size <= MAX_FILE_SIZE;
+      });
 
-    const fetchProjectForQuote = async () => {
-      setIsLoadingOrder(true);
-      try {
-        const res = await fetch(`${BACKEND}/api/projects/${projectId}`, {
-          headers: getAuthHeaders(),
-        });
-        if (!res.ok) throw new Error('Failed to load project');
-        const { project } = await res.json();
+      if (validFiles.length === 0) return;
 
-        if (project.customerEmail) {
-          updateQuote({
-            customer: {
-              existingCustomerId: '',
-              name: '',
-              email: project.customerEmail,
-              company: '',
-            },
-          });
-        }
+      setIsUploading(true);
 
-        if (project.items && project.items.length > 0) {
-          const mappedFiles: AnalyzedFile[] = project.items.map((item: any) => ({
-            id: item.id,
-            name: item.fileName,
-            size: 0,
-            type: '.' + (item.fileName.split('.').pop()?.toLowerCase() || 'stl'),
-            url: item.fileUrl || '',
+      // Mock analysis
+      const analyzedFiles: AnalyzedFile[] = await Promise.all(
+        validFiles.map(async (file) => {
+          await new Promise((r) => setTimeout(r, 500 + Math.random() * 500));
+
+          const url = URL.createObjectURL(file);
+          const mockVolume = 1000 + Math.random() * 50000;
+          const mockDim = Math.cbrt(mockVolume);
+
+          return {
+            id: crypto.randomUUID(),
+            name: file.name,
+            size: file.size,
+            type: '.' + file.name.split('.').pop()?.toLowerCase(),
+            url,
             uploadedAt: new Date(),
-            geometryHash: '',
-            volumeMm3: 0,
-            surfaceAreaMm2: 0,
-            boundingBox: [10, 10, 10],
-            triangleCount: 0,
-            isManifold: true,
+            geometryHash: crypto.randomUUID().slice(0, 12),
+            volumeMm3: mockVolume,
+            surfaceAreaMm2: mockVolume * 0.6,
+            boundingBox: [mockDim * 0.8, mockDim * 1.2, mockDim] as [number, number, number],
+            triangleCount: Math.floor(mockVolume / 10),
+            isManifold: Math.random() > 0.1,
             analysisStatus: 'ready' as const,
-          }));
+          };
+        })
+      );
 
-          addItemsToQuote(mappedFiles);
-
-          project.items.forEach((item: any) => {
-            const materials = useAdminStore.getState().materials;
-            const matchedMaterial = materials.find((m) => m.name === item.materialName);
-            const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
-            updateItemConfig(item.id, {
-              materialId: matchedMaterial?.id || defaultMaterialId,
-              color: item.color || 'White',
-              infillPercent: item.infillPercent ?? 20,
-              quantity: item.quantity,
-            });
-            calculateItemPricing(item.id);
-          });
-        }
-      } catch (err) {
-        console.error('Error fetching project for quote:', err);
-      } finally {
-        setIsLoadingOrder(false);
-      }
-    };
-
-    fetchProjectForQuote();
-  }, [projectId, currentInternalQuote]);
-
-  // File upload handler removed as requested
+      addItemsToQuote(analyzedFiles);
+      setIsUploading(false);
+      e.target.value = '';
+    },
+    [addItemsToQuote]
+  );
 
   const handleAddLineItem = () => {
     if (!newLineItem.description || newLineItem.unitPrice <= 0) return;
@@ -234,308 +116,20 @@ export default function InternalQuoteBuilder() {
     setShowAddLineItem(false);
   };
 
-  const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
-    try {
-      // Strip query params and extract the stored filename from the Supabase URL
-      const urlWithoutQuery = url.split('?')[0];
-      const storedFilename = urlWithoutQuery.split('/').pop() || '';
-
-      if (!storedFilename) {
-        throw new Error('Could not determine the stored filename from the file URL.');
-      }
-
-      // Fetch the file through our backend proxy to avoid CORS/permissions issues
-      const proxyUrl = `${BACKEND}/api/files/${storedFilename}`;
-      const response = await fetch(proxyUrl, {
-        headers: getAuthHeaders(),
-      });
-
-      if (!response.ok) throw new Error(`Failed to download file: ${response.status} ${response.statusText}`);
-
-      // Ensure the filename has the correct extension for the slicer service
-      let finalFilename = filename;
-      const storedExt = storedFilename.split('.').pop();
-      if (storedExt && !finalFilename.toLowerCase().endsWith(`.${storedExt}`)) {
-        finalFilename = `${filename}.${storedExt}`;
-      }
-
-      const blob = await response.blob();
-      const file = new File([blob], finalFilename, { type: 'application/octet-stream' });
-
-      // Call slicer API
-      const result = await analyzeFile({ file });
-
-      // Update item with real geometry
-      updateItemFile(itemId, {
-        volumeMm3: result.geometry.volumeMm3,
-        surfaceAreaMm2: result.geometry.surfaceAreaMm2,
-        boundingBox: result.geometry.boundingBox as [number, number, number],
-        triangleCount: result.geometry.triangleCount,
-        isManifold: result.geometry.isManifold,
-        geometryHash: result.geometry.geometryHash || '',
-      });
-
-      // Update item with actual slicer output to fix UI display
-      updateItemSlicerOutput(itemId, result.slicer);
-    } catch (err: any) {
-      console.error('Analyze failed:', err);
-      alert(`Analyze Failed: ${err?.message || 'Unknown error. See console for details.'}`);
-    }
+  const handleSaveDraft = () => {
+    saveQuoteDraft();
+    navigate('/internal/quotes');
   };
 
-
-  const saveQuoteToBackend = async (status: string) => {
-    if (!currentInternalQuote) return null;
-    
-    // Use the logged-in user's ID from authStore as the createdById
-    const authUser = useAuthStore.getState().user;
-    let createdById = authUser?.id || '';
-
-    // Fallback: fetch first internal user if not authenticated
-    if (!createdById) {
-      try {
-        const userRes = await fetch(`${BACKEND}/api/users/?limit=1`, {
-          headers: getAuthHeaders(),
-        }).catch(() => null);
-        if (userRes && userRes.ok) {
-          const userData = await userRes.json();
-          if (userData.users && userData.users.length > 0) {
-            createdById = userData.users[0].id;
-          }
-        }
-      } catch (e) {
-        console.warn("Could not fetch fallback user ID", e);
-      }
-    }
-
-    // In dev/demo without auth, default to a valid customer if missing
-    let customerId = currentInternalQuote.customer?.existingCustomerId;
-    
-    try {
-      if (!customerId) {
-        const custRes = await fetch(`${BACKEND}/api/customers/?limit=1`, {
-          headers: getAuthHeaders(),
-        });
-        if (custRes.ok) {
-          const custData = await custRes.json();
-          if (custData.customers && custData.customers.length > 0) {
-            customerId = custData.customers[0].id;
-          }
-        }
-      }
-    } catch (e) {
-      console.warn("Could not fetch fallback customer ID", e);
-    }
-    
-    // No fallback string. Let backend handle the missing customerId.
-    
-    // Map current items to the new QuoteLineItem schema
-    const payload = currentInternalQuote.items.map(i => ({
-      customerId: customerId,
-      orderId: orderId || undefined,
-      projectId: projectId || undefined,
-      status,
-      quantity: i.config.quantity,
-      folderPath: i.file.url,
-      materialId: i.config.materialId || undefined,
-      processId: i.config.processId || undefined,
-      printerId: i.config.printerId || undefined,
-      color: i.config.color,
-      supportType: i.config.supportType || 'none',
-      supportDensity: i.config.supportDensity,
-      internalNotes: i.config.internalNotes,
-      
-      calculatedPrice: i.pricing.calculatedPrice || i.pricing.finalPrice,
-      taxAmount: currentInternalQuote.tax > 0 ? (currentInternalQuote.tax / currentInternalQuote.items.length) : 0,
-      shippingPrice: 150.0,
-      materialCost: i.pricing.breakdown?.material_cost,
-      machineTimeCost: i.pricing.breakdown?.machineTime_price,
-      supportCost: i.pricing.breakdown?.support_cost,
-      laborCost: i.pricing.breakdown?.labor_cost,
-      
-      supportVolumeMm3: i.slicerOutput?.supportVolumeMm3,
-      infillVolumeMm3: i.slicerOutput?.infillVolumeMm3,
-      shellVolumeMm3: i.slicerOutput?.shellVolumeMm3,
-      printTimeSeconds: i.slicerOutput?.printTimeSeconds,
-      filamentGrams: i.slicerOutput?.filamentGrams,
-      layers: i.slicerOutput?.layers,
-    }));
-
-    const res = await fetch(`${BACKEND}/api/quotes/`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify(payload),
-    });
-
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-
-    // A "sent" quote against a Project means the lead has been formally
-    // quoted — auto-flip its status so it drops out of the internal team's
-    // needs-review queue without a second manual click.
-    if (status === 'sent' && projectId) {
-      try {
-        await fetch(`${BACKEND}/api/projects/${projectId}`, {
-          method: 'PATCH',
-          headers: getAuthHeaders(),
-          body: JSON.stringify({ status: 'quoted' }),
-        });
-      } catch (err) {
-        console.warn('Quote sent, but failed to auto-flip project status to quoted:', err);
-      }
-    }
-
-    // We saved quote line items successfully.
-    // Clean up current quote and go back to list
-    // clearCurrentQuote();
-    navigate('/admin/quotes');
+  const handleSend = () => {
+    sendToCustomer();
+    navigate('/internal/quotes');
   };
 
-  const handleSaveDraft = async () => {
-    try {
-      setIsCalculating(true);
-      await saveQuoteToBackend('draft');
-      navigate('/internal/quotes');
-    } catch (err: any) {
-      alert(`Error saving draft: ${err.message}`);
-    } finally {
-      setIsCalculating(false);
-    }
-  };
-
-  const handleSend = async () => {
-    try {
-      setIsCalculating(true);
-      await saveQuoteToBackend('sent');
-      navigate('/internal/quotes');
-    } catch (err: any) {
-      alert(`Error sending quote: ${err.message}`);
-    } finally {
-      setIsCalculating(false);
-    }
-  };
-
-  const [isCalculating, setIsCalculating] = useState(false);
-  const [hasCalculated, setHasCalculated] = useState(() => {
-    return currentInternalQuote?.items.some(i => i.pricing.finalPrice > 0) || false;
-  });
-
-  // Re-check hasCalculated when currentInternalQuote is loaded
-  useEffect(() => {
-    if (currentInternalQuote?.items.some(i => i.pricing.finalPrice > 0)) {
-      setHasCalculated(true);
-    }
-  }, [currentInternalQuote?.id]);
-
-  const handleCalculate = async () => {
-    if (!currentInternalQuote) return;
-    
-    try {
-      setIsCalculating(true);
-      
-      // Calculate real pricing for each item using the pricing engine API
-      for (const item of currentInternalQuote.items) {
-        if (!item.slicerOutput || item.file.volumeMm3 === 0) continue;
-        
-        const priceData = await calculatePrice({
-          geometry: {
-            volumeMm3: item.file.volumeMm3,
-            surfaceAreaMm2: item.file.surfaceAreaMm2,
-            boundingBox: item.file.boundingBox,
-            triangleCount: item.file.triangleCount,
-            isManifold: item.file.isManifold,
-            geometryHash: item.file.geometryHash || '',
-          },
-          slicer: {
-            printTimeSeconds: item.slicerOutput.printTimeSeconds,
-            filamentGrams: item.slicerOutput.filamentGrams,
-            filamentMeters: item.slicerOutput.filamentMeters,
-            massGrams: item.slicerOutput.filamentGrams, // fallback
-            layers: item.slicerOutput.layers,
-            supportVolumeMm3: item.slicerOutput.supportVolumeMm3,
-            infillVolumeMm3: item.slicerOutput.infillVolumeMm3,
-            shellVolumeMm3: item.slicerOutput.shellVolumeMm3,
-          },
-          config: {
-            materialId: item.config.materialId,
-            infillPercent: item.config.infillPercent,
-            precisionId: item.config.precisionId,
-            quantity: item.config.quantity,
-          }
-        });
-        
-        updateItemPricing(item.id, {
-          calculatedPrice: priceData.unit_price * item.config.quantity,
-          finalPrice: priceData.total_price,
-          breakdown: {
-            material_cost: priceData.material_cost,
-            machineTime_price: priceData.machineTime_price,
-            support_cost: priceData.support_cost,
-            labor_cost: priceData.labor_cost,
-          },
-          margin_price: priceData.margin_price,
-          marginPercent: priceData.marginPercent,
-        });
-      }
-      
-      setHasCalculated(true);
-      
-    } catch (err) {
-      console.error(err);
-      alert('Failed to calculate exact quote prices. Please try again.');
-    } finally {
-      setIsCalculating(false);
-    }
-  };
-
-  const aggregateBreakdown = currentInternalQuote?.items.reduce((acc, item) => {
-    const qty = item.config.quantity || 1;
-    return {
-      material_cost:    acc.material_cost    + (item.pricing?.breakdown?.material_cost    || 0) * qty,
-      machineTime_price: acc.machineTime_price + (item.pricing?.breakdown?.machineTime_price || 0) * qty,
-      support_cost:     acc.support_cost     + (item.pricing?.breakdown?.support_cost     || 0) * qty,
-      labor_cost:       acc.labor_cost       + (item.pricing?.breakdown?.labor_cost       || 0) * qty,
-    };
-  }, { material_cost: 0, machineTime_price: 0, support_cost: 0, labor_cost: 0 });
-
-  const handleUpdateBreakdown = (key: keyof InternalPricing['breakdown'], valStr: string) => {
-    const newTotalValue = parseFloat(valStr);
-    if (isNaN(newTotalValue) || !currentInternalQuote || currentInternalQuote.items.length === 0) return;
-    
-    const currentTotal = aggregateBreakdown?.[key] || 0;
-    const diff = newTotalValue - currentTotal;
-    if (diff === 0) return;
-    
-    const firstItem = currentInternalQuote.items[0];
-    const qty = firstItem.config.quantity || 1;
-    const diffPerUnit = diff / qty;
-    
-    const newBreakdown = {
-      ...firstItem.pricing.breakdown,
-      [key]: (firstItem.pricing.breakdown?.[key] || 0) + diffPerUnit
-    };
-    
-    const marginMultiplier = 1 + (firstItem.pricing.marginPercent / 100);
-    const diffFinalPerUnit = diffPerUnit * marginMultiplier;
-    
-    updateItemPricing(firstItem.id, {
-      ...firstItem.pricing,
-      breakdown: newBreakdown as any,
-      calculatedPrice: Math.max(0, firstItem.pricing.calculatedPrice + (diffFinalPerUnit * qty)),
-      finalPrice: Math.max(0, firstItem.pricing.finalPrice + (diffFinalPerUnit * qty)),
-      margin: Math.max(0, firstItem.pricing.margin + (diffPerUnit * (firstItem.pricing.marginPercent / 100) * qty))
-    });
-    
-    setTimeout(() => {
-      recalculateTotals();
-    }, 50);
-  };
-
-  if (!currentInternalQuote || isLoadingOrder) {
+  if (!currentInternalQuote) {
     return (
       <div className="flex items-center justify-center h-64">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        <span className="ml-2 text-muted-foreground">Loading quote data...</span>
       </div>
     );
   }
@@ -627,13 +221,34 @@ export default function InternalQuoteBuilder() {
             </div>
           </div>
 
-          {/* File Upload / Items List */}
+          {/* File Upload */}
           <div className="card-industrial p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold text-foreground flex items-center gap-2">
-                <Package className="h-4 w-4 text-primary" />
+                <Upload className="h-4 w-4 text-primary" />
                 Parts ({currentInternalQuote.items.length})
               </h2>
+              <label className="btn-secondary cursor-pointer">
+                {isUploading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Uploading...
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-4 w-4" />
+                    Add Files
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept={ACCEPTED_TYPES.join(',')}
+                  onChange={handleFileUpload}
+                  multiple
+                  className="hidden"
+                  disabled={isUploading}
+                />
+              </label>
             </div>
 
             {/* Job Items */}
@@ -650,15 +265,14 @@ export default function InternalQuoteBuilder() {
                       updateItemConfig(item.id, config);
                       calculateItemPricing(item.id);
                     }}
-                    onAnalyze={() => handleAnalyzeItem(item.id, item.file.url || '', item.file.name)}
                   />
                 ))}
               </div>
             ) : (
               <div className="text-center py-8 border-2 border-dashed border-border rounded-lg">
-                <Package className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+                <Upload className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
                 <p className="text-sm text-muted-foreground">
-                  No parts loaded. Create a quote from an existing order.
+                  Upload 3D files to add parts to this quote
                 </p>
               </div>
             )}
@@ -668,7 +282,7 @@ export default function InternalQuoteBuilder() {
           <div className="card-industrial p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold text-foreground flex items-center gap-2">
-                <IndianRupee className="h-4 w-4 text-primary" />
+                <DollarSign className="h-4 w-4 text-primary" />
                 Additional Services
               </h2>
               <button
@@ -801,167 +415,106 @@ export default function InternalQuoteBuilder() {
           <div className="card-industrial p-5 space-y-4 sticky top-6">
             <h2 className="font-semibold text-foreground">Quote Summary</h2>
 
-            {/* Check if parts need analysis */}
-            {currentInternalQuote.items.some(i => i.file.volumeMm3 === 0) ? (
-              <div className="p-4 text-center text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
-                <AlertCircle className="h-6 w-6 mb-2" />
-                <p>Some parts require analysis.</p>
-                <p className="text-xs opacity-80 mt-1">Please analyze all parts to view the complete pricing summary.</p>
+            {/* Items breakdown */}
+            <div className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">
+                  Parts ({currentInternalQuote.items.length})
+                </span>
+                <span className="font-mono">
+                  ₹{currentInternalQuote.items
+                    .reduce((sum, item) => sum + item.pricing.finalPrice, 0)
+                    .toLocaleString()}
+                </span>
               </div>
-            ) : !hasCalculated ? (
-              <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
-                <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
-                <p>Ready to quote.</p>
-                <p className="text-xs opacity-80 mt-1">Click Calculate to generate pricing breakdown.</p>
+              {currentInternalQuote.customLineItems.length > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Additional Services</span>
+                  <span className="font-mono">
+                    ₹{currentInternalQuote.customLineItems
+                      .reduce((sum, item) => sum + item.totalPrice, 0)
+                      .toLocaleString()}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between pt-2 border-t border-border">
+                <span className="text-muted-foreground">Subtotal</span>
+                <span className="font-mono font-medium">
+                  ₹{currentInternalQuote.subtotal.toLocaleString()}
+                </span>
               </div>
-            ) : (
-              <>
-                {/* Cost Breakdown */}
-                <div className="space-y-3 pb-3 border-b border-border">
-                  <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Cost Breakdown</h3>
-                  {[
-                    { label: 'Material Cost',   key: 'material_cost'    as const },
-                    { label: 'Machine Time',    key: 'machineTime_price' as const },
-                    { label: 'Support Cost',    key: 'support_cost'     as const },
-                    { label: 'Labor Cost',      key: 'labor_cost'       as const },
-                  ].map(({ label, key }) => (
-                    <div key={key} className="flex justify-between items-center text-sm">
-                      <span className="text-muted-foreground">{label}</span>
-                      <div className="flex items-center gap-1">
-                        <span className="text-muted-foreground">₹</span>
-                        <input
-                          type="number"
-                          step="0.01"
-                          className="input-field w-20 py-1 px-2 h-7 text-right font-mono"
-                          defaultValue={aggregateBreakdown?.[key]?.toFixed(2) || '0.00'}
-                          onBlur={(e) => handleUpdateBreakdown(key, e.target.value)}
-                          key={`${key}-${aggregateBreakdown?.[key]}`} // Re-render when value changes
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                {/* Items breakdown */}
-                <div className="space-y-2 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">
-                      Parts ({currentInternalQuote.items.length})
-                    </span>
-                    <span className="font-mono">
-                      ₹{currentInternalQuote.items
-                        .reduce((sum, item) => sum + item.pricing.finalPrice, 0)
-                        .toLocaleString()}
-                    </span>
-                  </div>
-                  {currentInternalQuote.customLineItems.length > 0 && (
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Additional Services</span>
-                      <span className="font-mono">
-                        ₹{currentInternalQuote.customLineItems
-                          .reduce((sum, item) => sum + item.totalPrice, 0)
-                          .toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between pt-2 border-t border-border">
-                    <span className="text-muted-foreground">Subtotal</span>
-                    <span className="font-mono font-medium">
-                      ₹{currentInternalQuote.subtotal.toLocaleString()}
-                    </span>
-                  </div>
-                </div>
+            </div>
 
-                {/* Discount */}
-                <div className="space-y-2">
-                  <label className="text-sm font-medium text-foreground flex items-center gap-2">
-                    <Percent className="h-3 w-3" />
-                    Discount
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      type="number"
-                      value={currentInternalQuote.discountPercent || ''}
-                      onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
-                      className="input-field w-20"
-                      placeholder="0"
-                      min={0}
-                      max={100}
-                    />
-                    <span className="flex items-center text-muted-foreground">%</span>
-                  </div>
-                  {currentInternalQuote.discountPercent > 0 && (
-                    <input
-                      type="text"
-                      value={currentInternalQuote.discountReason || ''}
-                      onChange={(e) => updateQuote({ discountReason: e.target.value })}
-                      className="input-field text-xs"
-                      placeholder="Reason for discount..."
-                    />
-                  )}
-                </div>
+            {/* Discount */}
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-foreground flex items-center gap-2">
+                <Percent className="h-3 w-3" />
+                Discount
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  value={currentInternalQuote.discountPercent || ''}
+                  onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
+                  className="input-field w-20"
+                  placeholder="0"
+                  min={0}
+                  max={100}
+                />
+                <span className="flex items-center text-muted-foreground">%</span>
+              </div>
+              {currentInternalQuote.discountPercent > 0 && (
+                <input
+                  type="text"
+                  value={currentInternalQuote.discountReason || ''}
+                  onChange={(e) => updateQuote({ discountReason: e.target.value })}
+                  className="input-field text-xs"
+                  placeholder="Reason for discount..."
+                />
+              )}
+            </div>
 
-                {/* Totals */}
-                <div className="space-y-2 text-sm pt-4 border-t border-border">
-                  {currentInternalQuote.discount > 0 && (
-                    <div className="flex justify-between text-success">
-                      <span>Discount ({currentInternalQuote.discountPercent}%)</span>
-                      <span className="font-mono">
-                        -₹{currentInternalQuote.discount.toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">GST (18%)</span>
-                    <span className="font-mono">₹{currentInternalQuote.tax.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between text-success">
-                    <span>Margin</span>
-                    <span className="font-mono">
-                      ₹{currentInternalQuote.margin.toLocaleString()} (
-                      {currentInternalQuote.marginPercent.toFixed(0)}%)
-                    </span>
-                  </div>
+            {/* Totals */}
+            <div className="space-y-2 text-sm pt-4 border-t border-border">
+              {currentInternalQuote.discount > 0 && (
+                <div className="flex justify-between text-success">
+                  <span>Discount ({currentInternalQuote.discountPercent}%)</span>
+                  <span className="font-mono">
+                    -₹{currentInternalQuote.discount.toLocaleString()}
+                  </span>
                 </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">GST (18%)</span>
+                <span className="font-mono">₹{currentInternalQuote.tax.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between text-success">
+                <span>Margin</span>
+                <span className="font-mono">
+                  ₹{currentInternalQuote.margin.toLocaleString()} (
+                  {currentInternalQuote.marginPercent.toFixed(0)}%)
+                </span>
+              </div>
+            </div>
 
-                <div className="pt-4 border-t border-border">
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold text-foreground">Total</span>
-                    <span className="font-mono font-bold text-2xl text-foreground">
-                      ₹{currentInternalQuote.total.toLocaleString()}
-                    </span>
-                  </div>
-                </div>
-              </>
-            )}
+            <div className="pt-4 border-t border-border">
+              <div className="flex justify-between items-center">
+                <span className="font-semibold text-foreground">Total</span>
+                <span className="font-mono font-bold text-2xl text-foreground">
+                  ₹{currentInternalQuote.total.toLocaleString()}
+                </span>
+              </div>
+            </div>
 
             <div className="space-y-2 pt-4">
-              <button 
-                onClick={handleCalculate} 
-                disabled={isCalculating || currentInternalQuote.items.some(i => !i.slicerOutput)} 
-                className="w-full btn-primary"
-                title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
-              >
-                {isCalculating ? (
-                  <Loader2 className="h-4 w-4 animate-spin mx-auto" />
-                ) : (
-                  <>
-                    <IndianRupee className="h-4 w-4 mr-2" />
-                    Calculate
-                  </>
-                )}
-              </button>
-              <button 
-                onClick={handleSend} 
-                disabled={currentInternalQuote.items.some(i => !i.slicerOutput)}
-                className="w-full btn-primary"
-                title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
-              >
-                <Send className="h-4 w-4 mr-2" />
-                Save & Send to Customer
-              </button>
               <button onClick={handleSaveDraft} className="w-full btn-secondary">
-                <Save className="h-4 w-4 mr-2" />
+                <Save className="h-4 w-4" />
                 Save as Draft
+              </button>
+              <button onClick={handleSend} className="w-full btn-primary group">
+                <Send className="h-4 w-4" />
+                Send Quote
+                <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
               </button>
             </div>
           </div>

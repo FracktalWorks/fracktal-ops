@@ -5,10 +5,13 @@
     "lib": ["ES2020", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
+<<<<<<< HEAD
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     },
+=======
+>>>>>>> 0e844a61 (first commit)
 
     /* Bundler mode */
     "moduleResolution": "bundler",
@@ -17,8 +20,11 @@
     "moduleDetection": "force",
     "noEmit": true,
     "jsx": "react-jsx",
+<<<<<<< HEAD
     "jsxImportSource": "react",
     "types": ["vite/client", "react"],
+=======
+>>>>>>> 0e844a61 (first commit)
 
     /* Linting */
     "strict": false,
@@ -26,8 +32,16 @@
     "noUnusedParameters": false,
     "noImplicitAny": false,
     "noFallthroughCasesInSwitch": false,
+<<<<<<< HEAD
     
     
+=======
+
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+>>>>>>> 0e844a61 (first commit)
   },
   "include": ["src"]
 }

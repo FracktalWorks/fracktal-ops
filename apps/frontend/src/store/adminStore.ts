@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
 import type { PrinterOption, ProcessOption } from '@/types/internal';
+<<<<<<< HEAD
 import axios from 'axios';
 import { useAuthStore } from '@/store/authStore';
 
@@ -16,17 +17,24 @@ adminApi.interceptors.request.use((config) => {
   }
   return config;
 });
+=======
+>>>>>>> 0e844a61 (first commit)
 
 // ===========================================
 // ADMIN STORE - Configuration management
 // ===========================================
 
 interface AdminState {
+<<<<<<< HEAD
   // Fracktal Materials (DB-backed)
   materials: MaterialOption[];
 
   // Generic Materials (manually entered, local store)
   genericMaterials: MaterialOption[];
+=======
+  // Materials
+  materials: MaterialOption[];
+>>>>>>> 0e844a61 (first commit)
   
   // Infill options
   infillOptions: InfillOption[];
@@ -53,6 +61,7 @@ interface AdminState {
 }
 
 interface AdminActions {
+<<<<<<< HEAD
   // Fracktal Materials
   addMaterial: (material: MaterialOption) => void;
   updateMaterial: (id: string, updates: Partial<MaterialOption>) => void;
@@ -62,6 +71,12 @@ interface AdminActions {
   addGenericMaterial: (material: MaterialOption) => void;
   updateGenericMaterial: (id: string, updates: Partial<MaterialOption>) => void;
   deleteGenericMaterial: (id: string) => void;
+=======
+  // Materials
+  addMaterial: (material: MaterialOption) => void;
+  updateMaterial: (id: string, updates: Partial<MaterialOption>) => void;
+  deleteMaterial: (id: string) => void;
+>>>>>>> 0e844a61 (first commit)
   
   // Infill
   addInfillOption: (option: InfillOption) => void;
@@ -85,15 +100,57 @@ interface AdminActions {
   
   // Settings
   updateSettings: (updates: Partial<AdminState['settings']>) => void;
+<<<<<<< HEAD
 
   // Sync Configurations
   fetchConfigurations: () => Promise<void>;
 }
 
+=======
+}
+
+// Default mock data
+const defaultMaterials: MaterialOption[] = [
+  { id: '1', name: 'PLA', colors: ['White', 'Black', 'Gray', 'Red', 'Blue', 'Green', 'Yellow', 'Orange'], pricePerGram: 0.05, description: 'Standard PLA filament' },
+  { id: '2', name: 'ABS', colors: ['White', 'Black', 'Gray', 'Red', 'Blue'], pricePerGram: 0.06, description: 'High-strength ABS' },
+  { id: '3', name: 'PETG', colors: ['Clear', 'White', 'Black', 'Blue'], pricePerGram: 0.07, description: 'Chemical resistant PETG' },
+  { id: '4', name: 'TPU', colors: ['Black', 'White', 'Clear'], pricePerGram: 0.12, description: 'Flexible TPU' },
+  { id: '5', name: 'Nylon', colors: ['Natural', 'Black'], pricePerGram: 0.15, description: 'Engineering-grade Nylon' },
+];
+
+const defaultInfillOptions: InfillOption[] = [
+  { id: '1', name: 'Light', percent: 10, description: 'Decorative parts, low stress' },
+  { id: '2', name: 'Standard', percent: 20, description: 'General purpose' },
+  { id: '3', name: 'Medium', percent: 40, description: 'Moderate strength' },
+  { id: '4', name: 'Strong', percent: 60, description: 'High strength parts' },
+  { id: '5', name: 'Solid', percent: 100, description: 'Maximum strength' },
+];
+
+const defaultPrecisionOptions: PrecisionOption[] = [
+  { id: '1', name: 'Draft', layerHeight: 0.3, description: 'Fast printing, visible layers' },
+  { id: '2', name: 'Standard', layerHeight: 0.2, description: 'Balanced quality and speed' },
+  { id: '3', name: 'Fine', layerHeight: 0.1, description: 'High detail, smooth finish' },
+];
+
+const defaultPrinters: PrinterOption[] = [
+  { id: '1', name: 'Julia Pro', model: 'Fracktal Julia Pro', buildVolume: [200, 200, 200], nozzleDiameter: 0.4, costPerHour: 150, isAvailable: true },
+  { id: '2', name: 'Julia Extended', model: 'Fracktal Julia Extended', buildVolume: [200, 200, 400], nozzleDiameter: 0.4, costPerHour: 180, isAvailable: true },
+  { id: '3', name: 'Julia Advanced', model: 'Fracktal Julia Advanced', buildVolume: [300, 300, 300], nozzleDiameter: 0.4, costPerHour: 200, isAvailable: true },
+  { id: '4', name: 'Piocreat G12', model: 'Piocreat G12', buildVolume: [1000, 1000, 1000], nozzleDiameter: 0.8, costPerHour: 350, isAvailable: false },
+];
+
+const defaultProcesses: ProcessOption[] = [
+  { id: '1', name: 'FDM', description: 'Fused Deposition Modeling', baseMultiplier: 1.0 },
+  { id: '2', name: 'SLA', description: 'Stereolithography', baseMultiplier: 2.5 },
+  { id: '3', name: 'SLS', description: 'Selective Laser Sintering', baseMultiplier: 3.0 },
+];
+
+>>>>>>> 0e844a61 (first commit)
 export const useAdminStore = create<AdminState & AdminActions>()(
   persist(
     (set) => ({
       // Initial state with defaults
+<<<<<<< HEAD
       materials: [],
       genericMaterials: [],
       infillOptions: [],
@@ -105,6 +162,13 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       ],
       printers: [],
       processes: [],
+=======
+      materials: defaultMaterials,
+      infillOptions: defaultInfillOptions,
+      precisionOptions: defaultPrecisionOptions,
+      printers: defaultPrinters,
+      processes: defaultProcesses,
+>>>>>>> 0e844a61 (first commit)
       settings: {
         companyName: 'Fracktal Works',
         companyEmail: 'quotes@fracktal.in',
@@ -116,6 +180,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
 
       // Materials
+<<<<<<< HEAD
       addMaterial: async (material) => {
         try {
           await adminApi.post(`${API_BASE_URL}/admin/materials/`, {
@@ -151,10 +216,16 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         } catch (err) {
           console.error("Failed to update material in backend:", err);
         }
+=======
+      addMaterial: (material) =>
+        set((state) => ({ materials: [...state.materials, material] })),
+      updateMaterial: (id, updates) =>
+>>>>>>> 0e844a61 (first commit)
         set((state) => ({
           materials: state.materials.map((m) =>
             m.id === id ? { ...m, ...updates } : m
           ),
+<<<<<<< HEAD
         }));
       },
       deleteMaterial: async (id) => {
@@ -215,10 +286,23 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         } catch (err) {
           console.error("Failed to update infill option in backend:", err);
         }
+=======
+        })),
+      deleteMaterial: (id) =>
+        set((state) => ({
+          materials: state.materials.filter((m) => m.id !== id),
+        })),
+
+      // Infill
+      addInfillOption: (option) =>
+        set((state) => ({ infillOptions: [...state.infillOptions, option] })),
+      updateInfillOption: (id, updates) =>
+>>>>>>> 0e844a61 (first commit)
         set((state) => ({
           infillOptions: state.infillOptions.map((o) =>
             o.id === id ? { ...o, ...updates } : o
           ),
+<<<<<<< HEAD
         }));
       },
       deleteInfillOption: async (id) => {
@@ -265,10 +349,23 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         } catch (err) {
           console.error("Failed to update precision option in backend:", err);
         }
+=======
+        })),
+      deleteInfillOption: (id) =>
+        set((state) => ({
+          infillOptions: state.infillOptions.filter((o) => o.id !== id),
+        })),
+
+      // Precision
+      addPrecisionOption: (option) =>
+        set((state) => ({ precisionOptions: [...state.precisionOptions, option] })),
+      updatePrecisionOption: (id, updates) =>
+>>>>>>> 0e844a61 (first commit)
         set((state) => ({
           precisionOptions: state.precisionOptions.map((o) =>
             o.id === id ? { ...o, ...updates } : o
           ),
+<<<<<<< HEAD
         }));
       },
       deletePrecisionOption: async (id) => {
@@ -315,10 +412,23 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         } catch (err) {
           console.error("Failed to update printer in backend:", err);
         }
+=======
+        })),
+      deletePrecisionOption: (id) =>
+        set((state) => ({
+          precisionOptions: state.precisionOptions.filter((o) => o.id !== id),
+        })),
+
+      // Printers
+      addPrinter: (printer) =>
+        set((state) => ({ printers: [...state.printers, printer] })),
+      updatePrinter: (id, updates) =>
+>>>>>>> 0e844a61 (first commit)
         set((state) => ({
           printers: state.printers.map((p) =>
             p.id === id ? { ...p, ...updates } : p
           ),
+<<<<<<< HEAD
         }));
       },
       deletePrinter: async (id) => {
@@ -356,10 +466,23 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         } catch (err) {
           console.error("Failed to update process in backend:", err);
         }
+=======
+        })),
+      deletePrinter: (id) =>
+        set((state) => ({
+          printers: state.printers.filter((p) => p.id !== id),
+        })),
+
+      // Processes
+      addProcess: (process) =>
+        set((state) => ({ processes: [...state.processes, process] })),
+      updateProcess: (id, updates) =>
+>>>>>>> 0e844a61 (first commit)
         set((state) => ({
           processes: state.processes.map((p) =>
             p.id === id ? { ...p, ...updates } : p
           ),
+<<<<<<< HEAD
         }));
       },
       deleteProcess: async (id) => {
@@ -372,12 +495,20 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           processes: state.processes.filter((p) => p.id !== id),
         }));
       },
+=======
+        })),
+      deleteProcess: (id) =>
+        set((state) => ({
+          processes: state.processes.filter((p) => p.id !== id),
+        })),
+>>>>>>> 0e844a61 (first commit)
 
       // Settings
       updateSettings: (updates) =>
         set((state) => ({
           settings: { ...state.settings, ...updates },
         })),
+<<<<<<< HEAD
 
       // Sync Configurations
       fetchConfigurations: async () => {
@@ -470,6 +601,8 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           console.error("Failed to fetch precision levels from backend:", err);
         }
       },
+=======
+>>>>>>> 0e844a61 (first commit)
     }),
     {
       name: 'fracktal-admin-store',

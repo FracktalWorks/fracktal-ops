@@ -60,11 +60,11 @@ export function UnitsSelect({ value, onChange, className }: UnitsSelectProps) {
         value={value}
         onChange={(e) => onChange(e.target.value as UnitType)}
         className={cn(
-          'appearance-none bg-secondary text-foreground text-sm font-medium',
-          'pl-3 pr-8 py-1.5 rounded-lg border border-border/50',
-          'outline-none cursor-pointer shadow-sm',
-          'hover:bg-secondary/80 transition-colors',
-          'focus:ring-2 focus:ring-primary/20'
+          'appearance-none bg-[#2a2a2a] text-white text-sm',
+          'pl-3 pr-8 py-1.5 rounded-md',
+          'border-0 outline-none cursor-pointer',
+          'hover:bg-[#333] transition-colors',
+          'focus:ring-1 focus:ring-white/20'
         )}
       >
         {Object.entries(unitLabels).map(([key, label]) => (

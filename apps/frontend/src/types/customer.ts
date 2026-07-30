@@ -10,6 +10,7 @@ export interface UploadedFile {
   type: string;
   url: string;
   uploadedAt: Date;
+<<<<<<< HEAD
   rawFile?: File;
 }
 
@@ -24,6 +25,8 @@ export interface SlicerData {
   supportVolumeMm3: number;
   infillVolumeMm3: number;
   shellVolumeMm3: number;
+=======
+>>>>>>> 0e844a61 (first commit)
 }
 
 export interface AnalyzedFile extends UploadedFile {
@@ -35,8 +38,11 @@ export interface AnalyzedFile extends UploadedFile {
   isManifold: boolean;
   analysisStatus: 'pending' | 'analyzing' | 'ready' | 'error';
   analysisError?: string;
+<<<<<<< HEAD
   slicer?: SlicerData;
   dfm?: import('@/lib/api').DFMAnalysisResult;
+=======
+>>>>>>> 0e844a61 (first commit)
 }
 
 // Unit types for dimension display
@@ -54,6 +60,7 @@ export interface JobItemConfig {
   materialId: string;
   color: string;
   infillPercent: number;
+<<<<<<< HEAD
   infillOptionId: string | null;   // UUID from infill_options (null = custom)
   precisionId: string;
   precisionOptionId: string | null; // UUID from precision_options
@@ -65,6 +72,10 @@ export interface JobItemConfig {
   /** Process keyword resolved from the sub-application (e.g. 'FDM', 'SLS') */
   selectedProcessKey: string | null;
   fileUrl?: string;
+=======
+  precisionId: string;
+  quantity: number;
+>>>>>>> 0e844a61 (first commit)
 }
 
 // Mock pricing result
@@ -98,7 +109,10 @@ export type JobStatus = 'draft' | 'configuring' | 'ready' | 'ordered';
 // Job
 export interface Job {
   id: string;
+<<<<<<< HEAD
   name?: string;
+=======
+>>>>>>> 0e844a61 (first commit)
   status: JobStatus;
   items: JobItem[];
   createdAt: Date;
@@ -147,11 +161,19 @@ export interface PaymentInfo {
 }
 
 // Order
+<<<<<<< HEAD
 export type OrderStatus =
   | 'placed'
   | 'review_pending'
   | 'awaiting_payment'
   | 'in_production'
+=======
+export type OrderStatus = 
+  | 'placed' 
+  | 'review_pending' 
+  | 'awaiting_payment' 
+  | 'in_production' 
+>>>>>>> 0e844a61 (first commit)
   | 'completed'
   | 'cancelled';
 
@@ -211,12 +233,15 @@ export interface MaterialOption {
   colors: string[];
   pricePerGram: number;
   description?: string;
+<<<<<<< HEAD
   density?: number;
   // Per-material pricing overrides — omitted/undefined falls back to the backend's global defaults
   marginPercent?: number;
   pricePerArea?: number;
   startupCostBase?: number;
   printerCostPerHour?: number;
+=======
+>>>>>>> 0e844a61 (first commit)
 }
 
 export interface InfillOption {

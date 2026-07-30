@@ -10,11 +10,18 @@ import {
   ChevronUp,
   Clock,
   Layers,
+<<<<<<< HEAD
   IndianRupee,
   Ruler,
   Edit3,
   AlertTriangle,
   Loader2,
+=======
+  DollarSign,
+  Ruler,
+  Edit3,
+  AlertTriangle,
+>>>>>>> 0e844a61 (first commit)
 } from 'lucide-react';
 
 interface InternalJobCardProps {
@@ -23,7 +30,10 @@ interface InternalJobCardProps {
   processes: ProcessOption[];
   onRemove: () => void;
   onUpdateConfig: (config: Partial<InternalJobItemConfig>) => void;
+<<<<<<< HEAD
   onAnalyze?: () => Promise<void>;
+=======
+>>>>>>> 0e844a61 (first commit)
   isDuplicate?: boolean;
   duplicateOf?: string;
 }
@@ -34,13 +44,19 @@ export function InternalJobCard({
   processes,
   onRemove,
   onUpdateConfig,
+<<<<<<< HEAD
   onAnalyze,
+=======
+>>>>>>> 0e844a61 (first commit)
   isDuplicate = false,
   duplicateOf,
 }: InternalJobCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [showPricingDebug, setShowPricingDebug] = useState(false);
+<<<<<<< HEAD
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+=======
+>>>>>>> 0e844a61 (first commit)
 
   const volumeCm3 = item.file.volumeMm3 / 1000;
   const selectedPrinter = printers.find((p) => p.id === item.config.printerId);
@@ -102,6 +118,7 @@ export function InternalJobCard({
             </div>
           </div>
 
+<<<<<<< HEAD
           {/* Analyze button — always visible */}
           <div className="text-right shrink-0">
             {onAnalyze && (
@@ -129,6 +146,21 @@ export function InternalJobCard({
                 )}
               </button>
             )}
+=======
+          {/* Price */}
+          <div className="text-right">
+            <p className="font-mono font-bold text-lg text-foreground">
+              ₹{item.pricing.finalPrice.toLocaleString()}
+            </p>
+            {item.pricing.overridePrice && (
+              <p className="text-xs text-muted-foreground line-through">
+                ₹{item.pricing.calculatedPrice.toLocaleString()}
+              </p>
+            )}
+            <p className="text-xs text-success">
+              +₹{item.pricing.margin.toLocaleString()} margin
+            </p>
+>>>>>>> 0e844a61 (first commit)
           </div>
         </div>
 
@@ -156,13 +188,18 @@ export function InternalJobCard({
               onClick={() => setShowPricingDebug(!showPricingDebug)}
               className="btn-secondary text-xs px-2"
             >
+<<<<<<< HEAD
               <IndianRupee className="h-3 w-3" />
+=======
+              <DollarSign className="h-3 w-3" />
+>>>>>>> 0e844a61 (first commit)
             </button>
             <button onClick={onRemove} className="btn-secondary text-xs px-2 text-destructive">
               <Trash2 className="h-3 w-3" />
             </button>
           </div>
         </div>
+<<<<<<< HEAD
 
         {/* Slicer output summary — shown after analysis */}
         {item.slicerOutput && (
@@ -194,6 +231,8 @@ export function InternalJobCard({
           </div>
         )}
 
+=======
+>>>>>>> 0e844a61 (first commit)
       </div>
 
       {/* Expanded config */}
@@ -233,7 +272,25 @@ export function InternalJobCard({
                 <option value="organic">Organic</option>
               </select>
             </div>
+<<<<<<< HEAD
             {/* Support Density removed, we use the Slicer API's supportVolumeMm3 */}
+=======
+            <div>
+              <label className="text-xs font-medium text-foreground">
+                Support Density (%)
+              </label>
+              <input
+                type="number"
+                value={item.config.supportDensity || 15}
+                onChange={(e) =>
+                  onUpdateConfig({ supportDensity: parseInt(e.target.value) || 15 })
+                }
+                className="input-field mt-1 text-sm"
+                min={5}
+                max={50}
+              />
+            </div>
+>>>>>>> 0e844a61 (first commit)
           </div>
 
           {/* Internal notes */}
@@ -292,31 +349,57 @@ export function InternalJobCard({
                 <div className="flex justify-between">
                   <span className="text-slate-500">material</span>
                   <span className="text-emerald-400">
+<<<<<<< HEAD
                     ₹{item.pricing.breakdown.material_cost}
+=======
+                    ₹{item.pricing.breakdown.materialCost}
+>>>>>>> 0e844a61 (first commit)
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">machine_time</span>
                   <span className="text-emerald-400">
+<<<<<<< HEAD
                     ₹{item.pricing.breakdown.machineTime_price}
+=======
+                    ₹{item.pricing.breakdown.machineTimeCost}
+>>>>>>> 0e844a61 (first commit)
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">support</span>
                   <span className="text-emerald-400">
+<<<<<<< HEAD
                     ₹{item.pricing.breakdown.support_cost}
+=======
+                    ₹{item.pricing.breakdown.supportCost}
+>>>>>>> 0e844a61 (first commit)
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">labor</span>
                   <span className="text-emerald-400">
+<<<<<<< HEAD
                     ₹{item.pricing.breakdown.labor_cost}
+=======
+                    ₹{item.pricing.breakdown.laborCost}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">overhead</span>
+                  <span className="text-emerald-400">
+                    ₹{item.pricing.breakdown.overheadCost}
+>>>>>>> 0e844a61 (first commit)
                   </span>
                 </div>
                 <div className="flex justify-between pt-1 border-t border-slate-700">
                   <span className="text-slate-400">margin</span>
                   <span className="text-yellow-400">
+<<<<<<< HEAD
                     ₹{item.pricing.margin_price} ({item.pricing.marginPercent}%)
+=======
+                    ₹{item.pricing.margin} ({item.pricing.marginPercent}%)
+>>>>>>> 0e844a61 (first commit)
                   </span>
                 </div>
               </div>

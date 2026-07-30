@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useInternalQuoteStore } from '@/store/internalQuoteStore';
 import {
   FileText,
   Clock,
@@ -10,64 +10,89 @@ import {
   ArrowRight,
   Search,
   Filter,
-  Loader2,
-  AlertCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAuthHeaders } from '@/lib/api';
 
-const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+// Mock quotes for demo
+const mockQuotes = [
+  {
+    id: '1',
+    quoteNumber: 'Q-2401-ABC1',
+    status: 'pending_review' as const,
+    customer: { name: 'John Smith', company: 'ACME Corp', email: 'john@acme.com' },
+    items: [],
+    customLineItems: [],
+    subtotal: 12500,
+    discount: 625,
+    discountPercent: 5,
+    tax: 2137,
+    total: 14012,
+    margin: 4375,
+    marginPercent: 35,
+    createdBy: 'Sales User 1',
+    createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+    updatedAt: new Date(),
+    validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    revisions: [],
+  },
+  {
+    id: '2',
+    quoteNumber: 'Q-2401-DEF2',
+    status: 'draft' as const,
+    customer: { name: 'Jane Doe', company: 'TechStart', email: 'jane@techstart.com' },
+    items: [],
+    customLineItems: [],
+    subtotal: 8200,
+    discount: 0,
+    discountPercent: 0,
+    tax: 1476,
+    total: 9676,
+    margin: 2870,
+    marginPercent: 35,
+    createdBy: 'Sales User 2',
+    createdAt: new Date(Date.now() - 5 * 60 * 60 * 1000),
+    updatedAt: new Date(),
+    validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    revisions: [],
+  },
+  {
+    id: '3',
+    quoteNumber: 'Q-2401-GHI3',
+    status: 'sent' as const,
+    customer: { name: 'Bob Wilson', company: 'MegaCorp', email: 'bob@megacorp.com' },
+    items: [],
+    customLineItems: [],
+    subtotal: 45000,
+    discount: 4500,
+    discountPercent: 10,
+    tax: 7290,
+    total: 47790,
+    margin: 15750,
+    marginPercent: 35,
+    createdBy: 'Sales User 1',
+    createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000),
+    updatedAt: new Date(),
+    validUntil: new Date(Date.now() + 25 * 24 * 60 * 60 * 1000),
+    revisions: [],
+    sentAt: new Date(Date.now() - 12 * 60 * 60 * 1000),
+  },
+];
 
-interface QuoteItem {
-  id: string;
-  customer: { name: string; company?: string; email: string } | null;
-  order: { orderNumber: string } | null;
-  calculatedPrice: number;
-  taxAmount: number;
-  shippingPrice: number;
-  createdAt: string;
-  material: { name: string } | null;
-  quantity: number;
-}
+const statusConfig = {
+  draft: { label: 'Draft', color: 'bg-muted text-muted-foreground', icon: FileText },
+  pending_review: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-500', icon: Clock },
+  approved: { label: 'Approved', color: 'bg-blue-500/10 text-blue-500', icon: CheckCircle },
+  sent: { label: 'Sent', color: 'bg-purple-500/10 text-purple-500', icon: Send },
+  accepted: { label: 'Accepted', color: 'bg-success/10 text-success', icon: CheckCircle },
+  rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
+  expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
+};
 
 export default function InternalQuotesList() {
-  const [quotes, setQuotes]       = useState<QuoteItem[]>([]);
-  const [loading, setLoading]     = useState(true);
-  const [error, setError]         = useState<string | null>(null);
-  const [search, setSearch]       = useState('');
+  const { internalQuotes } = useInternalQuoteStore();
 
-  useEffect(() => {
-    const fetchQuotes = async () => {
-      try {
-        setLoading(true);
-        const res = await fetch(`${BACKEND}/api/quotes/?limit=200`, {
-          headers: getAuthHeaders(),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        setQuotes(data.quotes || []);
-      } catch (err: any) {
-        setError(err.message || 'Failed to load quote items');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchQuotes();
-  }, []);
-
-  const filtered = quotes.filter((q) => {
-    if (!search) return true;
-    const s = search.toLowerCase();
-    return (
-      q.id.toLowerCase().includes(s) ||
-      q.customer?.name?.toLowerCase().includes(s) ||
-      q.customer?.company?.toLowerCase().includes(s)
-    );
-  });
-
-  // Derive a human-readable quote number from the id (first 8 chars)
-  const quoteNumber = (q: QuoteItem) =>
-    `QI-${q.id.slice(0, 8).toUpperCase()}`;
+  // Combine store quotes with mock quotes
+  const allQuotes = [...internalQuotes, ...mockQuotes];
 
   return (
     <div className="space-y-6">
@@ -80,7 +105,9 @@ export default function InternalQuotesList() {
             </div>
             <h1 className="text-3xl font-bold text-foreground">All Quotes</h1>
           </div>
-          <p className="text-muted-foreground ml-[52px]">Manage internal quotes</p>
+          <p className="text-muted-foreground ml-[52px]">
+            Manage internal quotes
+          </p>
         </div>
         <Link to="/internal/quote/new" className="btn-primary group">
           <Plus className="h-4 w-4" />
@@ -96,8 +123,6 @@ export default function InternalQuotesList() {
           <input
             type="text"
             placeholder="Search quotes..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
             className="input-field pl-10"
           />
         </div>
@@ -108,110 +133,128 @@ export default function InternalQuotesList() {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div className="card-industrial p-4 flex flex-col justify-center">
-          <p className="text-2xl font-bold font-mono text-foreground">
-            {quotes.length}
+      <div className="grid gap-4 sm:grid-cols-4">
+        <div className="card-industrial p-4">
+          <p className="text-2xl font-bold text-foreground">{allQuotes.length}</p>
+          <p className="text-sm text-muted-foreground">Total Quotes</p>
+        </div>
+        <div className="card-industrial p-4">
+          <p className="text-2xl font-bold text-amber-500">
+            {allQuotes.filter((q) => q.status === 'pending_review').length}
           </p>
-          <p className="text-sm text-muted-foreground">Total Quote Items</p>
+          <p className="text-sm text-muted-foreground">Pending Review</p>
+        </div>
+        <div className="card-industrial p-4">
+          <p className="text-2xl font-bold text-purple-500">
+            {allQuotes.filter((q) => q.status === 'sent').length}
+          </p>
+          <p className="text-sm text-muted-foreground">Sent</p>
+        </div>
+        <div className="card-industrial p-4">
+          <p className="text-2xl font-bold text-success">
+            {allQuotes.filter((q) => q.status === 'accepted').length}
+          </p>
+          <p className="text-sm text-muted-foreground">Accepted</p>
         </div>
       </div>
 
-      {/* Loading / Error */}
-      {loading && (
-        <div className="card-industrial p-12 flex items-center justify-center gap-3 text-muted-foreground">
-          <Loader2 className="h-5 w-5 animate-spin" />
-          Loading quotes...
-        </div>
-      )}
-
-      {!loading && error && (
-        <div className="card-industrial p-6 flex items-center gap-3 text-destructive">
-          <AlertCircle className="h-5 w-5 shrink-0" />
-          <p className="text-sm">{error}</p>
-        </div>
-      )}
-
       {/* Quotes Table */}
-      {!loading && !error && (
-        <div className="card-industrial overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b border-border bg-muted/30">
-                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Item ID</th>
-                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Customer</th>
-                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Material</th>
-                  <th className="text-right p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Total Price</th>
-                  <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Created</th>
-                  <th className="p-4"></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {filtered.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="p-8 text-center text-muted-foreground text-sm">
-                      No quotes found
+      <div className="card-industrial overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead>
+              <tr className="border-b border-border bg-muted/30">
+                <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Quote
+                </th>
+                <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Customer
+                </th>
+                <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Status
+                </th>
+                <th className="text-right p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Total
+                </th>
+                <th className="text-right p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Margin
+                </th>
+                <th className="text-left p-4 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  Created
+                </th>
+                <th className="p-4"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {allQuotes.map((quote, index) => {
+                const status = statusConfig[quote.status];
+                const StatusIcon = status.icon;
+
+                return (
+                  <tr
+                    key={quote.id}
+                    className="hover:bg-muted/30 transition-colors animate-fade-in"
+                    style={{ animationDelay: `${index * 30}ms` }}
+                  >
+                    <td className="p-4">
+                      <Link
+                        to={`/internal/quote/${quote.id}`}
+                        className="font-mono text-sm font-medium text-foreground hover:text-primary"
+                      >
+                        {quote.quoteNumber}
+                      </Link>
+                    </td>
+                    <td className="p-4">
+                      <div>
+                        <p className="text-sm font-medium text-foreground">
+                          {quote.customer.name}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {quote.customer.company}
+                        </p>
+                      </div>
+                    </td>
+                    <td className="p-4">
+                      <span
+                        className={cn(
+                          'inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium',
+                          status.color
+                        )}
+                      >
+                        <StatusIcon className="h-3 w-3" />
+                        {status.label}
+                      </span>
+                    </td>
+                    <td className="p-4 text-right">
+                      <p className="font-mono font-semibold text-foreground">
+                        ₹{quote.total.toLocaleString()}
+                      </p>
+                    </td>
+                    <td className="p-4 text-right">
+                      <p className="text-sm text-success">
+                        {quote.marginPercent}%
+                      </p>
+                    </td>
+                    <td className="p-4">
+                      <p className="text-sm text-muted-foreground">
+                        {new Date(quote.createdAt).toLocaleDateString()}
+                      </p>
+                    </td>
+                    <td className="p-4">
+                      <Link
+                        to={`/internal/quote/${quote.id}`}
+                        className="text-primary hover:underline text-sm"
+                      >
+                        View
+                      </Link>
                     </td>
                   </tr>
-                ) : (
-                  filtered.map((quote, index) => {
-                    return (
-                      <tr
-                        key={quote.id}
-                        className="hover:bg-muted/30 transition-colors animate-fade-in"
-                        style={{ animationDelay: `${index * 30}ms` }}
-                      >
-                        <td className="p-4">
-                          <Link
-                            to={`/internal/quote/${quote.id}`}
-                            className="font-mono text-sm font-medium text-foreground hover:text-primary"
-                          >
-                            {quoteNumber(quote)}
-                          </Link>
-                        </td>
-                        <td className="p-4">
-                          <div>
-                            <p className="text-sm font-medium text-foreground">
-                              {quote.customer?.name || '—'}
-                            </p>
-                            <p className="text-xs text-muted-foreground">
-                              {quote.customer?.company || quote.customer?.email || ''}
-                            </p>
-                          </div>
-                        </td>
-                        <td className="p-4">
-                          <span className="text-sm font-medium">
-                            {quote.material?.name || '—'} (x{quote.quantity})
-                          </span>
-                        </td>
-                        <td className="p-4 text-right">
-                          <p className="font-mono font-semibold text-foreground">
-                            ₹{(quote.calculatedPrice || 0).toLocaleString()}
-                          </p>
-                        </td>
-                        <td className="p-4">
-                          <p className="text-sm text-muted-foreground">
-                            {new Date(quote.createdAt).toLocaleDateString()}
-                          </p>
-                        </td>
-                        <td className="p-4">
-                          <Link
-                            to={`/internal/quote/${quote.id}`}
-                            className="text-primary hover:underline text-sm"
-                          >
-                            View
-                          </Link>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
-      )}
+      </div>
     </div>
   );
 }
