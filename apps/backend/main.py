@@ -46,7 +46,7 @@ app.add_middleware(
     allow_origins=_cors_origins,  # set CORS_ALLOWED_ORIGINS (comma-separated) in .env for prod
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "Cache-Control", "Pragma"],
 )
 
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
