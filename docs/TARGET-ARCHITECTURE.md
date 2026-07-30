@@ -30,39 +30,67 @@ rewritten.
 ## 2. Service topology
 
 ```
-                         ┌──────────────────────────────┐
-                         │        apps/frontend         │
-                         │  Customer · Internal · Admin │
-                         └───────────────┬──────────────┘
-                                         │  HTTPS (single origin /api)
-                         ┌───────────────▼──────────────┐
-                         │        apps/backend          │  ← the ONLY public API
-                         │  auth · quotes · orders      │
-                         │  pricing · config · CRM      │
-                         └──┬─────────┬─────────┬───────┘
-                            │         │         │
-            ┌───────────────▼──┐  ┌───▼──────┐  │  ┌────────────────────┐
-            │ apps/slicer-svc  │  │ apps/dfm │  │  │ Postgres (Supabase)│
-            │  CuraEngine      │  │ trimesh  │  │  │  + object storage  │
-            └──────────────────┘  └──────────┘  │  └────────────────────┘
-                                                │
-                                   ┌────────────▼──────────────┐
-                                   │  payment gw · email · SMS │
-                                   └───────────────────────────┘
+                    ┌──────────────────────────────┐
+                    │        apps/frontend         │
+                    │  Customer · Internal · Admin │
+                    └───────────────┬──────────────┘
+                                    │  HTTPS (single origin /api)
+                    ┌───────────────▼──────────────┐
+                    │        apps/backend          │  ← the ONLY public API
+                    │  auth · quotes · orders      │     and the orchestrator
+                    │  PRICING · config · CRM      │
+                    └──┬──────────┬──────────┬─────┘
+                       │          │          │
+        ┌──────────────▼───────┐  │          │  ┌────────────────────┐
+        │   apps/estimator     │  │          │  │ Postgres (Supabase)│
+        │  ─────────────────   │  │          │  │  + object storage  │
+        │  Tier 1: geometry    │  │          │  └────────────────────┘
+        │   cross-sections     │  │          │
+        │   all 5 processes    │  │          │  ┌───────────────────────────┐
+        │        │             │  │          └─▶│  payment gw · email · SMS │
+        │        ▼ backend=    │  │             └───────────────────────────┘
+        │  ┌──────────────┐    │  │
+        │  │ Tier 2:      │    │  │  ┌────────────────────────────────┐
+        │  │ slicer-svc   │    │  └─▶│  DFM service — SEPARATE REPO   │
+        │  │ CuraEngine   │    │     │  score · orientation · flags   │
+        │  │ FDM only     │    │     │  + public /dfm-check tool      │
+        │  └──────────────┘    │     └────────────────────────────────┘
+        └──────────────────────┘
+        ┌──────────────────────┐
+        │  CAD kernel (P3-8)   │  STEP/IGES → B-rep + tessellation
+        └──────────────────────┘
 ```
 
 **Changes from today**
 
-- `apps/dfm` and `apps/slicer-service` become **strictly internal** (called only
-  by `apps/backend`), except the deliberately public `/dfm-check` tool, which
-  keeps its own rate limit. The browser no longer calls the slicer directly —
-  today `lib/api.ts` does, via `VITE_SLICER_API`.
-- Add a **job runner** (Phase 3) for slices that exceed the request budget:
-  enqueue → poll/SSE → result. Large STEP assemblies will not fit in a 300 s HTTP
-  call.
+- **`apps/estimator` is new and becomes the single entry point for "how much,
+  how long."** It answers for all five processes. For FDM it can dispatch to the
+  slicer as Tier 2; for everything else its own geometry model is the only
+  engine. See [`ESTIMATION-ENGINE.md`](./ESTIMATION-ENGINE.md) §1.0.
+- **`apps/slicer-service` stays** but is demoted to a Tier 2 backend behind the
+  estimator's contract. It still produces the authoritative FDM number — it is
+  simply no longer the only path to one, so an outage degrades quote *quality*
+  rather than availability.
+- **The DFM engine moves to its own repository.** It returns a score, a
+  recommended orientation, and hard flags; the backend orchestrates it and passes
+  the orientation into the estimate. Its versioned contract is recorded on every
+  quote. The public `/dfm-check` tool travels with it.
+- The **browser stops calling the slicer and DFM directly** — today `lib/api.ts`
+  does, via `VITE_SLICER_API` and `VITE_DFM_API`.
+- Add a **job runner** (Phase 3) for work that exceeds the request budget:
+  enqueue → poll/SSE → result. Tier 2 slices and large STEP assemblies will not
+  fit in a synchronous call.
 - Add **object storage as the only file location.** Today `upload.py` writes to
   Supabase when configured and falls back to local disk — on Railway that
   filesystem is ephemeral, so uploads silently vanish between deploys.
+
+**Why three separate services rather than one.** Each has a different failure
+mode, scaling profile and release cadence: DFM is CPU-bound geometry with a public
+endpoint to rate-limit; Tier 1 estimation is CPU-bound and latency-critical;
+Tier 2 slicing is slow, heavy and optional. Keeping them separate means the
+slicer's 200 MB vendored binary and the CAD kernel's native dependencies never
+enter the estimator's image, and any one of them can be replaced without touching
+the others.
 
 ---
 
@@ -201,48 +229,47 @@ still nearly empty — after launch it becomes a data migration with financial r
 
 ## 6. Config truth: making Admin real
 
-The core problem (P1-2): the admin `Printer`/`Material` tables and the slicer's
-own profile files are two unconnected registries.
+The core problem (audit P1-2): the admin `Printer`/`Material` tables and the
+engines' own profile registries are unconnected. Full detail lives in
+[`PRICING-ENGINE-SPEC.md`](./PRICING-ENGINE-SPEC.md) §4–5; the architectural
+commitments are here.
 
-### 6.1 Bind the registries
+### 6.1 One machine registry, five technologies
 
-Add to `Printer`:
+`Printer` → **`Machine`**, with a `processId`, because an SLA vat and a DMLS
+system occupy the same role but are not "printers" in the FDM sense.
 
 | Column | Purpose |
 |---|---|
-| `slicerPrinterId` | the profile slicer-service actually loads (`julia_basic`, …) |
-| `qualityProfileKey` | which quality profile set applies |
+| `processId` | which technology this machine belongs to |
+| `slicerPrinterId` | Tier 2 profile key (FDM machines only) |
+| `estimatorProfileKey` | Tier 1 kinematics: speeds, acceleration, min layer time |
+| `qualityProfileKey` | which parameter set applies |
 | `isAutoSelectable` | eligible for automatic machine selection |
-| `powerWatts` | for the electricity cost term (§6.3) |
-| `depreciationPerHour` | split out of the blended `costPerHour` |
+| `powerWatts`, `depreciationPerHour` | split out of the blended `costPerHour` |
 
-Add to `Material`:
+`Material` gains `processId`, `slicerMaterialKey`, `wasteFactor`, and the
+process-specific physical properties each cost model needs.
 
-| Column | Purpose |
-|---|---|
-| `slicerMaterialKey` | the `.xml.fdm_material` profile key |
-| `processFamily` | which process this material belongs to |
-| `wasteFactor` | purge/prime/failure allowance |
+**Enforced at write time:** an admin cannot save a Machine or Material whose
+profile key does not resolve. `GET /estimator/profiles` returns the available
+keys, and the admin form is a validated dropdown rather than free text. A whole
+class of silent misconfiguration becomes a form validation error.
 
-Then enforce at write time: **an admin cannot save a Material/Printer whose
-slicer key does not resolve in slicer-service.** Add
-`GET /slicer/profiles` returning available printer and material keys, and make the
-admin form a dropdown backed by it rather than a free-text field. This turns a
-whole class of silent misconfiguration into a form validation error.
+### 6.2 Thread `materialKey` through (audit P1-3)
 
-### 6.2 Thread `materialKey` through (P1-3)
-
-Two call sites, both currently wrong:
+Two call sites, both currently wrong. Now that Tier 2 is the *binding* FDM number,
+this is a pricing-correctness bug, not just an accuracy one.
 
 | Call site | Today | Target |
 |---|---|---|
-| `upload.py` preview slice | hardcoded PLA / 20 % / 0.2 mm | either send real config, or **stop pricing on it** and label it "estimate" in the UI |
-| `InlinePartCard.tsx` calculate slice | infill/layer/quality ✅, `materialKey` ❌ | resolve `Material.slicerMaterialKey` and send it |
+| `upload.py` preview slice | hardcoded PLA / 20 % / 0.2 mm | replaced by a Tier 1 estimate with the customer's real parameters — faster and correct |
+| `InlinePartCard.tsx` calculate slice | infill/layer/quality ✅, `materialKey` ❌ | the browser stops calling the slicer entirely |
 
-Backend-side, `/pricing/calculate` should own the slice call entirely, so the
-browser cannot get this wrong again — the frontend sends `fileId + config`, the
-backend calls the slicer with the resolved material key, prices it, and persists
-the `QuoteLine`. **One round trip, one source of truth, no client-held secrets.**
+**The backend owns the estimate call.** The frontend sends `fileId + config`; the
+backend resolves the material and machine profiles, calls `/estimate`, prices the
+result, and persists the `QuoteLine`. One round trip, one source of truth, and the
+client cannot get it wrong again.
 
 ### 6.3 A more honest cost model
 
@@ -251,15 +278,18 @@ number. The open-source [quote engine](https://github.com/Machine-Shop-Suite/3D-
 splits these, and shop-floor staff find split numbers far easier to validate:
 
 ```
-machine_cost = time_h × (depreciation_per_hour + power_kw × electricity_rate)
+machine_cost = time_h × (depreciation_per_hour + power_kw × electricity_rate
+                         + overhead_per_hour)
 material_cost = mass_g × (1 + waste_factor) × price_per_gram
-labour_cost   = setup_minutes × labour_rate + post_processing_charges
-overhead      = overhead_per_hour × time_h
+labour_cost   = setup_cost / quantity + Σ post_processing_steps
+scrap_uplift  = ÷ (1 − scrap_rate)
 margin        = (sum above) × margin_percent
 ```
 
-Every term already has, or gets, an `EngineSetting` row. Keep the existing
-material-override → printer → global precedence chain — it is a good design.
+`PRICING-ENGINE-SPEC.md` §2 generalises this to the eight-term skeleton every
+process shares. The existing material-override → machine → process → global
+precedence chain is a good design and is extended, not replaced — see §4.1 there
+for the full six-level chain.
 
 ---
 
@@ -305,12 +335,38 @@ The engine work is solid; the frontend is where the highest-churn risk sits.
 To be unambiguous, because these are good and expensive to rebuild:
 
 - **The CuraEngine slicing pipeline** and its printer/quality/material profile
-  precedence order.
-- **The DFM engine** — 10 checks, weighted category scoring, auto-orient,
-  material thresholds, analysis cache.
+  precedence order. It keeps producing the authoritative FDM number; only its
+  *position* changes — it moves behind the estimator's contract as Tier 2 instead
+  of being called directly.
+- **The DFM engine's checks and scoring** — 10 checks, weighted categories,
+  auto-orient, material thresholds, analysis cache. It moves to its own
+  repository; the code inside does not change.
 - **The Pricing V2 config layer** (`EngineSetting`, `ProcessParameter`,
-  `DfmRule`, `PostProcessingCharge`) and its TTL cache.
-- **`process_models.py`** first-principles cost models per process family.
+  `DfmRule`, `PostProcessingCharge`) and its TTL cache. It is extended, not
+  replaced — `PRICING-ENGINE-SPEC.md` §4 adds tables around this core.
+- **`process_models.py`'s first-principles per-process cost models.** These are a
+  genuinely good foundation and become the basis of the multi-process pricing
+  engine. What changes is their *inputs*: real per-layer cross-section data from
+  the estimator replaces the `volume ÷ height` average-layer-area approximation.
+- **`materials.py`'s `.xml.fdm_material` library** — real Fracktal-authored
+  material physics. It becomes a seed source for the admin Material table and
+  keeps feeding Tier 2.
 - **The Project-based multi-part flow** — this is the right UX and matches how
   customers actually think. It stays.
 - **The three-portal split** (Customer / Internal / Admin) and the role model.
+
+### 9.1 The one reversed decision
+
+`CLAUDE.md` recorded: *"FDM quotes are slicer-backed — never replace this with
+parametric time formulas."* That is now **partially reversed, deliberately**:
+
+- **Still true:** the binding FDM number comes from a real slice.
+- **Now also true:** a geometry-derived estimator runs alongside it, serves live
+  feedback, covers the four processes no slicer can, and takes over when the
+  slicer is unavailable.
+
+The original concern — that parametric equations hallucinate, as Phasio's did —
+is addressed by *how* the estimator works, not by avoiding it: cross-section-derived
+quantities rather than bulk heuristics, a calibration fit against shop actuals and
+against Tier 2 output, an accuracy regression gate in CI, and an engine that
+**refuses to quote outside its calibrated envelope** instead of guessing.

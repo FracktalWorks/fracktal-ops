@@ -460,20 +460,36 @@ processes are changed.* Every screen below follows the same contract:
 The **preview-the-impact** step is the important and currently missing one: an
 admin should never change margin without seeing what it does to a real quote.
 
+> **Full configuration spec:** [`PRICING-ENGINE-SPEC.md`](./PRICING-ENGINE-SPEC.md)
+> §4–5 defines the config tables, the six-level resolution chain, and the
+> per-technology screens. This section covers layout and interaction.
+
 ### 3.1 Admin IA
+
+The organising decision: **materials, machines and parameters live *inside* a
+technology, not beside it.** PLA belongs to FDM; PA12 belongs to SLS; Ti64
+belongs to DMLS. A flat "Materials" page across five technologies becomes
+unusable the moment the second technology goes live.
 
 ```
 /admin                 Dashboard — revenue, margin, volume, engine health
-/admin/pricing         Pricing engine  (global settings · per-process · rules · charges)
-/admin/materials       Material catalogue
-/admin/printers        Machine fleet
-/admin/processes       Process families
-/admin/options         Infill & quality presets
+/admin/pricing         Pricing engine
+   ├── Global          margin · minimum · labour · electricity · overhead · tax · shipping
+   ├── Technologies    FDM | SLA | SLS | MJF | DMLS      ← one tab each
+   │     └── per technology:
+   │           Parameters · Machines · Materials · Parameter sets
+   │           Post-processing · DFM gate · Go-live checklist
+   ├── Charges         one-off catalogue (joining, rush, custom finish)
+   ├── Calibration     quoted vs actual per machine × material
+   └── History         audit log, old → new, one-click revert
 /admin/customers       Accounts, credit terms, per-customer pricing  (Phase 3)
 /admin/users           Staff & roles
 /admin/settings        Company, GST, tax, shipping, SLAs, integrations
-/admin/audit           Configuration change log                       (new)
 ```
+
+Every technology tab has **identical inner structure**, so an admin who learns
+FDM can configure DMLS. The inner forms are generated from `ProcessParameter`
+rows — adding a sixth technology is a data migration, not a frontend project.
 
 ### 3.2 Pricing engine — `/admin/pricing`
 
@@ -560,7 +576,10 @@ Today `AdminEngine.tsx` (571 lines) has 4 tabs over `EngineSetting`,
   ⚠ Rules are stored but not yet evaluated in /pricing/calculate (ROADMAP C2).
 ```
 
-### 3.3 Printers — `/admin/printers`
+### 3.3 Machines — `/admin/pricing → ⟨technology⟩ → Machines`
+
+Scoped to the selected technology. `Printer` is renamed `Machine` because an SLA
+vat and a DMLS system fill the same role without being printers.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
@@ -593,16 +612,20 @@ Edit drawer:
 ```
 
 **Rules**
-- **Slicer profile is a validated dropdown**, not free text, backed by
-  `GET /slicer/profiles`. This is what closes audit P1-2 — today an admin can
-  create a printer the slicer has never heard of.
+- **Profile keys are validated dropdowns**, not free text, backed by
+  `GET /estimator/profiles`. This closes audit P1-2 — today an admin can create a
+  printer the slicer has never heard of. FDM machines carry both a Tier 2 slicer
+  profile and a Tier 1 kinematics profile; other technologies carry only Tier 1.
 - Show the derived effective ₹/h so the economics are legible.
-- Material compatibility drives which materials the customer sees per printer and
-  feeds auto machine selection (backlog #21).
-- Warn visibly where a quality profile is borrowed rather than native (backlog
-  #20 — 8 Julia variants currently share `julia_extended`).
+- Material compatibility drives which materials the customer sees per machine and
+  feeds auto machine selection (`ROADMAP.md` P2-11).
+- Warn visibly where a quality profile is borrowed rather than native — 8 Julia
+  variants currently share `julia_extended` (`ROADMAP.md` P2-5).
+- Show **calibration status** per machine × material pair: sample count,
+  fitted correction, and residual error. This is where staff see whether the
+  estimator can be trusted for that combination.
 
-### 3.4 Materials — `/admin/materials`
+### 3.4 Materials — `/admin/pricing → ⟨technology⟩ → Materials`
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
