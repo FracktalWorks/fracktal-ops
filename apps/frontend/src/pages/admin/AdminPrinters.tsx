@@ -2,12 +2,17 @@ import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
 import { Plus, Pencil, Trash2, Printer, Check, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { PageHeader } from '@/components/shared/PageHeader';
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
+import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
+import type { PrinterOption } from '@/types/internal';
 
 export default function AdminPrinters() {
   const { printers, addPrinter, updatePrinter, deletePrinter } = useAdminStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
-  const [selectedPrinter, setSelectedPrinter] = useState<any>(null);
+  const [selectedPrinter, setSelectedPrinter] = useState<PrinterOption | null>(null);
 
   // Form states
   const [name, setName] = useState('');
@@ -17,6 +22,7 @@ export default function AdminPrinters() {
   const [buildVolumeZ, setBuildVolumeZ] = useState('');
   const [nozzleDiameter, setNozzleDiameter] = useState('');
   const [costPerHour, setCostPerHour] = useState('');
+  const [family, setFamily] = useState(PROCESS_FAMILIES[0].value);
   const [isAvailable, setIsAvailable] = useState(true);
 
   const openAddModal = () => {
@@ -27,12 +33,13 @@ export default function AdminPrinters() {
     setBuildVolumeZ('200');
     setNozzleDiameter('0.4');
     setCostPerHour('150');
+    setFamily(PROCESS_FAMILIES[0].value);
     setIsAvailable(true);
     setModalMode('add');
     setIsModalOpen(true);
   };
 
-  const openEditModal = (printer: any) => {
+  const openEditModal = (printer: PrinterOption) => {
     setSelectedPrinter(printer);
     setName(printer.name);
     setModel(printer.model);
@@ -41,6 +48,7 @@ export default function AdminPrinters() {
     setBuildVolumeZ(printer.buildVolume[2].toString());
     setNozzleDiameter(printer.nozzleDiameter.toString());
     setCostPerHour(printer.costPerHour.toString());
+    setFamily(printer.family);
     setIsAvailable(printer.isAvailable);
     setModalMode('edit');
     setIsModalOpen(true);
@@ -57,6 +65,7 @@ export default function AdminPrinters() {
       ] as [number, number, number],
       nozzleDiameter: parseFloat(nozzleDiameter) || 0.4,
       costPerHour: parseFloat(costPerHour) || 0,
+      family,
       isAvailable,
     };
 
@@ -65,7 +74,7 @@ export default function AdminPrinters() {
         id: crypto.randomUUID(),
         ...printerData,
       });
-    } else {
+    } else if (selectedPrinter) {
       updatePrinter(selectedPrinter.id, printerData);
     }
     setIsModalOpen(false);
@@ -77,134 +86,104 @@ export default function AdminPrinters() {
     }
   };
 
+  const columns: DataTableColumn<PrinterOption>[] = [
+    {
+      key: 'printer',
+      header: 'Printer',
+      render: (printer) => (
+        <>
+          <p className="font-medium text-foreground">{printer.name}</p>
+          <p className="text-xs text-muted-foreground">{printer.model}</p>
+        </>
+      ),
+    },
+    {
+      key: 'buildVolume',
+      header: 'Build Volume',
+      render: (printer) => <span className="font-mono text-sm text-foreground">{printer.buildVolume.join(' × ')} mm</span>,
+    },
+    {
+      key: 'nozzle',
+      header: 'Nozzle',
+      render: (printer) => <span className="font-mono text-foreground">{printer.nozzleDiameter}mm</span>,
+    },
+    {
+      key: 'family',
+      header: 'Process',
+      render: (printer) => (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-primary/10 text-primary">
+          {processFamilyLabel(printer.family)}
+        </span>
+      ),
+    },
+    {
+      key: 'cost',
+      header: 'Cost/Hour',
+      render: (printer) => <span className="font-mono text-foreground">₹{printer.costPerHour}</span>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (printer) => (
+        <span
+          className={cn(
+            'inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium',
+            printer.isAvailable ? 'bg-success/10 text-success' : 'bg-muted text-muted-foreground'
+          )}
+        >
+          {printer.isAvailable ? (
+            <>
+              <Check className="h-3 w-3" />
+              Available
+            </>
+          ) : (
+            <>
+              <X className="h-3 w-3" />
+              Unavailable
+            </>
+          )}
+        </span>
+      ),
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (printer) => (
+        <div className="flex justify-end gap-2">
+          <button onClick={() => openEditModal(printer)} className="p-2 rounded hover:bg-muted transition-colors">
+            <Pencil className="h-4 w-4 text-muted-foreground" />
+          </button>
+          <button onClick={() => handleDelete(printer.id)} className="p-2 rounded hover:bg-destructive/10 transition-colors">
+            <Trash2 className="h-4 w-4 text-destructive" />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-            <Printer className="h-5 w-5 text-primary" />
-          </div>
-          <div>
-            <h1 className="text-3xl font-bold text-foreground">Printers</h1>
-            <p className="text-muted-foreground">
-              Manage printer fleet and availability
-            </p>
-          </div>
-        </div>
-        <button onClick={openAddModal} className="btn-primary">
-          <Plus className="h-4 w-4" />
-          Add Printer
-        </button>
-      </div>
+      <PageHeader
+        icon={Printer}
+        title="Printers"
+        subtitle="Manage printer fleet and availability"
+        actions={
+          <button onClick={openAddModal} className="btn-primary">
+            <Plus className="h-4 w-4" />
+            Add Printer
+          </button>
+        }
+      />
 
-      {/* Printers Table */}
-      <div className="card-industrial overflow-hidden">
-        <table className="w-full">
-          <thead>
-            <tr className="border-b border-border bg-muted/50">
-              <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Printer
-              </th>
-              <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Build Volume
-              </th>
-              <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Nozzle
-              </th>
-              <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Cost/Hour
-              </th>
-              <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Status
-              </th>
-              <th className="px-6 py-4 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Actions
-              </th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {printers.map((printer) => (
-              <tr key={printer.id} className="hover:bg-muted/30 transition-colors">
-                <td className="px-6 py-4">
-                  <div>
-                    <p className="font-medium text-foreground">{printer.name}</p>
-                    <p className="text-xs text-muted-foreground">{printer.model}</p>
-                  </div>
-                </td>
-                <td className="px-6 py-4">
-                  <span className="font-mono text-sm text-foreground">
-                    {printer.buildVolume.join(' × ')} mm
-                  </span>
-                </td>
-                <td className="px-6 py-4">
-                  <span className="font-mono text-foreground">
-                    {printer.nozzleDiameter}mm
-                  </span>
-                </td>
-                <td className="px-6 py-4">
-                  <span className="font-mono text-foreground">
-                    ₹{printer.costPerHour}
-                  </span>
-                </td>
-                <td className="px-6 py-4">
-                  <span
-                    className={cn(
-                      'inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium',
-                      printer.isAvailable
-                        ? 'bg-success/10 text-success'
-                        : 'bg-muted text-muted-foreground'
-                    )}
-                  >
-                    {printer.isAvailable ? (
-                      <>
-                        <Check className="h-3 w-3" />
-                        Available
-                      </>
-                    ) : (
-                      <>
-                        <X className="h-3 w-3" />
-                        Unavailable
-                      </>
-                    )}
-                  </span>
-                </td>
-                <td className="px-6 py-4 text-right">
-                  <div className="flex justify-end gap-2">
-                    <button 
-                      onClick={() => openEditModal(printer)}
-                      className="p-2 rounded hover:bg-muted transition-colors"
-                    >
-                      <Pencil className="h-4 w-4 text-muted-foreground" />
-                    </button>
-                    <button 
-                      onClick={() => handleDelete(printer.id)}
-                      className="p-2 rounded hover:bg-destructive/10 transition-colors"
-                    >
-                      <Trash2 className="h-4 w-4 text-destructive" />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <DataTable columns={columns} data={printers} getRowKey={(p) => p.id} emptyMessage="No printers yet." />
 
-      {/* Glassmorphic Modal Dialog */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="card-industrial w-full max-w-md p-6 space-y-4 relative bg-background border border-border rounded-xl shadow-2xl">
-            <button 
-              onClick={() => setIsModalOpen(false)}
-              className="absolute top-4 right-4 text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-5 w-5" />
-            </button>
-            <h2 className="text-xl font-bold text-foreground">
-              {modalMode === 'add' ? 'Add Printer' : 'Edit Printer'}
-            </h2>
-            <div className="space-y-3">
+      <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{modalMode === 'add' ? 'Add Printer' : 'Edit Printer'}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-sm font-medium text-foreground">Printer Name</label>
@@ -253,6 +232,17 @@ export default function AdminPrinters() {
                   />
                 </div>
               </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Process Family</label>
+                <select value={family} onChange={(e) => setFamily(e.target.value)} className="input-field mt-1 w-full">
+                  {PROCESS_FAMILIES.map((f) => (
+                    <option key={f.value} value={f.value}>{f.label}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground mt-1">
+                  A physical machine is always one process type — this determines which materials/processes it's compatible with at quote time.
+                </p>
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-sm font-medium text-foreground">Nozzle Diameter (mm)</label>
@@ -290,24 +280,16 @@ export default function AdminPrinters() {
                 </label>
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button 
-                onClick={() => setIsModalOpen(false)}
-                className="btn-secondary"
-              >
-                Cancel
-              </button>
-              <button 
-                onClick={handleSave}
-                className="btn-primary"
-                disabled={!name || !model || !costPerHour}
-              >
-                Save
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          <DialogFooter>
+            <button onClick={() => setIsModalOpen(false)} className="btn-secondary">
+              Cancel
+            </button>
+            <button onClick={handleSave} className="btn-primary" disabled={!name || !model || !costPerHour}>
+              Save
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

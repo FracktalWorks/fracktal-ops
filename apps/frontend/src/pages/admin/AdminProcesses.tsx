@@ -1,30 +1,37 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
-import { Plus, Pencil, Trash2, Layers, X } from 'lucide-react';
+import { Plus, Pencil, Trash2, Layers } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { PageHeader } from '@/components/shared/PageHeader';
+import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
+import type { ProcessOption } from '@/types/internal';
 
 export default function AdminProcesses() {
   const { processes, addProcess, updateProcess, deleteProcess } = useAdminStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
-  const [selectedProcess, setSelectedProcess] = useState<any>(null);
+  const [selectedProcess, setSelectedProcess] = useState<ProcessOption | null>(null);
 
   // Form states
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [family, setFamily] = useState(PROCESS_FAMILIES[0].value);
   const [baseMultiplier, setBaseMultiplier] = useState('');
 
   const openAddModal = () => {
     setName('');
     setDescription('');
+    setFamily(PROCESS_FAMILIES[0].value);
     setBaseMultiplier('1.0');
     setModalMode('add');
     setIsModalOpen(true);
   };
 
-  const openEditModal = (process: any) => {
+  const openEditModal = (process: ProcessOption) => {
     setSelectedProcess(process);
     setName(process.name);
     setDescription(process.description || '');
+    setFamily(process.family);
     setBaseMultiplier(process.baseMultiplier.toString());
     setModalMode('edit');
     setIsModalOpen(true);
@@ -34,6 +41,7 @@ export default function AdminProcesses() {
     const processData = {
       name,
       description,
+      family,
       baseMultiplier: parseFloat(baseMultiplier) || 1.0,
     };
 
@@ -42,38 +50,31 @@ export default function AdminProcesses() {
         id: crypto.randomUUID(),
         ...processData,
       });
-    } else {
+    } else if (selectedProcess) {
       updateProcess(selectedProcess.id, processData);
     }
     setIsModalOpen(false);
   };
 
   const handleDelete = (id: string) => {
-    if (confirm("Are you sure you want to delete this process?")) {
+    if (confirm('Are you sure you want to delete this process?')) {
       deleteProcess(id);
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-            <Layers className="h-5 w-5 text-primary" />
-          </div>
-          <div>
-            <h1 className="text-3xl font-bold text-foreground">Processes</h1>
-            <p className="text-muted-foreground">
-              Configure printing processes and technologies
-            </p>
-          </div>
-        </div>
-        <button onClick={openAddModal} className="btn-primary">
-          <Plus className="h-4 w-4" />
-          Add Process
-        </button>
-      </div>
+      <PageHeader
+        icon={Layers}
+        title="Processes"
+        subtitle="Configure printing processes and technologies"
+        actions={
+          <button onClick={openAddModal} className="btn-primary">
+            <Plus className="h-4 w-4" />
+            Add Process
+          </button>
+        }
+      />
 
       {/* Processes Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -81,22 +82,19 @@ export default function AdminProcesses() {
           <div key={process.id} className="card-industrial p-5">
             <div className="flex items-start justify-between">
               <div>
-                <h3 className="font-semibold text-foreground">{process.name}</h3>
-                <p className="text-sm text-muted-foreground mt-1">
-                  {process.description || 'No description'}
-                </p>
+                <div className="flex items-center gap-2">
+                  <h3 className="font-semibold text-foreground">{process.name}</h3>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-primary/10 text-primary">
+                    {processFamilyLabel(process.family)}
+                  </span>
+                </div>
+                <p className="text-sm text-muted-foreground mt-1">{process.description || 'No description'}</p>
               </div>
               <div className="flex gap-1">
-                <button 
-                  onClick={() => openEditModal(process)}
-                  className="p-2 rounded hover:bg-muted transition-colors"
-                >
+                <button onClick={() => openEditModal(process)} className="p-2 rounded hover:bg-muted transition-colors">
                   <Pencil className="h-4 w-4 text-muted-foreground" />
                 </button>
-                <button 
-                  onClick={() => handleDelete(process.id)}
-                  className="p-2 rounded hover:bg-destructive/10 transition-colors"
-                >
+                <button onClick={() => handleDelete(process.id)} className="p-2 rounded hover:bg-destructive/10 transition-colors">
                   <Trash2 className="h-4 w-4 text-destructive" />
                 </button>
               </div>
@@ -111,69 +109,64 @@ export default function AdminProcesses() {
         ))}
       </div>
 
-      {/* Glassmorphic Modal Dialog */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="card-industrial w-full max-w-md p-6 space-y-4 relative bg-background border border-border rounded-xl shadow-2xl">
-            <button 
-              onClick={() => setIsModalOpen(false)}
-              className="absolute top-4 right-4 text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-5 w-5" />
-            </button>
-            <h2 className="text-xl font-bold text-foreground">
-              {modalMode === 'add' ? 'Add Process' : 'Edit Process'}
-            </h2>
-            <div className="space-y-3">
-              <div>
-                <label className="text-sm font-medium text-foreground">Process Name</label>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="input-field mt-1 w-full"
-                  placeholder="e.g. FDM"
-                />
-              </div>
-              <div>
-                <label className="text-sm font-medium text-foreground">Base Multiplier</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={baseMultiplier}
-                  onChange={(e) => setBaseMultiplier(e.target.value)}
-                  className="input-field mt-1 w-full"
-                  placeholder="e.g. 1.0"
-                />
-              </div>
-              <div>
-                <label className="text-sm font-medium text-foreground">Description</label>
-                <textarea
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="input-field mt-1 w-full h-24 resize-none"
-                  placeholder="e.g. Fused Deposition Modeling"
-                />
-              </div>
+      <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{modalMode === 'add' ? 'Add Process' : 'Edit Process'}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <label className="text-sm font-medium text-foreground">Process Name</label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="input-field mt-1 w-full"
+                placeholder="e.g. FDM"
+              />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button 
-                onClick={() => setIsModalOpen(false)}
-                className="btn-secondary"
-              >
-                Cancel
-              </button>
-              <button 
-                onClick={handleSave}
-                className="btn-primary"
-                disabled={!name || !baseMultiplier}
-              >
-                Save
-              </button>
+            <div>
+              <label className="text-sm font-medium text-foreground">Process Family</label>
+              <select value={family} onChange={(e) => setFamily(e.target.value)} className="input-field mt-1 w-full">
+                {PROCESS_FAMILIES.map((f) => (
+                  <option key={f.value} value={f.value}>{f.label}</option>
+                ))}
+              </select>
+              <p className="text-xs text-muted-foreground mt-1">
+                The physics/cost model this process actually uses — cannot be inferred, must be set explicitly.
+              </p>
+            </div>
+            <div>
+              <label className="text-sm font-medium text-foreground">Base Multiplier</label>
+              <input
+                type="number"
+                step="0.1"
+                value={baseMultiplier}
+                onChange={(e) => setBaseMultiplier(e.target.value)}
+                className="input-field mt-1 w-full"
+                placeholder="e.g. 1.0"
+              />
+            </div>
+            <div>
+              <label className="text-sm font-medium text-foreground">Description</label>
+              <textarea
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="input-field mt-1 w-full h-24 resize-none"
+                placeholder="e.g. Fused Deposition Modeling"
+              />
             </div>
           </div>
-        </div>
-      )}
+          <DialogFooter>
+            <button onClick={() => setIsModalOpen(false)} className="btn-secondary">
+              Cancel
+            </button>
+            <button onClick={handleSave} className="btn-primary" disabled={!name || !baseMultiplier}>
+              Save
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

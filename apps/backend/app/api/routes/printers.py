@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from prisma.enums import ProcessFamily
 
 router = APIRouter()
 
@@ -19,6 +20,10 @@ class PrinterCreate(BaseModel):
     buildVolumeZ: float
     nozzleSizeMm: float
     costPerHour: float
+    # One family per printer — a physical machine is always one process
+    # type. Defaults to fdm since that's the only process with real
+    # machines in the fleet today.
+    family: ProcessFamily = ProcessFamily.fdm
     isAvailable: bool = True
 
 
@@ -30,6 +35,7 @@ class PrinterUpdate(BaseModel):
     buildVolumeZ: Optional[float] = None
     nozzleSizeMm: Optional[float] = None
     costPerHour: Optional[float] = None
+    family: Optional[ProcessFamily] = None
     isAvailable: Optional[bool] = None
 
 
@@ -69,6 +75,7 @@ async def create_printer(body: PrinterCreate):
                 "buildVolumeZ": body.buildVolumeZ,
                 "nozzleSizeMm": body.nozzleSizeMm,
                 "costPerHour": body.costPerHour,
+                "family": body.family,
                 "isAvailable": body.isAvailable,
             }
         )

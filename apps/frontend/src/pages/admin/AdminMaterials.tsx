@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
-import { Plus, Pencil, Trash2, Database, X, Layers, FlaskConical } from 'lucide-react';
+import { Plus, Pencil, Trash2, Database, Layers, FlaskConical } from 'lucide-react';
 import type { MaterialOption } from '@/types/customer';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { PageHeader } from '@/components/shared/PageHeader';
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
+import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 
 type Tab = 'fracktal' | 'generic';
 
@@ -21,6 +25,7 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
   const [density, setDensity] = useState(initial?.density?.toString() ?? '');
   const [pricePerGram, setPricePerGram] = useState(initial?.pricePerGram?.toString() ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
+  const [family, setFamily] = useState(initial?.family ?? PROCESS_FAMILIES[0].value);
   const [marginPercent, setMarginPercent] = useState(initial?.marginPercent?.toString() ?? '');
   const [pricePerArea, setPricePerArea] = useState(initial?.pricePerArea?.toString() ?? '');
   const [startupCostBase, setStartupCostBase] = useState(initial?.startupCostBase?.toString() ?? '');
@@ -34,6 +39,7 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
       density: density ? parseFloat(density) : undefined,
       pricePerGram: parseFloat(pricePerGram) || 0,
       description: description || undefined,
+      family,
       marginPercent: marginPercent ? parseFloat(marginPercent) : undefined,
       pricePerArea: pricePerArea ? parseFloat(pricePerArea) : undefined,
       startupCostBase: startupCostBase ? parseFloat(startupCostBase) : undefined,
@@ -42,18 +48,11 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="card-industrial w-full max-w-md p-6 space-y-4 relative bg-background border border-border rounded-xl shadow-2xl">
-        <button
-          onClick={onClose}
-          className="absolute top-4 right-4 text-muted-foreground hover:text-foreground transition-colors"
-        >
-          <X className="h-5 w-5" />
-        </button>
-
-        <h2 className="text-xl font-bold text-foreground">
-          {mode === 'add' ? 'Add Material' : 'Edit Material'}
-        </h2>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{mode === 'add' ? 'Add Material' : 'Edit Material'}</DialogTitle>
+        </DialogHeader>
 
         <div className="space-y-3">
           <div>
@@ -109,6 +108,17 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
               placeholder="Optional material description"
             />
           </div>
+          <div>
+            <label className="text-sm font-medium text-foreground">Process Family</label>
+            <select value={family} onChange={(e) => setFamily(e.target.value)} className="input-field mt-1 w-full">
+              {PROCESS_FAMILIES.map((f) => (
+                <option key={f.value} value={f.value}>{f.label}</option>
+              ))}
+            </select>
+            <p className="text-xs text-muted-foreground mt-1">
+              Which process this material is used with — validated at quote time against the selected process.
+            </p>
+          </div>
 
           <div className="pt-1">
             <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground mb-2">
@@ -163,20 +173,16 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 pt-2">
+        <DialogFooter>
           <button onClick={onClose} className="btn-secondary">
             Cancel
           </button>
-          <button
-            onClick={handleSave}
-            className="btn-primary"
-            disabled={!name || !pricePerGram}
-          >
+          <button onClick={handleSave} className="btn-primary" disabled={!name || !pricePerGram}>
             {mode === 'add' ? 'Add' : 'Save'}
           </button>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -191,100 +197,72 @@ interface MaterialsTableProps {
 }
 
 function MaterialsTable({ materials, onEdit, onDelete, emptyLabel }: MaterialsTableProps) {
-  return (
-    <div className="card-industrial overflow-hidden animate-fade-in">
-      <table className="w-full">
-        <thead>
-          <tr className="border-b border-border bg-muted/50">
-            <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              Material
-            </th>
-            <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              Colors
-            </th>
-            <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              Density
-            </th>
-            <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              Price/gram
-            </th>
-            <th className="px-6 py-4 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              Description
-            </th>
-            <th className="px-6 py-4 text-right text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              Actions
-            </th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-border">
-          {materials.map((material) => (
-            <tr key={material.id} className="hover:bg-muted/30 transition-colors">
-              <td className="px-6 py-4">
-                <p className="font-medium text-foreground">{material.name}</p>
-              </td>
-              <td className="px-6 py-4">
-                <div className="flex flex-wrap gap-1">
-                  {material.colors.slice(0, 4).map((color) => (
-                    <span
-                      key={color}
-                      className="px-2 py-0.5 rounded bg-muted text-xs text-muted-foreground"
-                    >
-                      {color}
-                    </span>
-                  ))}
-                  {material.colors.length > 4 && (
-                    <span className="px-2 py-0.5 rounded bg-muted text-xs text-muted-foreground">
-                      +{material.colors.length - 4}
-                    </span>
-                  )}
-                </div>
-              </td>
-              <td className="px-6 py-4">
-                <span className="font-mono text-foreground">
-                  {material.density ? `${material.density.toFixed(2)} g/cm³` : '—'}
-                </span>
-              </td>
-              <td className="px-6 py-4">
-                <span className="font-mono text-foreground">
-                  ₹{material.pricePerGram.toFixed(2)}
-                </span>
-              </td>
-              <td className="px-6 py-4">
-                <span className="text-sm text-muted-foreground">
-                  {material.description || '-'}
-                </span>
-              </td>
-              <td className="px-6 py-4 text-right">
-                <div className="flex justify-end gap-2">
-                  <button
-                    onClick={() => onEdit(material)}
-                    className="p-2 rounded hover:bg-muted transition-colors"
-                    title="Edit"
-                  >
-                    <Pencil className="h-4 w-4 text-muted-foreground" />
-                  </button>
-                  <button
-                    onClick={() => onDelete(material.id)}
-                    className="p-2 rounded hover:bg-destructive/10 transition-colors"
-                    title="Delete"
-                  >
-                    <Trash2 className="h-4 w-4 text-destructive" />
-                  </button>
-                </div>
-              </td>
-            </tr>
+  const columns: DataTableColumn<MaterialOption>[] = [
+    { key: 'name', header: 'Material', render: (m) => <p className="font-medium text-foreground">{m.name}</p> },
+    {
+      key: 'colors',
+      header: 'Colors',
+      render: (m) => (
+        <div className="flex flex-wrap gap-1">
+          {m.colors.slice(0, 4).map((color) => (
+            <span key={color} className="px-2 py-0.5 rounded bg-muted text-xs text-muted-foreground">
+              {color}
+            </span>
           ))}
-          {materials.length === 0 && (
-            <tr>
-              <td colSpan={6} className="px-6 py-16 text-center text-muted-foreground">
-                No materials yet.{' '}
-                <span className="text-primary font-medium">{emptyLabel}</span>
-              </td>
-            </tr>
+          {m.colors.length > 4 && (
+            <span className="px-2 py-0.5 rounded bg-muted text-xs text-muted-foreground">+{m.colors.length - 4}</span>
           )}
-        </tbody>
-      </table>
-    </div>
+        </div>
+      ),
+    },
+    {
+      key: 'family',
+      header: 'Process',
+      render: (m) => (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-primary/10 text-primary">
+          {processFamilyLabel(m.family)}
+        </span>
+      ),
+    },
+    {
+      key: 'density',
+      header: 'Density',
+      render: (m) => <span className="font-mono text-foreground">{m.density ? `${m.density.toFixed(2)} g/cm³` : '—'}</span>,
+    },
+    {
+      key: 'price',
+      header: 'Price/gram',
+      render: (m) => <span className="font-mono text-foreground">₹{m.pricePerGram.toFixed(2)}</span>,
+    },
+    {
+      key: 'description',
+      header: 'Description',
+      render: (m) => <span className="text-sm text-muted-foreground">{m.description || '-'}</span>,
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      align: 'right',
+      render: (m) => (
+        <div className="flex justify-end gap-2">
+          <button onClick={() => onEdit(m)} className="p-2 rounded hover:bg-muted transition-colors" title="Edit">
+            <Pencil className="h-4 w-4 text-muted-foreground" />
+          </button>
+          <button onClick={() => onDelete(m.id)} className="p-2 rounded hover:bg-destructive/10 transition-colors" title="Delete">
+            <Trash2 className="h-4 w-4 text-destructive" />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <DataTable
+      columns={columns}
+      data={materials}
+      getRowKey={(m) => m.id}
+      emptyMessage={`No materials yet. ${emptyLabel}`}
+    />
   );
 }
 
@@ -373,24 +351,17 @@ export default function AdminMaterials() {
 
   return (
     <div className="space-y-6">
-      {/* ── Header ── */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-            <Database className="h-5 w-5 text-primary" />
-          </div>
-          <div>
-            <h1 className="text-3xl font-bold text-foreground">Materials</h1>
-            <p className="text-muted-foreground">
-              Configure materials and their pricing parameters
-            </p>
-          </div>
-        </div>
-        <button onClick={onAdd} className="btn-primary">
-          <Plus className="h-4 w-4" />
-          Add Material
-        </button>
-      </div>
+      <PageHeader
+        icon={Database}
+        title="Materials"
+        subtitle="Configure materials and their pricing parameters"
+        actions={
+          <button onClick={onAdd} className="btn-primary">
+            <Plus className="h-4 w-4" />
+            Add Material
+          </button>
+        }
+      />
 
       {/* ── Tab Switcher ── */}
       <div className="flex gap-1 rounded-lg border border-border bg-muted/30 p-1 w-fit">
@@ -398,7 +369,7 @@ export default function AdminMaterials() {
           onClick={() => setActiveTab('fracktal')}
           className={`flex items-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-all ${
             activeTab === 'fracktal'
-              ? 'bg-primary text-primary-foreground shadow-sm'
+              ? 'bg-primary text-primary-foreground'
               : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
           }`}
         >
@@ -406,9 +377,7 @@ export default function AdminMaterials() {
           Fracktal Materials
           <span
             className={`ml-1 rounded-full px-1.5 py-0.5 text-xs font-bold ${
-              activeTab === 'fracktal'
-                ? 'bg-primary-foreground/20 text-primary-foreground'
-                : 'bg-muted text-muted-foreground'
+              activeTab === 'fracktal' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
             }`}
           >
             {materials.length}
@@ -418,7 +387,7 @@ export default function AdminMaterials() {
           onClick={() => setActiveTab('generic')}
           className={`flex items-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-all ${
             activeTab === 'generic'
-              ? 'bg-primary text-primary-foreground shadow-sm'
+              ? 'bg-primary text-primary-foreground'
               : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
           }`}
         >
@@ -426,9 +395,7 @@ export default function AdminMaterials() {
           Generic Materials
           <span
             className={`ml-1 rounded-full px-1.5 py-0.5 text-xs font-bold ${
-              activeTab === 'generic'
-                ? 'bg-primary-foreground/20 text-primary-foreground'
-                : 'bg-muted text-muted-foreground'
+              activeTab === 'generic' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
             }`}
           >
             {genericMaterials.length}

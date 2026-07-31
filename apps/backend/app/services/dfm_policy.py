@@ -4,7 +4,9 @@ DFM policy — measurements to configured action
 Turns raw DFM measurements into a configured action (pass/warn/surcharge/
 consult/block) by evaluating them against the resolved DfmRule set for a
 process family + material (see config.py::dfm_rules_for — material-specific
-rows override material-agnostic ones, which override "*" catch-alls).
+rows override material-agnostic ones, which override processFamily=NULL
+catch-alls, formerly represented by a "*" string sentinel before the
+per-process schema redesign made processFamily a real nullable enum).
 
 This is the measurement -> action evaluator named in the existing backlog
 (TEAM-TASKS.md C2.1); the *resolution* of which rule applies already lived in

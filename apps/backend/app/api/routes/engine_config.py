@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
+from prisma.enums import ProcessFamily
 
 router = APIRouter(dependencies=[Depends(require_role(["admin"]))])
 
@@ -25,7 +26,10 @@ class ValueUpdate(BaseModel):
 
 
 class DfmRuleCreate(BaseModel):
-    processFamily: str                  # "fdm" | "sla" | ... | "*"
+    # None = applies to every process family (was previously the "*" string
+    # sentinel — a real nullable enum makes an unrecognized family a 422
+    # instead of a silently-accepted typo).
+    processFamily: Optional[ProcessFamily] = None
     check: str                          # "thin_wall" | "manifold" | "overhang" | "support_burn" | "oversize"
     threshold: Optional[float] = None
     severity: str                       # info | warning | critical
@@ -82,7 +86,7 @@ async def update_setting(key: str, body: ValueUpdate):
 # ── Process parameters ───────────────────────────────────────────────────────
 
 @router.get("/process-parameters")
-async def list_process_parameters(processFamily: Optional[str] = None):
+async def list_process_parameters(processFamily: Optional[ProcessFamily] = None):
     where = {"processFamily": processFamily} if processFamily else None
     rows = await db.processparameter.find_many(
         where=where, order=[{"processFamily": "asc"}, {"key": "asc"}])
@@ -111,7 +115,7 @@ async def list_dfm_rules():
     return {"rules": rows}
 
 
-async def _assert_no_duplicate_rule(process_family: str, check: str, material_id: Optional[str], exclude_id: Optional[str] = None):
+async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], check: str, material_id: Optional[str], exclude_id: Optional[str] = None):
     """App-layer guard for the documented DB gap: the unique constraint
     can't stop two materialId=NULL rows for the same family+check (standard
     SQL treats NULLs as distinct), so enforce "at most one" here instead."""

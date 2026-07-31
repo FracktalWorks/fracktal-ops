@@ -102,7 +102,9 @@ def dfm_rules_for(config: dict, family: str, material_id: str | None = None) -> 
             rules[r["check"]] = r
 
     rules: dict[str, dict] = {}
-    _apply(rules, [r for r in config.get("dfmRules", {}).get("*", []) if not r.get("materialId")])
+    # None-keyed bucket = rules with processFamily=NULL, i.e. applies to every
+    # family (was previously a magic "*" string sentinel — see schema.prisma).
+    _apply(rules, [r for r in config.get("dfmRules", {}).get(None, []) if not r.get("materialId")])
     _apply(rules, [r for r in config.get("dfmRules", {}).get(family, []) if not r.get("materialId")])
     if material_id:
         _apply(rules, [r for r in config.get("dfmRules", {}).get(family, []) if r.get("materialId") == material_id])

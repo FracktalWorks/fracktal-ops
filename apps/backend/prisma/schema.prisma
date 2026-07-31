@@ -23,6 +23,11 @@ model Material {
   pricePerArea       Float?
   startupCostBase    Float?
   printerCostPerHour Float?
+  // Which process this material is used with (one family per row — a resin
+  // is SLA/DLP, a filament is FDM, etc). Defaults to fdm since every
+  // existing row today is a real FDM material; enforced going forward via
+  // the admin CRUD schema, not just this DB default.
+  family             ProcessFamily   @default(fdm)
   jobItems           JobItem[]
   quoteLineItems     QuoteLineItem[]
   dfmRules           DfmRule[]
@@ -34,6 +39,11 @@ model Process {
   id             String          @id @default(uuid()) @db.Uuid
   name           String          @unique
   description    String?
+  // The physics/cost model this process actually uses — set explicitly by
+  // the admin, not inferred from name/description text. Replaces the old
+  // keyword-matching (resolve_process_family()) that silently defaulted to
+  // fdm pricing whenever an admin's wording didn't match a known keyword.
+  family         ProcessFamily
   multiplier     Float           @default(1.0)
   isActive       Boolean         @default(true)
   createdAt      DateTime        @default(now())
@@ -47,16 +57,12 @@ model Process {
 // preserved here so prisma db push doesn't drop it. Overlaps in intent with
 // EngineSetting below; the two should be reconciled with its author before
 // either is considered canonical. See docs/PRICING-ENGINE-V2-PROPOSAL.md B10.
-model PricingConfiguration {
-  id                String   @id @default(uuid()) @db.Uuid
-  machineTime_price Float
-  labor_cost        Float
-  margin_price      Float
-  marginPercent     Float
-  updatedAt         DateTime @updatedAt
-
-  @@map("pricing_configurations")
-}
+// REMOVED 2026-07-29 as part of the per-process schema redesign — confirmed
+// unused by any code path (pricing_engine.py/config.py never reference
+// db.pricingconfiguration), and its own comment already flagged it as a
+// legacy duplicate of EngineSetting awaiting reconciliation. If the
+// `backend` branch's author still needs this, recreate it from git history
+// rather than assume this removal was a mistake.
 
 // ── Pricing Engine V2 config layer (see docs/PRICING-ENGINE-V2-PROPOSAL.md) ──
 // Physics lives in code; every business policy number lives in these tables.
@@ -77,37 +83,43 @@ model EngineSetting {
 }
 
 model ProcessParameter {
-  id            String   @id @default(uuid()) @db.Uuid
-  processFamily String // "sla" | "dlp" | "sls" | "mjf" | "polyjet" | "vacuum_casting"
+  id            String         @id @default(uuid()) @db.Uuid
+  // null = applies to every family (was previously represented by an
+  // unenforceable "*" string; a real nullable enum makes the global case
+  // impossible to typo). In practice every seeded row today names one of
+  // sla/dlp/sls/mjf/polyjet/vacuum_casting — fdm's parameters stay in code
+  // (pricing_engine.py), not this table.
+  processFamily ProcessFamily?
   key           String // e.g. "recoat_s_per_layer"
   value         Float
   unit          String?
   minValue      Float?
   maxValue      Float?
   description   String
-  updatedAt     DateTime @updatedAt
+  updatedAt     DateTime       @updatedAt
 
   @@unique([processFamily, key])
   @@map("process_parameters")
 }
 
 model DfmRule {
-  id            String    @id @default(uuid()) @db.Uuid
-  processFamily String // "fdm" | "sla" | ... | "*" (all processes)
+  id            String         @id @default(uuid()) @db.Uuid
+  // null = applies to every process family (previously the "*" string).
+  processFamily ProcessFamily?
   check         String // "thin_wall" | "manifold" | "overhang" | "support_burn" | "oversize"
   threshold     Float? // meaning depends on check (mm, %, ratio); null = boolean checks
   severity      String // "info" | "warning" | "critical"
   action        String // "pass" | "warn" | "surcharge" | "consult" | "block"
-  surchargeId   String?   @db.Uuid // → PostProcessingCharge when action = "surcharge"
+  surchargeId   String?        @db.Uuid // → PostProcessingCharge when action = "surcharge"
   // Optional material-specific override — null means "applies to every material
   // in this processFamily" (the pre-existing behavior). Resolution precedence
   // (material-specific row wins over the material-agnostic row) lives in
   // app/services/dfm_policy.py, mirroring pricing_engine.py's existing
   // material-override -> process -> global fallback pattern.
-  materialId    String?   @db.Uuid
-  material      Material? @relation(fields: [materialId], references: [id])
-  isActive      Boolean   @default(true)
-  updatedAt     DateTime  @updatedAt
+  materialId    String?        @db.Uuid
+  material      Material?      @relation(fields: [materialId], references: [id])
+  isActive      Boolean        @default(true)
+  updatedAt     DateTime       @updatedAt
 
   // NOTE: standard SQL treats multiple NULLs as distinct for uniqueness
   // purposes, so this does NOT prevent two materialId=NULL (material-agnostic)
@@ -121,14 +133,15 @@ model DfmRule {
 }
 
 model PostProcessingCharge {
-  id            String  @id @default(uuid()) @db.Uuid
+  id            String         @id @default(uuid()) @db.Uuid
   name          String // "Section joining", "Heavy support removal"
-  processFamily String // "fdm" | "*"
+  // null = applies to every process family (previously the "*" string).
+  processFamily ProcessFamily?
   trigger       String // "oversize_split" | "dfm_rule" | "manual"
   chargeType    String // "flat" | "per_seam" | "per_cm2" | "per_hour"
   amount        Float // INR per unit of chargeType
   description   String?
-  isActive      Boolean @default(true)
+  isActive      Boolean        @default(true)
 
   @@map("post_processing_charges")
 }
@@ -143,6 +156,10 @@ model Printer {
   nozzleSizeMm   Float
   costPerHour    Float
   isAvailable    Boolean         @default(true)
+  // Which process this machine actually runs — one family per printer (a
+  // physical machine is always one process type). Defaults to fdm since
+  // every existing row today is a real FDM machine.
+  family         ProcessFamily   @default(fdm)
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   quoteLineItems QuoteLineItem[]
@@ -448,6 +465,22 @@ enum AnalysisStatus {
   analyzing
   ready
   error
+}
+
+// The 7 manufacturing processes the pricing engine actually knows how to
+// cost: fdm is slicer-backed (pricing_engine.py); the other 6 are
+// first-principles cost models (app/services/process_models.py). Adding an
+// 8th process always requires a new cost model function in code — this
+// enum alone doesn't make that automatic, it just gives the 7 that already
+// exist a real, type-checked identity instead of free-text keyword matching.
+enum ProcessFamily {
+  fdm
+  sla
+  dlp
+  sls
+  mjf
+  polyjet
+  vacuum_casting
 }
 
 

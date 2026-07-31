@@ -54,13 +54,16 @@ PARAM_DESCRIPTIONS = {
     "cast_cycle_hours": "Chamber occupancy per cast cycle",
 }
 
+# processFamily=None means "applies to every family" — was previously the
+# "*" string sentinel before the per-process schema redesign made
+# processFamily a real nullable ProcessFamily enum (see schema.prisma).
 DFM_RULES = [
     # (processFamily, check, threshold, severity, action)
     ("fdm", "thin_wall",    0.4,  "warning",  "warn"),
-    ("*",   "manifold",     None, "critical", "consult"),
+    (None,  "manifold",     None, "critical", "consult"),
     ("fdm", "overhang",     50.0, "warning",  "warn"),
     ("fdm", "support_burn", 0.6,  "warning",  "consult"),
-    ("*",   "oversize",     None, "warning",  "consult"),
+    (None,  "oversize",     None, "warning",  "consult"),
 ]
 
 CHARGES = [

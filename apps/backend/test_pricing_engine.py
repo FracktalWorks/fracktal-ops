@@ -313,6 +313,59 @@ class TestMultiProcessModels(unittest.TestCase):
         self.assertEqual(plain["unit_price"], explicit["unit_price"])
 
 
+class TestProcessBreakdown(unittest.TestCase):
+    """Per-process schema redesign: processBreakdown is additive detail on
+    top of the untouched flat break_down shape — null for FDM, populated
+    with the family's real model output for everything else."""
+
+    def test_fdm_has_no_process_breakdown(self):
+        result = calculate_price(make_payload())
+        self.assertIsNone(result["processBreakdown"])
+
+    def test_non_fdm_process_breakdown_has_real_model_output(self):
+        result = calculate_price(make_process_payload("vacuum_casting"))
+        self.assertIsNotNone(result["processBreakdown"])
+        self.assertEqual(result["processBreakdown"]["family"], "vacuum_casting")
+        model_output = result["processBreakdown"]["modelOutput"]
+        # These come straight from process_models.py's vacuum casting model —
+        # confirms the raw per-family detail survived pricing_engine.py's
+        # precision/finishing layering on top, not just the generic buckets.
+        self.assertIn("mass_grams", model_output)
+        self.assertIn("print_time_hours", model_output)
+
+
+class TestTypedProcessParams(unittest.TestCase):
+    """process_models.py's per-family Pydantic models must catch a bad
+    ProcessParameter override instead of silently producing a wrong number
+    or crashing deep inside a cost function with a bare KeyError."""
+
+    def test_unknown_param_key_raises_validation_error(self):
+        from pydantic import ValidationError
+        from app.services.process_models import compute_process_costs
+
+        with self.assertRaises(ValidationError):
+            compute_process_costs(
+                "sla",
+                geometry={"volumeMm3": 10000.0, "boundingBox": [20.0, 20.0, 50.0]},
+                quantity=1,
+                material={},
+                params_override={"totally_made_up_key": 1.0, "layer_height_mm": None},
+            )
+
+    def test_valid_override_still_works(self):
+        from app.services.process_models import compute_process_costs
+
+        result = compute_process_costs(
+            "sla",
+            geometry={"volumeMm3": 10000.0, "boundingBox": [20.0, 20.0, 50.0]},
+            quantity=1,
+            material={},
+            params_override={"machine_cost_per_hour": 4000.0},
+        )
+        self.assertIsNotNone(result)
+        self.assertGreater(result["machine_cost"], 0)
+
+
 class TestResolvedConfigOverrides(unittest.TestCase):
     """
     Phase 1 (Pricing Engine V2): DB-configured values arrive via

@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from prisma.enums import ProcessFamily
 
 router = APIRouter()
 
@@ -14,6 +15,11 @@ router = APIRouter()
 class ProcessCreate(BaseModel):
     name: str
     description: Optional[str] = None
+    # Required, no default — this is what actually selects the cost model
+    # (process_models.py) at quote time. No more inferring it from name/
+    # description text, which used to silently default unrecognized
+    # processes to FDM pricing.
+    family: ProcessFamily
     multiplier: float = 1.0
     isActive: bool = True
 
@@ -21,6 +27,7 @@ class ProcessCreate(BaseModel):
 class ProcessUpdate(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
+    family: Optional[ProcessFamily] = None
     multiplier: Optional[float] = None
     isActive: Optional[bool] = None
 
@@ -56,6 +63,7 @@ async def create_process(body: ProcessCreate):
             data={
                 "name": body.name,
                 "description": body.description,
+                "family": body.family,
                 "multiplier": body.multiplier,
                 "isActive": body.isActive,
             }
