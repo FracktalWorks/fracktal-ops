@@ -1,0 +1,37 @@
+# Fracktal OPS — code ownership
+#
+# Enforces the track boundaries in docs/WORK-PLAN.md §2.
+# A PR touching another track's paths needs that track owner's approval.
+#
+# Replace the placeholder handles below with real GitHub usernames before
+# enabling "Require review from Code Owners" in branch protection.
+#
+#   @fracktal-track-a  Platform & Commerce
+#   @fracktal-track-b  Engines
+#   @fracktal-track-c  Experience
+
+# ── Default ────────────────────────────────────────────────────────────────
+*                                   @fracktal-track-a
+
+# ── Track A · Platform & Commerce ──────────────────────────────────────────
+# schema.prisma is owned EXCLUSIVELY by Track A — see WORK-PLAN.md rule R1.
+/apps/backend/prisma/               @fracktal-track-a
+/apps/backend/app/api/              @fracktal-track-a
+/apps/backend/main.py               @fracktal-track-a
+/.github/workflows/                 @fracktal-track-a
+/scripts/                           @fracktal-track-a
+
+# ── Track B · Engines ──────────────────────────────────────────────────────
+/apps/backend/app/services/         @fracktal-track-b
+/apps/estimator/                    @fracktal-track-b
+/apps/slicer-service/               @fracktal-track-b
+/apps/dfm/                          @fracktal-track-b
+
+# ── Track C · Experience ───────────────────────────────────────────────────
+/apps/frontend/                     @fracktal-track-c
+
+# ── Contracts — unanimous approval required (WORK-PLAN.md rule R2) ─────────
+/docs/contracts/                    @fracktal-track-a @fracktal-track-b @fracktal-track-c
+
+# ── Planning docs — anyone may improve, one reviewer ────────────────────────
+/docs/                              @fracktal-track-a @fracktal-track-b @fracktal-track-c

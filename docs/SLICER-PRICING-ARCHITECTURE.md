@@ -1,5 +1,18 @@
 # Slicer + Pricing Engine — Proposed Architecture
 
+> **[Superseded, 2026-07-31]** Mostly replaced by the founder's
+> `docs/PRICING-ENGINE-SPEC.md` and `docs/ESTIMATION-ENGINE.md`. Two sections
+> are still genuinely unique — nothing in the new docs covers this ground:
+> - **§3 Machine tiers** — real Fracktory-5 hardware research (`julia_250`,
+>   `volterra_300_alf` tiers, the `twin_dragon_600` build-volume mismatch
+>   found by reading the actual machine specs).
+> - **§7 `profiles/` reachability audit** — which quality/material profile
+>   files are actually read by `slicer.py` vs. dead weight, verified via
+>   CodeGraph.
+>
+> Read the new docs first for the pipeline/schema/formula design; come back
+> here for §3/§7's hardware research.
+
 **Status:** PROPOSAL — for team review before implementation
 **Author:** Engineering (with Claude), 2026-07-28
 **Reviewers:** _add yourselves_

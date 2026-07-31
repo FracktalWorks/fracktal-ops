@@ -1,538 +1,174 @@
 # Fracktal Quotes Platform - Workflow Documentation
 
-> Last refreshed 2026-07-08. The backend (FastAPI + Prisma/Postgres), slicer-service
-> (CuraEngine), and DFM service are **live** — pricing and analysis are real API calls,
-> not client-side mocks. For per-app run/test commands and the current architecture
-> backlog, see the root `CLAUDE.md`.
+> Refreshed 2026-07-31 to match the merged-dashboard architecture (the old
+> separate `/internal` and `/admin` portals were combined into one
+> role-gated `/dashboard` shell — see `CLAUDE.md` for why and when). Backend
+> (FastAPI + Prisma/Postgres), slicer-service (CuraEngine), and DFM (now a
+> git submodule, `FracktalWorks/DFM-Engine`) are all **live** — pricing and
+> analysis are real API calls, not client-side mocks. For per-app run/test
+> commands and the current architecture backlog, see the root `CLAUDE.md`.
 
 ## Overview
 
-The Fracktal Quotes Platform is a 3D printing quote management system with three distinct portals:
+The Fracktal Quotes Platform is a 3D printing quote/order management system
+with **two** portals (not three — Internal and Admin were merged):
 
-1. **Customer Portal** (`/`) - End-user facing for uploading parts and placing orders
-2. **Internal Portal** (`/internal`) - For sales/operations team to manage quotes and orders
-3. **Admin Portal** (`/admin`) - System configuration and settings
+1. **Customer Portal** (`/`) — open to all, upload/configure/price/order,
+   auth only required at checkout/order-history.
+2. **Dashboard** (`/dashboard`, role-gated `internal`/`admin`) — sales/ops
+   quote-and-order management plus system configuration in one shell.
+   Admin-only screens (materials, processes, printers, engine settings) carry
+   an extra nested role guard inside the same layout — there's no separate
+   admin app or admin-only route prefix anymore.
+3. A **standalone public tool**, `/dfm-check` (`DfmCheckPage.tsx`) — no auth,
+   no portal layout, lets anyone run a DFM check without uploading through
+   the quote flow.
 
 ---
 
 ## Portal Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           FRACKTAL QUOTES PLATFORM                          │
-├─────────────────────┬─────────────────────┬─────────────────────────────────┤
-│   CUSTOMER PORTAL   │   INTERNAL PORTAL   │         ADMIN PORTAL            │
-│        (/)          │     (/internal)     │          (/admin)               │
-├─────────────────────┼─────────────────────┼─────────────────────────────────┤
-│ • Home (upload +    │ • Dashboard         │ • Dashboard                     │
-│   configure parts)  │ • Quote Builder     │ • Materials                     │
-│ • Checkout          │ • Quotes List       │ • Processes                     │
-│ • Orders List       │ • Quote Detail      │ • Printers                      │
-│ • Order Detail      │ • Orders List       │ • Infill & Precision            │
-│ • Quotes List       │ • Order Detail      │ • Pricing Engine                │
-│ • Quote Detail      │                     │ • Settings                      │
-│ • Projects          │                     │                                 │
-└─────────────────────┴─────────────────────┴─────────────────────────────────┘
-``` 
+┌───────────────────────────────────────────────────────────────────┐
+│                     FRACKTAL QUOTES PLATFORM                      │
+├─────────────────────────────┬───────────────────────────────────┤
+│        CUSTOMER PORTAL       │          DASHBOARD (merged)        │
+│              (/)             │  (/dashboard, role: internal|admin)│
+├─────────────────────────────┼───────────────────────────────────┤
+│ • Home (upload + configure   │ • Overview (stats, pending items)  │
+│   + inline cart + checkout)  │ • Quote Builder / Quote Detail     │
+│ • Order history + detail     │ • Quotes List                      │
+│ • Quotes list + detail       │ • Orders List + Detail             │
+│ • Saved Projects             │ • Projects List + Detail            │
+│                               │ • Materials / Processes / Printers │
+│                               │   / Infill / Engine / Settings     │
+│                               │   (admin-only, nested guard)       │
+└─────────────────────────────┴───────────────────────────────────┘
+        + standalone /dfm-check (no auth, no layout)
+```
+
+There is no `/job` or `/cart` route — upload, configuration, and the cart
+are all inline on the Customer Home page (`CustomerHomePage.tsx`); checkout
+reads directly from the in-memory cart in `customerJobStore`.
 
 ---
 
 ## Data Stores (Zustand)
 
-Each portal has isolated state management:
-
 | Store | File | Purpose |
 |-------|------|---------|
-| `useCustomerJobStore` | `customerJobStore.ts` | Customer jobs, cart, orders, quotes |
-| `useInternalQuoteStore` | `internalQuoteStore.ts` | Internal quotes, orders, pricing |
-| `useAdminStore` | `adminStore.ts` | Materials, printers, processes, settings (synced to backend) |
+| `useCustomerJobStore` | `customerJobStore.ts` | Customer jobs, inline cart, orders, quotes |
+| `useInternalQuoteStore` | `internalQuoteStore.ts` | Dashboard quote builder state, orders, pricing |
+| `useAdminStore` | `adminStore.ts` | Materials, printers, processes, engine config (backend-synced) |
 | `useAuthStore` | `authStore.ts` | JWT token + user/role (persisted) |
-| `useProjectStore` | `projectStore.ts` | Saved project sessions (synced to backend) |
+| `useProjectStore` | `projectStore.ts` | Saved project sessions (backend-synced) |
 | `useUIStore` | `uiStore.ts` | Drawers, modals, notifications, loading |
 
 ---
 
 ## Customer Portal Flow
 
-### 1. File Upload Flow
+### 1. Upload + Analyze
 
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   UPLOAD     │────▶│   ANALYZE    │────▶│   CREATE     │────▶│   REDIRECT   │
-│   FILES      │     │   GEOMETRY   │     │   JOB        │     │   TO JOB     │
-└──────────────┘     └──────────────┘     └──────────────┘     └──────────────┘
-     │                     │                    │
-     ▼                     ▼                    ▼
-• Drag & drop        • Extract volume      • Generate Job ID
-• File validation    • Bounding box        • Create JobItems
-• Type check         • Surface area        • Default config
-• Size check         • Triangle count      • Store in Zustand
-• Duplicate detect   • Manifold check
-```
+**Customer Home Page (`/`, `CustomerHomePage.tsx`)** — upload, configuration,
+cart, and the entry point to checkout all live on this one page.
 
-**Customer Home Page (`/`)** — upload and part configuration live on one page (`CustomerHomePage.tsx`)
 - Accepts: `.stl`, `.step`, `.stp`, `.3mf`, `.obj`, `.iges`, `.igs`
-- Max file size: 40MB
-- Max files: 50 per upload
 - Duplicate detection via geometry hash
+- Each uploaded file is analyzed server-side: geometry summary
+  (`slicer-service`'s `/analyze`, trimesh-based — volume, bounding box,
+  surface area, triangle count, watertight check) and, separately, a DFM
+  score/verdict (backend-mediated call into the DFM submodule service).
 
-**Data Created:**
-```typescript
-interface AnalyzedFile {
-  id: string;
-  name: string;
-  size: number;
-  type: string;
-  url: string;
-  uploadedAt: Date;
-  geometryHash: string;
-  volumeMm3: number;
-  surfaceAreaMm2: number;
-  boundingBox: [number, number, number];
-  triangleCount: number;
-  isManifold: boolean;
-  analysisStatus: 'pending' | 'analyzing' | 'ready' | 'error';
-}
-```
+### 2. Configure + Price
 
----
+Each uploaded part gets configured inline (`InlinePartCard.tsx` — material,
+color, infill %, precision/layer height, quantity). Pricing is computed
+server-side by `apps/backend/app/services/pricing_engine.py` via
+`POST /api/pricing/calculate` — the frontend sends geometry + slicer output
++ config and gets back a full breakdown (material / machine time / support /
+labor / margin, minimum-price floor, shipping). Both the customer flow
+(`customerJobStore`) and the dashboard quote builder (`internalQuoteStore`)
+call the same endpoint — there is no client-side pricing formula.
+Per-material overrides (margin %, price/area, startup cost, printer ₹/hr)
+are configurable under Dashboard → Materials/Engine.
 
-### 2. Job Configuration Flow
+The DFM score gates the UI: below the configured threshold, "Confirm" is
+disabled and "Get Help" (lead routing) is promoted instead. **Known gap**
+(tracked in `CLAUDE.md`'s DFM Engine section): this gate is UI-only today —
+`POST /api/customers/confirm-order` doesn't itself check a DFM score, so
+it's bypassable by calling the endpoint directly.
 
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   VIEW       │────▶│   CONFIGURE  │────▶│   CALCULATE  │────▶│   ADD TO     │
-│   JOB ITEMS  │     │   ITEM       │     │   PRICE      │     │   CART       │
-└──────────────┘     └──────────────┘     └──────────────┘     └──────────────┘
-     │                     │                    │                    │
-     ▼                     ▼                    ▼                    ▼
-• List all items     • Material           • Volume × rate       • Move to cart
-• Show thumbnails    • Color              • Infill factor       • Update totals
-• Display dims       • Infill %           • Precision factor    • Badge update
-• Quick actions      • Precision          • Quantity discount
-                     • Quantity
-```
+### 3. Cart → Checkout → Order
 
-**Job Page (`/job`)**
-- View all uploaded items
-- Configure each item via drawer
-- Real-time price calculation
-- Select items for cart
+Configured parts get added to an in-memory cart (`customerJobStore.cart`);
+there's no separate cart page. **Checkout Page (`/checkout`,
+`CheckoutPage.tsx`)** collects customer info, delivery method, payment
+method, and calls `placeOrderWithCheckout`/`placeOrder`, which POSTs the
+order and clears the cart.
 
-**Configuration Options (Customer-facing - Simplified):**
-```typescript
-interface JobItemConfig {
-  materialId: string;      // e.g., "PLA", "ABS", "PETG"
-  color: string;           // e.g., "White", "Black"
-  infillPercent: number;   // 10%, 20%, 50%, 100%
-  precisionId: string;     // "draft", "standard", "high"
-  quantity: number;        // 1-1000
-}
-```
+**Order pages**: `/orders` (`OrdersListPage.tsx`, history) and `/order/:id`
+(`OrderPage.tsx`, detail — status timeline, items, pricing, delivery info).
 
-**Pricing Calculation (real backend call):**
+### 4. Quotes (customer-facing)
 
-Pricing is computed server-side by the pricing engine
-(`apps/backend/app/services/pricing_engine.py`) via `POST /api/pricing/calculate`.
-The frontend sends geometry + slicer output + config and receives a full
-breakdown (material / machine time / support / labor / margin, minimum-price
-floor of ₹150, shipping). Both the customer flow (`customerJobStore`) and the
-internal quote builder (`internalQuoteStore`) call the same endpoint — there is
-no client-side pricing formula. Per-material overrides (margin %, price/area,
-startup cost, printer ₹/hr) are configurable in Admin → Materials.
+`/quotes` (`CustomerQuotesPage.tsx`) and `/quote/:id`
+(`QuoteDetailPage.tsx`) — view quotes sent by the dashboard team, approve/
+reject, download PDF.
+
+### 5. Saved Projects
+
+`/projects` (`ProjectsPage.tsx`) — saved project sessions, backed by
+`useProjectStore` (synced to backend `Project` rows, distinct from the
+long-dead `Job`/`JobItem`/`CartItem` Prisma tables — see `CLAUDE.md`
+P1 item 6).
 
 ---
 
-### 3. Cart Flow
+## Dashboard Flow (`/dashboard`, merged Internal + Admin)
 
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   VIEW       │────▶│   ADJUST     │────▶│   PROCEED    │
-│   CART       │     │   QUANTITIES │     │   CHECKOUT   │
-└──────────────┘     └──────────────┘     └──────────────┘
-     │                     │
-     ▼                     ▼
-• List cart items    • Update qty
-• Show subtotal      • Remove items
-• Show tax (18%)     • Recalculate
-• Show total
-```
+### 1. Overview
 
-**Cart Page (`/cart`)**
-- View all cart items
-- Adjust quantities
-- Remove items
-- See order summary
+`InternalDashboard.tsx` (dashboard index route) — stats, pending quotes,
+active orders, quick actions. Same page serves both `internal` and `admin`
+roles; admin-only sub-pages are gated individually, not the whole shell.
 
-**Cart Data:**
-```typescript
-interface CartItem {
-  jobItemId: string;
-  quantity: number;
-  unitPrice: number;
-  totalPrice: number;
-  addedAt: Date;
-}
-```
+### 2. Quote Builder
 
----
+`/dashboard/quote/new` (`InternalQuoteBuilder.tsx`) → `/dashboard/quote/:id`
+(`InternalQuoteDetail.tsx`) / `/dashboard/quotes` (`InternalQuotesList.tsx`).
+Full configuration including printer/process selection, custom line items,
+discounts, internal + customer notes, and a slicer-output debug panel
+(`InternalJobCard.tsx` — role-gated, so no `import.meta.env.DEV` guard
+needed here, unlike the customer-facing `PricingBreakdown.tsx` debug panel).
 
-### 4. Checkout Flow
+### 3. Orders
 
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   CUSTOMER   │────▶│   DELIVERY   │────▶│   PAYMENT    │────▶│   PLACE     │
-│   INFO       │     │   METHOD     │     │   METHOD     │     │   ORDER      │
-└──────────────┘     └──────────────┘     └──────────────┘     └──────────────┘
-     │                     │                    │                    │
-     ▼                     ▼                    ▼                    ▼
-• Name             • Standard (5-7d)    • Pay Later         • Validate form
-• Email            • Express (2-3d)     • UPI               • Generate order #
-• Phone            • Pickup (free)      • Card              • Clear cart
-• Company                               • Bank Transfer     • Redirect to order
-• Address
-```
+`/dashboard/orders` (`InternalOrdersList.tsx`) → `/dashboard/orders/:id`
+(`InternalOrderDetail.tsx`) — filter/search/assign, mark production/QC/
+shipped stages, add tracking.
 
-**Checkout Page (`/checkout`)**
-- Customer information form
-- Delivery method selection
-- Payment method selection
-- Order summary review
+### 4. Projects (read side of the customer Saved Projects feature)
 
-**Customer Info:**
-```typescript
-interface CustomerInfo {
-  name: string;
-  email: string;
-  phone: string;
-  company?: string;
-  address?: string;
-  city?: string;
-  state?: string;
-  pincode?: string;
-}
+`/dashboard/projects` (`InternalProjectsList.tsx`) → `/dashboard/projects/:id`
+(`InternalProjectDetail.tsx`).
 
-interface DeliveryInfo {
-  method: 'standard' | 'express' | 'pickup';
-  cost: number;
-  estimatedDays: number;
-}
-```
+### 5. Admin config pages (nested `admin`-only guard)
 
----
+`/dashboard/materials` · `/dashboard/processes` · `/dashboard/printers` ·
+`/dashboard/infill` · `/dashboard/engine` · `/dashboard/settings` —
+`AdminMaterials.tsx`/`AdminProcesses.tsx`/`AdminPrinters.tsx`/
+`AdminInfill.tsx`/`AdminEngine.tsx`/`AdminSettings.tsx`. `AdminEngine.tsx`
+is the 4-tab Pricing Engine page (`EngineSetting`/`ProcessParameter`/
+`DfmRule`/`PostProcessingCharge`, per `CLAUDE.md` backlog item 19).
 
-### 5. Order Confirmation Flow
+### Old URLs still work
 
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   ORDER      │────▶│   STATUS     │────▶│   ACTIONS    │
-│   DETAILS    │     │   TIMELINE   │     │              │
-└──────────────┘     └──────────────┘     └──────────────┘
-     │                     │                    │
-     ▼                     ▼                    ▼
-• Order number       • Placed ✓          • Download invoice
-• Items list         • Confirmed         • Email confirmation
-• Pricing summary    • In Production     • Start new order
-• Delivery info      • Quality Check     • Contact support
-• Contact info       • Ready
-                     • Shipped
-                     • Delivered
-```
-
-**Order Page (`/order/:id`)**
-- Order confirmation details
-- Status timeline
-- Item list with pricing
-- Delivery and contact info
-
-**Order Data:**
-```typescript
-interface Order {
-  id: string;
-  orderNumber: string;           // Format: FW-<base36-timestamp>
-  items: OrderItem[];
-  customer: CustomerInfo;
-  delivery: DeliveryInfo;
-  subtotal: number;
-  tax: number;
-  total: number;
-  status: OrderStatus;
-  placedAt: Date;
-  estimatedDelivery: Date;
-}
-
-type OrderStatus = 
-  | 'placed'
-  | 'confirmed'
-  | 'in_production'
-  | 'quality_check'
-  | 'ready'
-  | 'shipped'
-  | 'delivered';
-```
-
----
-
-### 6. Customer Quotes Flow
-
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   QUOTES     │────▶│   QUOTE      │────▶│   APPROVE/   │
-│   LIST       │     │   DETAIL     │     │   REJECT     │
-└──────────────┘     └──────────────┘     └──────────────┘
-     │                     │                    │
-     ▼                     ▼                    ▼
-• View all quotes    • Quote items       • Approve quote
-• Filter by status   • Pricing summary   • Reject quote
-• See validity       • Validity date     • Download PDF
-                     • Notes
-```
-
-**Quotes List (`/quotes`) & Quote Detail (`/quote/:id`)**
-- View quotes sent by internal team
-- Approve or reject quotes
-- Download PDF
-
----
-
-## Internal Portal Flow
-
-### 1. Internal Dashboard
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    INTERNAL DASHBOARD                        │
-├──────────────┬──────────────┬──────────────┬────────────────┤
-│   STATS      │   PENDING    │   ACTIVE     │   QUICK        │
-│              │   QUOTES     │   ORDERS     │   ACTIONS      │
-├──────────────┼──────────────┼──────────────┼────────────────┤
-│ • Total      │ • Draft      │ • In Prod    │ • New Quote    │
-│ • Pending    │ • Review     │ • QC         │ • View Orders  │
-│ • Revenue    │ • Sent       │ • Ready      │ • Customer     │
-└──────────────┴──────────────┴──────────────┴────────────────┘
-```
-
----
-
-### 2. Internal Quote Builder Flow
-
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   CUSTOMER   │────▶│   ADD        │────▶│   CONFIGURE  │────▶│   PRICING   │
-│   INFO       │     │   PARTS      │     │   ITEMS      │     │   & SEND     │
-└──────────────┘     └──────────────┘     └──────────────┘     └──────────────┘
-     │                     │                    │                    │
-     ▼                     ▼                    ▼                    ▼
-• Name             • Upload files       • Material           • Set discount
-• Email            • Analyze geometry   • Color              • Add line items
-• Company          • Create items       • Infill             • Internal notes
-                                        • Precision          • Customer notes
-                                        • Quantity           • Save draft
-                                        • PRINTER            • Send to customer
-                                        • Support type
-                                        • Internal notes
-```
-
-**Quote Builder (`/internal/quote/new`)**
-- Full configuration options (including printer selection)
-- Custom line items (design fees, assembly, etc.)
-- Discount controls
-- Internal and customer notes
-- Slicer output preview
-
-**Internal Item Config (Extended):**
-```typescript
-interface InternalJobItemConfig {
-  materialId: string;
-  color: string;
-  infillPercent: number;
-  precisionId: string;
-  quantity: number;
-  // Internal-only fields:
-  printerId?: string;           // Specific printer assignment
-  processId?: string;           // FDM, SLA, SLS, etc.
-  supportType?: 'none' | 'normal' | 'tree' | 'organic';
-  supportDensity?: number;
-  internalNotes?: string;
-  overridePrice?: number;       // Manual price override
-}
-```
-
-**Slicer Output (Internal Debug):**
-```typescript
-interface SlicerOutput {
-  printTimeSeconds: number;
-  filamentGrams: number;
-  filamentMeters: number;
-  layers: number;
-  supportVolumeMm3: number;
-  infillVolumeMm3: number;
-  shellVolumeMm3: number;
-}
-```
-
-**Internal Pricing (Detailed):**
-```typescript
-interface InternalPricing {
-  calculatedPrice: number;
-  overridePrice?: number;
-  finalPrice: number;
-  breakdown: {
-    materialCost: number;
-    machineTimeCost: number;
-    supportCost: number;
-    laborCost: number;
-    overheadCost: number;
-  };
-  margin: number;
-  marginPercent: number;
-}
-```
-
----
-
-### 3. Quote Lifecycle
-
-```
-┌─────────┐     ┌─────────┐     ┌─────────┐     ┌─────────┐     ┌─────────┐
-│  DRAFT  │────▶│ PENDING │────▶│APPROVED │────▶│  SENT   │────▶│ACCEPTED │
-│         │     │ REVIEW  │     │         │     │         │     │         │
-└─────────┘     └─────────┘     └─────────┘     └─────────┘     └─────────┘
-     │               │               │               │               │
-     │               │               │               │               ▼
-     │               │               │               │          ┌─────────┐
-     │               │               │               └─────────▶│REJECTED │
-     │               │               │                          └─────────┘
-     │               │               │
-     ▼               ▼               ▼
-  Save as        Submit for      Manager
-  work in        review          approves
-  progress
-```
-
-**Quote Statuses:**
-- `draft` - Work in progress
-- `pending_review` - Submitted for manager review
-- `approved` - Approved by manager
-- `sent` - Sent to customer
-- `accepted` - Customer accepted
-- `rejected` - Customer rejected
-- `expired` - Past validity date
-
----
-
-### 4. Order Management
-
-```
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│   ORDERS     │────▶│   ORDER      │────▶│   UPDATE     │
-│   LIST       │     │   DETAIL     │     │   STATUS     │
-└──────────────┘     └──────────────┘     └──────────────┘
-     │                     │                    │
-     ▼                     ▼                    ▼
-• Filter status      • Customer info     • Mark in production
-• Search             • Items             • Mark QC complete
-• Sort by date       • Timeline          • Mark shipped
-• Assign team        • Assign printer    • Add tracking
-```
-
----
-
-## Admin Portal Flow
-
-### Configuration Management
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           ADMIN CONFIGURATION                                │
-├─────────────────┬─────────────────┬─────────────────┬───────────────────────┤
-│   MATERIALS     │   PROCESSES     │   PRINTERS      │   INFILL/PRECISION    │
-├─────────────────┼─────────────────┼─────────────────┼───────────────────────┤
-│ • Name          │ • Name          │ • Name          │ • Infill options      │
-│ • Colors        │ • Description   │ • Model         │   - 10% Light         │
-│ • Price/gram    │ • Multiplier    │ • Build volume  │   - 20% Standard      │
-│ • Description   │                 │ • Nozzle size   │   - 50% Strong        │
-│                 │                 │ • Cost/hour     │   - 100% Solid        │
-│                 │                 │ • Availability  │ • Precision options   │
-│                 │                 │                 │   - Draft (0.3mm)     │
-│                 │                 │                 │   - Standard (0.2mm)  │
-│                 │                 │                 │   - High (0.1mm)      │
-└─────────────────┴─────────────────┴─────────────────┴───────────────────────┘
-```
-
-**Admin Store Data:**
-```typescript
-interface AdminState {
-  materials: Material[];
-  infillOptions: InfillOption[];
-  precisionOptions: PrecisionOption[];
-  printers: PrinterOption[];
-  processes: ProcessOption[];
-  settings: SystemSettings;
-}
-
-interface SystemSettings {
-  companyName: string;
-  companyEmail: string;
-  defaultTaxRate: number;      // 18%
-  defaultMargin: number;       // 35%
-  maxFileSize: number;         // 40MB
-  maxFilesPerUpload: number;   // 50
-  quoteValidityDays: number;   // 30
-}
-```
-
----
-
-## Complete Data Flow Diagram
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                              USER ACTIONS                                    │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           REACT COMPONENTS                                   │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐        │
-│  │   Pages     │  │  Components │  │   Layouts   │  │   Drawers   │        │
-│  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘        │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           ZUSTAND STORES                                     │
-│  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐  ┌─────────────┐  │
-│  │ customerJob   │  │ internalQuote │  │    admin      │  │     ui      │  │
-│  │    Store      │  │     Store     │  │    Store      │  │   Store     │  │
-│  ├───────────────┤  ├───────────────┤  ├───────────────┤  ├─────────────┤  │
-│  │ • currentJob  │  │ • quotes      │  │ • materials   │  │ • drawers   │  │
-│  │ • cart        │  │ • orders      │  │ • printers    │  │ • modals    │  │
-│  │ • orders      │  │ • currentQuote│  │ • processes   │  │ • notifs    │  │
-│  │ • quotes      │  │               │  │ • settings    │  │ • loading   │  │
-│  └───────────────┘  └───────────────┘  └───────────────┘  └─────────────┘  │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                         LOCAL STORAGE (Persist)                              │
-│  ┌───────────────────┐  ┌───────────────────┐  ┌───────────────────┐       │
-│  │ fracktal-customer │  │ fracktal-internal │  │  fracktal-admin   │       │
-│  │      -store       │  │      -store       │  │      -store       │       │
-│  └───────────────────┘  └───────────────────┘  └───────────────────┘       │
-└─────────────────────────────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                    BACKEND API (FastAPI, port 8001 — LIVE)                   │
-│  /api/files (upload + proxy)   /api/pricing/calculate   /api/auth           │
-│  /api/projects   /api/customers (orders/checkout)   /api/quotes             │
-│  /api/admin/{materials,processes,printers,infill,precision}                 │
-│                                                                              │
-│  Storage: Supabase (files) + Postgres via Prisma (orders/projects/config)   │
-│  Calls out to: slicer-service :8002 (CuraEngine)  ·  dfm-service :8006      │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+`/internal/*` and `/admin/*` (except the standalone login/register pages,
+which keep their own URLs — `/internal/login`, `/admin/login`, etc.)
+redirect into the equivalent `/dashboard/*` path via `App.tsx`'s
+`ParamRedirect`/`Navigate` routes — bookmarks and any external links
+survive the merge.
 
 ---
 
@@ -542,71 +178,75 @@ interface SystemSettings {
 apps/frontend/src/
 ├── components/
 │   ├── layout/
-│   │   ├── CustomerLayout.tsx    # Customer portal wrapper (sidebar = project mgmt)
-│   │   ├── InternalLayout.tsx    # Internal portal wrapper
-│   │   └── AdminLayout.tsx       # Admin portal wrapper
+│   │   ├── CustomerLayout.tsx    # Customer portal wrapper
+│   │   ├── DashboardLayout.tsx   # Merged Internal+Admin shell (nav via config/navigation.ts)
+│   │   └── TopNavbar.tsx
 │   ├── auth/
 │   │   └── ProtectedRoute.tsx    # Role-gated route guard
-│   ├── customer/
-│   │   └── JobItemDrawer.tsx     # Configuration drawer
+│   ├── shared/                   # Cross-portal primitives
+│   │   ├── DataTable.tsx
+│   │   ├── PageHeader.tsx
+│   │   └── StatusBadge.tsx
 │   ├── parts/
 │   │   ├── InlinePartCard.tsx    # Per-part config card (main customer UI)
-│   │   └── ...                   # 3D viewers (STLModel, ThreeModelViewer)
+│   │   ├── STLModel.tsx / ThreeModelViewer.tsx / ModelThumbnail.tsx
+│   │   └── SaveProjectDialog.tsx / UnitsSelect.tsx
 │   ├── quote/
-│   │   ├── ModelViewer.tsx       # 3D model viewer
-│   │   └── PricingBreakdown.tsx  # Price breakdown display
-│   └── internal/
-│       └── InternalJobCard.tsx   # Internal job card with debug
+│   │   ├── ModelViewer.tsx
+│   │   └── PricingBreakdown.tsx  # Customer price breakdown (debug panel is import.meta.env.DEV-gated)
+│   ├── internal/
+│   │   └── InternalJobCard.tsx   # Dashboard job card with debug panel
+│   └── dashboard/
+│       └── StatCard.tsx
 ├── pages/
 │   ├── customer/
-│   │   ├── CustomerHomePage.tsx  # Upload + configure (route: /)
+│   │   ├── CustomerHomePage.tsx  # Upload + configure + cart (route: /)
 │   │   ├── CheckoutPage.tsx
-│   │   ├── OrderPage.tsx
-│   │   ├── OrdersListPage.tsx
-│   │   ├── CustomerQuotesPage.tsx
-│   │   ├── QuoteDetailPage.tsx
+│   │   ├── OrderPage.tsx / OrdersListPage.tsx
+│   │   ├── CustomerQuotesPage.tsx / QuoteDetailPage.tsx
 │   │   └── ProjectsPage.tsx
-│   ├── internal/                 # + InternalLoginPage / InternalRegister
+│   ├── internal/                 # dashboard pages, + InternalLoginPage/InternalRegister
 │   │   ├── InternalDashboard.tsx
-│   │   ├── InternalQuoteBuilder.tsx
-│   │   ├── InternalQuoteDetail.tsx
-│   │   ├── InternalQuotesList.tsx
-│   │   ├── InternalOrdersList.tsx
-│   │   └── InternalOrderDetail.tsx
-│   ├── admin/                    # + AdminLoginPage / AdminRegisterPage
-│   │   ├── AdminDashboard.tsx
-│   │   ├── AdminMaterials.tsx
-│   │   ├── AdminProcesses.tsx
-│   │   ├── AdminPrinters.tsx
-│   │   ├── AdminInfill.tsx
-│   │   ├── AdminPricing.tsx
-│   │   └── AdminSettings.tsx
-│   └── auth/                     # Customer LoginPage / RegisterPage
+│   │   ├── InternalQuoteBuilder.tsx / InternalQuoteDetail.tsx / InternalQuotesList.tsx
+│   │   ├── InternalOrdersList.tsx / InternalOrderDetail.tsx
+│   │   └── InternalProjectsList.tsx / InternalProjectDetail.tsx
+│   ├── admin/                     # dashboard admin-only pages, + AdminLoginPage/AdminRegisterPage
+│   │   ├── AdminMaterials.tsx / AdminProcesses.tsx / AdminPrinters.tsx
+│   │   ├── AdminInfill.tsx / AdminEngine.tsx / AdminSettings.tsx
+│   ├── auth/                     # Customer LoginPage / RegisterPage
+│   ├── DfmCheckPage.tsx          # standalone public tool (route: /dfm-check)
+│   └── NotFound.tsx
 ├── store/
-│   ├── customerJobStore.ts       # Customer state
-│   ├── internalQuoteStore.ts     # Internal state
-│   ├── adminStore.ts             # Admin config state (backend-synced)
-│   ├── authStore.ts              # JWT auth state
-│   ├── projectStore.ts           # Project sessions (backend-synced)
-│   └── uiStore.ts                # UI state
+│   ├── customerJobStore.ts / internalQuoteStore.ts / adminStore.ts
+│   ├── authStore.ts / projectStore.ts / uiStore.ts
+├── config/
+│   ├── navigation.ts              # DashboardLayout nav items, role-filtered
+│   └── processFamilies.ts         # ProcessFamily enum mirror for admin forms
 ├── lib/
-│   ├── api.ts                    # All backend/slicer/DFM API calls
-│   └── blobRegistry.ts           # Blob-URL lifecycle for 3D previews
+│   ├── api.ts                     # All backend/slicer/DFM API calls
+│   ├── dfmCheckerApi.ts           # /dfm-check standalone tool's API client
+│   └── blobRegistry.ts            # Blob-URL lifecycle for 3D previews
 ├── types/
-│   ├── customer.ts               # Customer types (incl. SlicerData)
-│   ├── internal.ts               # Internal types
-│   └── index.ts                  # PricingBreakdown, SlicerAnalysisResult
-└── App.tsx                       # Router configuration
+│   ├── customer.ts / internal.ts  # Portal-specific types (internal.ts re-exports customer's SlicerData)
+│   └── index.ts                   # PricingBreakdown, SlicerAnalysisResult
+└── App.tsx                        # Router configuration (source of truth for routes)
 ```
+
+*Some files listed in earlier docs as dead — `JobItemDrawer.tsx`,
+`PartConfigDrawer.tsx`, `ConfigSelector.tsx`, `StickyCartSummary.tsx` — still
+exist on disk but aren't wired into any live route; see
+`docs/AUDIT-2026-07-30.md` P2-2 for the up-to-date dead-component list.*
 
 ---
 
 ## URL Routes
 
+Source of truth: `apps/frontend/src/App.tsx`.
+
 ### Customer Portal (open — no auth required until checkout)
 | Route | Page | Description |
 |-------|------|-------------|
-| `/` | CustomerHomePage | Upload + configure parts (drag-drop, 3D preview, live pricing) |
+| `/` | CustomerHomePage | Upload + configure + inline cart + live pricing |
 | `/checkout` | CheckoutPage | Complete order |
 | `/orders` | OrdersListPage | Order history |
 | `/order/:id` | OrderPage | Order detail |
@@ -615,27 +255,34 @@ apps/frontend/src/
 | `/projects` | ProjectsPage | Saved project sessions |
 | `/login`, `/register` | Auth pages | Customer auth |
 
-### Internal Portal (requires `internal` or `admin` role)
+### Standalone public tool (no auth, no layout)
 | Route | Page | Description |
 |-------|------|-------------|
-| `/internal` | InternalDashboard | Stats, pending items |
-| `/internal/quote/new` | InternalQuoteBuilder | Create quote |
-| `/internal/quote/:id` | InternalQuoteDetail | View quote |
-| `/internal/quotes` | InternalQuotesList | All quotes |
-| `/internal/orders` | InternalOrdersList | All orders |
-| `/internal/orders/:id` | InternalOrderDetail | Order detail |
-| `/internal/login`, `/internal/register` | Auth pages | Standalone (no layout) |
+| `/dfm-check` | DfmCheckPage | Public DFM check, material-aware thresholds |
 
-### Admin Portal (requires `admin` role)
+### Dashboard (requires `internal` or `admin` role; admin pages nest a further guard)
 | Route | Page | Description |
 |-------|------|-------------|
-| `/admin` | AdminDashboard | Config overview |
-| `/admin/materials` | AdminMaterials | Manage materials |
-| `/admin/processes` | AdminProcesses | Manage processes |
-| `/admin/printers` | AdminPrinters | Manage printers |
-| `/admin/infill` | AdminInfill | Infill & precision |
-| `/admin/pricing` | AdminPricing | Pricing equations |
-| `/admin/settings` | AdminSettings | System settings |
+| `/dashboard` | InternalDashboard | Stats, pending items |
+| `/dashboard/quote/new` | InternalQuoteBuilder | Create quote |
+| `/dashboard/quote/:id` | InternalQuoteDetail | View quote |
+| `/dashboard/quotes` | InternalQuotesList | All quotes |
+| `/dashboard/orders` | InternalOrdersList | All orders |
+| `/dashboard/orders/:id` | InternalOrderDetail | Order detail |
+| `/dashboard/projects` | InternalProjectsList | All saved projects |
+| `/dashboard/projects/:id` | InternalProjectDetail | Project detail |
+| `/dashboard/materials` (admin) | AdminMaterials | Manage materials |
+| `/dashboard/processes` (admin) | AdminProcesses | Manage processes |
+| `/dashboard/printers` (admin) | AdminPrinters | Manage printers |
+| `/dashboard/infill` (admin) | AdminInfill | Infill & precision |
+| `/dashboard/engine` (admin) | AdminEngine | Pricing Engine config (4 tabs) |
+| `/dashboard/settings` (admin) | AdminSettings | System settings |
+| `/internal/login`, `/internal/register` | Auth pages | Standalone (no layout) |
+| `/admin/login`, `/admin/register` | Auth pages | Standalone (no layout) |
+
+All other `/internal/*` and `/admin/*` paths redirect to their `/dashboard/*`
+equivalent (see `App.tsx`'s `ParamRedirect` helper for param-carrying
+redirects like `/internal/quote/:id` → `/dashboard/quote/:id`).
 
 ---
 
@@ -645,7 +292,7 @@ apps/frontend/src/
 - **Build Tool**: Vite
 - **Styling**: Tailwind CSS
 - **State Management**: Zustand (with persist)
-- **Routing**: React Router v6
+- **Routing**: React Router v6 (data router, `createBrowserRouter`)
 - **Icons**: Lucide React
 - **UI Components**: shadcn/ui
 
@@ -653,20 +300,20 @@ apps/frontend/src/
 
 ## Future Enhancements
 
-(Backend integration, auth, real slicer/pricing, and 3D preview are done — see
-the header note. Remaining ideas:)
+(Backend integration, auth, real slicer/pricing/DFM, 3D preview, and the
+Internal+Admin dashboard merge are all done — see the header note. Remaining
+ideas — cross-reference `docs/ROADMAP.md`/`docs/TEAM-TASKS.md` for anything
+already scheduled:)
 
 1. **Features**
-   - Real-time notifications
-   - Email notifications
+   - Real-time / email notifications
    - PDF quote/invoice generation
    - Payment gateway integration
-   - DFM rules for non-FDM processes (SLS / SLA / MJF / Vacuum Casting)
+   - DFM rules for non-FDM processes (SLS / SLA / MJF / Vacuum Casting —
+     `CLAUDE.md` backlog item 8/23)
+   - Server-side DFM-score enforcement on `confirm-order` (currently UI-only)
 
 2. **Analytics**
    - Quote conversion rates
    - Revenue tracking
    - Customer insights
-
-
-

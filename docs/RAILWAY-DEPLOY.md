@@ -2,8 +2,13 @@
 
 For the `OPS` person driving the Railway dashboard. Target: `backend`,
 `slicer-service`, `dfm`, and `frontend`, each as their own Railway service
-in one project, each deployed via its own GitHub Actions workflow
-(`.github/workflows/deploy-{backend,slicer,dfm,frontend}.yml`).
+in one project. `backend`/`slicer-service`/`frontend` deploy via this repo's
+own GitHub Actions workflows (`.github/workflows/deploy-{backend,slicer,
+frontend}.yml`). **`dfm` moved to its own repo** (`FracktalWorks/DFM-Engine`)
+— it's an independently versioned/deployed service now, decoupled from
+`fracktal-ops` at the code level (HTTP + JSON wire shape only, same as
+before the move), so it deploys from its own `deploy.yml` in that repo
+instead of a path-filtered workflow here.
 
 ## 0. Before touching anything — audit what exists
 
@@ -66,16 +71,18 @@ after frontend exists. Nothing else is circular. Order:
 
 For each of the four:
 
-| | Root Directory | Dockerfile Path | Health check |
-|---|---|---|---|
-| backend | `apps/backend` | `Dockerfile` | `GET /` |
-| slicer-service | `apps/slicer-service` | `dockerfile` | `GET /health` |
-| dfm | `apps/dfm` | `Dockerfile` | `GET /health` |
-| frontend | `apps/frontend` | `Dockerfile` | `GET /` |
+| | Source repo | Root Directory | Dockerfile Path | Health check |
+|---|---|---|---|---|
+| backend | `fracktal-ops` | `apps/backend` | `Dockerfile` | `GET /` |
+| slicer-service | `fracktal-ops` | `apps/slicer-service` | `dockerfile` | `GET /health` |
+| dfm | `FracktalWorks/DFM-Engine` | `/` (repo root) | `Dockerfile` | `GET /health` |
+| frontend | `fracktal-ops` | `apps/frontend` | `Dockerfile` | `GET /` |
 
-Connect each to this GitHub repo, same branch (`main`), and let Railway
-auto-detect the `railway.json` in that root directory — don't hand-set
-build settings that duplicate what's already in the file.
+Connect `backend`/`slicer-service`/`frontend` to this (`fracktal-ops`) repo,
+`dfm` to the separate `FracktalWorks/DFM-Engine` repo — same branch (`main`)
+in both cases — and let Railway auto-detect the `railway.json` in each
+service's root directory; don't hand-set build settings that duplicate
+what's already in the file.
 
 ## 3. Environment variables
 
@@ -159,6 +166,8 @@ local `.env` on the team.
    `VITE_*` URLs are correct and CORS is actually working from a real
    browser origin, which `scripts/smoke.py` can't catch (it doesn't send
    an `Origin` header the way a browser does).
-4. Push a trivial change to any `apps/<service>/**` on a branch and open a
-   PR — confirm that service's `deploy-*.yml` test/typecheck job runs (it
-   now gates every PR, not just deploys).
+4. Push a trivial change to any `apps/<service>/**` (`backend`/
+   `slicer-service`/`frontend`) on a branch and open a PR in `fracktal-ops`
+   — confirm that service's `deploy-*.yml` test/typecheck job runs (it now
+   gates every PR, not just deploys). For `dfm`, do the same in the
+   separate `FracktalWorks/DFM-Engine` repo against its `deploy.yml`.

@@ -1,5 +1,22 @@
 # Pricing Engine V2 — Architecture Proposal
 
+> **[Superseded, 2026-07-31]** Mostly replaced by the founder's
+> `docs/PRICING-ENGINE-SPEC.md` (six-level config resolution chain,
+> `POST /api/pricing/quote`, `QuoteLine` persistence) and
+> `docs/ESTIMATION-ENGINE.md`. Two things here are still genuinely useful
+> and don't appear in the new docs:
+> - The config tables this proposal designed (`EngineSetting`/
+>   `ProcessParameter`/`DfmRule`/`PostProcessingCharge`) are **already live**
+>   in the DB (Phase 1 shipped 2026-07-10, see `CLAUDE.md` backlog item 19) —
+>   the new spec assumes config-driven pricing without saying which tables
+>   already exist for it.
+> - **B10** below (open reviewer questions) is not re-decided by the new
+>   docs — B10.1 (split-plan UX) is still the open question
+>   `docs/TEAM-TASKS.md`'s E5.2 points at.
+>
+> Read the new docs first; come back here only for B10 or to see which
+> config tables predate the new spec.
+
 **Status:** PROPOSAL — for team review before implementation
 **Author:** Engineering (with Claude), 2026-07-10
 **Reviewers:** _add yourselves_
@@ -447,6 +464,8 @@ InlinePartCard "Calculate"
 - Slicer: `apps/slicer-service/` — `slicer.py` (CuraEngine CLI, quality-dir
   shim map), `materials.py` (fdm_material XML loader), `geometry.py`
   (G-code stats incl. per-TYPE volumes, `filamentVolumeMm3`)
-- DFM: `apps/dfm/dfm_logic.py` (4 checks; auto-orient = largest-face
-  candidates + stability scoring + top-5 concurrent slicer scoring)
+- DFM: `apps/dfm` (`main.py` + `checks/*.py`, now a git submodule pointing
+  at `FracktalWorks/DFM-Engine` — 10 checks, weighted composite scoring,
+  auto-orient with a 2%-base-contact-ratio floor; see `CLAUDE.md`'s DFM
+  Engine section for the full hardening history)
 - Known gaps this proposal addresses: CLAUDE.md backlog items 8, 19, 21, 22, 23

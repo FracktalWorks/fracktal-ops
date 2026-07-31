@@ -49,7 +49,7 @@ review agent (`.github/workflows/claude-pr-review.yml`, local
 | `apps/backend` routes | Route-level test or documented live verification (curl/httpx transcript in PR) incl. auth-guard check for new endpoints |
 | `apps/slicer-service/geometry.py`, `materials.py` | Cases in `test_geometry.py`; synthetic G-code fixtures with exact expected values; material XML loads against the real vendored files |
 | `apps/slicer-service/slicer.py` | Mock-subprocess test asserting the CuraEngine CLI args changed as intended |
-| `apps/dfm/dfm_logic.py` | Cases in `test_dfm.py` using synthetic trimesh primitives; failure-mode meshes for new checks; concurrency behavior if touched |
+| `apps/dfm` (`main.py`, `checks/*.py`) | **Not reachable from a `fracktal-ops` PR diff** — `apps/dfm` is a git submodule pinned to `FracktalWorks/DFM-Engine`; a `fracktal-ops` PR can only bump the pinned SHA (`git add apps/dfm`), never edit the code directly. Review the submodule bump like a dependency upgrade: check what changed in `FracktalWorks/DFM-Engine` between old/new SHA, confirm its own `test_dfm.py` passed there, and re-run the local integration smoke test (upload → DFM panel) against the new pin. Actual DFM checks/scoring changes get reviewed as PRs in the DFM-Engine repo itself. |
 | `apps/frontend` money path (stores, `api.ts`, `InlinePartCard`) | `npx tsc --noEmit` clean always; Vitest cases once E4 lands — until then, a manual verification transcript in the PR description |
 | `schema.prisma` | Regenerated client committed implication noted; seed updated if new config keys |
 

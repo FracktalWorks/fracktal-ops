@@ -19,6 +19,15 @@ updated as decisions land:**
   umbrella this proposal is a concrete FDM-specific delivery of (mainly its
   Goal G2 — quote-time accuracy from a real slice at the customer's actual
   config — and part of G3, machine-fit). Nested, not a duplicate.
+- **`docs/PRICING-ENGINE-SPEC.md` and `docs/ESTIMATION-ENGINE.md`** (founder,
+  pulled 2026-07-31) — supersede most of both docs above for pipeline/schema/
+  formula design (six-level config resolution chain, `Machine`/
+  `MachineMaterial`, `POST /api/pricing/quote`). Both older docs are now
+  headed with a superseded-except banner pointing at their still-unique
+  sections (§3 machine tiers / §7 reachability audit in
+  `SLICER-PRICING-ARCHITECTURE.md`; B10 open questions in
+  `PRICING-ENGINE-V2-PROPOSAL.md`) — read the new docs first, fall back to
+  the old ones only for those sections.
 
 ## Read this first: `docs/TEAM-TASKS.md` is the actual task tracker
 
@@ -71,8 +80,16 @@ AND material's real print temp <= maxNozzleTempC (+ heatedChamber check)`
 → cheapest `costPerHour` among survivors wins. No `PrinterMaterial` join
 table — compatibility is auto-derived from physics, not admin-curated.
 
-Reuses the exact permutation-fit algorithm `apps/dfm/checks/build_volume.py`
-already has for "does this bbox fit" — same problem, different purpose
+**Stale since the 2026-07-29 DFM repo split — re-decide before implementing:**
+this originally planned to reuse the exact permutation-fit algorithm
+`apps/dfm/checks/build_volume.py` had for "does this bbox fit" by direct
+import — no longer a same-repo import now that DFM lives in
+`FracktalWorks/DFM-Engine`. Pick one when this feature is actually built:
+(a) reimplement the small 6-permutation bbox-fit check directly in
+`apps/backend` (it's a short, self-contained algorithm, cheap to duplicate),
+or (b) call DFM-Engine's `/build-volume` endpoint over HTTP (adds a network
+hop to what should be a fast synchronous selection step). (a) is likely
+simpler given the algorithm's small size — same problem, different purpose
 (selecting a printer instead of validating one against a caller-supplied
 bed size).
 

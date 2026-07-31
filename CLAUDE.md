@@ -1,9 +1,12 @@
 # Fracktal OPS — Project Instructions
 
 Automated 3D-printing quoting/manufacturing platform ("Fracktal Quotes") with
-three portals (Customer, Internal, Admin) over four independently deployed
-services. No root `package.json`/workspaces despite the `apps/` layout —
-each app is its own project with its own package manager.
+one merged Internal+Admin dashboard plus a Customer portal, over three
+independently deployed services in this repo (`apps/frontend`, `apps/backend`,
+`apps/slicer-service`) plus the DFM engine, embedded as a **git submodule**
+pointing at its own repo — see below. No root `package.json`/workspaces
+despite the `apps/` layout — each app is its own project with its own
+package manager.
 
 ## Services
 
@@ -11,14 +14,42 @@ each app is its own project with its own package manager.
 |---|---|---|---|---|
 | `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | no test suite; `npx tsc -b` for type-check (NOT `tsc --noEmit` — tsconfig.json has files:[] + references, so --noEmit checks NOTHING and always exits 0) |
 | `apps/backend` | FastAPI, Prisma (async) → Postgres, JWT auth | `uv` | `uv run uvicorn main:app --reload --port 8001` | `uv run python -m unittest test_pricing_engine.py` (pricing_engine only — no DB-backed route tests yet) |
-| `apps/dfm` | FastAPI, trimesh geometry checks — the one live DFM engine, also serves the public `/dfm-check` tool | `uv` | `uv run uvicorn main:app --port 8006` | `uv run python -m unittest test_dfm.py` |
 | `apps/slicer-service` | FastAPI wrapper around vendored CuraEngine binary | `uv` | `uv run uvicorn main:app --port 8002` (needs `bin/` unpacked, see Dockerfile) | `uv run python -m unittest test_geometry.py` (geometry.py only — no CuraEngine-dependent tests yet) |
+| `apps/dfm` (submodule) | FastAPI, trimesh geometry checks | `uv` | `uv run uvicorn main:app --port 8006` (from inside `apps/dfm`) | `uv run python -m unittest test_dfm.py` (58 tests) |
+
+**DFM engine moved to `FracktalWorks/DFM-Engine`** (separate GitHub repo,
+2026-07-29) — git-subtree-split out of the old `apps/dfm` with history
+preserved once it was confirmed to have zero direct code coupling with
+`apps/backend` (HTTP + JSON wire shape only, per `apps/backend/app/services/
+dfm_adapter.py`'s own docstring). **Re-added the same day as a git submodule**
+at `apps/dfm` (`.gitmodules`) so it's still checked out locally for
+day-to-day dev/testing, while staying an independently versioned/deployed
+repo — `fracktal-ops` only pins a commit SHA, it doesn't own the code.
+
+**Submodule mechanics** (easy to get wrong the first time):
+- Fresh clone of `fracktal-ops`: `apps/dfm` is empty until you run
+  `git submodule update --init --recursive` (or clone with
+  `git clone --recurse-submodules`).
+- After anyone pushes new commits to `FracktalWorks/DFM-Engine`, this repo's
+  pin doesn't move automatically — `cd apps/dfm && git pull origin main`,
+  then back in `fracktal-ops`, `git add apps/dfm && git commit` to bump the
+  pinned SHA. Until that commit happens, other clones stay on the old SHA.
+- Editing files inside `apps/dfm` and committing from `fracktal-ops` does
+  **nothing** — you're not inside `fracktal-ops`'s git repo anymore once
+  you `cd apps/dfm`, you're inside DFM-Engine's own repo. Commit and push
+  from there, then bump the pin in `fracktal-ops` as above.
+- `apps/backend`/`apps/frontend` only hold the consumer-side integration
+  (`apps/backend/app/services/dfm_*.py`, `routes/dfm.py`) and env vars
+  pointing at wherever it's deployed (`DFM_SERVICE_URL` for backend,
+`VITE_DFM_API` for frontend — see `docs/RAILWAY-DEPLOY.md`).
 
 Never `rtk` a `uv run` command — rtk is a standalone binary, not a uv-managed
 tool; the hook already guards this but don't hand-type `rtk uv ...` either.
 
 `docker-compose.yml` at root wires `backend` + `slicer-service` only
-(frontend and dfm aren't containerized there yet).
+(frontend isn't containerized there yet; dfm is a submodule with its own
+Dockerfile/`railway.json`, deployed independently, not wired into this
+compose file).
 
 ## Dead/legacy paths
 
@@ -35,6 +66,53 @@ longer exists; the real apps are under `apps/`.
 
 ## Docs
 
+**👉 `docs/START-HERE.md` is the entry point for any product/scope-level work.**
+It orders the reading, assigns tracks, and carries the agent prompt. The set below
+is what it points at.
+
+**Planning set (2026-07-30):**
+- `docs/START-HERE.md` — reading order, track assignment, document map, and the
+  five things to know before writing code.
+- `docs/WORK-PLAN.md` — how 2–3 engineers work in parallel: the seam-based track
+  split, the ownership map, collision rules (**Track A owns `schema.prisma`
+  exclusively**), the schedule, and weekly integration checkpoints.
+- `docs/tracks/TRACK-{A-PLATFORM,B-ENGINES,C-EXPERIENCE}.md` — per-engineer
+  briefs. Each is an ordered ticket list with acceptance criteria and doubles as
+  the status board. **This is what an agent should be pointed at.**
+- `docs/contracts/*.md` — the frozen interface boundaries between tracks
+  (`estimate`, `pricing-quote`, `dfm`, `orders`, `admin-config`). Changing one
+  requires all three track owners to approve.
+- `docs/RISKS-AND-GOTCHAS.md` — 30 end-to-end holes; §0 is the top five. Notably:
+  **no units handling exists in the live flow** (an inch STL quotes 16,387× wrong)
+  and **DFM's recommended orientation never reaches the slicer**.
+- `docs/AUDIT-2026-07-30.md` — full system audit: inventory, P0/P1/P2 findings
+  with `file:line` evidence, competitor gap analysis, OSS prior art.
+- `docs/TARGET-ARCHITECTURE.md` — where the system should land: the
+  server-authoritative `QuoteLine` record, anonymous-session ownership, canonical
+  data model, config-to-slicer binding. Also lists what explicitly does *not*
+  change (slicer pipeline, DFM engine, Pricing V2 config layer) — **note:**
+  this predates and does not know about this session's merged Internal+Admin
+  dashboard; flagged to the founder for reconciliation, not yet resolved.
+- `docs/ESTIMATION-ENGINE.md` — **the Cura-independence design.** Two tiers behind
+  one contract: an in-house geometry estimator (mesh cross-sections → per-layer
+  area/perimeter → volume, support, time) for all 5 processes and live feedback,
+  with the CuraEngine slicer demoted to a *pluggable Tier 2 backend* that still
+  produces the binding FDM number. Also specs STEP/IGES ingestion, mesh repair
+  and part splitting.
+- `docs/PRICING-ENGINE-SPEC.md` — the 8-term universal cost skeleton, per-process
+  models for FDM/SLA/DLP/SLS/MJF/DMLS, the 6-level config resolution chain, the
+  admin console structure (one tab per technology), and the DFM gate. **Note:**
+  this session's per-process schema work (`ProcessFamily` enum: fdm/sla/dlp/sls/
+  mjf/polyjet/vacuum_casting) predates this spec and does not yet match it
+  (no DMLS, no `Machine`/`MachineMaterial`, no `resolvedFrom` provenance) —
+  reconciliation against this spec is the next open item, see backlog below.
+- `docs/UX-SPEC.md` — wireframes + interaction specs for all three portals,
+  including how admins change pricing/machines/processes.
+- `docs/ROADMAP.md` — phased work plan (P0 foundation → P1 launch gate → P2
+  config truth → P3 ops/CRM → P4 growth), tickets with acceptance criteria.
+  Sits *above* `docs/TEAM-TASKS.md`, which stays the day-to-day board.
+
+**Reference docs:**
 - `docs/WORKFLOW.md` — frontend flow doc, refreshed 2026-07-08 (backend now
   documented as live, routes/stores/file-structure corrected).
 - `README.md` — updated 2026-07-08 to match reality (per-app `uv`/npm setup,
@@ -209,8 +287,19 @@ Domain decisions made with the user (they MANUFACTURE the Julia printers —
 in-house FDM machines with several industry-specific variants; they left
 Phasio because its parametric equations "hallucinated" prices):
 
+- ⚠️ **AMENDED 2026-07-30 — read `docs/ESTIMATION-ENGINE.md` §1.0 before acting
+  on the next bullet.** The stance is now *two tiers behind one contract*: an
+  in-house geometry estimator (Tier 1) covers all five processes and serves live
+  feedback; the CuraEngine slicer (Tier 2) stays and still produces the **binding
+  FDM number**, but as a pluggable backend, not a hard dependency. The original
+  "never parametric" rule was aimed at *bulk-heuristic* estimation
+  (volume ÷ rate), which does hallucinate; Tier 1 is cross-section-derived,
+  calibrated against actuals, and refuses to quote outside its envelope.
+  Also new: DFM moves to its own repository; processes at launch are FDM
+  (primary), SLA, SLS, MJF, DMLS.
 - **FDM quotes are slicer-backed** (real CuraEngine slice = measured time/
-  mass) — never replace this with parametric time formulas.
+  mass) — never replace this with parametric time formulas. *(Superseded in part
+  — see the amendment above.)*
 - **Mass = extruded volume × material density.** The slicer returns
   density-independent `filamentVolumeMm3`; `pricing_engine.py` re-masses it
   with the chosen DB material's density. `filamentGrams` is a PLA-normalized
@@ -266,6 +355,14 @@ Phasio because its parametric equations "hallucinated" prices):
     constraints than FDM) — extends backlog item 8.
 
 ## DFM Engine — hardening pass (2026-07-25 to 2026-07-27)
+
+**Moved to `FracktalWorks/DFM-Engine` (separate repo) on 2026-07-29, then
+re-added the same day as a git submodule at `apps/dfm`** — every `apps/dfm`
+path reference below still resolves today (the submodule checkout), but the
+code is no longer owned/committed from here, just pinned at a SHA — see the
+"Submodule mechanics" note near the top of this file before editing
+anything under `apps/dfm`. `HOW_IT_WORKS.md` moved with it and is still the
+living, line-by-line technical reference.
 
 `apps/dfm` (10 checks: Mesh Integrity, Trapped Cavities, Overhang, Cavity
 Access, Trapped Overhang, Bridge Span, Wall Thickness, Build Volume, Warping
