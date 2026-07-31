@@ -1,0 +1,58 @@
+import { type LucideIcon, CheckCircle, Factory, Truck, FolderKanban, HelpCircle, Eye, FileCheck, PackageCheck } from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+interface StatusEntry {
+  label: string;
+  color: string;
+  icon: LucideIcon;
+}
+
+/**
+ * One status-color registry, namespaced by domain, replacing the per-file
+ * statusConfig maps duplicated across InternalOrdersList/OrderDetail/
+ * ProjectsList — same exact labels/colors/icons each page already used,
+ * just centralized so a status only needs to be defined once.
+ */
+const registries: Record<string, Record<string, StatusEntry>> = {
+  order: {
+    placed: { label: 'Placed', color: 'bg-success/10 text-success', icon: CheckCircle },
+    confirmed: { label: 'Confirmed', color: 'bg-blue-500/10 text-blue-500', icon: CheckCircle },
+    in_production: { label: 'In Production', color: 'bg-cyan-500/10 text-cyan-500', icon: Factory },
+    quality_check: { label: 'Quality Check', color: 'bg-purple-500/10 text-purple-500', icon: CheckCircle },
+    ready: { label: 'Ready', color: 'bg-success/10 text-success', icon: FolderKanban },
+    shipped: { label: 'Shipped', color: 'bg-indigo-500/10 text-indigo-500', icon: Truck },
+    delivered: { label: 'Delivered', color: 'bg-success/10 text-success', icon: CheckCircle },
+  },
+  project: {
+    configuring: { label: 'Configuring', color: 'bg-muted text-muted-foreground', icon: FolderKanban },
+    needs_help: { label: 'Needs Help', color: 'bg-warning/10 text-warning', icon: HelpCircle },
+    in_review: { label: 'In Review', color: 'bg-blue-500/10 text-blue-500', icon: Eye },
+    quoted: { label: 'Quoted', color: 'bg-purple-500/10 text-purple-500', icon: FileCheck },
+    ordered: { label: 'Ordered', color: 'bg-success/10 text-success', icon: PackageCheck },
+  },
+};
+
+interface StatusBadgeProps {
+  domain: keyof typeof registries;
+  status: string;
+  className?: string;
+}
+
+export function StatusBadge({ domain, status, className }: StatusBadgeProps) {
+  const registry = registries[domain];
+  const entry = registry[status] ?? Object.values(registry)[0];
+  const Icon = entry.icon;
+
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium',
+        entry.color,
+        className
+      )}
+    >
+      <Icon className="h-3 w-3" />
+      {entry.label}
+    </span>
+  );
+}

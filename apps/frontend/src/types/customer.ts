@@ -212,6 +212,8 @@ export interface MaterialOption {
   pricePerGram: number;
   description?: string;
   density?: number;
+  /** One process family per material, e.g. "fdm" | "sla" | "sls" — see apps/frontend/src/config/processFamilies.ts */
+  family: string;
   // Per-material pricing overrides — omitted/undefined falls back to the backend's global defaults
   marginPercent?: number;
   pricePerArea?: number;

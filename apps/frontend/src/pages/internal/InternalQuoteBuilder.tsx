@@ -388,14 +388,14 @@ export default function InternalQuoteBuilder() {
     // We saved quote line items successfully.
     // Clean up current quote and go back to list
     // clearCurrentQuote();
-    navigate('/admin/quotes');
+    navigate('/dashboard/quotes');
   };
 
   const handleSaveDraft = async () => {
     try {
       setIsCalculating(true);
       await saveQuoteToBackend('draft');
-      navigate('/internal/quotes');
+      navigate('/dashboard/quotes');
     } catch (err: any) {
       alert(`Error saving draft: ${err.message}`);
     } finally {
@@ -407,7 +407,7 @@ export default function InternalQuoteBuilder() {
     try {
       setIsCalculating(true);
       await saveQuoteToBackend('sent');
-      navigate('/internal/quotes');
+      navigate('/dashboard/quotes');
     } catch (err: any) {
       alert(`Error sending quote: ${err.message}`);
     } finally {

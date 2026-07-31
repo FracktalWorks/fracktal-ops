@@ -125,6 +125,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             pricePerGram: Math.round(material.pricePerGram),
             description: material.description,
             isActive: true,
+            family: material.family,
             marginPercent: material.marginPercent,
             pricePerArea: material.pricePerArea,
             startupCostBase: material.startupCostBase,
@@ -143,6 +144,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             density: updates.density,
             pricePerGram: updates.pricePerGram !== undefined ? Math.round(updates.pricePerGram) : undefined,
             description: updates.description,
+            family: updates.family,
             marginPercent: updates.marginPercent,
             pricePerArea: updates.pricePerArea,
             startupCostBase: updates.startupCostBase,
@@ -293,6 +295,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             buildVolumeZ: printer.buildVolume[2],
             nozzleSizeMm: printer.nozzleDiameter,
             costPerHour: printer.costPerHour,
+            family: printer.family,
             isAvailable: printer.isAvailable,
           });
         } catch (err) {
@@ -310,6 +313,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             buildVolumeZ: updates.buildVolume?.[2],
             nozzleSizeMm: updates.nozzleDiameter,
             costPerHour: updates.costPerHour,
+            family: updates.family,
             isAvailable: updates.isAvailable,
           });
         } catch (err) {
@@ -338,6 +342,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           await adminApi.post(`${API_BASE_URL}/admin/processes/`, {
             name: process.name,
             description: process.description,
+            family: process.family,
             multiplier: process.baseMultiplier,
             isActive: true,
           });
@@ -351,6 +356,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           await adminApi.patch(`${API_BASE_URL}/admin/processes/${id}`, {
             name: updates.name,
             description: updates.description,
+            family: updates.family,
             multiplier: updates.baseMultiplier,
           });
         } catch (err) {
@@ -392,6 +398,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               pricePerGram: m.pricePerGram,
               description: m.description || undefined,
               density: m.density || undefined,
+              family: m.family || 'fdm',
               marginPercent: m.marginPercent ?? undefined,
               pricePerArea: m.pricePerArea ?? undefined,
               startupCostBase: m.startupCostBase ?? undefined,
@@ -414,6 +421,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               buildVolume: [p.buildVolumeX || 0, p.buildVolumeY || 0, p.buildVolumeZ || 0] as [number, number, number],
               nozzleDiameter: p.nozzleSizeMm || 0,
               costPerHour: p.costPerHour || 0,
+              family: p.family || 'fdm',
               isAvailable: p.isAvailable ?? true,
             }));
             set({ printers: mapped });
@@ -430,6 +438,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               id: pr.id,
               name: pr.name,
               description: pr.description || undefined,
+              family: pr.family || 'fdm',
               baseMultiplier: pr.multiplier || 1.0,
             }));
             set({ processes: mapped });

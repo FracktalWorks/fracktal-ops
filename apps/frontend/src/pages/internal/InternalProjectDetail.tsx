@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
+import { StatusBadge } from '@/components/shared/StatusBadge';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -38,17 +39,9 @@ interface Project {
   items: ProjectItem[];
 }
 
-const statusConfig: Record<string, { label: string; color: string; icon: any }> = {
-  configuring: { label: 'Configuring', color: 'bg-muted text-muted-foreground', icon: FolderKanban },
-  needs_help:  { label: 'Needs Help',  color: 'bg-amber-500/10 text-amber-500', icon: HelpCircle },
-  in_review:   { label: 'In Review',   color: 'bg-blue-500/10 text-blue-500',   icon: Eye },
-  quoted:      { label: 'Quoted',      color: 'bg-purple-500/10 text-purple-500', icon: FileCheck },
-  ordered:     { label: 'Ordered',     color: 'bg-success/10 text-success',     icon: PackageCheck },
-};
-
 const verdictColor: Record<string, string> = {
   pass: 'text-success',
-  warn: 'text-amber-500',
+  warn: 'text-warning',
   fail: 'text-destructive',
 };
 
@@ -104,7 +97,7 @@ export default function InternalProjectDetail() {
 
   const handleBuildQuote = () => {
     if (!project) return;
-    navigate(`/internal/quote/new?projectId=${project.id}`);
+    navigate(`/dashboard/quote/new?projectId=${project.id}`);
   };
 
   if (loading) {
@@ -124,15 +117,12 @@ export default function InternalProjectDetail() {
         </div>
         <h1 className="text-2xl font-bold text-foreground">Project Not Found</h1>
         <p className="text-muted-foreground mt-2">{error || "This project doesn't exist"}</p>
-        <button onClick={() => navigate('/internal/projects')} className="btn-primary mt-6">
+        <button onClick={() => navigate('/dashboard/projects')} className="btn-primary mt-6">
           Back to Projects
         </button>
       </div>
     );
   }
-
-  const sc = statusConfig[project.status] || statusConfig.configuring;
-  const StatusIcon = sc.icon;
 
   return (
     <div className="space-y-6">
@@ -140,7 +130,7 @@ export default function InternalProjectDetail() {
       <div className="flex items-center justify-between animate-fade-in">
         <div>
           <Link
-            to="/internal/projects"
+            to="/dashboard/projects"
             className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-2"
           >
             <ArrowLeft className="h-3 w-3" />
@@ -153,10 +143,7 @@ export default function InternalProjectDetail() {
             <div>
               <div className="flex items-center gap-3">
                 <h1 className="text-2xl font-bold text-foreground">{project.name}</h1>
-                <span className={cn('px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5', sc.color)}>
-                  <StatusIcon className="h-3 w-3" />
-                  {sc.label}
-                </span>
+                <StatusBadge domain="project" status={project.status} />
               </div>
               <p className="text-sm text-muted-foreground">
                 Updated {new Date(project.updatedAt).toLocaleString()}

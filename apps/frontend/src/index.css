@@ -52,15 +52,6 @@
     --sidebar-border: 0 0% 90.2%;
     --sidebar-ring: 5 86% 63%;
 
-    /* Custom design tokens */
-    --gradient-primary: linear-gradient(135deg, hsl(5 86% 63%) 0%, hsl(5 86% 53%) 100%);
-    --gradient-card: linear-gradient(180deg, hsl(0 0% 100%) 0%, hsl(0 0% 98%) 100%);
-    --gradient-hero: linear-gradient(135deg, hsl(0 0% 98%) 0%, hsl(0 0% 94%) 100%);
-    
-    --shadow-glow: 0 0 25px hsl(5 86% 63% / 0.22);
-    --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.06);
-    --shadow-elevated: 0 10px 30px rgba(0, 0, 0, 0.1);
-
     --font-mono: 'JetBrains Mono', monospace;
     --font-sans: 'Montserrat', system-ui, sans-serif;
   }
@@ -108,14 +99,6 @@
     --sidebar-accent-foreground: 0 0% 100%;
     --sidebar-border: 0 0% 18%;
     --sidebar-ring: 5 86% 63%;
-
-    --gradient-primary: linear-gradient(135deg, hsl(5 86% 63%) 0%, hsl(5 86% 53%) 100%);
-    --gradient-card: linear-gradient(180deg, hsl(0 0% 10%) 0%, hsl(0 0% 6.7%) 100%);
-    --gradient-hero: linear-gradient(135deg, hsl(0 0% 8%) 0%, hsl(0 0% 4%) 100%);
-    
-    --shadow-glow: 0 0 30px hsl(5 86% 63% / 0.30);
-    --shadow-card: 0 4px 24px rgba(0, 0, 0, 0.5);
-    --shadow-elevated: 0 12px 40px rgba(0, 0, 0, 0.65);
   }
 }
 
@@ -167,33 +150,35 @@
     font-family: var(--font-mono);
   }
 
+  /* Flat, brand-restrained equivalents — no gradients or shadows.
+     Depth comes from borders/color only, per the Fracktal Works brand system;
+     class names are kept unchanged so existing call sites don't need edits. */
   .gradient-primary {
-    background: var(--gradient-primary);
+    background: hsl(var(--primary));
   }
 
   .gradient-card {
-    background: var(--gradient-card);
+    background: hsl(var(--card));
   }
 
   .gradient-hero {
-    background: var(--gradient-hero);
+    background: hsl(var(--muted));
   }
 
   .shadow-glow {
-    box-shadow: var(--shadow-glow);
+    box-shadow: none;
   }
 
   .shadow-card {
-    box-shadow: var(--shadow-card);
+    box-shadow: none;
   }
 
   .shadow-elevated {
-    box-shadow: var(--shadow-elevated);
+    box-shadow: none;
   }
 
   .text-gradient {
-    @apply bg-clip-text text-transparent;
-    background: var(--gradient-primary);
+    color: hsl(var(--primary));
   }
 
   /* Grid pattern background */
@@ -210,13 +195,12 @@
     background-size: 16px 16px;
   }
 
-  /* Light mode card depth enhancement */
+  /* Card depth via border + flat color only (no shadow/gradient) */
   :root .card-enhanced {
-    @apply border-slate-200/80 shadow-[0_2px_16px_rgba(15,23,42,0.08),0_1px_3px_rgba(0,0,0,0.04)];
-    background: linear-gradient(180deg, rgba(255,255,255,0.95) 0%, rgba(248,250,252,0.9) 100%);
+    @apply border-border bg-card;
   }
   .dark .card-enhanced {
-    @apply border-border/70 shadow-[0_4px_24px_rgba(0,0,0,0.5)];
+    @apply border-border/70 bg-card;
   }
 
   /* Gradient divider line for sidebar sections */
@@ -228,36 +212,31 @@
 
 @layer components {
   .card-industrial {
-    @apply rounded-lg border border-border bg-card shadow-card;
-    background: var(--gradient-card);
+    @apply rounded-lg border border-border bg-card;
   }
 
   .btn-primary {
     @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-all duration-300;
-    background: var(--gradient-primary);
-    box-shadow: 0 4px 14px 0 hsl(198 89% 50% / 0.39), inset 0 1px 1px 0 rgba(255, 255, 255, 0.3);
+    background: hsl(var(--primary));
     @apply text-primary-foreground hover:scale-[1.02] active:scale-[0.98];
   }
 
   .btn-secondary {
     @apply inline-flex items-center justify-center gap-2 rounded-xl border border-border/80 bg-secondary/80 backdrop-blur-md px-5 py-2.5 text-sm font-semibold text-secondary-foreground transition-all duration-300 hover:bg-secondary hover:border-primary/50 active:scale-[0.98];
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05), inset 0 1px 1px 0 rgba(255, 255, 255, 0.1);
   }
 
+  /* Was a blue 3D-bevel button (off-brand hue + heavy shadows) — flattened to
+     the single brand red accent, border/color depth only, restrained hover. */
   .btn-3d {
     @apply relative inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition-all duration-300 overflow-hidden;
-    background: linear-gradient(135deg, hsl(198 89% 50%) 0%, hsl(198 89% 40%) 100%);
-    box-shadow: 0 6px 16px 0 hsl(198 89% 50% / 0.35), inset 0 1px 1px 0 rgba(255, 255, 255, 0.35), 0 2px 0 0 hsl(198 89% 30%);
+    background: hsl(var(--primary));
     color: hsl(var(--primary-foreground));
-    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.15);
   }
   .btn-3d:hover {
     @apply transform -translate-y-0.5;
-    box-shadow: 0 8px 22px 0 hsl(198 89% 50% / 0.5), inset 0 1px 1px 0 rgba(255, 255, 255, 0.45), 0 3px 0 0 hsl(198 89% 30%);
   }
   .btn-3d:active {
     @apply transform translate-y-0.5;
-    box-shadow: 0 2px 8px 0 hsl(198 89% 50% / 0.3), inset 0 1px 0 0 rgba(0, 0, 0, 0.1), 0 0 0 0 hsl(198 89% 30%);
   }
 
   .input-field {
@@ -298,7 +277,6 @@
     width: 3px;
     border-radius: 0 4px 4px 0;
     background-color: hsl(var(--primary));
-    box-shadow: 0 0 12px hsl(var(--primary) / 0.7);
     transition: all 0.3s ease;
   }
 
@@ -321,15 +299,17 @@
     }
   }
 
+  /* One-shot 300ms flash on price recalculation (not a decorative loop) —
+     recolored from an off-brand cyan to the single brand red accent. */
   @keyframes price-recalc-glow {
     0% {
-      box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.16), 0 0 0 rgba(34, 211, 238, 0.2);
+      box-shadow: 0 0 0 0 hsl(var(--primary) / 0.16);
     }
     50% {
-      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.34), 0 0 22px rgba(34, 211, 238, 0.44);
+      box-shadow: 0 0 0 1px hsl(var(--primary) / 0.34);
     }
     100% {
-      box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.12), 0 0 0 rgba(34, 211, 238, 0.1);
+      box-shadow: 0 0 0 0 hsl(var(--primary) / 0);
     }
   }
 
@@ -501,7 +481,7 @@
     @apply flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-bold shrink-0 transition-all duration-300;
   }
   .step-number-active {
-    @apply bg-primary text-primary-foreground shadow-[0_0_8px_hsl(var(--primary)/0.4)];
+    @apply bg-primary text-primary-foreground;
   }
   .step-number-done {
     @apply bg-emerald-500 text-white;

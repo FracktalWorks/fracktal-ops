@@ -84,7 +84,7 @@ export default function InternalQuoteDetail() {
         </div>
         <h1 className="text-2xl font-bold text-foreground">Quote Item Not Found</h1>
         <p className="text-muted-foreground mt-2">{ error || "This quote item doesn't exist" }</p>
-        <button onClick={() => navigate('/internal/quotes')} className="btn-primary mt-6">
+        <button onClick={() => navigate('/dashboard/quotes')} className="btn-primary mt-6">
           View All Quote Items
         </button>
       </div>
@@ -94,7 +94,7 @@ export default function InternalQuoteDetail() {
   return (
     <div className="space-y-6">
       <div className="animate-fade-in">
-        <Link to="/internal/quotes" className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-2">
+        <Link to="/dashboard/quotes" className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-2">
           <ArrowLeft className="h-3 w-3" />
           Back to Quotes
         </Link>

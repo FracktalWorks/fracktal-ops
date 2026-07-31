@@ -3,15 +3,14 @@ import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createBrowserRouter, RouterProvider, Outlet } from "react-router-dom";
+import { createBrowserRouter, RouterProvider, Outlet, Navigate, useParams } from "react-router-dom";
 import { useEffect } from "react";
 import { useAdminStore } from "@/store/adminStore";
 import { SplashScreen } from "@/components/ui/splash-screen";
 
 // Layouts
 import { CustomerLayout } from "@/components/layout/CustomerLayout";
-import { InternalLayout } from "@/components/layout/InternalLayout";
-import { AdminLayout } from "@/components/layout/AdminLayout";
+import { DashboardLayout } from "@/components/layout/DashboardLayout";
 
 // Auth
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
@@ -36,7 +35,6 @@ import InternalProjectsList from "@/pages/internal/InternalProjectsList";
 import InternalProjectDetail from "@/pages/internal/InternalProjectDetail";
 
 // Admin pages
-import AdminDashboard from "@/pages/admin/AdminDashboard";
 import AdminMaterials from "@/pages/admin/AdminMaterials";
 import AdminProcesses from "@/pages/admin/AdminProcesses";
 import AdminPrinters from "@/pages/admin/AdminPrinters";
@@ -58,6 +56,13 @@ import AdminRegisterPage from "@/pages/admin/AdminRegisterPage";
 
 const queryClient = new QueryClient();
 
+/** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
+function ParamRedirect({ to }: { to: string }) {
+  const params = useParams();
+  const target = to.replace(/:(\w+)/g, (_, key) => params[key] ?? '');
+  return <Navigate to={target} replace />;
+}
+
 // Create router with future flags to suppress warnings
 const router = createBrowserRouter(
   [
@@ -78,15 +83,18 @@ const router = createBrowserRouter(
     },
     // Standalone public tools (no auth, no portal layout)
     { path: "/dfm-check", element: <DfmCheckPage /> },
-    // Internal auth pages (no layout, standalone)
+    // Staff auth pages (no layout, standalone — not part of the merged shell)
     { path: "/internal/login", element: <InternalLoginPage /> },
     { path: "/internal/register", element: <InternalRegister /> },
-    // Internal Portal (protected: internal + admin)
+    { path: "/admin/login", element: <AdminLoginPage /> },
+    { path: "/admin/register", element: <AdminRegisterPage /> },
+    // Merged Internal + Admin dashboard (protected: internal + admin;
+    // admin-only children carry their own nested guard)
     {
-      path: "/internal",
+      path: "/dashboard",
       element: (
         <ProtectedRoute allowedRoles={["internal", "admin"]}>
-          <InternalLayout />
+          <DashboardLayout />
         </ProtectedRoute>
       ),
       children: [
@@ -98,29 +106,73 @@ const router = createBrowserRouter(
         { path: "orders/:id", element: <InternalOrderDetail /> },
         { path: "projects", element: <InternalProjectsList /> },
         { path: "projects/:id", element: <InternalProjectDetail /> },
+        {
+          path: "materials",
+          element: (
+            <ProtectedRoute allowedRoles={["admin"]}>
+              <AdminMaterials />
+            </ProtectedRoute>
+          ),
+        },
+        {
+          path: "processes",
+          element: (
+            <ProtectedRoute allowedRoles={["admin"]}>
+              <AdminProcesses />
+            </ProtectedRoute>
+          ),
+        },
+        {
+          path: "printers",
+          element: (
+            <ProtectedRoute allowedRoles={["admin"]}>
+              <AdminPrinters />
+            </ProtectedRoute>
+          ),
+        },
+        {
+          path: "infill",
+          element: (
+            <ProtectedRoute allowedRoles={["admin"]}>
+              <AdminInfill />
+            </ProtectedRoute>
+          ),
+        },
+        {
+          path: "engine",
+          element: (
+            <ProtectedRoute allowedRoles={["admin"]}>
+              <AdminEngine />
+            </ProtectedRoute>
+          ),
+        },
+        {
+          path: "settings",
+          element: (
+            <ProtectedRoute allowedRoles={["admin"]}>
+              <AdminSettings />
+            </ProtectedRoute>
+          ),
+        },
       ],
     },
-    // Admin auth pages (no layout, standalone)
-    { path: "/admin/login", element: <AdminLoginPage /> },
-    { path: "/admin/register", element: <AdminRegisterPage /> },
-    // Admin Portal (protected: admin only)
-    {
-      path: "/admin",
-      element: (
-        <ProtectedRoute allowedRoles={["admin"]}>
-          <AdminLayout />
-        </ProtectedRoute>
-      ),
-      children: [
-        { index: true, element: <AdminDashboard /> },
-        { path: "materials", element: <AdminMaterials /> },
-        { path: "processes", element: <AdminProcesses /> },
-        { path: "printers", element: <AdminPrinters /> },
-        { path: "infill", element: <AdminInfill /> },
-        { path: "engine", element: <AdminEngine /> },
-        { path: "settings", element: <AdminSettings /> },
-      ],
-    },
+    // Old /internal/* and /admin/* URLs redirect into the merged /dashboard
+    // (login/register above are the exception — they keep their own URLs)
+    { path: "/internal", element: <Navigate to="/dashboard" replace /> },
+    { path: "/internal/quote/new", element: <Navigate to="/dashboard/quote/new" replace /> },
+    { path: "/internal/quote/:id", element: <ParamRedirect to="/dashboard/quote/:id" /> },
+    { path: "/internal/quotes", element: <Navigate to="/dashboard/quotes" replace /> },
+    { path: "/internal/orders", element: <Navigate to="/dashboard/orders" replace /> },
+    { path: "/internal/orders/:id", element: <ParamRedirect to="/dashboard/orders/:id" /> },
+    { path: "/internal/projects", element: <Navigate to="/dashboard/projects" replace /> },
+    { path: "/internal/projects/:id", element: <ParamRedirect to="/dashboard/projects/:id" /> },
+    { path: "/admin", element: <Navigate to="/dashboard" replace /> },
+    { path: "/admin/materials", element: <Navigate to="/dashboard/materials" replace /> },
+    { path: "/admin/processes", element: <Navigate to="/dashboard/processes" replace /> },
+    { path: "/admin/printers", element: <Navigate to="/dashboard/printers" replace /> },
+    { path: "/admin/infill", element: <Navigate to="/dashboard/infill" replace /> },
+    { path: "/admin/engine", element: <Navigate to="/dashboard/engine" replace /> },
+    { path: "/admin/settings", element: <Navigate to="/dashboard/settings" replace /> },
     // 404
     { path: "*", element: <NotFound /> },
   ],

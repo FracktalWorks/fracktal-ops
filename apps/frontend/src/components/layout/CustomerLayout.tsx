@@ -639,11 +639,7 @@ export function CustomerLayout() {
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col overflow-hidden bg-transparent w-full max-w-full">
-        <TopNavbar 
-          title="RapidTool Studio" 
-          subtitle="Fixture Design & Manufacturing by Fracktal Works" 
-          onMenuClick={() => setIsMobileMenuOpen(true)}
-        />
+        <TopNavbar onMenuClick={() => setIsMobileMenuOpen(true)} />
         <div className="flex-1 px-6 py-4 overflow-y-auto overflow-x-hidden">
           <div key={location.pathname} className="animate-page-enter">
             <Outlet />

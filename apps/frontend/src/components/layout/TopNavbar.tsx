@@ -2,10 +2,9 @@ import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { Bell, ChevronRight, Home, Menu } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocation, Link } from "react-router-dom";
+import { dashboardRouteLabels } from "@/config/navigation";
 
 interface TopNavbarProps {
-  title?: string;
-  subtitle?: string;
   className?: string;
   onMenuClick?: () => void;
 }
@@ -18,6 +17,7 @@ const routeLabels: Record<string, string> = {
   "/checkout": "Checkout",
   "/login": "Login",
   "/register": "Register",
+  ...dashboardRouteLabels,
 };
 
 function getBreadcrumbs(pathname: string) {

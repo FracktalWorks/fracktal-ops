@@ -31,10 +31,8 @@ export default function LoginPage() {
       
       // Redirect based on user role
       const role = data.user.role || 'customer';
-      if (role === 'admin') {
-        navigate('/admin');
-      } else if (role === 'internal') {
-        navigate('/internal');
+      if (role === 'admin' || role === 'internal') {
+        navigate('/dashboard');
       } else {
         navigate('/');
       }

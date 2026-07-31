@@ -47,7 +47,7 @@ export default function InternalRegister() {
         type: 'success',
       });
       
-      navigate('/internal');
+      navigate('/dashboard');
     } catch (err: any) {
       addNotification({
         title: 'Registration Failed',

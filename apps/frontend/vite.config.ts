@@ -22,9 +22,11 @@ export default defineConfig(({ mode }) => ({
         rewrite: (path) => path.replace(/^\/pricing-api/, ""),
       },
       // Proxy /dfm-api → the DFM engine on 8006 (also serves the public
-      // /dfm-check tool's direct calls in dfmCheckerApi.ts)
+      // /dfm-check tool's direct calls in dfmCheckerApi.ts). Requires a
+      // FracktalWorks/DFM-Engine checkout running locally on this port, or
+      // set VITE_DFM_API to bypass this proxy entirely (see .env.example).
       "/dfm-api": {
-        target: "http://127.0.0.1:8005",
+        target: "http://127.0.0.1:8006",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/dfm-api/, ""),
       },

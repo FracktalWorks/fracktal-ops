@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
+import { StatusBadge } from '@/components/shared/StatusBadge';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 interface OrderItem {
@@ -60,14 +61,14 @@ interface Order {
   items: OrderItem[];
 }
 
-const statusConfig: Record<string, { label: string; color: string; icon: any }> = {
-  placed:         { label: 'Placed',        color: 'bg-success/10 text-success',          icon: CheckCircle },
-  confirmed:      { label: 'Confirmed',     color: 'bg-blue-500/10 text-blue-500',        icon: CheckCircle },
-  in_production:  { label: 'In Production', color: 'bg-cyan-500/10 text-cyan-500',        icon: Factory },
-  quality_check:  { label: 'Quality Check', color: 'bg-purple-500/10 text-purple-500',    icon: CheckCircle },
-  ready:          { label: 'Ready',         color: 'bg-success/10 text-success',          icon: Package },
-  shipped:        { label: 'Shipped',       color: 'bg-indigo-500/10 text-indigo-500',    icon: Truck },
-  delivered:      { label: 'Delivered',     color: 'bg-success/10 text-success',          icon: CheckCircle },
+const statusLabels: Record<string, string> = {
+  placed: 'Placed',
+  confirmed: 'Confirmed',
+  in_production: 'In Production',
+  quality_check: 'Quality Check',
+  ready: 'Ready',
+  shipped: 'Shipped',
+  delivered: 'Delivered',
 };
 
 const ORDER_STATUSES = ['placed', 'confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered'];
@@ -124,7 +125,7 @@ export default function InternalOrderDetail() {
 
   const handleApprove = () => {
     if (window.confirm("Are you sure you want to approve this order and create a quote?")) {
-      navigate(`/internal/quote/new?orderId=${order.id}`);
+      navigate(`/dashboard/quote/new?orderId=${order.id}`);
     }
   };
 
@@ -145,15 +146,13 @@ export default function InternalOrderDetail() {
         </div>
         <h1 className="text-2xl font-bold text-foreground">Order Not Found</h1>
         <p className="text-muted-foreground mt-2">{error || 'This order doesn\'t exist'}</p>
-        <button onClick={() => navigate('/internal/orders')} className="btn-primary mt-6">
+        <button onClick={() => navigate('/dashboard/orders')} className="btn-primary mt-6">
           Back to Orders
         </button>
       </div>
     );
   }
 
-  const sc = statusConfig[order.status] || statusConfig.placed;
-  const StatusIcon = sc.icon;
   const currentStatusIndex = ORDER_STATUSES.indexOf(order.status);
 
   return (
@@ -162,7 +161,7 @@ export default function InternalOrderDetail() {
       <div className="flex items-center justify-between animate-fade-in">
         <div>
           <Link
-            to="/internal/orders"
+            to="/dashboard/orders"
             className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-2"
           >
             <ArrowLeft className="h-3 w-3" />
@@ -177,10 +176,7 @@ export default function InternalOrderDetail() {
                 <h1 className="text-2xl font-bold text-foreground font-mono">
                   {order.orderNumber}
                 </h1>
-                <span className={cn('px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1.5', sc.color)}>
-                  <StatusIcon className="h-3 w-3" />
-                  {sc.label}
-                </span>
+                <StatusBadge domain="order" status={order.status} />
               </div>
               <p className="text-sm text-muted-foreground">
                 Placed {new Date(order.placedAt).toLocaleString()}
@@ -209,7 +205,7 @@ export default function InternalOrderDetail() {
           >
             {ORDER_STATUSES.map((s) => (
               <option key={s} value={s}>
-                {statusConfig[s]?.label || s}
+                {statusLabels[s] || s}
               </option>
             ))}
           </select>
@@ -244,7 +240,7 @@ export default function InternalOrderDetail() {
                   'text-[10px] font-medium text-center whitespace-nowrap',
                   isDone ? 'text-primary' : 'text-muted-foreground'
                 )}>
-                  {statusConfig[s]?.label || s}
+                  {statusLabels[s] || s}
                 </span>
               </div>
             );
