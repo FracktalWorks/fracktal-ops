@@ -132,10 +132,28 @@ def _estimate_support_volume_mm3(mesh: trimesh.Trimesh, threshold_angle_deg: flo
     return total_volume
 
 
+MIN_STABLE_CONTACT_RATIO = 0.02  # below this, treat the pose as physically unprintable regardless of score
+
+
 def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> AutoOrientResult:
     """Geometry-only orientation search: overhang % (heaviest weight) +
     estimated support-material volume + tip-over risk (width-to-height ratio)
-    + plate footprint, ranked by weighted composite (lower = better)."""
+    + base contact stability, ranked by weighted composite (lower = better).
+
+    Overhang alone can't tell a genuinely flat, stable pose from one where
+    the part is tipped up nearly vertical and balanced on a single corner --
+    a mostly-vertical blade has almost no downward-facing surface (so its
+    face-angle overhang% reads as ~0%), but it physically cannot stand like
+    that during printing. base_contact_ratio (footprint area relative to
+    THIS pose's own bounding-box X*Y shadow, not the part's total surface
+    area) catches this: a stable flat-face rest has most of its footprint
+    shadow actually touching the plate; a corner-balanced pose has almost
+    none of it touching, no matter how wide the bounding box looks. Any
+    candidate below MIN_STABLE_CONTACT_RATIO is excluded from being picked
+    as the recommendation entirely -- a mild score penalty wasn't enough to
+    reliably out-weigh a very low overhang%, since overhang carries the
+    single heaviest weight (50%) in the composite.
+    """
     original_result = analyze_overhangs(mesh.copy(), threshold_angle_deg)
     original_overhang = original_result.overhang_percentage
 
@@ -164,9 +182,16 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
         width_at_base = min(bbox_size[0], bbox_size[1])
         width_to_height_ratio = min(1.0, width_at_base / z_height) if z_height > 1e-9 else 1.0
 
+        # How much of THIS pose's own bounding-box footprint shadow is
+        # actually touching the plate -- a stable flat-face rest covers most
+        # of its own shadow; a part balanced on a corner/edge covers almost
+        # none of it, regardless of how wide the bounding box is.
+        bbox_footprint_shadow = float(bbox_size[0] * bbox_size[1])
+        base_contact_ratio = (footprint_area / bbox_footprint_shadow) if bbox_footprint_shadow > 1e-9 else 0.0
+
         support_volume = _estimate_support_volume_mm3(rotated, threshold_angle_deg)
 
-        scored.append((rot, oh_result.overhang_percentage, width_to_height_ratio, z_height, footprint_area, support_volume))
+        scored.append((rot, oh_result.overhang_percentage, width_to_height_ratio, z_height, footprint_area, support_volume, base_contact_ratio))
 
     candidates: List[OrientationCandidate] = []
     overhangs = [s[1] for s in scored]
@@ -177,9 +202,7 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
     max_sv, min_sv = (max(support_volumes), min(support_volumes)) if support_volumes else (1.0, 0.0)
     sv_range = max_sv - min_sv if max_sv > min_sv else 1.0
 
-    total_surface_area = float(mesh.area)
-
-    for rot, overhang_pct, width_to_height_ratio, z_height, footprint_area, support_volume in scored:
+    for rot, overhang_pct, width_to_height_ratio, z_height, footprint_area, support_volume, base_contact_ratio in scored:
         normalized_oh = (overhang_pct - min_oh) / oh_range
         # Support volume matters ALONGSIDE overhang percentage, not instead of
         # it -- two candidates can have identical overhang surface area but
@@ -188,30 +211,40 @@ def auto_orient(mesh: trimesh.Trimesh, threshold_angle_deg: float = 45.0) -> Aut
         # a distinction overhang_percentage alone can't make.
         normalized_sv = (support_volume - min_sv) / sv_range
         tip_over_risk = 1.0 - width_to_height_ratio
-        footprint_ratio = (footprint_area / total_surface_area) if total_surface_area > 0 else 0.0
-        footprint_penalty = 2.0 if footprint_ratio < 0.005 else 0.0
-        normalized_footprint = 1.0 - min(footprint_ratio * 5.0, 1.0)
+        # Continuous penalty that ramps up sharply as contact shrinks below
+        # the stability floor -- on top of the hard exclusion below, so a
+        # borderline-unstable candidate still loses to a comfortably-stable
+        # one even before exclusion kicks in.
+        instability_penalty = max(0.0, MIN_STABLE_CONTACT_RATIO * 5 - base_contact_ratio) * 20.0
 
         score = round(
-            0.5 * normalized_oh + 0.2 * normalized_sv + 0.2 * tip_over_risk
-            + 0.1 * normalized_footprint + footprint_penalty,
+            0.5 * normalized_oh + 0.2 * normalized_sv + 0.2 * tip_over_risk + instability_penalty,
             4,
         )
         candidates.append(OrientationCandidate(
             rotation_x_deg=rot["rx"], rotation_y_deg=rot["ry"], rotation_z_deg=rot["rz"],
             overhang_percentage=overhang_pct, z_height_mm=z_height, footprint_area_mm2=footprint_area,
-            support_volume_mm3=round(support_volume, 2),
+            support_volume_mm3=round(support_volume, 2), base_contact_ratio=round(base_contact_ratio, 4),
             composite_score=score, is_recommended=False,
         ))
 
     candidates.sort(key=lambda c: c.composite_score)
-    if candidates:
-        candidates[0].is_recommended = True
 
-    best = candidates[0] if candidates else OrientationCandidate(
-        rotation_x_deg=0, rotation_y_deg=0, rotation_z_deg=0,
-        overhang_percentage=original_overhang, composite_score=1.0, is_recommended=True,
-    )
+    # Never recommend a pose that can't physically stand on its own -- a mild
+    # score penalty isn't reliable enough to out-weigh overhang's 50% weight
+    # in every case, so unstable candidates are excluded from the pick
+    # entirely (they're still returned in `candidates` for transparency).
+    stable_candidates = [c for c in candidates if (c.base_contact_ratio or 0.0) >= MIN_STABLE_CONTACT_RATIO]
+    best_pool = stable_candidates or candidates
+    best = best_pool[0] if best_pool else None
+    if best is not None:
+        best.is_recommended = True
+
+    if best is None:
+        best = OrientationCandidate(
+            rotation_x_deg=0, rotation_y_deg=0, rotation_z_deg=0,
+            overhang_percentage=original_overhang, composite_score=1.0, is_recommended=True,
+        )
 
     improvement = (
         ((original_overhang - best.overhang_percentage) / original_overhang) * 100.0

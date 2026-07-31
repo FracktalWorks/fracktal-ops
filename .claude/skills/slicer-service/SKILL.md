@@ -1,0 +1,136 @@
+---
+name: slicer-service
+description: Reference knowledge for apps/slicer-service (the CuraEngine wrapper — geometry analysis, printer/quality/material profile resolution, the CuraEngine CLI pipeline, print-statistics parsing). Load before reading, editing, or answering questions about apps/slicer-service, print time/mass/filament calculation, printer or quality profiles, or how slicing config reaches (or doesn't reach) CuraEngine. Also load when asked how slicer-service correlates with admin config or pricing.
+---
+
+# Slicer Service — reference skill
+
+Fast-recall layer for `apps/slicer-service`. A full visual walkthrough exists
+as a published Artifact (Slicer Service Field Manual) — ask the user for the
+link if a diagram-level pass would help; don't regenerate it speculatively.
+This skill is the text-first summary.
+
+## What it is
+
+FastAPI service (`main.py`, port 8002), one endpoint: `POST /analyze`. Real
+CuraEngine slice, not an estimate formula — a vendored, patchelf'd
+`CuraEngine` binary is invoked via `subprocess`. Stateless, no DB, no cache,
+no rate limiting (unlike `apps/dfm`) — it's not a public-facing surface,
+reached only over the internal Docker network or a frontend Vite proxy.
+
+## Request flow
+
+1. `geometry.py::analyze_geometry` — plain `trimesh` summary (volume,
+   surface area, bbox, triangle count, `is_watertight`). NOT a printability
+   check — that's entirely `apps/dfm`'s job. Note `isManifold` here is
+   watertight-only, not the fuller manifold definition apps/dfm uses (also
+   requires consistent winding + zero degenerate faces) — the two services
+   can legitimately disagree on the same file.
+2. `materials.py::load_material(materialKey)` — resolves a
+   `.xml.fdm_material` profile (density, diameter, print/bed temp, and a
+   `<cura:setting>` block of raw CuraEngine overrides like `speed_print`/
+   `cool_fan_speed`). Resolution order: `fracktal_{key}_175` →
+   `generic_{key}_175` → `generic_{key}` → PLA default.
+3. `slicer.py::slice_object` — assembles one long CuraEngine CLI command
+   from 4 layered sources, later wins: **printer/extruder definitions →
+   quality profile → material `<cura:setting>` overrides → explicit caller
+   overrides** (speedPrint, etc.).
+4. `geometry.py::parse_print_statistics` — regexes CuraEngine's stdout log
+   (`Print time (s):`, `Filament (mm^3):`) AND scans the generated G-code
+   for `;LAYER:`/`;TYPE:` comments + `G1`/`G92` E-axis deltas, to get a
+   per-type (support/infill/shell) extrusion breakdown the stdout log alone
+   doesn't have.
+
+## The one CLI ordering rule that matters most
+
+**`layer_height` and `material_bed_temperature` MUST be set with `-s` before
+any `-e0`/`-j` extruder flag.** CuraEngine attaches every `-s` to "the last
+supplied object" — after `-e0`, a `-s` lands in that extruder's own scope,
+and both these settings are `settable_per_extruder:false` (genuinely
+global-only), so setting them late silently no-ops. This was a real,
+confirmed bug (2026-07-16): identical output across layer heights 0.1/0.2/
+0.3 before the fix. If print time ever stops responding to layer height
+again, check flag order first. `infill_sparse_density`'s CLI scope remains
+unresolved (every scope tested, no fix found) — known, not silently broken.
+
+## Mass/time/filament math
+
+- `filamentVolumeMm3` (from CuraEngine stdout, density-independent) is the
+  primary quantity — `massGrams = filamentVolumeMm3 × (density_g_cm3/1000)`.
+  This is WHY pricing can re-mass a slice for any material after the fact
+  without re-slicing: the volume doesn't depend on which material was
+  assumed during slicing, only the final multiply does.
+- `filamentMeters` needs filament diameter too (cross-section area), so
+  it's NOT density-independent the way volume is.
+- G-code header fallback (`;Filament used: X.XXm`) covers CuraEngine builds/
+  flag combos that omit the stdout volume line.
+
+## Printer definitions
+
+9 machines, 2 quality-speed families (a real per-variant authoring gap, see
+CLAUDE.md backlog #20):
+
+| Printer ID(s) | Quality speed family |
+|---|---|
+| julia_basic, julia_intermediate, julia_advanced, julia_plus, julia_pro_single, snowflake | julia_extended |
+| julia_pro_dual | julia_pro_dual |
+| twin_dragon_600 | julia_extended (shim, no dedicated profile yet) |
+| volterra_dual | julia_pro_dual (shim, no dedicated profile yet) |
+
+Nozzle size is regex-parsed from the printer definition's
+`preferred_variant_name` (e.g. `"Model 0.4 mm"` → 0.4), not a separate
+config field.
+
+## Admin config — verified, not assumed (2026-07-27)
+
+**Two separate calls reach this service, neither is what you'd expect:**
+
+- **Upload-time** (`upload.py::analyze_slicer`, fires immediately on file
+  upload): sends ONLY `printerId` (env var or hardcoded `"julia_basic"`),
+  `infillPercent="20"`, `layerHeight="0.2"` — no `qualityType`,
+  `materialKey`, or `supportEnabled` at all. Every upload previews as PLA,
+  normal quality, no supports, unconditionally.
+- **Calculate-time** (`InlinePartCard.tsx::handleCalculate`, the real
+  pricing-determining slice): DOES correctly derive `infillPercent`/
+  `layerHeight`/`qualityType` from the customer's actual InfillOption/
+  PrecisionOption selection — but despite its own comment claiming
+  otherwise, **never sends `materialKey`**. Mass still ends up correct
+  (pricing re-masses `filamentVolumeMm3` with the DB material's real
+  density afterward), but print TIME is always PLA's speed/cooling
+  behavior — wrong for CF-Nylon, TPU, PC, or anything with a real speed cap
+  or different cooling need. This is the still-open CLAUDE.md item "wire
+  materialKey into the live analyze calls."
+
+**DB `Printer`/`Material` tables are fully admin-CRUD'd but structurally
+disconnected from this service.** `Printer.costPerHour` feeds pricing math
+only — editing a Printer row has zero effect on which CuraEngine machine
+definition slices the part (that's always the hardcoded/default
+`printerId` string above). Same for `Material.density` vs. `materialKey` —
+two separate "material" concepts today, connected nowhere.
+`EngineSetting`/`ProcessParameter` (pricing engine v2, `AdminEngine.tsx`)
+are pricing economics only, unrelated to slicing config.
+
+## Known gaps (don't re-discover these — they're documented, not fixed)
+
+- `materialKey` missing from the real calculate-time slice call (above).
+- Real per-material, per-nozzle-size quality profiles are vendored
+  (`profiles/quality/{dir}/{Material}/Model Nozzles/*.inst.cfg`) but never
+  read — only the generic global quality file applies, identically across
+  every material.
+- A material XML's `<machine>` override block (machine-specific tuning) is
+  parsed out of scope — never applied.
+- `twin_dragon_600`/`volterra_dual` have no dedicated quality profiles,
+  borrowing another machine's speeds via a shim map.
+- No rate limiting/auth — acceptable only because this isn't a public
+  surface; don't copy this posture if this service's exposure ever changes.
+
+## Testing guidance
+
+- Confirm print time genuinely differs by material at the same infill/
+  layer height/quality (if not, `materialKey` isn't reaching the call).
+- Confirm layer height 0.1 vs 0.2 vs 0.3mm produce genuinely different
+  times (the exact regression already fixed once — watch for it coming back).
+- Don't expect upload-time preview numbers to match calculate-time numbers
+  once a non-default material/quality is selected — they're different calls.
+- Multi-extruder printers (`julia_pro_dual`/`volterra_dual`) load 2 extruder
+  defs via 2× `-j` — verify both apply and the nozzle regex still resolves.
