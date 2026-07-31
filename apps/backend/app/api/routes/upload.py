@@ -75,7 +75,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File {file.filename} exceeds the maximum size of 40MB."
+            detail=f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
         )
 
     unique_filename = f"{uuid.uuid4()}{ext}"
