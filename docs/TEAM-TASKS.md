@@ -21,59 +21,54 @@ document), but come back here for exact implementation state and PR history.
 
 ---
 
-## 🚨 CRITICAL — security/data-integrity, fix this week regardless of everything else
+## 🚨 CRITICAL — security/data-integrity
 
 Found 2026-07-31 by a final pre-implementation full-app pass (4 parallel
-audits: backend, frontend, slicer/DFM re-verification, docs). These are
-mechanically simple fixes, not judgment calls — assignable to any BE/FE
-dev — but rank above the Hard section because they're live, exploitable,
-**today**, not architecture debt. Pull them forward regardless of whatever
-else is being planned.
+audits: backend, frontend, slicer/DFM re-verification, docs).
 
-- [ ] **CRIT-1 (BE).** `GET /api/quotes/`, `GET /api/quotes/{item_id}`,
-      `PATCH /api/quotes/{item_id}` (`apps/backend/app/api/routes/
-      quotes.py:132,185,270`) have **no auth guard at all** — only `POST /`
-      is role-gated. Anyone can list every internal quote line item
-      (customer name/email, prices, internal notes) and, worse, **rewrite**
-      `calculatedPrice`/`taxAmount`/`shippingPrice`/`internalNotes` and
-      reassign customer/order/project/material on an existing quote with
-      no check whatsoever. More severe than the already-known confirm-
-      order price-trust bug — that one accepts a price on a *new* order;
-      this one lets anyone tamper with *existing* internal records. Add
-      `require_role(["internal","admin"])` to all three routes (or the
-      router mount in `main.py:62`).
-- [ ] **CRIT-2 (BE).** `GET /api/customers/`, `GET /api/customers/
-      {customer_id}`, `GET /api/customers/orders/all`, `GET /api/
-      customers/orders/{order_id}` (`customer.py:450,482,518,556`) have no
-      auth guard — same class of bug already fixed in `projects.py`'s
-      `GET /` (CLAUDE.md P0 item 4) but never applied here. Leaks the full
-      customer table (email/phone/company/address) and every order to
-      anyone unauthenticated. Same fix pattern as the projects.py
-      precedent — add the role guard.
-- [ ] **CRIT-3 (BE).** Path traversal in local-storage file serving —
-      `upload.py:184-196`'s `GET /{filename:path}` builds
-      `os.path.join("uploads", filename)` with no sanitization (exercised
-      whenever Supabase isn't configured — i.e. every local/dev run today).
-      A `filename` containing `../` segments reads arbitrary files off the
-      local disk, and the route has no auth either. Sanitize (reject any
-      `filename` containing `..` or resolving outside the `uploads/`
-      directory) and consider whether this route needs auth too.
-- [ ] **CRIT-4 (AM, cross-repo).** DFM's real enforced cap
-      (`apps/dfm/main.py`'s `MAX_UPLOAD_BYTES`) is **50MB** — confirmed via
-      code, its own `HOW_IT_WORKS.md`, and full git history (never been
-      100MB). The backend mirrors a **100MB** cap in two places (`dfm.py`,
-      `upload.py`, both comments claiming it "must match
-      `CustomerHomePage.tsx`'s client-side cap," which is also 100MB) —
-      those error-message strings were fixed to say the right number this
-      session, but that number is wrong relative to the real downstream
-      service. Net effect: a 60–100MB file passes frontend + backend
-      checks, then gets a confusing 413 from DFM. This is the never-
-      finished tail of an earlier "raise DFM's cap 50MB→100MB" task —
-      decide the real target (50 or 100) and make it consistent
-      end-to-end: `apps/dfm/main.py` (separate repo, commit+push there,
-      then bump the submodule pin here), `apps/backend`'s two mirrored
-      constants, `DfmCheckPage.tsx`'s two "50MB" text references, and
-      `dfmCheckerApi.ts`'s client timeout.
+- [x] **CRIT-1 (BE).** ✅ Fixed 2026-07-31. `GET /api/quotes/`,
+      `GET /api/quotes/{item_id}`, `PATCH /api/quotes/{item_id}`
+      (`quotes.py:132,185,270`) had no auth guard at all — anyone could
+      list every internal quote line item and rewrite
+      `calculatedPrice`/`taxAmount`/`shippingPrice`/`internalNotes` on an
+      existing record. Added `require_role(["internal","admin"])` to all
+      three, matching the pattern already used on `POST /`.
+- [x] **CRIT-2 (BE, partial — see note).** `GET /api/customers/` and
+      `GET /api/customers/{customer_id}` ✅ fixed 2026-07-31 — confirmed
+      zero frontend callers, gated with `require_role(["admin","internal"])`
+      same as the `projects.py` precedent. **`GET /api/customers/orders/all`
+      and `GET /api/customers/orders/{order_id}` deliberately left
+      un-gated** — these are genuinely called by real, unauthenticated
+      guest pages today (`CustomerLayout.tsx`, `CustomerQuotesPage.tsx`,
+      `OrdersListPage.tsx`, `CheckoutPage.tsx`, `OrderPage.tsx`); a blanket
+      role guard would break live guest order-viewing, since guest
+      checkout has no session/ownership concept to scope against. Root
+      cause confirmed in `OrdersListPage.tsx`'s own comment: *"If not
+      [authenticated], show all (for testing/demo)... Ideally the backend
+      should filter this based on auth token."* — a known, self-
+      acknowledged shortcut, not intended behavior. `/orders/all` in
+      particular returns *every* order in the system, unfiltered by
+      customer, to anyone. **Real fix needs the anonymous-session-token
+      work** (`TARGET-ARCHITECTURE.md` §4.1, `P1-2`) so a guest can be
+      scoped to "their own" orders — not a quick auth-guard patch. Until
+      then this stays a known, live gap; flagging precisely rather than
+      either leaving it silently wrong or breaking checkout with a wrong
+      fix.
+- [x] **CRIT-3 (BE).** ✅ Fixed 2026-07-31. Path traversal in
+      `upload.py`'s `GET /{filename:path}` local-storage fallback —
+      resolved the requested path against the `uploads/` directory and
+      reject anything that escapes it, instead of a raw
+      `os.path.join` + no check.
+- [x] **CRIT-4 (AM, cross-repo).** ✅ Fixed 2026-07-31. Confirmed the
+      intended target was 100MB (matches the backend's mirrored constants
+      and `CustomerHomePage.tsx`'s client cap — this was the tail of an
+      earlier, never-finished cap-raise task). Raised
+      `apps/dfm/main.py`'s `MAX_UPLOAD_BYTES` 50MB→100MB, committed+pushed
+      to `FracktalWorks/DFM-Engine` (`6abb317`), bumped the submodule pin
+      here, updated `HOW_IT_WORKS.md`, `DfmCheckPage.tsx`'s two "50MB"
+      text references, and doubled `dfmCheckerApi.ts`'s client timeout
+      (60s→120s) to give larger meshes room. DFM's own 58-test suite still
+      green after the change.
 
 ---
 

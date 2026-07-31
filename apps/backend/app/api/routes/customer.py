@@ -447,7 +447,7 @@ async def place_order(body: CheckoutRequest):
 # GET /api/customers/  — list all customers
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def list_customers(
     email: Optional[str] = None,
     limit: int = 50,
@@ -479,7 +479,7 @@ async def list_customers(
 # GET /api/customers/{customer_id}  — single customer + their orders
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/{customer_id}")
+@router.get("/{customer_id}", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def get_customer(customer_id: str):
     """Fetch one customer by UUID, including their full order history."""
     try:
