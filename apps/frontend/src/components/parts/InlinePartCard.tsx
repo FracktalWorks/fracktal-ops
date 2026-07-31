@@ -656,13 +656,7 @@ export function InlinePartCard({
               ) : (
                 <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
                   <DialogTrigger asChild>
-                    <div 
-                      className="w-full h-full cursor-pointer group/thumb relative"
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setIs3DActive(false);
-                      }}
-                    >
+                    <div className="w-full h-full cursor-pointer group/thumb relative">
                       <ModelThumbnail
                         modelUrl={thumbnailUrl}
                         className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden pointer-events-none"
@@ -676,7 +670,12 @@ export function InlinePartCard({
                       )}
                     </div>
                   </DialogTrigger>
-                  <DialogContent hideCloseButton className="max-w-4xl w-[90vw] h-[80vh] p-0 overflow-hidden bg-black/90 border-primary/20 animate-modal-flip">
+                  <DialogContent 
+                    hideCloseButton 
+                    onPointerDownOutside={(e) => e.preventDefault()}
+                    onInteractOutside={(e) => e.preventDefault()}
+                    className="max-w-4xl w-[90vw] h-[80vh] p-0 overflow-hidden bg-black/90 border-primary/20 animate-modal-flip"
+                  >
                     <ModelViewer
                       className="w-full h-full"
                       fileUrl={effectiveModelUrl || thumbnailUrl}

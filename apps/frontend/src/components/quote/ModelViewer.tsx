@@ -573,7 +573,6 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       onDoubleClick={handleDoubleClick}
       onContextMenu={(e) => {
         e.preventDefault();
-        onClose?.();
       }}
     >
       <div className="card-industrial overflow-hidden h-full flex flex-col relative">
@@ -623,7 +622,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
             {onClose && (
               <button 
                 onClick={onClose}
-                title="Close Viewer (Right-Click)"
+                title="Close Viewer"
                 className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors shrink-0 border border-border/40 ml-1"
               >
                 <X className="h-4 w-4" />
