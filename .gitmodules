@@ -1,0 +1,3 @@
+[submodule "apps/dfm"]
+	path = apps/dfm
+	url = https://github.com/FracktalWorks/DFM-Engine.git
