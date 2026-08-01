@@ -119,6 +119,13 @@ def calculate_price(payload: dict) -> dict:
     else:
         pc = None
 
+    # Additive per-process detail (see PriceResponse.processBreakdown) — the
+    # raw model output before pricing_engine.py layers precision/finishing/
+    # startup costs on top, so a caller can see e.g. vacuum casting's mold
+    # amortization or SLS's powder refresh instead of everything collapsing
+    # into the generic 4-bucket break_down below. None for FDM.
+    process_breakdown = {"family": process_family, "modelOutput": pc} if pc is not None else None
+
     if pc is not None:
         material_cost  = pc["material_cost"]
         machine_cost   = pc["machine_cost"] * precision_mul
@@ -203,4 +210,5 @@ def calculate_price(payload: dict) -> dict:
         "marginPercent":   round(margin_pct, 2),
         "calculatedPrice": round(calculated_unit, 2),
         "minimumApplied":  minimum_applied,
+        "processBreakdown": process_breakdown,
     }

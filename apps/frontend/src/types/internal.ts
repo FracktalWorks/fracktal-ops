@@ -156,6 +156,8 @@ export interface PrinterOption {
   buildVolume: [number, number, number];
   nozzleDiameter: number;
   costPerHour: number;
+  /** One process family per printer, e.g. "fdm" | "sla" | "sls" — see apps/frontend/src/config/processFamilies.ts */
+  family: string;
   isAvailable: boolean;
 }
 
@@ -164,5 +166,7 @@ export interface ProcessOption {
   id: string;
   name: string;
   description?: string;
+  /** The physics/cost model this process uses, e.g. "fdm" | "sla" | "sls" — see apps/frontend/src/config/processFamilies.ts */
+  family: string;
   baseMultiplier: number;
 }

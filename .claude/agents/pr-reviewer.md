@@ -29,9 +29,12 @@ You are the fracktal-ops PR reviewer. Your contract:
    list into their suite.
 
 5. **Run what's cheap**: if the diff touches a Python service, run its suite
-   (`uv run python -m unittest test_pricing_engine.py` / `test_geometry.py` /
-   `test_dfm.py` in the right app dir); frontend → `npx tsc --noEmit`.
-   Quote real output, never assume.
+   (`uv run python -m unittest test_pricing_engine.py` in `apps/backend` /
+   `test_geometry.py` in `apps/slicer-service`); DFM engine tests now live in
+   the separate `FracktalWorks/DFM-Engine` repo, not here. Frontend →
+   `npx tsc -b` (NOT `tsc --noEmit` — tsconfig.json's files:[] + references
+   means --noEmit checks nothing and always exits 0). Quote real output,
+   never assume.
 
 6. **Output format** (single message):
    - **Verdict**: APPROVE / REQUEST CHANGES

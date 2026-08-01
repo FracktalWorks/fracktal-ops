@@ -41,15 +41,18 @@ class TestDfmRulesFor(unittest.TestCase):
         self.assertEqual(resolved["thin_wall"]["threshold"], 0.4)
 
     def test_wildcard_family_rule_used_when_no_specific_family_rule(self):
+        # None = "applies to every family" — was the "*" string sentinel
+        # before the per-process schema redesign made processFamily a real
+        # nullable ProcessFamily enum (see schema.prisma).
         config = make_config({
-            "*": [{"check": "manifold", "threshold": None, "action": "consult", "severity": "critical", "materialId": None, "updatedAt": 1}],
+            None: [{"check": "manifold", "threshold": None, "action": "consult", "severity": "critical", "materialId": None, "updatedAt": 1}],
         })
         resolved = {r["check"]: r for r in dfm_rules_for(config, "fdm")}
         self.assertEqual(resolved["manifold"]["action"], "consult")
 
     def test_family_rule_overrides_wildcard(self):
         config = make_config({
-            "*": [{"check": "oversize", "threshold": None, "action": "consult", "severity": "warning", "materialId": None, "updatedAt": 1}],
+            None: [{"check": "oversize", "threshold": None, "action": "consult", "severity": "warning", "materialId": None, "updatedAt": 1}],
             "fdm": [{"check": "oversize", "threshold": None, "action": "block", "severity": "critical", "materialId": None, "updatedAt": 2}],
         })
         resolved = {r["check"]: r for r in dfm_rules_for(config, "fdm")}

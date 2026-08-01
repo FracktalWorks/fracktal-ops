@@ -3,6 +3,16 @@
 **You own:** the customer flow, the admin console, and the internal portal.
 **One-line mission:** make a correct price legible, and a failing part recoverable.
 
+> **[Unreconciled conflict, `fix/architecture-beta`, 2026-07-31]** "The admin
+> console" and "the internal portal" are listed here (and phased separately
+> below — admin weeks 9–12, internal weeks 15–16) as if still two distinct
+> surfaces to build. This branch already merged them into one role-gated
+> `/dashboard` shell (`DashboardLayout.tsx`) — same conflict as
+> `docs/TARGET-ARCHITECTURE.md` §9's "three-portal split... stays" line,
+> raised with the founder verbally, relayed answer was to keep the merge.
+> Whoever picks up this track's admin/internal tickets should treat them as
+> "extend the existing merged `/dashboard`," not "build a separate portal."
+
 > **Agent prompt:** read `docs/START-HERE.md`, then this file. Work the next
 > unchecked ticket in order. Read every contract under *Contracts I consume*
 > before writing code. Build against MSW mocks — never wait for a real endpoint.

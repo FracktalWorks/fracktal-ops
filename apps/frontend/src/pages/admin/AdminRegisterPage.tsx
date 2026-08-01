@@ -47,7 +47,7 @@ export default function AdminRegisterPage() {
         type: 'success',
       });
       
-      navigate('/admin');
+      navigate('/dashboard');
     } catch (err: any) {
       addNotification({
         title: 'Registration Failed',
@@ -62,7 +62,7 @@ export default function AdminRegisterPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4 py-12"
       style={{
-        backgroundImage: 'radial-gradient(ellipse 80% 50% at 50% -20%, hsl(0 72% 51% / 0.06), transparent)',
+        backgroundImage: 'radial-gradient(ellipse 80% 50% at 50% -20%, hsl(var(--primary) / 0.08), transparent)',
       }}
     >
       <div className="w-full max-w-md space-y-8">
@@ -77,14 +77,14 @@ export default function AdminRegisterPage() {
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
             Already have an account?{' '}
-            <Link to="/admin/login" className="font-medium text-destructive hover:text-destructive/80 transition-colors">
+            <Link to="/admin/login" className="font-medium text-primary hover:text-primary/80 transition-colors">
               Sign in here
             </Link>
           </p>
         </div>
 
         {/* Form Card */}
-        <div className="rounded-2xl border border-destructive/20 bg-background/50 backdrop-blur-xl p-8 shadow-xl shadow-destructive/5">
+        <div className="rounded-2xl border border-primary/20 bg-background/50 backdrop-blur-xl p-8 shadow-xl shadow-primary/5">
           <form className="space-y-5" onSubmit={handleSubmit}>
             
             {/* Full Name */}
@@ -101,7 +101,7 @@ export default function AdminRegisterPage() {
                   required
                   value={formData.name}
                   onChange={handleChange}
-                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-destructive focus:bg-background focus:ring-1 focus:ring-destructive outline-none"
+                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"
                   placeholder="John Doe"
                 />
               </div>
@@ -121,7 +121,7 @@ export default function AdminRegisterPage() {
                   required
                   value={formData.email}
                   onChange={handleChange}
-                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-destructive focus:bg-background focus:ring-1 focus:ring-destructive outline-none"
+                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"
                   placeholder="admin@fracktal.in"
                 />
               </div>
@@ -141,7 +141,7 @@ export default function AdminRegisterPage() {
                   required
                   value={formData.phone}
                   onChange={handleChange}
-                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-destructive focus:bg-background focus:ring-1 focus:ring-destructive outline-none"
+                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"
                   placeholder="+91 98765 43210"
                 />
               </div>
@@ -162,7 +162,7 @@ export default function AdminRegisterPage() {
                   minLength={6}
                   value={formData.password}
                   onChange={handleChange}
-                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-destructive focus:bg-background focus:ring-1 focus:ring-destructive outline-none"
+                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"
                   placeholder="••••••••"
                 />
               </div>
@@ -183,7 +183,7 @@ export default function AdminRegisterPage() {
                   minLength={6}
                   value={formData.confirm_password}
                   onChange={handleChange}
-                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-destructive focus:bg-background focus:ring-1 focus:ring-destructive outline-none"
+                  className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"
                   placeholder="••••••••"
                 />
               </div>
@@ -193,7 +193,7 @@ export default function AdminRegisterPage() {
               id="admin-register-submit"
               type="submit"
               disabled={isLoading}
-              className="w-full rounded-xl bg-destructive hover:bg-destructive/90 text-white py-6 flex items-center justify-center gap-2 transition-all shadow-lg hover:shadow-destructive/25 mt-2"
+              className="w-full rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground py-6 flex items-center justify-center gap-2 transition-all shadow-lg hover:shadow-primary/25 mt-2"
             >
               {isLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Create Admin Account'}
               {!isLoading && <ArrowRight className="w-5 h-5" />}
@@ -203,7 +203,7 @@ export default function AdminRegisterPage() {
           <div className="mt-6 text-center">
             <p className="text-xs text-muted-foreground/60">
               <Link to="/internal/login" className="hover:text-muted-foreground transition-colors">
-                ← Internal Portal
+                ← Staff Login
               </Link>
               {' · '}
               <Link to="/login" className="hover:text-muted-foreground transition-colors">

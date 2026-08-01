@@ -1,0 +1,183 @@
+# Fracktal OPS — Progress Log
+
+**Purpose:** the historical record of completed work, split out of
+`docs/TEAM-TASKS.md` on 2026-07-31 so that doc can stay 100% pending/
+actionable. This file only grows — nothing here needs to stay "current,"
+it's a record of what happened and why, for whoever needs the context
+later (a new team member, a "why is this table shaped like this" question,
+or reconstructing a decision's rationale). Newest entries at the top.
+
+---
+
+## 2026-07-31 — Docs reconciliation + task-board rewrite
+
+Founder pushed a new architecture doc set to `main` on 2026-07-30
+(`ROADMAP.md`, `WORK-PLAN.md`, `TARGET-ARCHITECTURE.md`,
+`PRICING-ENGINE-SPEC.md`, `ESTIMATION-ENGINE.md`, `RISKS-AND-GOTCHAS.md`,
+`AUDIT-2026-07-30.md`, `UX-SPEC.md`, `START-HERE.md`, `contracts/*.md`,
+`tracks/*.md`, `.github/CODEOWNERS`) — pulled into this branch via
+selective `git checkout origin/main -- <paths>`, then checked end-to-end
+against real code via parallel read-only audits. Outcome:
+
+- **Real bugs found and fixed** (not just docs): a stale
+  `.github/workflows/deploy-dfm.yml` (leftover from an earlier mid-session
+  restore, contradicted DFM's actual submodule deploy path) deleted;
+  `upload.py`/`dfm.py`/`README.md` error messages said "40MB" when the
+  real, live cap is 100MB everywhere else — fixed.
+- **One real, unreconciled architecture conflict surfaced and flagged
+  everywhere it appears** (not silently resolved — reserved for a founder
+  conversation): this branch merged Internal + Admin into one
+  `/dashboard` shell; several founder docs (`TARGET-ARCHITECTURE.md` §9,
+  `UX-SPEC.md` §2/§3, `TRACK-C-EXPERIENCE.md`, `WORK-PLAN.md`,
+  `AUDIT-2026-07-30.md` §1.1/§1.3) assume the pre-merge three-portal split
+  still holds. Annotated in place in each doc with a pointer to
+  `WORKFLOW.md`'s actual shipped shape.
+- **`docs/contracts/dfm.md` found to contain a genuinely fabricated
+  request/response shape** (not just "target, not yet built" — the
+  invented shape doesn't match the real `apps/dfm/main.py` at all, and
+  implies capabilities like multi-process DFM support that don't exist).
+  Annotated with the real shape rather than rewritten (contracts require
+  all three track owners to approve changes).
+- `docs/WORKFLOW.md` fully rewritten (was describing dead `/job`/`/cart`
+  pages and a three-portal structure that no longer exists).
+  `SMOKE-TEST.md`/`PR-REVIEW-RUBRIC.md` — small route/filename fixes.
+  `RISKS-AND-GOTCHAS.md` G-29 (DFM repo split risk) retired — the split
+  already happened. `PRICING-ENGINE-V2-PROPOSAL.md`/
+  `SLICER-PRICING-ARCHITECTURE.md` headed as superseded-except-specific-
+  sections rather than deleted (each had genuinely unique content: real
+  Fracktory-5 hardware research in one, the `EngineSetting` config-table
+  origin story in the other).
+- `docs/TEAM-TASKS.md` rewritten: 585 lines of mostly-completed narrative
+  compressed into the summary now living in this file, remaining work
+  split into Hard (reserved for the founder/PM — the CuraEngine
+  `speed_print` mystery, and reconciling the session's `ProcessFamily`
+  schema against the founder's `Machine`/`MachineMaterial` spec) vs.
+  Mid/Low (team-assignable, cross-referenced against `ROADMAP.md` ticket
+  IDs).
+
+## DFM submodule extraction (2026-07-29)
+
+`apps/dfm` extracted from this repo into `FracktalWorks/DFM-Engine` (own
+repo, own release cycle — ahead of `ROADMAP.md`'s own `P2-10` ticket for
+the same thing) via git-subtree-split with history preserved, then
+re-added here as a **git submodule** pinned to a commit SHA. One real
+Dockerfile bug found and fixed in the process (`COPY main.py models.py
+scoring.py` was missing three files the service actually imports —
+`analysis_cache.py`/`material_thresholds.py`/`rate_limit.py`). Verified
+via a fresh `uv sync` + full test suite (58/58) run from the submodule
+checkout. `CLAUDE.md`'s "Submodule mechanics" section documents the
+day-to-day gotchas (fresh clones need `git submodule update --init`, the
+pin doesn't auto-move, editing inside `apps/dfm` commits to the *other*
+repo).
+
+## Per-process pricing schema (this session, now superseded — see TEAM-TASKS.md Hard §H2)
+
+Built a `ProcessFamily` enum (fdm/sla/dlp/sls/mjf/polyjet/vacuum_casting),
+typed Pydantic cost models per family via a `PROCESS_MODEL_REGISTRY`
+replacing if/elif dispatch, and migrated it live against production
+Supabase with zero data loss — required a two-phase migration (temporary
+`@default(fdm)` → push → snapshot every row's real value via raw SQL →
+`--accept-data-loss` for the enum type change → restore from snapshot →
+remove the temporary default) since Prisma's `--accept-data-loss` wipes
+rather than casts on a text→enum change. All 55 affected rows verified
+restored correctly. This design is now known to need reconciling against
+the founder's `Machine`/`MachineMaterial`/DMLS spec — not extended
+further until that reconciliation happens.
+
+## DFM Engine hardening pass (2026-07-25 to 27)
+
+Scoring redesign: flat per-check point deductions → 4 weighted categories
+(Structural 40 / Support Risk 30 / Dimensional 20 / Advisory 10), each
+capped at its own weight; severity within each category made proportional
+to real extent (not raw counts) across two rounds, both from real
+user-reported implausible scores. Three real detection bugs fixed, not
+just scoring: `check_trapped_overhang` needed a minimum 3mm vertical gap
+before flagging (was failing any small hole's self-bridging top surface);
+`check_cavities` needed a watertight-both-sides + 1mm³ floor (was
+producing hundreds of false positives on a non-manifold file); auto-orient
+now excludes any pose below a 2% base-contact-ratio floor (couldn't
+previously tell a stable flat rest from a part balanced on one corner).
+Added an in-memory TTL+size-bounded analysis cache keyed by file SHA-256.
+Test suite 46 → 58, all regression-tested against the exact reported bug
+shape.
+
+## Slicer service full read-through (2026-07-27, investigation only)
+
+No code changes this pass — found the real admin-config disconnect that
+later became actionable tasks (`upload.py`'s preview slice hardcodes PLA/
+20%/0.2mm; `InlinePartCard.tsx`'s real pricing slice never sends
+`materialKey` despite a comment claiming otherwise; DB `Printer`/`Material`
+tables are structurally disconnected from the slicer's own printer-id/
+material-key concepts). Full findings live in
+`.claude/skills/slicer-service/SKILL.md`.
+
+## CuraEngine material-settings + scope bugs (2026-07-16)
+
+Found and fixed a real, live pricing-accuracy bug: `materials.py` only
+parsed the base Ultimaker XML namespace from vendored `.fdm_material`
+files, silently dropping the `cura:` namespace — so per-material
+`speed_print`/`cool_fan_speed`/etc. overrides (e.g. CF-Nylon's real,
+deliberate `speed_print=60`) never reached CuraEngine at all. Fixed, and
+11 vendored material profiles re-synced from the real `Fracktory-5`
+source (some had quietly drifted — PLA print temp was 205 vs. the real
+190). Separately found and fixed a CLI settings-scope bug: `layer_height`/
+`material_bed_temperature` are global-only settings
+(`settable_per_extruder: false`) but `slice_object()` was emitting them
+*after* an extruder-scope flag, so they were silently landing in the
+wrong scope and never reaching CuraEngine. Both fixes verified live
+through the real `/analyze` endpoint, not just raw CLI. `speed_print`/
+`infill_sparse_density` specifically remain unresolved — see
+`TEAM-TASKS.md` Hard §H1.
+
+## Workstream E1 — `pricing_configurations` vs `EngineSetting` (2026-07-30)
+
+`EngineSetting` adopted as canonical (validated, cached, admin UI already
+live); `pricing_configurations` dropped from `schema.prisma`. Table had
+exactly one row before the drop — preserved here in case it ever matters:
+`{machineTime_price: 100.0, labor_cost: 75.0, margin_price: 20.0,
+marginPercent: 25.0, updatedAt: 2026-07-09T10:51:42.107+00:00}`. Read as a
+stored output snapshot (its field names match `pricing_engine.py`'s
+*output* shape), not input policy — not auto-mapped into `EngineSetting`
+for that reason.
+
+## Workstream F — DFM Checker, standalone public product (2026-07-17 onward)
+
+Built as `apps/dfm-v2` (own scaffold, own Dockerfile) alongside the then-
+existing `apps/dfm`: ported mesh integrity/wall-thickness/overhang checks,
+added two genuinely new ones (cavity/trapped-volume via connected-
+component decomposition, build-volume-fit via 6 bbox-permutation search),
+composite 0-100 scoring, 15 tests. After shadow-mode comparison (15 real
+uploads, 11 clean agreements, remaining 4 explained by already-fixed bugs)
+confirmed the new engine a faithful superset, consolidated: `apps/dfm-v2`
+renamed to `apps/dfm` (git mv, history preserved), the old service deleted
+outright. Found and fixed a real gap the first consolidation pass missed —
+`CustomerHomePage.tsx`'s DFM call was hitting the old service directly
+from the browser, bypassing the backend adapter and its rate-limit
+exemption; fixed by adding a backend-proxied `POST /api/dfm/analyze`.
+
+## Workstream A/A2 — customer flow stabilization & mock-data purge (2026-07-14/15)
+
+Verified the full upload→configure→price→cart→checkout journey live via
+a new `scripts/smoke.py` (20/20 API-level checks) and `docs/SMOKE-TEST.md`
+checklist. Purged real mock-data paths found via a targeted grep sweep:
+`InternalDashboard.tsx`'s `mockPendingQuotes`/`mockRecentOrders` (real
+store data was already being fetched but unused, dashboard displayed the
+mock numbers instead), `QuoteDetailPage.tsx`'s fallback to a fabricated
+₹11,770 quote when a real quote id wasn't found (now shows "Quote Not
+Found" instead). `generateMockSlicerOutput` deliberately kept — it
+estimates slicer *input* data for instant pre-slice UX feedback, not
+duplicated pricing math.
+
+## First successful deploy, all 4 services (2026-07-15/16)
+
+Root cause of "backend never actually deployed": `apps/backend/Dockerfile`
+assumed repo-root build context while `docker-compose.yml`/
+`deploy-backend.yml` both actually build with `apps/backend`-scoped
+context — confirmed via a local `docker build` reproduction. Rewrote the
+Dockerfile, deleted a stale contradictory root-level `railway.json`.
+Containerized `apps/dfm` (didn't have a Dockerfile at all before this) and
+`apps/frontend` (multi-stage Node build → nginx, SPA fallback for React
+Router) for the first time. Real gotcha documented in
+`docs/RAILWAY-DEPLOY.md`: the frontend calls slicer-service/DFM *directly*
+from the browser, so their URLs must be public Railway domains baked in
+at Vite build time, not private-networking ones.

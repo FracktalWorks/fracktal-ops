@@ -355,6 +355,18 @@ To be unambiguous, because these are good and expensive to rebuild:
   customers actually think. It stays.
 - **The three-portal split** (Customer / Internal / Admin) and the role model.
 
+> **[Unreconciled conflict, `fix/architecture-beta`, 2026-07-31]** This
+> branch already merged Internal + Admin into one role-gated `/dashboard`
+> shell (`DashboardLayout.tsx` — admin-only pages carry a nested guard
+> inside the same shell rather than a separate portal). That's a direct
+> contradiction of this line, not a partial reading of it. This was raised
+> with the founder verbally earlier and the verbal answer relayed back was
+> to keep the merge and treat this doc's line as not-yet-updated to match —
+> flagging here in writing rather than silently deleting your line, since
+> "the doc says X, the verbal call was not-X" should be visible to whoever
+> reads this next, not just remembered. See `docs/WORKFLOW.md`'s Portal
+> Architecture section for the shipped shape.
+
 ### 9.1 The one reversed decision
 
 `CLAUDE.md` recorded: *"FDM quotes are slicer-backed — never replace this with

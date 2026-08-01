@@ -129,7 +129,7 @@ class QuoteLineItemResponse(BaseModel):
 # GET /api/quotes/  — list all quote line items
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def list_quote_line_items(
     customer_id: Optional[str] = None,
     order_id: Optional[str] = None,
@@ -182,7 +182,7 @@ async def list_quote_line_items(
 # GET /api/quotes/{item_id}
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/{item_id}")
+@router.get("/{item_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def get_quote_line_item(item_id: str):
     try:
         item = await db.quotelineitem.find_unique(
@@ -268,7 +268,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
 # PATCH /api/quotes/{item_id}  — update a line item
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.patch("/{item_id}")
+@router.patch("/{item_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
     try:
         update_data = body.model_dump(exclude_unset=True)

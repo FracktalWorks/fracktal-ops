@@ -321,6 +321,17 @@ possible because `OrderItem → QuoteLine` retains a full machine-consumable con
 
 ## 2. Internal portal (operations + sales)
 
+> **[Unreconciled conflict, `fix/architecture-beta`, 2026-07-31]** This
+> branch already merged Internal + Admin into one role-gated `/dashboard`
+> shell (`DashboardLayout.tsx`) — every `/internal/*` path below is now a
+> redirect shim to its `/dashboard/*` equivalent (e.g. `/internal/quote/new`
+> → `/dashboard/quote/new`), not a live standalone route. Same conflict as
+> `docs/TARGET-ARCHITECTURE.md` §9's "three-portal split... stays" line —
+> raised with the founder verbally, relayed answer was to keep the merge.
+> Read every `/internal/...` path in §2 as its `/dashboard/...` equivalent;
+> the pages/flows/IA themselves are otherwise accurate. See
+> `docs/WORKFLOW.md`'s Portal Architecture section for the shipped shape.
+
 Serves the team who quote manually, manage leads, and run production.
 
 ### 2.1 Information architecture
@@ -450,6 +461,13 @@ that closes the pricing feedback loop.
 ---
 
 ## 3. Admin portal — configuration
+
+> **[Unreconciled conflict, `fix/architecture-beta`, 2026-07-31]** Same note
+> as §2 above — Admin is not a standalone portal today, it's the
+> admin-role-gated subset of pages nested inside the same merged
+> `/dashboard` shell (e.g. `/admin/pricing` → `/dashboard/engine`,
+> `/admin/materials` → `/dashboard/materials`). Read every `/admin/...` path
+> below as its `/dashboard/...` equivalent.
 
 The user's explicit ask: *make it very clear how pricing settings, printers, and
 processes are changed.* Every screen below follows the same contract:

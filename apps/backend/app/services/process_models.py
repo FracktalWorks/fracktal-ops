@@ -13,9 +13,11 @@ computes the same four cost components from first principles for its process:
 FDM is NOT here — it stays in pricing_engine.py because it is the only process
 backed by a real CuraEngine slice (measured time/mass). The models below are
 parametric by necessity (no slicer exists for them) but each parameter is a
-named, documented physical quantity — tune PROCESS_PARAMS to your shop's
-measured reality, ideally moving them into the Process DB table later
-(see CLAUDE.md backlog).
+named, documented physical quantity, now validated by a typed Pydantic model
+per family instead of a bare dict — tune PROCESS_PARAMS to your shop's
+measured reality via the ProcessParameter admin CRUD (docs/PRICING-ENGINE-V2-
+PROPOSAL.md), a bad/misspelled override now fails loudly at request time
+instead of silently doing the wrong thing.
 
 Key physics encoded per family:
   SLA (laser vat photopolymerization):
@@ -32,28 +34,47 @@ Key physics encoded per family:
   Vacuum Casting:
       silicone mold amortized over its lifespan (~20 shots) + per-cast PU pour
       + significant per-cast labor; mold cost scales with bbox volume
+
+Adding an 8th process family always requires writing its own cost function
+and Pydantic params model here, plus adding it to ProcessFamily in
+schema.prisma — this module's registry removes the stringly-typed/untyped-
+dict fragility for the 7 families that already exist, it doesn't make "add a
+process" a config-only operation.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Callable, Type
+
+from pydantic import BaseModel
+from prisma.enums import ProcessFamily
+
 # ────────────────────────────────────────────────────────────────────────────
-# Family detection — maps a DB Process name/description or a raw UI keyword
-# ("SLA", "Multi Jet Fusion (MJF)", "vacuum casting") to a model family key.
+# Family detection from free text — ONLY used by the one-time backfill script
+# that populates existing Process rows' new `family` column (see
+# scripts/backfill_process_family.py). Live request resolution now reads
+# Process.family directly (routes/pricing.py) — this no longer runs on every
+# /pricing/calculate call, so a bad/ambiguous name can't silently mis-price
+# a live quote the way it used to.
 # ────────────────────────────────────────────────────────────────────────────
 
 _FAMILY_KEYWORDS = [
-    ("fdm",            ("fdm", "fused deposition")),
-    ("sla",            ("sla", "stereolith")),
-    ("dlp",            ("dlp", "digital light")),
-    ("mjf",            ("mjf", "multi jet fusion", "multijet fusion")),
-    ("sls",            ("sls", "selective laser sintering", "laser sintering")),
-    ("polyjet",        ("polyjet", "poly jet", "material jetting")),
-    ("vacuum_casting", ("vacuum", "casting")),
+    (ProcessFamily.fdm,            ("fdm", "fused deposition")),
+    (ProcessFamily.sla,            ("sla", "stereolith")),
+    (ProcessFamily.dlp,            ("dlp", "digital light")),
+    (ProcessFamily.mjf,            ("mjf", "multi jet fusion", "multijet fusion")),
+    (ProcessFamily.sls,            ("sls", "selective laser sintering", "laser sintering")),
+    (ProcessFamily.polyjet,        ("polyjet", "poly jet", "material jetting")),
+    (ProcessFamily.vacuum_casting, ("vacuum", "casting")),
 ]
 
 
-def resolve_process_family(text: str | None) -> str | None:
-    """'Stereolithography (SLA)' → 'sla'; unknown → None (caller defaults to fdm)."""
+def resolve_process_family(text: str | None) -> ProcessFamily | None:
+    """'Stereolithography (SLA)' → ProcessFamily.sla; unknown → None.
+
+    Backfill-only (see module docstring) — not used on the live pricing path.
+    """
     if not text:
         return None
     t = text.strip().lower()
@@ -64,24 +85,89 @@ def resolve_process_family(text: str | None) -> str | None:
 
 
 # ────────────────────────────────────────────────────────────────────────────
-# Shop parameters per process — physical quantities with honest defaults (INR).
-# TUNE THESE to measured shop data; treat defaults as starting points only.
+# Typed per-family parameter schemas — replaces bare dict[str, float]. Each
+# field is a documented physical quantity; a missing/misspelled ProcessParameter
+# DB row now raises a pydantic ValidationError at config-load time instead of
+# silently producing a wrong (or KeyError-crashing) quote.
 # ────────────────────────────────────────────────────────────────────────────
 
-PROCESS_PARAMS: dict[str, dict] = {
-    "sla": {
+
+class VatParamsBase(BaseModel):
+    """Shared shape for SLA and DLP (vat photopolymerization)."""
+    layer_height_mm: float
+    recoat_s_per_layer: float          # peel + recoat + settle
+    resin_cost_per_g: float
+    resin_density_g_cm3: float
+    support_volume_fraction: float     # typical support resin vs part volume
+    machine_cost_per_hour: float
+    post_process_labor: float          # wash + UV cure + support removal, per job
+
+
+class SLAParams(VatParamsBase):
+    laser_s_per_cm2_layer: float       # laser trace time per cm² of layer area
+
+
+class DLPParams(VatParamsBase):
+    exposure_s_per_layer: float        # whole layer at once — area-independent
+
+
+class PowderBedParams(BaseModel):
+    """Shared shape for SLS and MJF (powder bed fusion) — identical fields,
+    different tuned values per family."""
+    layer_height_mm: float
+    recoat_s_per_layer: float          # powder spread per layer (build-wide)
+    build_share_fraction: float        # slice of a packed build this part occupies → time amortization
+    powder_cost_per_g: float
+    powder_density_g_cm3: float
+    powder_refresh_factor: float       # virgin powder mix — consumes more than part mass
+    machine_cost_per_hour: float
+    post_process_labor: float          # depowder + bead blast
+
+
+class PolyJetParams(BaseModel):
+    layer_height_mm: float
+    pass_s_per_layer: float            # print-head pass per layer
+    resin_cost_per_g: float            # jetting photopolymer is premium
+    resin_density_g_cm3: float
+    support_volume_fraction: float     # dissolvable support usage is high
+    support_cost_per_g: float
+    machine_cost_per_hour: float
+    post_process_labor: float          # water-jet support removal
+
+
+class VacuumCastingParams(BaseModel):
+    mold_cost_per_cm3_bbox: float      # silicone volume ≈ bounding box + margin
+    mold_base_cost: float              # master prep + pour + cure labor baked in
+    mold_lifespan_casts: int
+    resin_cost_per_g: float            # casting PU
+    resin_density_g_cm3: float
+    labor_per_cast: float              # degas, pour, demold, trim — manual process
+    machine_cost_per_hour: float       # chamber occupancy
+    cast_cycle_hours: float            # pour-to-demold per cycle
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# Shop parameters per process — physical quantities with honest defaults (INR).
+# TUNE THESE to measured shop data; treat defaults as starting points only.
+# Keyed by the ProcessFamily enum (StrEnum, so it's still a plain string at
+# runtime — DB-driven overrides via ProcessParameter.processFamily line up
+# directly with these keys, no separate string-to-enum mapping needed).
+# ────────────────────────────────────────────────────────────────────────────
+
+PROCESS_PARAMS: dict[ProcessFamily, dict] = {
+    ProcessFamily.sla: {
         "layer_height_mm": 0.1,
-        "recoat_s_per_layer": 9.0,        # peel + recoat + settle
-        "laser_s_per_cm2_layer": 1.8,     # laser trace time per cm² of layer area
-        "resin_cost_per_g": 6.0,          # standard resin ₹/g
+        "recoat_s_per_layer": 9.0,
+        "laser_s_per_cm2_layer": 1.8,
+        "resin_cost_per_g": 6.0,
         "resin_density_g_cm3": 1.12,
-        "support_volume_fraction": 0.15,  # typical support resin vs part volume
+        "support_volume_fraction": 0.15,
         "machine_cost_per_hour": 120.0,
-        "post_process_labor": 120.0,      # wash + UV cure + support removal, per job
+        "post_process_labor": 120.0,
     },
-    "dlp": {
+    ProcessFamily.dlp: {
         "layer_height_mm": 0.05,
-        "exposure_s_per_layer": 8.0,      # whole layer at once — area-independent
+        "exposure_s_per_layer": 8.0,
         "recoat_s_per_layer": 4.0,
         "resin_cost_per_g": 7.0,
         "resin_density_g_cm3": 1.12,
@@ -89,45 +175,45 @@ PROCESS_PARAMS: dict[str, dict] = {
         "machine_cost_per_hour": 100.0,
         "post_process_labor": 120.0,
     },
-    "sls": {
+    ProcessFamily.sls: {
         "layer_height_mm": 0.12,
-        "recoat_s_per_layer": 10.0,       # powder spread per layer (build-wide)
-        "build_share_fraction": 0.10,     # slice of a packed build this part occupies → time amortization
-        "powder_cost_per_g": 8.0,         # PA12 ₹/g
-        "powder_density_g_cm3": 0.95,     # sintered PA12
-        "powder_refresh_factor": 1.5,     # virgin powder mix — consumes more than part mass
-        "machine_cost_per_hour": 400.0,   # industrial machine + inert atmosphere
-        "post_process_labor": 150.0,      # depowder + bead blast
+        "recoat_s_per_layer": 10.0,
+        "build_share_fraction": 0.10,
+        "powder_cost_per_g": 8.0,          # PA12 ₹/g
+        "powder_density_g_cm3": 0.95,       # sintered PA12
+        "powder_refresh_factor": 1.5,
+        "machine_cost_per_hour": 400.0,      # industrial machine + inert atmosphere
+        "post_process_labor": 150.0,        # depowder + bead blast
     },
-    "mjf": {
+    ProcessFamily.mjf: {
         "layer_height_mm": 0.08,
         "recoat_s_per_layer": 8.0,
         "build_share_fraction": 0.08,
         "powder_cost_per_g": 7.0,
         "powder_density_g_cm3": 1.01,
-        "powder_refresh_factor": 1.25,    # MJF reuses powder better than SLS
+        "powder_refresh_factor": 1.25,      # MJF reuses powder better than SLS
         "machine_cost_per_hour": 500.0,
         "post_process_labor": 150.0,
     },
-    "polyjet": {
+    ProcessFamily.polyjet: {
         "layer_height_mm": 0.028,
-        "pass_s_per_layer": 4.0,          # print-head pass per layer
-        "resin_cost_per_g": 18.0,         # jetting photopolymer is premium
+        "pass_s_per_layer": 4.0,
+        "resin_cost_per_g": 18.0,           # jetting photopolymer is premium
         "resin_density_g_cm3": 1.18,
-        "support_volume_fraction": 0.30,  # dissolvable support usage is high
+        "support_volume_fraction": 0.30,    # dissolvable support usage is high
         "support_cost_per_g": 9.0,
         "machine_cost_per_hour": 450.0,
-        "post_process_labor": 100.0,      # water-jet support removal
+        "post_process_labor": 100.0,        # water-jet support removal
     },
-    "vacuum_casting": {
-        "mold_cost_per_cm3_bbox": 4.0,    # silicone volume ≈ bounding box + margin
-        "mold_base_cost": 2500.0,         # master prep + pour + cure labor baked in
+    ProcessFamily.vacuum_casting: {
+        "mold_cost_per_cm3_bbox": 4.0,      # silicone volume ≈ bounding box + margin
+        "mold_base_cost": 2500.0,           # master prep + pour + cure labor baked in
         "mold_lifespan_casts": 20,
-        "resin_cost_per_g": 3.0,          # casting PU
+        "resin_cost_per_g": 3.0,            # casting PU
         "resin_density_g_cm3": 1.15,
-        "labor_per_cast": 250.0,          # degas, pour, demold, trim — manual process
-        "machine_cost_per_hour": 60.0,    # chamber occupancy
-        "cast_cycle_hours": 1.0,          # pour-to-demold per cycle
+        "labor_per_cast": 250.0,            # degas, pour, demold, trim — manual process
+        "machine_cost_per_hour": 60.0,       # chamber occupancy
+        "cast_cycle_hours": 1.0,            # pour-to-demold per cycle
     },
 }
 
@@ -154,7 +240,7 @@ def _bbox_volume_mm3(geometry: dict) -> float:
     return 0.0
 
 
-def _vat_model(family: str, geometry: dict, quantity: int, material: dict, p: dict) -> dict:
+def _vat_model(family: ProcessFamily, geometry: dict, quantity: int, material: dict, p: dict) -> dict:
     """SLA and DLP share vat-photopolymerization structure; they differ in the
     per-layer time law (laser traces area; projector cures the whole layer)."""
     volume_mm3 = float(geometry.get("volumeMm3") or 0.0)
@@ -167,7 +253,7 @@ def _vat_model(family: str, geometry: dict, quantity: int, material: dict, p: di
     part_g = _mm3_to_g(volume_mm3, density)
     support_g = part_g * p["support_volume_fraction"]
 
-    if family == "dlp":
+    if family == ProcessFamily.dlp:
         layer_s = p["exposure_s_per_layer"] + p["recoat_s_per_layer"]
         time_s = layers * layer_s
     else:  # sla — laser must trace each layer's area
@@ -185,7 +271,7 @@ def _vat_model(family: str, geometry: dict, quantity: int, material: dict, p: di
     }
 
 
-def _powder_bed_model(family: str, geometry: dict, quantity: int, material: dict, p: dict) -> dict:
+def _powder_bed_model(family: ProcessFamily, geometry: dict, quantity: int, material: dict, p: dict) -> dict:
     """SLS / MJF: no supports; machine time is per-build recoat over height,
     amortized by this part's share of a packed build; powder refresh economics."""
     volume_mm3 = float(geometry.get("volumeMm3") or 0.0)
@@ -263,31 +349,72 @@ def _vacuum_casting_model(geometry: dict, quantity: int, material: dict, p: dict
     }
 
 
+def _compute_sla(geometry: dict, quantity: int, material: dict, params: SLAParams) -> dict:
+    return _vat_model(ProcessFamily.sla, geometry, quantity, material, params.model_dump())
+
+
+def _compute_dlp(geometry: dict, quantity: int, material: dict, params: DLPParams) -> dict:
+    return _vat_model(ProcessFamily.dlp, geometry, quantity, material, params.model_dump())
+
+
+def _compute_sls(geometry: dict, quantity: int, material: dict, params: PowderBedParams) -> dict:
+    return _powder_bed_model(ProcessFamily.sls, geometry, quantity, material, params.model_dump())
+
+
+def _compute_mjf(geometry: dict, quantity: int, material: dict, params: PowderBedParams) -> dict:
+    return _powder_bed_model(ProcessFamily.mjf, geometry, quantity, material, params.model_dump())
+
+
+def _compute_polyjet(geometry: dict, quantity: int, material: dict, params: PolyJetParams) -> dict:
+    return _polyjet_model(geometry, quantity, material, params.model_dump())
+
+
+def _compute_vacuum_casting(geometry: dict, quantity: int, material: dict, params: VacuumCastingParams) -> dict:
+    return _vacuum_casting_model(geometry, quantity, material, params.model_dump())
+
+
+@dataclass(frozen=True)
+class ProcessModelEntry:
+    params_model: Type[BaseModel]
+    compute: Callable[[dict, int, dict, BaseModel], dict]
+
+
+# Single dispatch table replacing the old if/elif chain — adding a family here
+# (plus its Pydantic model, cost function, and an entry in PROCESS_PARAMS/
+# schema.prisma's ProcessFamily enum) is the actual extension point.
+PROCESS_MODEL_REGISTRY: dict[ProcessFamily, ProcessModelEntry] = {
+    ProcessFamily.sla: ProcessModelEntry(SLAParams, _compute_sla),
+    ProcessFamily.dlp: ProcessModelEntry(DLPParams, _compute_dlp),
+    ProcessFamily.sls: ProcessModelEntry(PowderBedParams, _compute_sls),
+    ProcessFamily.mjf: ProcessModelEntry(PowderBedParams, _compute_mjf),
+    ProcessFamily.polyjet: ProcessModelEntry(PolyJetParams, _compute_polyjet),
+    ProcessFamily.vacuum_casting: ProcessModelEntry(VacuumCastingParams, _compute_vacuum_casting),
+}
+
+
 def compute_process_costs(
-    family: str,
+    family: ProcessFamily,
     geometry: dict,
     quantity: int,
     material: dict,
     params_override: dict | None = None,
 ) -> dict | None:
-    """Dispatch to the family's cost model. Returns None for unknown families
-    (and for 'fdm', which is priced from real slicer output in pricing_engine).
+    """Dispatch to the family's cost model via PROCESS_MODEL_REGISTRY. Returns
+    None for 'fdm' (priced from real slicer output in pricing_engine.py) and
+    for any family with no registry entry.
 
     params_override: DB-configured ProcessParameter rows for this family,
     merged over the code defaults — finance tunes these from the admin
-    portal without a deploy (docs/PRICING-ENGINE-V2-PROPOSAL.md P1).
+    portal without a deploy. Now validated through the family's Pydantic
+    model, so a misspelled/missing key raises pydantic.ValidationError
+    instead of a silent KeyError deep inside a cost function or a wrong
+    number computed from a stray extra key.
     """
     quantity = max(int(quantity or 1), 1)
     material = material or {}
-    if family not in PROCESS_PARAMS:
+    entry = PROCESS_MODEL_REGISTRY.get(family)
+    if entry is None:
         return None
-    p = {**PROCESS_PARAMS[family], **(params_override or {})}
-    if family in ("sla", "dlp"):
-        return _vat_model(family, geometry, quantity, material, p)
-    if family in ("sls", "mjf"):
-        return _powder_bed_model(family, geometry, quantity, material, p)
-    if family == "polyjet":
-        return _polyjet_model(geometry, quantity, material, p)
-    if family == "vacuum_casting":
-        return _vacuum_casting_model(geometry, quantity, material, p)
-    return None
+    merged = {**PROCESS_PARAMS[family], **(params_override or {})}
+    params = entry.params_model(**merged)
+    return entry.compute(geometry, quantity, material, params)

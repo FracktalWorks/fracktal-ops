@@ -104,7 +104,7 @@ export default function InternalDashboard() {
               Sales & BD workflow management
             </p>
           </div>
-          <Link to="/internal/quote/new" className="btn-primary group">
+          <Link to="/dashboard/quote/new" className="btn-primary group">
             <Plus className="h-4 w-4" />
             New Quote
             <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
@@ -179,7 +179,7 @@ export default function InternalDashboard() {
               <div className="card-industrial overflow-hidden animate-fade-in" style={{ animationDelay: '200ms' }}>
                 <div className="p-4 border-b border-border flex items-center justify-between">
                   <h2 className="font-semibold text-foreground">Pending Quotes</h2>
-                  <Link to="/internal/quotes" className="text-sm text-primary hover:underline flex items-center gap-1">
+                  <Link to="/dashboard/quotes" className="text-sm text-primary hover:underline flex items-center gap-1">
                     View All
                     <ArrowRight className="h-3 w-3" />
                   </Link>
@@ -188,7 +188,7 @@ export default function InternalDashboard() {
                   {pendingQuotes.slice(0, 5).map((quote) => (
                     <Link
                       key={quote.id}
-                      to={`/internal/quotes`}
+                      to={`/dashboard/quotes`}
                       className="flex items-center gap-4 p-4 hover:bg-muted/30 transition-colors"
                     >
                       <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
@@ -217,7 +217,7 @@ export default function InternalDashboard() {
               <div className="card-industrial overflow-hidden animate-fade-in" style={{ animationDelay: '250ms' }}>
                 <div className="p-4 border-b border-border flex items-center justify-between">
                   <h2 className="font-semibold text-foreground">Active Orders</h2>
-                  <Link to="/internal/orders" className="text-sm text-primary hover:underline flex items-center gap-1">
+                  <Link to="/dashboard/orders" className="text-sm text-primary hover:underline flex items-center gap-1">
                     View All
                     <ArrowRight className="h-3 w-3" />
                   </Link>
@@ -226,7 +226,7 @@ export default function InternalDashboard() {
                   {activeOrders.slice(0, 5).map((order) => (
                     <Link
                       key={order.id}
-                      to={`/internal/orders`}
+                      to={`/dashboard/orders`}
                       className="flex items-center gap-4 p-4 hover:bg-muted/30 transition-colors"
                     >
                       <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
@@ -264,7 +264,7 @@ export default function InternalDashboard() {
         {/* Quick Actions */}
         <div className="grid gap-4 sm:grid-cols-3 animate-fade-in" style={{ animationDelay: '300ms' }}>
           <Link
-            to="/internal/quote/new"
+            to="/dashboard/quote/new"
             className="card-industrial p-6 group hover:border-primary/50 hover:shadow-glow transition-all duration-300"
           >
             <div className="flex items-center gap-4">
@@ -279,7 +279,7 @@ export default function InternalDashboard() {
           </Link>
 
           <Link
-            to="/internal/quotes"
+            to="/dashboard/quotes"
             className="card-industrial p-6 group hover:border-primary/50 hover:shadow-glow transition-all duration-300"
           >
             <div className="flex items-center gap-4">
@@ -294,7 +294,7 @@ export default function InternalDashboard() {
           </Link>
 
           <Link
-            to="/internal/orders"
+            to="/dashboard/orders"
             className="card-industrial p-6 group hover:border-primary/50 hover:shadow-glow transition-all duration-300"
           >
             <div className="flex items-center gap-4">

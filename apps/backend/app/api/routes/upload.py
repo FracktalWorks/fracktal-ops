@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import uuid
 import hashlib
 import logging
@@ -75,7 +76,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File {file.filename} exceeds the maximum size of 40MB."
+            detail=f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
         )
 
     unique_filename = f"{uuid.uuid4()}{ext}"
@@ -187,8 +188,14 @@ async def get_file(filename: str):
     """Fetch a file from Supabase storage, or the local fallback path if
     Supabase isn't configured."""
     if not supabase:
-        local_path = os.path.join("uploads", filename)
-        if not os.path.exists(local_path):
+        uploads_dir = Path("uploads").resolve()
+        local_path = (uploads_dir / filename).resolve()
+        if uploads_dir not in local_path.parents and local_path != uploads_dir:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid filename."
+            )
+        if not local_path.exists():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="File not found locally."

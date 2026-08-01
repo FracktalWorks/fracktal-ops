@@ -35,7 +35,7 @@ async def analyze_dfm(
 
     content = await file.read()
     if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=400, detail=f"File exceeds the maximum size of 40MB.")
+        raise HTTPException(status_code=400, detail=f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
 
     try:
         return await analyze_with_dfm_engine(

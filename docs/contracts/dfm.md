@@ -2,6 +2,25 @@
 
 **Version:** 1.0 · **Producer:** the DFM repository *(separate repo)* · **Consumers:** Track A, Track B
 
+> **[Annotation, `fix/architecture-beta`, 2026-07-31] §1/§2 below describe a
+> target request/response shape, not what the live service actually returns
+> today** — worth being explicit about since this doc doesn't flag the gap
+> itself. Real `apps/dfm/main.py` `POST /analyze` today takes **multipart**
+> `file: UploadFile` + form fields (`overhangThreshold`, `thinWallLimit`,
+> `bedX/Y/Z`, `autoOrient`, `materialKey`) — no JSON body, no `fileRef`
+> signed-URL scheme, no `scale`/units field at all (a real, currently-live
+> gap, not just an unbuilt nicety — see `RISKS-AND-GOTCHAS.md` on units).
+> The real response (`apps/dfm/models.py`'s `DFMReport`) has no top-level
+> `verdict`, `flags[]`, `engineVersion`, or `computeMs`; `checks[]` carries
+> only `name/verdict/detail` — face indices live on each check's own result
+> object instead (`overhang.overhang_face_indices`,
+> `thin_wall.thin_face_indices`), and orientation fields are named/scaled
+> differently (`auto_orient.best_orientation.base_contact_ratio`/
+> `composite_score`, where lower `composite_score` is better, not a 0–100
+> scale). Whoever builds this contract for real should treat §1/§2 as the
+> target to build toward, not a description of `apps/dfm/main.py` to
+> reconcile against a spec mismatch.
+
 The DFM engine moves out of this repository. It answers one question — *is this
 printable, and in what orientation* — and returns a score. It does **not** price,
 does **not** estimate time, and is **never** called by the frontend directly.
@@ -129,8 +148,12 @@ margin *and* a corrupted calibration sample.
 
 Track B owns the migration (`ROADMAP.md` P2-10):
 
-- [ ] Move `apps/dfm` to its own repository with an independent release cycle
-- [ ] Freeze this contract; publish a versioned OpenAPI schema
+- [x] Move `apps/dfm` to its own repository with an independent release cycle
+      — done 2026-07-29 (`FracktalWorks/DFM-Engine`, re-added here as a git
+      submodule pinned to a commit SHA). Ahead of this checklist landing.
+- [ ] Freeze this contract; publish a versioned OpenAPI schema — **not yet
+      true even post-split**: the real request/response shape still doesn't
+      match §1/§2 above, see the annotation at the top of this file.
 - [ ] **Consumer-side contract tests in this repo** — a DFM change that breaks
       this shape must fail *our* CI, not surface in production
 - [ ] Keep the public `/dfm-check` tool and its per-IP rate limit with the service

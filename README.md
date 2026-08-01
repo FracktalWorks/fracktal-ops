@@ -12,14 +12,17 @@ fracktal-quotes/
 │   ├── frontend/          # React + Vite + Tailwind
 │   ├── backend/           # FastAPI (Python) + Prisma/Postgres
 │   ├── slicer-service/    # CuraEngine microservice
-│   └── dfm/               # Design-for-Manufacturing analysis service
-├── docs/                  # WORKFLOW.md
+│   └── dfm/               # DFM analysis — git submodule, own repo (FracktalWorks/DFM-Engine)
+├── docs/                  # WORKFLOW.md, ROADMAP.md, START-HERE.md, and more — see docs/START-HERE.md
 └── docker-compose.yml     # wires backend + slicer-service
 ```
 
 Each app manages its own dependencies independently (no root npm workspace) —
 `apps/frontend` via npm, `apps/backend`/`apps/dfm`/`apps/slicer-service` via
-`uv`. See `CLAUDE.md` for per-app run/test commands.
+`uv`. See `CLAUDE.md` for per-app run/test commands. **`apps/dfm` is a git
+submodule** — fresh clones need `git submodule update --init --recursive`
+(or `git clone --recurse-submodules`) before it has any code in it; see
+`CLAUDE.md`'s "Submodule mechanics" section before editing anything under it.
 
 ## 🚀 Quick Start
 
@@ -74,6 +77,14 @@ MIT © Fracktal Works
 
 ### Fracktal OPS — Automated 3D Printing Quoting & Manufacturing Intelligence Platform
 
+> **Note (2026-07-31):** the PRD below is the original spec and is kept
+> as-written for historical reference. Two things have since changed in the
+> live product: **Admin Portal and Internal Portal (below) are now one
+> merged, role-gated `/dashboard` shell**, not two separate portals (see
+> `docs/WORKFLOW.md`); and DFM is a genuine automated pass/fail/warn engine
+> today, not just "rule-based" — see `docs/DFM.md` and `apps/dfm` (now its
+> own repo, submoduled in here).
+
 ---
 
 ### Frontend
@@ -82,7 +93,7 @@ MIT © Fracktal Works
 
 **1. Upload & Cart Page**
 - Multiple file upload support
-- Accepted formats: `.stl`, `.step`, `.stp`, `.3mf`, `.obj`, `.iges`, `.igs` (max 40MB)
+- Accepted formats: `.stl`, `.step`, `.stp`, `.3mf`, `.obj`, `.iges`, `.igs` (max 100MB)
 - 3D model viewer
 - DFM analysis results display (errors, warnings, recommendations)
 - "Calculate" button for price preview

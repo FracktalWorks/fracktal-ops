@@ -5,6 +5,7 @@ import json
 import typing
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from prisma.enums import ProcessFamily
 
 router = APIRouter()
 
@@ -20,6 +21,11 @@ class MaterialCreate(BaseModel):
     pricePerGram: int                # price in ₹ per gram
     description: Optional[str] = None
     isActive: bool = True
+    # One family per material (a resin is SLA/DLP, a filament is FDM, etc).
+    # Defaults to fdm since every existing material today is a real FDM
+    # material. Validated at quote time (/pricing/calculate 400s on a
+    # process/material family mismatch) — see routes/pricing.py.
+    family: ProcessFamily = ProcessFamily.fdm
     # Per-material pricing overrides — omit/null to fall back to pricing_engine's global defaults
     marginPercent: Optional[float] = None
     pricePerArea: Optional[float] = None
@@ -34,6 +40,7 @@ class MaterialUpdate(BaseModel):
     pricePerGram: Optional[int] = None
     description: Optional[str] = None
     isActive: Optional[bool] = None
+    family: Optional[ProcessFamily] = None
     marginPercent: Optional[float] = None
     pricePerArea: Optional[float] = None
     startupCostBase: Optional[float] = None
@@ -88,6 +95,7 @@ async def create_material(body: MaterialCreate):
                 "pricePerGram": body.pricePerGram,
                 "description": body.description,
                 "isActive": body.isActive,
+                "family": body.family,
                 "marginPercent": body.marginPercent,
                 "pricePerArea": body.pricePerArea,
                 "startupCostBase": body.startupCostBase,

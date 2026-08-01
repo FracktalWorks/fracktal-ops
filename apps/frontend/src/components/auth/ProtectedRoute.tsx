@@ -29,8 +29,7 @@ export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) 
   // Authenticated but wrong role → redirect to their home portal
   if (!allowedRoles.includes(user.role || 'customer')) {
     const role = user.role || 'customer';
-    if (role === 'admin') return <Navigate to="/admin" replace />;
-    if (role === 'internal') return <Navigate to="/internal" replace />;
+    if (role === 'admin' || role === 'internal') return <Navigate to="/dashboard" replace />;
     return <Navigate to="/" replace />;
   }
 

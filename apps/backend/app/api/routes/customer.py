@@ -19,12 +19,13 @@ Additional CRUD:
 """
 
 import logging
+import uuid
 import typing
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
-from app.api.routes.auth import require_role
+from app.api.routes.auth import require_role, get_current_user_optional
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -458,7 +459,7 @@ async def place_order(body: CheckoutRequest):
 # GET /api/customers/  — list all customers
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def list_customers(
     email: Optional[str] = None,
     limit: int = 50,
@@ -490,7 +491,7 @@ async def list_customers(
 # GET /api/customers/{customer_id}  — single customer + their orders
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/{customer_id}")
+@router.get("/{customer_id}", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def get_customer(customer_id: str):
     """Fetch one customer by UUID, including their full order history."""
     try:
@@ -529,14 +530,46 @@ async def get_customer(customer_id: str):
 @router.get("/orders/all")
 async def list_orders(
     status_filter: Optional[str] = None,
+    ids: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
-    """Return all orders, newest first. Optionally filter by status."""
+    """Return orders, newest first, optionally filtered by status.
+
+    Scoping (no anonymous-session model exists yet, so this is the closest
+    honest approximation until that lands, see docs/TEAM-TASKS.md CRIT-2):
+      - staff (internal/admin JWT): every order, unchanged.
+      - logged-in customer JWT: only orders on their own userId.
+      - anonymous/guest: must pass explicit `ids` (comma-separated order
+        UUIDs they already possess, e.g. from their own just-completed
+        checkout) — never the full table. No ids -> empty result, not
+        every customer's data.
+    """
     try:
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+
         where: typing.Any = {}
         if status_filter:
             where["status"] = status_filter
+
+        if is_staff:
+            pass
+        elif current_user:
+            where["userId"] = current_user["id"]
+        else:
+            id_list = []
+            for raw in (ids or "").split(","):
+                raw = raw.strip()
+                try:
+                    uuid.UUID(raw)
+                    id_list.append(raw)
+                except ValueError:
+                    continue
+            id_list = id_list[:100]
+            if not id_list:
+                return {"orders": [], "total": 0}
+            where["id"] = {"in": id_list}
 
         orders = await db.order.find_many(
             where=where if where else None,

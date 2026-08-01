@@ -20,6 +20,7 @@ vertical slice they can finish alone.
 | **A** | **Platform & Commerce** | identity, quotes-as-records, orders, payments, notifications, storage, schema, CI | backend + infra |
 | **B** | **Engines** | estimator (both tiers), slicer wiring, pricing models, calibration, file ingestion | geometry + Python |
 | **C** | **Experience** | customer flow, admin console, internal portal | frontend + UX |
+| | *[Annotation, `fix/architecture-beta`, 2026-07-31] "admin console" and "internal portal" are now one merged `/dashboard` shell, not two separate builds — see `docs/tracks/TRACK-C-EXPERIENCE.md`'s note.* | | |
 
 Each track has a **primary contract it produces** and contracts it consumes. As
 long as the contracts hold, the three of you barely need to talk.

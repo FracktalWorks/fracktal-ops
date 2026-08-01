@@ -22,6 +22,7 @@ import axios from 'axios';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
+import { addGuestOrderId } from '@/lib/guestOrders';
 import {
   Dialog,
   DialogContent,
@@ -534,6 +535,7 @@ export default function CheckoutPage() {
         checkoutPayload,
       );
       console.log('Order saved to backend:', apiOrder);
+      if (apiOrder?.id) addGuestOrderId(apiOrder.id);
 
       // 4. Update local project status to 'ordered' immediately for instant UI feedback
       if (currentProject?.id) {

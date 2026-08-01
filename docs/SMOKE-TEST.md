@@ -36,7 +36,7 @@ restarted after any env change, hard refresh.
 4. **Config sensitivity** — switch material (e.g. PLA → CF-Nylon) and
    re-Calculate → price changes; switch precision → measured print time
    changes (it re-slices).
-5. **Admin knob** — `/admin` → Pricing Engine → set
+5. **Admin knob** — `/dashboard/engine` (Pricing Engine tab) → set
    `default_margin_percent` to 60 → re-Calculate on the part → price
    jumps. Set it back.
 6. **Order** — add to cart → checkout → order number appears; order
