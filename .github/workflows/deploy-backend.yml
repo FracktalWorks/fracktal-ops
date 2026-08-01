@@ -66,6 +66,6 @@ jobs:
         run: |
           railway up --service ${{ env.SERVICE_NAME }} --ci \
             --environment production \
-            --root-directory apps/backend
+            apps/backend
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
