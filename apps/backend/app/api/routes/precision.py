@@ -89,6 +89,7 @@ async def create_precision_level(body: PrecisionCreate):
         precision_level = await db.precisionoption.create(
             data={
                 "label": body.name,
+                "description": body.description,
                 "layerHeightMm": body.sizeInMm,
                 "multiplier": body.multiplier,
                 "isActive": body.isActive,
@@ -139,6 +140,8 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate):
     update_data: dict = {}
     if "name" in raw:
         update_data["label"] = raw["name"]
+    if "description" in raw:
+        update_data["description"] = raw["description"]
     if "sizeInMm" in raw:
         update_data["layerHeightMm"] = raw["sizeInMm"]
     if "multiplier" in raw:
