@@ -8,30 +8,8 @@ import {
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import type { OrderItem } from '@/types/internal';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-
-interface OrderItem {
-  id: string;
-  quantity: number;
-  unitPrice: number;
-  totalPrice: number;
-  fileName?: string;
-  materialName?: string;
-  color?: string;
-  folderPath?: string;
-  processName?: string;
-  jobItem?: {
-    id: string;
-    color?: string;
-    quantity: number;
-    unitPrice: number;
-    totalPrice: number;
-    material?: { name: string };
-    file?: { originalName: string; url?: string };
-    infillOption?: { percent: number };
-    processName?: string;
-  };
-}
 
 interface Order {
   id: string;
