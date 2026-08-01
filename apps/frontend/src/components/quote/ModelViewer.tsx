@@ -4,7 +4,7 @@ import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelpe
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
-import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2 } from 'lucide-react';
+import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 /** A marker to plot on the model, e.g. a DFM check's problem location. */
@@ -190,7 +190,7 @@ function Model({ geometry, rotationDeg, markers, transform, highlights }: ModelP
       // visually rotates the mesh but Center keeps applying the offset it
       // computed for the PRE-rotation bounding box, so the model ends up
       // floating/dipping relative to the grid instead of resting on it.
-      <Center top cacheKey={rotationDeg ? rotationDeg.join(',') : 'unrotated'}>
+      <Center cacheKey={rotationDeg ? rotationDeg.join(',') : 'unrotated'}>
         <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
           {/* rotationDeg lives on this inner group (not the mesh) so markers,
               rendered as siblings of the mesh here, inherit the exact same
@@ -287,7 +287,6 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
 
     tempGeometry.computeBoundingBox();
     const box = tempGeometry.boundingBox!.clone();
-    const center = new THREE.Vector3(0, 0, 0); // Always target [0, 0, 0] since <Center> centers both models visually at origin
     const size = box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z);
 
@@ -296,10 +295,10 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
     const scaledMaxDim = 2;
     const aspect = canvasSize.width / canvasSize.height;
     const fitDimension = scaledMaxDim / Math.min(1, aspect);
-    const distance = Math.max(1.5, fitDimension * 1.8);
+    const distance = Math.max(2.2, fitDimension * 1.7);
 
-    // Keep the camera at a natural angle to keep the model centered and visible
-    const camPos = new THREE.Vector3(center.x + distance * 0.6, center.y + distance * 0.5, center.z + distance * 0.6);
+    // Keep the camera at a natural angle to keep the model dead-centered and visible
+    const camPos = new THREE.Vector3(distance * 0.7, distance * 0.5, distance * 1.1);
 
     camera.position.copy(camPos);
     camera.near = Math.max(0.01, distance / 100);
@@ -307,7 +306,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
     camera.updateProjectionMatrix();
 
     if (controlsRef.current) {
-      controlsRef.current.target.set(center.x, center.y, center.z);
+      controlsRef.current.target.set(0, 0, 0);
       controlsRef.current.update();
     }
 
@@ -368,7 +367,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
 
       {/* Ground */}
       <Grid
-        position={[0, 0, 0]}
+        position={[0, -1.05, 0]}
         args={[500, 500]}
         cellSize={10}
         cellThickness={1}
@@ -572,10 +571,13 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       ref={containerRef} 
       className={cn('relative w-full h-[400px]', className)}
       onDoubleClick={handleDoubleClick}
+      onContextMenu={(e) => {
+        e.preventDefault();
+      }}
     >
       <div className="card-industrial overflow-hidden h-full flex flex-col relative">
         {/* Header */}
-        <div className="absolute top-6 left-4 right-16 z-10 flex items-center justify-between gap-4 flex-nowrap">
+        <div className="absolute top-4 left-4 right-4 z-10 flex items-center justify-between gap-4 flex-nowrap pointer-events-auto">
           <div className="flex items-center gap-2 shrink-0 min-w-0">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/20 backdrop-blur shrink-0">
               <Box className="h-4 w-4 text-primary" />
@@ -617,6 +619,15 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
             >
               <Maximize2 className="h-4 w-4" />
             </button>
+            {onClose && (
+              <button 
+                onClick={onClose}
+                title="Close Viewer"
+                className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors shrink-0 border border-border/40 ml-1"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
 
