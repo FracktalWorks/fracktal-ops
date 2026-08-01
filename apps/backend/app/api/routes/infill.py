@@ -135,9 +135,10 @@ async def update_infill_option(infill_id: str, body: InfillUpdate):
                 detail=f"Infill option with id '{infill_id}' not found.",
             )
 
+        import typing
         infill_option = await db.infilloption.update(
             where={"id": infill_id},
-            data=update_data,
+            data=typing.cast(typing.Any, update_data),
         )
         return {"message": "Infill option updated successfully", "infillOption": infill_option}
     except HTTPException:

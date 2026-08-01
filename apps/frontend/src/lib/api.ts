@@ -231,6 +231,11 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
   };
 };
 
+export const confirmOrder = async (payload: any): Promise<any> => {
+  const response = await apiClient.post('/customers/confirm-order', payload);
+  return response.data;
+};
+
 // ── DFM Service ───────────────────────────────────────────────────────────
 
 export interface DFMOverhangResult {

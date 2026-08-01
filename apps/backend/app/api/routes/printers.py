@@ -110,9 +110,10 @@ async def update_printer(printer_id: str, body: PrinterUpdate):
                 detail=f"Printer with id '{printer_id}' not found.",
             )
 
+        import typing
         printer = await db.printer.update(
             where={"id": printer_id},
-            data=update_data,
+            data=typing.cast(typing.Any, update_data),
         )
         return {"message": "Printer updated successfully", "printer": printer}
     except HTTPException:

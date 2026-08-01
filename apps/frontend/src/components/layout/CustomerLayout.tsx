@@ -563,10 +563,10 @@ export function CustomerLayout() {
               ) : (
                 <button
                   onClick={() => navigate('/login')}
-                  className="h-9 w-9 rounded-lg gradient-primary flex items-center justify-center transition-all duration-300 shadow-glow hover:scale-110 hover:shadow-[0_0_20px_hsl(var(--primary)/0.5)] active:scale-95"
+                  className="h-9 w-9 rounded-lg bg-primary text-primary-foreground flex items-center justify-center transition-colors hover:bg-primary/90 active:scale-95 border border-primary"
                   title="Log in / Sign up"
                 >
-                  <LogIn className="h-4 w-4 text-primary-foreground" />
+                  <LogIn className="h-4 w-4" />
                 </button>
               )}
             </div>
@@ -600,12 +600,10 @@ export function CustomerLayout() {
                 <div className="border-b border-border/50 pb-4">
                   <button
                     onClick={() => navigate('/login')}
-                    className="group/login w-full relative flex items-center justify-center gap-2 gradient-primary text-primary-foreground py-2.5 rounded-xl text-sm font-bold transition-all duration-300 shadow-glow hover:shadow-[0_0_25px_hsl(var(--primary)/0.5)] hover:scale-[1.02] active:scale-[0.98] overflow-hidden"
+                    className="w-full flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm transition-colors border border-primary bg-primary text-primary-foreground hover:bg-primary/90 active:scale-95"
                   >
-                    {/* Shimmer sweep effect */}
-                    <span className="absolute inset-0 -translate-x-full group-hover/login:translate-x-full transition-transform duration-700 bg-gradient-to-r from-transparent via-white/20 to-transparent pointer-events-none" />
-                    <LogIn className="h-4 w-4 relative z-10" />
-                    <span className="relative z-10">Log in / Sign up</span>
+                    <LogIn className="h-4 w-4" />
+                    <span>Log in / Sign up</span>
                   </button>
                 </div>
               )}

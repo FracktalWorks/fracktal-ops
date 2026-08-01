@@ -338,39 +338,25 @@ export function InlinePartCard({
   };
 
   const renderWizardControls = (stepName: string) => {
-    const isFirst = fullWizardSteps[0] === stepName;
     const isLast = fullWizardSteps[fullWizardSteps.length - 1] === stepName;
     const isValid = isStepValid(stepName);
 
+    if (isLast) return null;
+
     return (
-      <div className="flex items-center justify-between mt-4 pt-3 border-t border-border/50">
-        {!isFirst ? (
-          <button
-            onClick={handlePrevStep}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium text-muted-foreground hover:bg-secondary border border-transparent transition-colors"
-          >
-            Back
-          </button>
-        ) : <div />}
-        {!isLast ? (
-          <button
-            onClick={handleNextStep}
-            disabled={!isValid}
-            className={cn(
-              "px-4 py-1.5 rounded-lg text-xs font-semibold transition-all",
-              isValid
-                ? "bg-primary text-primary-foreground hover:bg-primary/90 shadow-[0_0_10px_hsl(var(--primary)/0.2)]"
-                : "bg-secondary text-muted-foreground opacity-50 cursor-not-allowed"
-            )}
-          >
-            Next
-          </button>
-        ) : (
-          <div className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-            <Check className="h-4 w-4 inline-block mr-1" />
-            Done
-          </div>
-        )}
+      <div className="flex items-center justify-end mt-4 pt-3 border-t border-border/50">
+        <button
+          onClick={handleNextStep}
+          disabled={!isValid}
+          className={cn(
+            "px-4 py-1.5 rounded-lg text-xs font-semibold transition-all",
+            isValid
+              ? "bg-primary text-primary-foreground hover:bg-primary/90 shadow-[0_0_10px_hsl(var(--primary)/0.2)]"
+              : "bg-secondary text-muted-foreground opacity-50 cursor-not-allowed"
+          )}
+        >
+          Next
+        </button>
       </div>
     );
   };
@@ -852,83 +838,92 @@ export function InlinePartCard({
                 <div className="space-y-1.5">
 
                   {/* ── Step 1: Process ── */}
-                  {(activeSection === 'process' || activeSection === null) && (
-                    <div className={cn('rounded-lg border p-2 transition-all duration-300', isProcessSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]')}>
-                      <div
-                        className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
-                        onClick={() => setActiveSection('process')}
-                      >
-                        <div className={cn('step-number', isProcessSelected ? 'step-number-done' : 'step-number-active')}>
-                          {isProcessSelected ? <Check className="h-3 w-3" /> : '1'}
-                        </div>
-                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
+                  <div className={cn('rounded-lg border p-2.5 transition-all duration-300', activeSection === 'process' ? 'border-primary/50 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]' : 'border-border/70 bg-card/60')}>
+                    <div
+                      className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
+                      onClick={() => setActiveSection(activeSection === 'process' ? '' : 'process')}
+                    >
+                      <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
+                      <div className="flex items-center gap-1.5">
                         {isProcessSelected && (
-                          <span className="ml-auto text-xs font-medium text-emerald-500">{activeProcessDef?.label}</span>
+                          <span className="text-xs font-semibold text-primary">{activeProcessDef?.label}</span>
                         )}
+                        <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'process' && "rotate-180 text-primary")} />
                       </div>
-                      {activeSection === 'process' && (
-                        <>
-                          <div className="grid grid-cols-5 gap-1.5 animate-in fade-in slide-in-from-top-2 duration-300">
-                            {PROCESS_DEFINITIONS.map((proc) => (
-                              <button
-                                key={proc.id}
-                                disabled={!proc.enabled}
-                                onClick={() => {
-                                  if (!proc.enabled) return;
-                                  setSelectedProcessId(proc.id);
-                                  setSelectedProcessMaterialId(null);
-                                  setMaterialSearchQuery('');
+                    </div>
+                    {activeSection === 'process' && (
+                      <>
+                        <div className="grid grid-cols-5 gap-1.5 mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
+                          {PROCESS_DEFINITIONS.map((proc) => (
+                            <button
+                              key={proc.id}
+                              disabled={!proc.enabled}
+                              onClick={() => {
+                                if (!proc.enabled) return;
+                                setSelectedProcessId(proc.id);
+                                const defaultMat = proc.materials[0]?.id || null;
+                                setSelectedProcessMaterialId(defaultMat);
+                                if (defaultMat) {
+                                  const matName = proc.materials[0]?.name;
+                                  const adminMat = materials.find(m => m.name.toLowerCase() === matName?.toLowerCase());
+                                  onConfigChange({
+                                    selectedProcessKey: proc.id,
+                                    materialId: adminMat?.id || materials[0]?.id || '1',
+                                    color: proc.colors[0] || 'White',
+                                  });
+                                } else {
                                   onConfigChange({
                                     selectedProcessKey: proc.id,
                                     color: proc.colors[0] || 'White',
                                   });
-                                  setCalcResult(null);
-                                }}
-                                className={cn(
-                                  'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
-                                  !proc.enabled
-                                    ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
-                                    : selectedProcessId === proc.id
-                                      ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
-                                      : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
+                                }
+                                setMaterialSearchQuery('');
+                                setCalcResult(null);
+                              }}
+                              className={cn(
+                                'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
+                                !proc.enabled
+                                  ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
+                                  : selectedProcessId === proc.id
+                                    ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
+                                    : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
+                              )}
+                            >
+                              <div className="flex flex-col items-center justify-center gap-0.5">
+                                <span>{proc.label}</span>
+                                {!proc.enabled && (
+                                  <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
+                                    Soon
+                                  </span>
                                 )}
-                              >
-                                <div className="flex flex-col items-center justify-center gap-0.5">
-                                  <span>{proc.label}</span>
-                                  {!proc.enabled && (
-                                    <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
-                                      Soon
-                                    </span>
-                                  )}
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                          {renderWizardControls('process')}
-                        </>
-                      )}
-                    </div>
-                  )}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                        {renderWizardControls('process')}
+                      </>
+                    )}
+                  </div>
 
                   {/* ── Step 2: Material ── */}
-                  {(activeSection === 'material' || activeSection === null) && isProcessSelected && processSteps.includes('material') && (
-                    <div className={cn('step-reveal rounded-lg border p-2 transition-all duration-300', isMaterialSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                  {isProcessSelected && processSteps.includes('material') && (
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'material' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
                       <div
-                        className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
-                        onClick={() => setActiveSection('material')}
+                        className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
+                        onClick={() => setActiveSection(activeSection === 'material' ? '' : 'material')}
                       >
-                        <div className={cn('step-number', isMaterialSelected ? 'step-number-done' : 'step-number-active')}>
-                          {isMaterialSelected ? <Check className="h-3 w-3" /> : '2'}
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Material</label>
+                        <div className="flex items-center gap-1.5">
+                          {isMaterialSelected && (
+                            <span className="text-xs font-semibold text-primary">
+                              {processMaterials.find(m => m.id === selectedProcessMaterialId)?.name}
+                            </span>
+                          )}
+                          <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'material' && "rotate-180 text-primary")} />
                         </div>
-                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Material</label>
-                        {isMaterialSelected && (
-                          <span className="ml-auto text-xs font-medium text-emerald-500">
-                            {processMaterials.find(m => m.id === selectedProcessMaterialId)?.name}
-                          </span>
-                        )}
                       </div>
                       {activeSection === 'material' && (
-                        <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                        <div className="mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
                           <select
                             value={selectedProcessMaterialId || ''}
                             onChange={(e) => {
@@ -952,33 +947,30 @@ export function InlinePartCard({
                               </option>
                             ))}
                           </select>
-
-                          <div className="mt-4">
-                            {renderWizardControls('material')}
-                          </div>
+                          {renderWizardControls('material')}
                         </div>
                       )}
                     </div>
                   )}
 
                   {/* ── Step 3: Color ── */}
-                  {(activeSection === 'color' || activeSection === null) && isMaterialSelected && processSteps.includes('color') && (
-                    <div className={cn('step-reveal rounded-lg border p-2 transition-all duration-300', isColorSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                  {isMaterialSelected && processSteps.includes('color') && (
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'color' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
                       <div
-                        className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
-                        onClick={() => setActiveSection('color')}
+                        className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
+                        onClick={() => setActiveSection(activeSection === 'color' ? '' : 'color')}
                       >
-                        <div className={cn('step-number', isColorSelected ? 'step-number-done' : 'step-number-active')}>
-                          {isColorSelected ? <Check className="h-3 w-3" /> : '3'}
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Color</label>
+                        <div className="flex items-center gap-1.5">
+                          {isColorSelected && (
+                            <span className="text-xs font-semibold text-primary">{color}</span>
+                          )}
+                          <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'color' && "rotate-180 text-primary")} />
                         </div>
-                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Color</label>
-                        {isColorSelected && (
-                          <span className="ml-auto text-xs font-medium text-emerald-500">{color}</span>
-                        )}
                       </div>
                       {activeSection === 'color' && (
                         <>
-                          <div className="flex flex-wrap gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
+                          <div className="mt-2.5 flex flex-wrap gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
                             {processColors.map((c) => (
                               <button
                                 key={c}
@@ -1002,32 +994,32 @@ export function InlinePartCard({
                   )}
 
                   {/* ── Step 4: Resolution / Quality ── */}
-                  {(activeSection === 'resolution' || activeSection === null) && isColorSelected && processSteps.includes('resolution') && (
-                    <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', isResolutionSelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                  {isColorSelected && processSteps.includes('resolution') && (
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'resolution' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
                       <div
-                        className="flex items-center gap-2 mb-1.5 cursor-pointer hover:opacity-80"
-                        onClick={() => setActiveSection('resolution')}
+                        className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
+                        onClick={() => setActiveSection(activeSection === 'resolution' ? '' : 'resolution')}
                       >
-                        <div className={cn('step-number', isResolutionSelected ? 'step-number-done' : 'step-number-active')}>
-                          {isResolutionSelected ? <Check className="h-3 w-3" /> : '4'}
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Resolution</label>
+                        <div className="flex items-center gap-1.5">
+                          {isResolutionSelected && precisionOptionId && (
+                            <span className="text-xs font-semibold text-primary">
+                              {precisionOptions.find(o => o.id === precisionOptionId)?.name}
+                            </span>
+                          )}
+                          <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'resolution' && "rotate-180 text-primary")} />
                         </div>
-                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Resolution</label>
-                        {isResolutionSelected && precisionOptionId && (
-                          <span className="ml-auto text-xs font-medium text-emerald-500">
-                            {precisionOptions.find(o => o.id === precisionOptionId)?.name}
-                          </span>
-                        )}
                       </div>
                       {activeSection === 'resolution' && (
                         <>
-                          <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                          <div className="mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
                             <select
                               value={precisionOptionId || ''}
                               onChange={(e) => {
                                 onConfigChange({ precisionOptionId: e.target.value });
                                 setCalcResult(null);
                               }}
-                              className="w-full bg-secondary/80 border border-border rounded text-[11px] p-1.5 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                              className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
                             >
                               {precisionOptions.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
@@ -1043,23 +1035,23 @@ export function InlinePartCard({
                   )}
 
                   {/* ── Step 5: Density / Infill ── */}
-                  {(activeSection === 'density' || activeSection === null) && isResolutionSelected && processSteps.includes('density') && (
-                    <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', isDensitySelected ? 'border-emerald-500/30 bg-emerald-500/[0.03]' : 'border-primary/40 bg-primary/[0.03]')}>
+                  {isResolutionSelected && processSteps.includes('density') && (
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'density' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
                       <div
-                        className="flex items-center gap-2 mb-1.5 cursor-pointer hover:opacity-80"
-                        onClick={() => setActiveSection('density')}
+                        className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
+                        onClick={() => setActiveSection(activeSection === 'density' ? '' : 'density')}
                       >
-                        <div className={cn('step-number', isDensitySelected ? 'step-number-done' : 'step-number-active')}>
-                          {isDensitySelected ? <Check className="h-3 w-3" /> : '5'}
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Density</label>
+                        <div className="flex items-center gap-1.5">
+                          {isDensitySelected && (
+                            <span className="text-xs font-semibold text-primary">{infillPercent}%</span>
+                          )}
+                          <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'density' && "rotate-180 text-primary")} />
                         </div>
-                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Density</label>
-                        {isDensitySelected && (
-                          <span className="ml-auto text-xs font-medium text-emerald-500">{infillPercent}%</span>
-                        )}
                       </div>
                       {activeSection === 'density' && (
                         <>
-                          <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                          <div className="mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
                             <select
                               value={infillOptionId || 'custom'}
                               onChange={(e) => {
@@ -1074,7 +1066,7 @@ export function InlinePartCard({
                                 }
                                 setCalcResult(null);
                               }}
-                              className="w-full bg-secondary/80 border border-border rounded text-[11px] p-1.5 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                              className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
                             >
                               {infillOptions.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
@@ -1112,17 +1104,17 @@ export function InlinePartCard({
                   )}
 
                   {/* ── Final Step: Quantity ── */}
-                  {(activeSection === 'quantity' || activeSection === null) && ((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
-                    <div className={cn('step-reveal rounded-lg border p-1.5 transition-all duration-300', 'border-emerald-500/30 bg-emerald-500/[0.03]')}>
+                  {((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'quantity' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
                       <div
-                        className="flex items-center gap-2 mb-2 cursor-pointer hover:opacity-80"
-                        onClick={() => setActiveSection('quantity')}
+                        className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
+                        onClick={() => setActiveSection(activeSection === 'quantity' ? '' : 'quantity')}
                       >
-                        <div className={cn('step-number step-number-done')}>
-                          <Check className="h-3 w-3" />
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Quantity</label>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-primary">×{quantity}</span>
+                          <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'quantity' && "rotate-180 text-primary")} />
                         </div>
-                        <label className="text-xs font-semibold text-foreground uppercase tracking-wider cursor-pointer">Quantity</label>
-                        <span className="ml-auto text-xs font-medium text-emerald-500">×{quantity}</span>
                       </div>
                       {activeSection === 'quantity' && (
                         <>

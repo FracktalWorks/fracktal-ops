@@ -91,9 +91,9 @@ async def main() -> None:
 
     for family, params in PROCESS_PARAMS.items():
         for key, value in params.items():
-            existing = await db.processparameter.find_first(
+            existing_param = await db.processparameter.find_first(
                 where={"processFamily": family, "key": key})
-            if existing is None:
+            if existing_param is None:
                 await db.processparameter.create(data={
                     "processFamily": family, "key": key, "value": float(value),
                     "description": PARAM_DESCRIPTIONS.get(key, key),
@@ -101,9 +101,9 @@ async def main() -> None:
                 inserted += 1
 
     for family, check, threshold, severity, action in DFM_RULES:
-        existing = await db.dfmrule.find_first(
+        existing_rule = await db.dfmrule.find_first(
             where={"processFamily": family, "check": check})
-        if existing is None:
+        if existing_rule is None:
             await db.dfmrule.create(data={
                 "processFamily": family, "check": check, "threshold": threshold,
                 "severity": severity, "action": action,
@@ -111,8 +111,8 @@ async def main() -> None:
             inserted += 1
 
     for name, family, trigger, charge_type, amount, desc in CHARGES:
-        existing = await db.postprocessingcharge.find_first(where={"name": name})
-        if existing is None:
+        existing_charge = await db.postprocessingcharge.find_first(where={"name": name})
+        if existing_charge is None:
             await db.postprocessingcharge.create(data={
                 "name": name, "processFamily": family, "trigger": trigger,
                 "chargeType": charge_type, "amount": amount, "description": desc,

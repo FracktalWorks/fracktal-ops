@@ -393,7 +393,6 @@ ingestion, the phase slips.
 > at `FracktalWorks/DFM-Engine` (verified: fresh `uv sync` + full 58-test
 > suite pass from the submodule checkout). STEP ingestion is unaffected and
 > remains open.
-
 ### G-30 🟡 Payment gateway KYC is paperwork-bound
 
 Razorpay merchant onboarding takes days to weeks and no amount of engineering
