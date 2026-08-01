@@ -44,6 +44,9 @@ jobs:
       - name: Generate Prisma client
         run: uv run prisma generate
 
+      - name: Validate Prisma schema
+        run: uv run prisma validate
+
       - name: Run type check
         run: uv run pyright --level warning || uv run python -m py_compile main.py
 
