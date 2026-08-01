@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
 import { loginAdminUser } from '@/lib/api';
-import { useUIStore } from '@/store/uiStore';
+import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2, Shield } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
@@ -10,7 +10,6 @@ import { BrandLogo } from '@/components/layout/BrandLogo';
 export default function AdminLoginPage() {
   const navigate = useNavigate();
   const setCredentials = useAuthStore((state) => state.setCredentials);
-  const { addNotification } = useUIStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -24,18 +23,17 @@ export default function AdminLoginPage() {
       const data = await loginAdminUser({ email, password });
       setCredentials(data.access_token, data.user);
       
-      addNotification({
+      toast({
         title: 'Login Successful',
-        message: `Welcome back, ${data.user.name}!`,
-        type: 'success',
+        description: `Welcome back, ${data.user.name}!`,
       });
       
       navigate('/dashboard');
     } catch (err: any) {
-      addNotification({
+      toast({
         title: 'Login Failed',
-        message: err.response?.data?.detail || 'Invalid email or password.',
-        type: 'error',
+        description: err.response?.data?.detail || 'Invalid email or password.',
+        variant: 'destructive',
       });
     } finally {
       setIsLoading(false);
