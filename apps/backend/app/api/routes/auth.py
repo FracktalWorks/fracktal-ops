@@ -99,6 +99,21 @@ async def get_current_user(request: Request) -> dict:
     }
 
 
+async def get_current_user_optional(request: Request) -> Optional[dict]:
+    """Like get_current_user, but returns None instead of raising when no
+    (or an invalid/expired) token is present. For routes that serve both
+    guests and authenticated users with different scoping, rather than
+    routes that require auth outright (use get_current_user/require_role
+    for those)."""
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return None
+    try:
+        return await get_current_user(request)
+    except HTTPException:
+        return None
+
+
 def require_role(allowed_roles: List[str]):
     """
     Factory that returns a FastAPI dependency which checks the current

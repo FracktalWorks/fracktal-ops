@@ -5,6 +5,8 @@ import {
   ArrowRight, Loader2, AlertCircle, Package, RefreshCw, Info, ChevronRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getAuthHeaders } from '@/lib/api';
+import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -40,7 +42,10 @@ export default function CustomerQuotesPage() {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch(`${BACKEND}/api/customers/orders/all?status_filter=confirmed&limit=200`);
+      const res = await fetch(
+        `${BACKEND}/api/customers/orders/all?status_filter=confirmed&limit=200${guestOrderIdsQueryParam()}`,
+        { headers: getAuthHeaders() },
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setOrders(data.orders || []);

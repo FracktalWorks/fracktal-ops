@@ -4,6 +4,8 @@ import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useAuthStore } from '@/store/authStore';
+import { getAuthHeaders } from '@/lib/api';
+import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 import { TopNavbar } from '@/components/layout/TopNavbar';
 import {
@@ -75,7 +77,10 @@ export function CustomerLayout() {
   const fetchQuotesCount = async () => {
     try {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-      const res = await fetch(`${BACKEND}/api/customers/orders/all?status_filter=confirmed&limit=200`);
+      const res = await fetch(
+        `${BACKEND}/api/customers/orders/all?status_filter=confirmed&limit=200${guestOrderIdsQueryParam()}`,
+        { headers: getAuthHeaders() },
+      );
       if (res.ok) {
         const data = await res.json();
         setQuotes(data.orders || []);

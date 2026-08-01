@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/store/authStore';
+import { getAuthHeaders } from '@/lib/api';
+import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -68,20 +70,22 @@ export default function OrdersListPage() {
       setError(null);
       // We want to fetch all orders EXCEPT 'confirmed' (which are basically draft quotes)
       // Since the backend doesn't support 'not_status' filtering easily, we'll fetch all and filter in JS.
-      // Alternatively, we could fetch by the user ID.
-      // For now, let's fetch all and filter out 'confirmed'.
-      
-      const res = await fetch(`${BACKEND}/api/customers/orders/all?limit=200`);
+      //
+      // Scoping: the backend itself now scopes this — a logged-in user's JWT
+      // (sent via getAuthHeaders) gets only their own orders server-side;
+      // without one, only orders whose id this browser already knows about
+      // (guestOrderIdsQueryParam, recorded at checkout) are returned. No more
+      // "show everyone's orders" fallback.
+      const res = await fetch(
+        `${BACKEND}/api/customers/orders/all?limit=200${guestOrderIdsQueryParam()}`,
+        { headers: getAuthHeaders() },
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      
-      // Filter out 'confirmed' and 'draft' orders, and only show orders belonging to the current user if authenticated
+
+      // Filter out 'confirmed' and 'draft' orders (basically draft quotes)
       const validOrders = (data.orders || []).filter((o: any) => {
-        if (o.status === 'confirmed' || o.status === 'draft') return false;
-        // If user is logged in, only show their orders. If not, show all (for testing/demo)
-        // Ideally the backend should filter this based on auth token.
-        if (user && o.userId && o.userId !== user.id) return false;
-        return true;
+        return o.status !== 'confirmed' && o.status !== 'draft';
       });
       
       setOrders(validOrders);

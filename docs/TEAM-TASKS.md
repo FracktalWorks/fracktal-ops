@@ -46,14 +46,23 @@ audits: backend, frontend, slicer/DFM re-verification, docs).
       cause confirmed in `OrdersListPage.tsx`'s own comment: *"If not
       [authenticated], show all (for testing/demo)... Ideally the backend
       should filter this based on auth token."* — a known, self-
-      acknowledged shortcut, not intended behavior. `/orders/all` in
-      particular returns *every* order in the system, unfiltered by
-      customer, to anyone. **Real fix needs the anonymous-session-token
-      work** (`TARGET-ARCHITECTURE.md` §4.1, `P1-2`) so a guest can be
-      scoped to "their own" orders — not a quick auth-guard patch. Until
-      then this stays a known, live gap; flagging precisely rather than
-      either leaving it silently wrong or breaking checkout with a wrong
-      fix.
+      acknowledged shortcut, not intended behavior.
+      **✅ Fixed 2026-08-01, without waiting for the full anonymous-session
+      work.** Added `get_current_user_optional` (`auth.py`) and re-scoped
+      `list_orders`: staff JWT → unchanged (everything); a logged-in
+      customer JWT → scoped to their own `userId` server-side; anonymous
+      → must pass explicit `ids` (comma-separated order UUIDs the browser
+      already possesses) or gets an empty result, never the full table.
+      The real order ID is now persisted client-side right after checkout
+      succeeds (`lib/guestOrders.ts`, called from `CheckoutPage.tsx`), and
+      `OrdersListPage.tsx`/`CustomerQuotesPage.tsx`/`CustomerLayout.tsx`
+      all send it plus `Authorization` when present
+      (`guestOrderIdsQueryParam()` + `getAuthHeaders()`). This is a
+      pragmatic stopgap, not the final architecture — a real anonymous-
+      session model (`TARGET-ARCHITECTURE.md` §4.1, `P1-2`) is still the
+      right long-term fix (survives a cleared localStorage, works across
+      devices), but the severe "every order to any anonymous visitor" hole
+      is closed today.
 - [x] **CRIT-3 (BE).** ✅ Fixed 2026-07-31. Path traversal in
       `upload.py`'s `GET /{filename:path}` local-storage fallback —
       resolved the requested path against the `uploads/` directory and
