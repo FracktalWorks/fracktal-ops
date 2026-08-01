@@ -148,6 +148,95 @@ class TestParsePrintStatistics(unittest.TestCase):
         finally:
             os.remove(gcode_path)
 
+    def test_per_type_time_split_uses_modal_feedrate(self):
+        """F persists across moves until changed (modal feedrate). A 10mm move
+        at F600 (mm/min) takes 1 second; verify the wall bucket accumulates
+        exactly that, and a subsequent FILL move without its own F keeps using
+        the last-set feedrate."""
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            ";TYPE:WALL-OUTER",
+            "G1 F600",
+            "G1 X10 Y0 E5.0",   # 10mm @ 600mm/min = 1.0s -> wall
+            ";TYPE:FILL",
+            "G1 X20 Y0 E8.0",   # another 10mm, still F600 (modal) -> infill
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertAlmostEqual(result["wallTimeS"], 1.0, places=3)
+            self.assertAlmostEqual(result["infillTimeS"], 1.0, places=3)
+            self.assertEqual(result["supportTimeS"], 0.0)
+            self.assertEqual(result["skirtTimeS"], 0.0)
+        finally:
+            os.remove(gcode_path)
+
+    def test_per_type_time_split_covers_support(self):
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            ";TYPE:SUPPORT",
+            "G1 F1200",
+            "G1 X20 Y0 E3.0",   # 20mm @ 1200mm/min = 1.0s -> support
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertAlmostEqual(result["supportTimeS"], 1.0, places=3)
+            self.assertEqual(result["wallTimeS"], 0.0)
+            self.assertEqual(result["infillTimeS"], 0.0)
+        finally:
+            os.remove(gcode_path)
+
+    def test_skirt_gets_its_own_time_bucket_not_misattributed_to_support(self):
+        """Regression test for the reported bug: a ;TYPE:SKIRT section with no
+        explicit handling previously left `current_state` unchanged, so its
+        extrusion/time silently landed in whatever type preceded it. Here
+        SUPPORT is active first, then SKIRT — skirt time must NOT accumulate
+        into supportTimeS."""
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            ";TYPE:SUPPORT",
+            "G1 F600",
+            "G1 X10 Y0 E2.0",   # 10mm @ 600mm/min = 1.0s -> support
+            ";TYPE:SKIRT",
+            "G1 X20 Y0 E4.0",   # another 10mm @ F600 = 1.0s -> skirt, NOT support
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertAlmostEqual(result["supportTimeS"], 1.0, places=3)
+            self.assertAlmostEqual(result["skirtTimeS"], 1.0, places=3)
+        finally:
+            os.remove(gcode_path)
+
+    def test_g0_travel_moves_count_toward_active_type_time(self):
+        """G0 (non-extruding travel) moves still take time and are attributed
+        to whichever ;TYPE: is active, matching how CuraEngine's own
+        per-feature time reporting includes the travel-to-start move."""
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            ";TYPE:WALL-OUTER",
+            "G0 F3000 X30 Y0",   # 30mm @ 3000mm/min = 0.6s -> wall (travel, no E)
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertAlmostEqual(result["wallTimeS"], 0.6, places=3)
+        finally:
+            os.remove(gcode_path)
+
+    def test_unrecognized_type_folds_into_wall_bucket(self):
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            ";TYPE:PRIME-TOWER",
+            "G1 F600",
+            "G1 X10 Y0 E2.0",   # 10mm @ 600mm/min = 1.0s -> folded into wall
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertAlmostEqual(result["wallTimeS"], 1.0, places=3)
+            self.assertEqual(result["supportTimeS"], 0.0)
+            self.assertEqual(result["infillTimeS"], 0.0)
+            self.assertEqual(result["skirtTimeS"], 0.0)
+        finally:
+            os.remove(gcode_path)
+
     def test_filament_diameter_changes_length_not_mass(self):
         """2.85mm filament carries ~2.65x the volume per mm of length vs 1.75mm —
         meters drop, grams stay (mass = volume x density regardless of stock)."""
