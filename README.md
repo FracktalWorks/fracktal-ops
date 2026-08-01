@@ -1,191 +1,202 @@
-# 🚀 Fracktal Quotes
+# Fracktal OPS
 
-**Automated Quoting & Manufacturing Intelligence Platform**
+**Automated 3D-printing quoting and manufacturing platform, built for Fracktal Works.**
 
-A fully automated, ultra-accurate quoting system for Fracktal Works that generates instant quotes from uploaded 3D files using Cura slicing and intelligent pricing.
+A customer uploads a 3D model, gets a real price computed from a real slice
+and a real printability check — not a parametric guess — configures it,
+and orders. Internal staff quote the harder cases and run production.
+Admins configure the pricing engine that drives all of it.
 
-## 🏗️ Project Structure
+---
+
+## Architecture
+
+Four services, three of them versioned together in this repo and one as a
+separately-deployed dependency:
 
 ```
-fracktal-quotes/
+┌──────────────────────────────────────────────────────────────────────┐
+│                          apps/frontend  (React)                       │
+│  Customer portal (open, guest-first)  ·  Dashboard (Internal+Admin,   │
+│  role-gated, one merged shell)  ·  standalone public /dfm-check tool  │
+└───────────────────────────────┬────────────────────────────────────────┘
+                                 │  HTTPS (/api)
+┌───────────────────────────────▼────────────────────────────────────────┐
+│                        apps/backend  (FastAPI)                        │
+│   the only public API — auth, projects, orders, pricing, admin config │
+└───────┬─────────────────────────────────────────────┬─────────────────┘
+        │                                              │
+┌───────▼───────────────┐                    ┌─────────▼──────────────┐
+│  apps/slicer-service   │                    │  apps/dfm (submodule)  │
+│  FastAPI + vendored    │                    │  FastAPI + trimesh —   │
+│  CuraEngine — real     │                    │  10-check printability │
+│  slice, not a formula  │                    │  engine, own repo:     │
+└────────────────────────┘                    │  FracktalWorks/        │
+                                               │  DFM-Engine            │
+┌────────────────────────┐                    └─────────────────────────┘
+│  Postgres (Supabase)   │
+│  + Supabase storage    │
+└────────────────────────┘
+```
+
+- **`apps/backend` is the only service the frontend talks to for anything
+  stateful** (auth, orders, admin config) — it orchestrates the other two
+  engines. `apps/slicer-service` and the standalone `/dfm-check` tool are
+  the two exceptions the browser calls directly (see `docs/WORKFLOW.md`).
+- **Pricing is never a client-side formula.** The backend's pricing engine
+  (`apps/backend/app/services/pricing_engine.py`) takes a real CuraEngine
+  slice (time, mass, support volume) for FDM, and first-principles
+  per-process cost models (`process_models.py`) for SLA/DLP/SLS/MJF and
+  friends. If you ever find a hardcoded price formula in the frontend,
+  it's a bug, not a feature — this has happened twice and been reverted
+  twice, see `docs/PROGRESS.md`.
+- **DFM (Design-for-Manufacturing) is a real geometry engine**, not a
+  checklist — 10 checks (wall thickness, overhang, trapped cavities,
+  warping risk, and more), weighted composite scoring, auto-orientation.
+  It lives in its own repository (`FracktalWorks/DFM-Engine`) and is
+  pulled in here as a **git submodule** — see "Working with the DFM
+  submodule" below before touching anything under `apps/dfm`.
+- **The frontend has two portals, not three.** Internal and Admin were
+  merged into one role-gated `/dashboard` shell; old `/internal/*` and
+  `/admin/*` links still redirect there. Full detail in `docs/WORKFLOW.md`.
+
+---
+
+## Project flow
+
+**Customer side** — everything below happens on one page
+(`CustomerHomePage.tsx`), no login required until checkout:
+
+```
+upload STL/STEP/3MF/OBJ/IGES (≤100MB)
+  → geometry analysis (slicer-service) + DFM score (DFM engine), both real
+  → configure: application → process → material → color → resolution → infill → qty
+  → Calculate → real slice + real pricing engine → price breakdown
+  → DFM score gates Confirm (low score → "Get Help" lead routing instead)
+  → cart → checkout → order
+```
+
+**Dashboard side** (`/dashboard`, `internal`/`admin` roles) — one shell:
+quote builder (full config incl. printer/process selection, custom line
+items, discounts), quotes list, order pipeline, saved-projects view, and
+(admin-only, nested role guard) materials/processes/printers/pricing-engine
+configuration — no redeploy needed to change a margin or rate.
+
+Full page-by-page detail: `docs/WORKFLOW.md`.
+
+---
+
+## Repo layout
+
+```
+fracktal-ops/
 ├── apps/
-│   ├── frontend/          # React + Vite + Tailwind
-│   ├── backend/           # FastAPI (Python) + Prisma/Postgres
-│   ├── slicer-service/    # CuraEngine microservice
-│   └── dfm/               # DFM analysis — git submodule, own repo (FracktalWorks/DFM-Engine)
-├── docs/                  # WORKFLOW.md, ROADMAP.md, START-HERE.md, and more — see docs/START-HERE.md
-└── docker-compose.yml     # wires backend + slicer-service
+│   ├── frontend/          React 18 + TS, Vite, Zustand, React Three Fiber
+│   ├── backend/           FastAPI, Prisma (async) → Postgres, JWT auth
+│   ├── slicer-service/    FastAPI wrapper around a vendored CuraEngine binary
+│   └── dfm/               git submodule → FracktalWorks/DFM-Engine
+├── docs/                  architecture, specs, contracts, task board — start at docs/START-HERE.md
+├── .github/workflows/     per-service CI (test/typecheck) + deploy to Railway
+├── docker-compose.yml     wires backend + slicer-service (frontend/dfm not in this file)
+└── CLAUDE.md              day-to-day dev reference: exact run/test commands, architecture backlog
 ```
 
-Each app manages its own dependencies independently (no root npm workspace) —
-`apps/frontend` via npm, `apps/backend`/`apps/dfm`/`apps/slicer-service` via
-`uv`. See `CLAUDE.md` for per-app run/test commands. **`apps/dfm` is a git
-submodule** — fresh clones need `git submodule update --init --recursive`
-(or `git clone --recurse-submodules`) before it has any code in it; see
-`CLAUDE.md`'s "Submodule mechanics" section before editing anything under it.
+No root `package.json`/workspace despite the `apps/` layout — each app is
+its own project with its own package manager (npm for frontend, `uv` for
+the three Python services).
 
-## 🚀 Quick Start
+---
 
-### Prerequisites
+## Getting started
 
-- Node.js >= 18, npm >= 9 (frontend)
-- Python >= 3.11, [uv](https://docs.astral.sh/uv/) (backend, dfm, slicer-service)
-
-### Frontend
+**Prerequisites:** Node.js ≥ 18 + npm ≥ 9 · Python ≥ 3.11 +
+[uv](https://docs.astral.sh/uv/) · Docker (only needed for slicer-service's
+vendored CuraEngine binary)
 
 ```bash
-cd apps/frontend
-npm install
-npm run dev      # dev server
-npm run build    # production build
+# Fresh clone — apps/dfm is a submodule, needs an extra step
+git clone --recurse-submodules https://github.com/FracktalWorks/fracktal-ops.git
+# (or, if you already cloned without it: git submodule update --init --recursive)
 ```
 
-### Backend / DFM / Slicer-service
+| Service | Command | Port |
+|---|---|---|
+| `apps/frontend` | `npm install && npm run dev` | 8080 |
+| `apps/backend` | `uv sync && uv run uvicorn main:app --reload --port 8001` | 8001 |
+| `apps/slicer-service` | `uv sync && uv run uvicorn main:app --port 8002` (Docker for the real CuraEngine binary — see its Dockerfile) | 8002 |
+| `apps/dfm` (from inside the submodule) | `uv sync && uv run uvicorn main:app --port 8006` | 8006 |
 
-Each is a `uv`-managed Python project:
+Each service needs its own `.env` — copy from the matching `.env.example`.
+Full run/test commands (including how to typecheck the frontend correctly —
+`npx tsc -b`, **not** `tsc --noEmit`) live in `CLAUDE.md`.
 
-```bash
-cd apps/backend   # or apps/dfm, apps/slicer-service
-uv sync
-uv run uvicorn main:app --reload --port 8001   # port varies per service, see CLAUDE.md
-```
+**Verify the whole stack end-to-end:** `docs/SMOKE-TEST.md` (2-minute manual
+checklist) and `scripts/smoke.py` (API-level, ~20 checks).
 
-## 🔧 Tech Stack
+### Working with the DFM submodule
+
+`apps/dfm` is empty on a fresh clone until `git submodule update --init
+--recursive` runs. Editing files inside it and committing from
+`fracktal-ops` does **nothing** — the moment you `cd apps/dfm` you're inside
+`DFM-Engine`'s own git repo, not this one. Commit and push from there, then
+back in `fracktal-ops` run `git add apps/dfm && git commit` to bump the
+pinned SHA everyone else's clone will pick up. Full detail: `CLAUDE.md`'s
+"Submodule mechanics" section.
+
+---
+
+## Tech stack
 
 | Layer | Technology |
-|-------|------------|
-| Frontend | React 18, Vite, Tailwind CSS, Three.js, Zustand |
-| UI Components | shadcn/ui, Radix UI, Lucide Icons |
-| 3D Viewer | React Three Fiber, Three.js |
-| State | Zustand |
-| Routing | React Router v6 |
+|---|---|
+| Frontend | React 18, Vite, TypeScript, Tailwind CSS, Zustand |
+| 3D viewer | React Three Fiber, Three.js |
+| UI components | shadcn/ui, Radix UI, Lucide Icons |
+| Routing | React Router v6 (data router) |
+| Backend | FastAPI, Prisma (async ORM) → PostgreSQL, JWT auth |
+| Slicing | Vendored CuraEngine binary, real material/quality profiles |
+| DFM | trimesh-based geometry analysis (separate repo/service) |
+| Storage | Supabase (Postgres + object storage) |
+| Deploy | Railway, one GitHub Actions workflow per service |
 
-## 📦 Apps
+---
 
-- `apps/frontend` - React frontend
-- `apps/backend` - FastAPI backend
-- `apps/slicer-service` - CuraEngine slicer microservice
-- `apps/dfm` - Design-for-Manufacturing analysis service
+## Documentation
 
-## 📄 License
+**`docs/START-HERE.md` is the entry point for any architecture or
+product-level work** — reading order, three-track team structure
+(Platform & Commerce / Engines / Experience), and the document map.
+A few load-bearing ones:
+
+| Doc | What it's for |
+|---|---|
+| `docs/AUDIT-2026-07-30.md` | What's real vs. broken, with `file:line` evidence |
+| `docs/TARGET-ARCHITECTURE.md` | Where the system should land, and what must not be rewritten |
+| `docs/ROADMAP.md` | Phased plan (P0 Foundation → P1 Launch gate → P2 Estimation/pricing → P3 Processes/ops → P4 Growth) |
+| `docs/PRICING-ENGINE-SPEC.md` / `docs/ESTIMATION-ENGINE.md` | The pricing model and the Cura-independence (Tier 1/Tier 2 estimator) design |
+| `docs/contracts/*.md` | Frozen interface boundaries between tracks — changing one needs all three track owners' sign-off |
+| `docs/TEAM-TASKS.md` | The actual day-to-day task board — pending work only |
+| `docs/PROGRESS.md` | Completed-work history (what shipped, when, why) |
+| `docs/WORKFLOW.md` | As-built frontend reference — every route, page, and flow |
+| `CLAUDE.md` | Day-to-day dev reference: exact commands, architecture backlog, known issues |
+
+---
+
+## Current status
+
+The quoting *engine* is close to production quality: real CuraEngine
+slicing, a genuine 10-check DFM engine, first-principles multi-process cost
+models. The *transaction layer* around it — auth, price integrity, payment
+— is the active area of hardening; see `docs/AUDIT-2026-07-30.md` and
+`docs/TEAM-TASKS.md` for exactly what's open and who owns it.
+
+One architecture decision is currently unresolved and tracked explicitly:
+this codebase's `ProcessFamily`-based pricing schema needs reconciling
+against a newer `Machine`/`MachineMaterial` design spec'd separately —
+see `docs/TEAM-TASKS.md`'s Hard section.
+
+---
+
+## License
 
 MIT © Fracktal Works
-
----
-
-## 📋 Product Requirements Document (PRD)
-
-### Fracktal OPS — Automated 3D Printing Quoting & Manufacturing Intelligence Platform
-
-> **Note (2026-07-31):** the PRD below is the original spec and is kept
-> as-written for historical reference. Two things have since changed in the
-> live product: **Admin Portal and Internal Portal (below) are now one
-> merged, role-gated `/dashboard` shell**, not two separate portals (see
-> `docs/WORKFLOW.md`); and DFM is a genuine automated pass/fail/warn engine
-> today, not just "rule-based" — see `docs/DFM.md` and `apps/dfm` (now its
-> own repo, submoduled in here).
-
----
-
-### Frontend
-
-#### User Portal
-
-**1. Upload & Cart Page**
-- Multiple file upload support
-- Accepted formats: `.stl`, `.step`, `.stp`, `.3mf`, `.obj`, `.iges`, `.igs` (max 100MB)
-- 3D model viewer
-- DFM analysis results display (errors, warnings, recommendations)
-- "Calculate" button for price preview
-- Redirect to helpline if DFM fails
-- Order placement once configuration is complete
-
-**2. Projects Page**
-- View and modify existing projects
-- Post-consultation updates from internal team
-- Transition to My Orders on placement
-
-**3. Quote Page**
-- Final quotation confirmation workflow
-- Approve → moves to active order
-- Reject → triggers internal consultation
-
-**4. My Orders Page**
-- List view and Kanban board view
-- Real-time status updates
-
-**5. User Profile Page**
-- Profile information management (feeds CRM)
-
-#### Admin Portal
-- Pricing configuration
-- Material management
-- Machine management (future)
-
-#### Internal Portal
-- View pending and approved orders
-- Consultation interface
-- Status update controls
-- Quotation proposal
-
----
-
-### Backend
-
-#### APIs & Services
-
-**1. File Upload Service**
-- Receive and validate uploaded files
-- Store in Supabase storage
-- Trigger Slicer API on upload
-- Trigger DFM analysis on upload
-
-**2. Slicer Service**
-- Run CuraEngine analysis on uploaded file
-- Return slicer output (volume, dimensions, layer data, etc.)
-- Feed output to Pricing Engine
-
-**3. DFM Engine**
-- Rule-based automated testing on file
-- Classify results as: error / warning / suggestion
-- Per-process rules (FDM, SLS, SLA, MJF, Vacuum Casting)
-- Block pricing flow if errors exist
-
-**4. Pricing Engine**
-- Run post DFM validation
-- Variables based on: process type, material, machine, support material
-- Processes: FDM, SLS, SLA 3D, HP MJF, Vacuum Casting
-- Return price breakdown to frontend
-
-**5. Quote & Order Service**
-- Manage quote states (pending → approved / rejected)
-- On approval: update final pricing in DB
-- On rejection: trigger internal consultation flow
-
-**6. Process Configuration Service**
-- Define applications, materials, machines per process
-- Admin-configurable
-
-**7. Storage**
-- Supabase storage for all uploaded files
-- Supabase PostgreSQL for project, order, quote, pricing data
-
-**8. CRM**
-- Receives information fed from profile page
-- Tracking system enabled for CRM
-
----
-
-### Data Flow Summary
-
-1. User uploads files
-2. Slicer API and DFM Engine are called
-3. DFM pass?
-   - **No** → Redirect to helpline
-   - **Yes** → Pricing Engine runs
-4. Quote generation
-5. Internal team provides final quotation
-6. User decision:
-   - **Approves** → Active orders
-   - **Rejects** → Redirect to helpline
-7. Final updated quotation is updated in DB
