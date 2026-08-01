@@ -60,6 +60,6 @@ jobs:
         run: |
           railway up --service ${{ env.SERVICE_NAME }} --ci \
             --environment production \
-            --root-directory apps/slicer-service
+            apps/slicer-service
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
