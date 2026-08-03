@@ -178,19 +178,47 @@ nobody needs to sync up before starting. Ping Pavan only if you hit
 something that needs a product/schema decision (anything under 🔴 HARD
 above, or anything you find that isn't already on this board).
 
+Every task in the Mid/Low tier now has an owner — including the ones
+blocked on a decision or data only Pavan can provide. Those are still
+*assigned*, just with an explicit "starts once X happens" note, so nobody
+is idle waiting to be told to pick something up once the blocker clears.
+The only things genuinely reserved for Pavan himself are the *decisions*
+(🔴 HARD above, E5.1/E5.2's product call, supplying D2/F3.4's real
+numbers) — never the engineering that follows from them.
+
 **Backend — mid-level:**
 - **[@ReebanAustrive](https://github.com/ReebanAustrive)** — §B0.5/B0.6
   (vendored material/printer data reconciliation against Fracktory-5) +
   §B4 (real per-variant quality profiles) + the `profiles/quality/` not-
   actually-read gap noted in §E (same area, same PR is fine). Read
   `.claude/skills/slicer-service/SKILL.md` first — it has the exact
-  candidate files/names already researched.
+  candidate files/names already researched. **Also owns, start once
+  unblocked**: §C1 (machine-fit schema + split-plan service — blocked on
+  Pavan's 🔴 H2 schema call, don't start the schema fields yet, but the
+  6-permutation bbox-fit algorithm itself has no dependency and can be
+  written now against either schema shape) and §F3.4 (seed real
+  per-material DFM thresholds — blocked on Pavan supplying real shop
+  calibration numbers; the admin-entry plumbing can be built now against
+  placeholder values, swap in real ones when Pavan has them).
 - **[@SandhanamK](https://github.com/SandhanamK)** — §B1's backend half
   (`SliceCache` Prisma table + cache-key logic) + §D1's backend half
   (`OrderItem` actuals fields + capture endpoint) + §E1.3 (quick check-in
   with the `backend` branch's author on whether `pricing_configurations`
   is still relevant). **Sequencing note**: §B1 needs §A1 (below) done
-  first to be meaningful — check with Aniket before starting.
+  first to be meaningful — check with Aniket before starting. **Also
+  owns, start once unblocked**: §C2 (wire `DfmRule` actions/charges into
+  quoting — blocked on 🔴 H2 same as C1), §D2 (tune process parameters —
+  the admin-entry + back-test engineering is yours; Pavan/finance still
+  need to supply the actual invoice/utilization numbers first), §D3
+  (per-process DFM rules in the separate `DFM-Engine` repo — you already
+  have context there from the footprint-tolerance fix), §E3.1–E3.5
+  (Railway env hardening — confirm you have dashboard access with Pavan
+  first; **the Supabase `service_role` key rotation specifically needs
+  Pavan looped in before you rotate it**, it's a shared production
+  secret, not because you can't do the mechanical work), and §F4.2
+  (promote DFM checks into the live `DfmRule` pipeline — this one's a
+  real "not yet, not enough data" trigger rather than a today-task; keep
+  an eye on real order volume and raise it once it looks worth doing).
 
 **Frontend — mid-level:**
 - **[@aniketmukherjee-jpg](https://github.com/aniketmukherjee-jpg)** —
@@ -201,18 +229,16 @@ above, or anything you find that isn't already on this board).
   work is downstream of — flag Pavan immediately if A1.6 turns up broken
   in a way that looks like the CuraEngine `speed_print` mystery (🔴 H1
   above) rather than a new bug, don't spend time chasing that yourself.
+  **Also owns, start once unblocked**: §E5.3 (build the actual DFM-failure
+  gate/banner/hand-off UI — the fields it needs already reach the
+  frontend; blocked only on Pavan's E5.1/E5.2 call on which UX pattern —
+  auto-quote-with-charges vs. always-consult — ping him for that decision
+  specifically, then build whichever he picks).
 - **[@Naveenthesparrow](https://github.com/Naveenthesparrow)** — §E4
   (Vitest + RTL setup, ≥10 tests on the money path) + §B1's frontend half
   (estimate-vs-measured price badge, once Sandhanam's backend half lands)
   + §B3 (persist DFM auto-orient through to the real slice — needs §B1
   merged first).
-
-**Not assigned this round** (needs Pavan first, or needs real data):
-§C (blocked on the 🔴 H2 schema decision) · D2 (needs real shop cost data)
-· D3 (separate `DFM-Engine` repo, holding for a dedicated pass) · E3.1–E3.5
-(Railway dashboard access + a sensitive key rotation — Pavan/OPS only) ·
-E5.3 (blocked on the E5.1/E5.2 product decision) · F3.4/F4.2 (need real
-order data).
 
 ---
 
