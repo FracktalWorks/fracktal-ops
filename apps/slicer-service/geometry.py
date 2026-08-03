@@ -116,7 +116,6 @@ def parse_print_statistics(
     if Path(gcode_path).exists():
         with open(gcode_path, 'r', encoding='utf-8') as f:
             for line in f:
-                line = line.strip()
                 if line.startswith(';LAYER:'):
                     layers += 1
                 elif line.startswith(';TYPE:'):
@@ -128,32 +127,46 @@ def parse_print_statistics(
                     elif "WALL" in type_str or "SKIN" in type_str:
                         current_state = "SHELL"
                 elif line.startswith('G1 '):
-                    parts = line.split()
-                    for part in parts[1:]:
-                        if part.startswith('E'):
-                            try:
-                                current_e = float(part[1:])
-                                if current_e > max_e:
-                                    delta_e = current_e - max_e
-                                    max_e = current_e
-                                    if current_state == "SUPPORT":
-                                        support_extrusion_mm += delta_e
-                                    elif current_state == "INFILL":
-                                        infill_extrusion_mm += delta_e
-                                    elif current_state == "SHELL":
-                                        shell_extrusion_mm += delta_e
-                            except ValueError:
-                                pass
-                            break
+                    idx = line.find(' E')
+                    if idx != -1:
+                        val_start = idx + 2
+                        val_end = line.find(' ', val_start)
+                        if val_end == -1:
+                            val_end = line.find(';', val_start)
+                        if val_end == -1:
+                            val_end = line.find('\r', val_start)
+                        if val_end == -1:
+                            val_end = line.find('\n', val_start)
+                        val_str = line[val_start:val_end] if val_end != -1 else line[val_start:]
+                        try:
+                            current_e = float(val_str)
+                            if current_e > max_e:
+                                delta_e = current_e - max_e
+                                max_e = current_e
+                                if current_state == "SUPPORT":
+                                    support_extrusion_mm += delta_e
+                                elif current_state == "INFILL":
+                                    infill_extrusion_mm += delta_e
+                                elif current_state == "SHELL":
+                                    shell_extrusion_mm += delta_e
+                        except ValueError:
+                            pass
                 elif line.startswith('G92 '):
-                    parts = line.split()
-                    for part in parts[1:]:
-                        if part.startswith('E'):
-                            try:
-                                max_e = float(part[1:])
-                            except ValueError:
-                                pass
-                            break
+                    idx = line.find(' E')
+                    if idx != -1:
+                        val_start = idx + 2
+                        val_end = line.find(' ', val_start)
+                        if val_end == -1:
+                            val_end = line.find(';', val_start)
+                        if val_end == -1:
+                            val_end = line.find('\r', val_start)
+                        if val_end == -1:
+                            val_end = line.find('\n', val_start)
+                        val_str = line[val_start:val_end] if val_end != -1 else line[val_start:]
+                        try:
+                            max_e = float(val_str)
+                        except ValueError:
+                            pass
 
     support_volume_mm3 = support_extrusion_mm * cross_section_area
     infill_volume_mm3 = infill_extrusion_mm * cross_section_area
