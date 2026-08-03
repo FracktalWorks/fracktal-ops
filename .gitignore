@@ -61,3 +61,7 @@ temp/
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# Local task tracking & notes
+/reeban-Task.md
+/workTracesCompleted.md
