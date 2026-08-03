@@ -9,6 +9,58 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-01 — Multi-agent implementation batch (6 PRs, #59-#64)
+
+First implementation pass on `docs/TEAM-TASKS.md`'s Mid/Low tier, run via
+parallel isolated-worktree agents (one per independent workstream) rather
+than serially. Each agent verified its own work (tests/typecheck), pushed
+its own branch, and opened a PR; all six reviewed (diff read, independent
+re-verification) and merged the same day.
+
+- **PR #59 (BE)** — `PrecisionOption.description` silent-data-loss fix,
+  matching `InfillOption`'s existing pattern. Real Postgres migration still
+  needs running by someone with DB credentials.
+- **PR #60 (OPS)** — `prisma validate` added to backend CI; `scripts/dev.ps1`
+  one-command local dev environment (port-check, background jobs, health
+  matrix); README "Local development" section.
+- **PR #61 (FE)** — migrated the dead `uiStore.addNotification()` toast
+  system (9 call sites, wired to nothing) onto the working `use-toast.ts`
+  system; removed two dead buttons / wired a real status filter; moved a
+  shared `OrderItem` type to kill two `any[]` usages (catching a latent
+  `i.jobItem?.process?.name` bug along the way); wired `materialKey` into
+  `InlinePartCard.tsx`'s real pricing slice; deleted a further dead
+  component subtree (deliberately keeping `UnitsSelect.tsx` for its known
+  future use in units handling).
+- **PR #62 (BE/slicer)** — per-TYPE G-code time split (`wallTimeS`/
+  `infillTimeS`/`supportTimeS`/`skirtTimeS`, fixing the SKIRT
+  misattribution-into-SUPPORT bug along the way); `labor_cost` →
+  `post_processing_cost` rename across the ephemeral pricing breakdown
+  (persisted `QuoteLineItem.laborCost` deliberately left alone, needs a
+  migration); slicer-service repo hygiene (stray files, `.env.example`,
+  configurable CORS, logged exception swallowing).
+- **PR #63 (BE)** — principal-level pricing-engine audit, four real bugs:
+  a NaN bypass in `engine_config.py`'s range validation, an unvalidated
+  `DfmRule.check` field that let a misspelled rule silently never fire,
+  a silent `materials[0]` fallback substituting the wrong material on an
+  unmatched `materialId`, and missing `extra="forbid"` on process param
+  models letting a misspelled `ProcessParameter` key silently drop instead
+  of raising. All four fixed with regression tests.
+- **PR #64 (FE)** — the DFM printability gate was bypassable: the
+  project-level "Get Quote for Entire Project" button (the only button
+  actually wired to `POST /confirm-order`) never checked any part's DFM
+  score, unlike each card's own (cosmetic, in this context) "Confirm"
+  button. Fixed by applying the same threshold check at the project level.
+  Also fixed a stale-price display bug on quantity decrement.
+
+Two audits (a second pricing-adjacent pass, and a broader customer/internal
+flow trace) were interrupted mid-run by a session rate limit; the
+salvageable one (pricing engine, became PR #63) was finished and verified
+directly rather than re-delegated. Worth noting for next time: background
+agent spawns and the main session apparently draw from separate quota
+pools — a spawn failure doesn't mean the whole session is blocked, worth
+checking the wall clock against the stated reset time before assuming nothing
+can proceed.
+
 ## 2026-07-31 — Docs reconciliation + task-board rewrite
 
 Founder pushed a new architecture doc set to `main` on 2026-07-30

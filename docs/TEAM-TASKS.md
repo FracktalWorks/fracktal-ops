@@ -79,6 +79,33 @@ audits: backend, frontend, slicer/DFM re-verification, docs).
       (60s→120s) to give larger meshes room. DFM's own 58-test suite still
       green after the change.
 
+Found 2026-08-01 by a principal-level audit pass across the pricing engine
+and the full customer/internal app flow:
+
+- [x] **CRIT-5 (BE).** ✅ Fixed 2026-08-01 (PR #63). Pricing-engine
+      correctness: `engine_config.py`'s range check let a NaN value
+      straight through (`nan < min_v`/`nan > max_v` are both `False` in
+      Python) into every subsequent quote's arithmetic; a `DfmRule.check`
+      value had zero validation against what `dfm_policy.py` actually
+      evaluates, so a misspelled check name saved fine and silently never
+      fired, forever; `pricing.py` silently substituted `materials[0]`
+      (whatever the DB returned first) when a `materialId` didn't match
+      any row, quoting a completely different material's rate/density/
+      margin with no error; `process_models.py`'s per-process param models
+      didn't set `extra="forbid"`, so pydantic v2 silently *dropped* a
+      misspelled `ProcessParameter` key instead of raising, despite the
+      module's own docstring claiming this was already prevented. All four
+      fixed with regression tests (56/56 pass).
+- [x] **CRIT-6 (FE).** ✅ Fixed 2026-08-01 (PR #64). The DFM printability
+      gate was bypassable: `CustomerHomePage.tsx`'s "Get Quote for Entire
+      Project" button (the only button in the customer flow actually
+      wired to `POST /confirm-order` — each `InlinePartCard`'s own
+      `onPlaceOrder` is a no-op) never checked any part's DFM score. Each
+      card's own "Confirm" correctly disables below threshold, but that
+      was purely decorative — a customer with one low-scoring part among
+      several calculated ones could place the whole order anyway. Same
+      threshold check now applied at the project level.
+
 ---
 
 ## 🔴 HARD — reserved for you
@@ -143,6 +170,78 @@ cutting schema migrations against live production data again.
 
 ---
 
+## 👥 Team assignments (2026-08-03)
+
+Assigned by Pavan. Everything below is picked up directly, worked in your
+own branch, and opened as a PR against `main` — review happens on the PR,
+nobody needs to sync up before starting. Ping Pavan only if you hit
+something that needs a product/schema decision (anything under 🔴 HARD
+above, or anything you find that isn't already on this board).
+
+Every task in the Mid/Low tier now has an owner — including the ones
+blocked on a decision or data only Pavan can provide. Those are still
+*assigned*, just with an explicit "starts once X happens" note, so nobody
+is idle waiting to be told to pick something up once the blocker clears.
+The only things genuinely reserved for Pavan himself are the *decisions*
+(🔴 HARD above, E5.1/E5.2's product call, supplying D2/F3.4's real
+numbers) — never the engineering that follows from them.
+
+**Backend — mid-level:**
+- **[@ReebanAustrive](https://github.com/ReebanAustrive)** — §B0.5/B0.6
+  (vendored material/printer data reconciliation against Fracktory-5) +
+  §B4 (real per-variant quality profiles) + the `profiles/quality/` not-
+  actually-read gap noted in §E (same area, same PR is fine). Read
+  `.claude/skills/slicer-service/SKILL.md` first — it has the exact
+  candidate files/names already researched. **Also owns, start once
+  unblocked**: §C1 (machine-fit schema + split-plan service — blocked on
+  Pavan's 🔴 H2 schema call, don't start the schema fields yet, but the
+  6-permutation bbox-fit algorithm itself has no dependency and can be
+  written now against either schema shape) and §F3.4 (seed real
+  per-material DFM thresholds — blocked on Pavan supplying real shop
+  calibration numbers; the admin-entry plumbing can be built now against
+  placeholder values, swap in real ones when Pavan has them).
+- **[@SandhanamK](https://github.com/SandhanamK)** — §B1's backend half
+  (`SliceCache` Prisma table + cache-key logic) + §D1's backend half
+  (`OrderItem` actuals fields + capture endpoint) + §E1.3 (quick check-in
+  with the `backend` branch's author on whether `pricing_configurations`
+  is still relevant). **Sequencing note**: §B1 needs §A1 (below) done
+  first to be meaningful — check with Aniket before starting. **Also
+  owns, start once unblocked**: §C2 (wire `DfmRule` actions/charges into
+  quoting — blocked on 🔴 H2 same as C1), §D2 (tune process parameters —
+  the admin-entry + back-test engineering is yours; Pavan/finance still
+  need to supply the actual invoice/utilization numbers first), §D3
+  (per-process DFM rules in the separate `DFM-Engine` repo — you already
+  have context there from the footprint-tolerance fix), §E3.1–E3.5
+  (Railway env hardening — confirm you have dashboard access with Pavan
+  first; **the Supabase `service_role` key rotation specifically needs
+  Pavan looped in before you rotate it**, it's a shared production
+  secret, not because you can't do the mechanical work), and §F4.2
+  (promote DFM checks into the live `DfmRule` pipeline — this one's a
+  real "not yet, not enough data" trigger rather than a today-task; keep
+  an eye on real order volume and raise it once it looks worth doing).
+
+**Frontend — mid-level:**
+- **[@aniketmukherjee-jpg](https://github.com/aniketmukherjee-jpg)** —
+  §A1.3/A1.4/A1.6/A1.7: walk the full customer journey live (upload →
+  configure → Calculate → cart → checkout → order), log and fix every
+  break with console/network/backend-log evidence, screen-record the
+  working result and attach it to the PR. This is the one everyone else's
+  work is downstream of — flag Pavan immediately if A1.6 turns up broken
+  in a way that looks like the CuraEngine `speed_print` mystery (🔴 H1
+  above) rather than a new bug, don't spend time chasing that yourself.
+  **Also owns, start once unblocked**: §E5.3 (build the actual DFM-failure
+  gate/banner/hand-off UI — the fields it needs already reach the
+  frontend; blocked only on Pavan's E5.1/E5.2 call on which UX pattern —
+  auto-quote-with-charges vs. always-consult — ping him for that decision
+  specifically, then build whichever he picks).
+- **[@Naveenthesparrow](https://github.com/Naveenthesparrow)** — §E4
+  (Vitest + RTL setup, ≥10 tests on the money path) + §B1's frontend half
+  (estimate-vs-measured price badge, once Sandhanam's backend half lands)
+  + §B3 (persist DFM auto-orient through to the real slice — needs §B1
+  merged first).
+
+---
+
 ## 🟡 MID/LOW — assignable to team (review via PR)
 
 ### §A. Finish customer-flow stabilization (`FE + BE pair`, ~1–2 days)
@@ -156,34 +255,26 @@ cutting schema migrations against live production data again.
       layer-height specifically; a failure here may just be re-confirming
       H1, not a new bug.
 - [ ] A1.7 Screen capture of the working journey, attach to PR.
-- [ ] **New (2026-07-31, FE, high-impact).** The toast/notification system
-      on auth + checkout is a complete no-op. `useUIStore().addNotification()`
-      is called across 9 files to report success *and* failure — login,
-      register (customer/internal/admin), checkout, project save, quote
-      actions — but nothing anywhere subscribes to `uiStore`'s
-      `notifications` array. The actual mounted toast renderers
-      (`<Toaster/>`/`<Sonner/>` in `App.tsx`) are driven by a *different*,
-      unrelated system (`hooks/use-toast.ts`), which only
-      `CustomerHomePage.tsx` uses. Concretely verified: `LoginPage.tsx` has
-      no local error state and no inline error render — a failed login
-      just stops the spinner with zero user-visible feedback. Same blind
-      spot on checkout failure (`CheckoutPage.tsx`, 9 call sites). Fix:
-      either wire `uiStore`'s notifications into the mounted toaster, or
-      migrate all 9 call sites to `use-toast.ts` (simpler, one working
-      system instead of two).
-- [ ] **New (2026-07-31, FE, cheap).** Two dead buttons with no click
-      handler: `OrderPage.tsx:346-353` ("Download Invoice"/"Email
-      Confirmation" on the post-checkout confirmation page) and
-      `InternalOrdersList.tsx:147-150` ("Filter" in the dashboard orders
-      header, no wired filter state anywhere in the file). Either wire
-      them up or remove them — a visible button that does nothing reads as
-      broken to whoever clicks it.
-- [ ] A3. One-command local dev environment (→ `P0-5`) — `scripts/dev.ps1`
-      or compose profile starting backend+dfm locally/slicer via docker
-      with a health-matrix printout; stale-port-killer helper;
-      `apps/frontend/.env.example` (already exists — confirm still
-      accurate); README "Local development" section; verify via fresh-clone
-      simulation + `scripts/smoke.py`.
+- [x] **Fixed 2026-08-01 (PR #61).** Toast/notification no-op — migrated
+      all 9 `addNotification()` call sites to the working `use-toast.ts`
+      system (same message/type, just plumbed through the toaster that's
+      actually mounted); removed the now-dead `notifications` state/action
+      from `uiStore.ts` after confirming zero remaining callers.
+- [x] **Fixed 2026-08-01 (PR #61).** Dead buttons — removed `OrderPage.tsx`'s
+      "Download Invoice"/"Email Confirmation" (no backend endpoint exists
+      for either, confirmed via grep — a button doing nothing is worse than
+      no button). `InternalOrdersList.tsx`'s "Filter" wired to a real
+      minimal status filter (dropdown populated from statuses actually
+      present in the loaded orders) instead of removed.
+- [x] A3. ✅ Fixed 2026-08-01 (PR #60). `scripts/dev.ps1` — checks ports
+      8001/8002/8006/8080, prompts before killing an occupier (`-Force` to
+      skip), starts each service as a background job, polls health
+      endpoints, prints a health matrix. `apps/frontend/.env.example`
+      confirmed already accurate (no changes needed). README's "Local
+      development" section added. **Not yet verified live** (the PR's own
+      author had no DB credentials in its isolated worktree to actually
+      bring the stack up end-to-end) — a real fresh-clone smoke test is
+      still worth doing before trusting this fully.
 
 ### §B. FDM quoting accuracy remainder (`BE + FE`, needs H1 resolved first for B1/B3 to be meaningful)
 
@@ -201,10 +292,6 @@ cutting schema migrations against live production data again.
 - [ ] B1. Slice-result cache (`SliceCache` Prisma table, sha256 cache key
       over geometry+config, estimate-vs-measured price badge in FE) — needs
       A1 done.
-- [ ] B2. Per-TYPE time split from G-code (modal feedrate integration per
-      `;TYPE:` section → `wallTimeS`/`infillTimeS`/`supportTimeS`); includes
-      the already-decided `labor_cost` → `post_processing_cost` rename
-      (coordinate with every FE consumer of that field name in the same PR).
 - [ ] B3. Persist DFM auto-orient recommendation through to the real slice
       (`InlinePartCard.tsx::handleCalculate` currently sends the
       as-uploaded, unrotated file regardless of what auto-orient
@@ -213,24 +300,29 @@ cutting schema migrations against live production data again.
       `volterra_300_alf` need `base_fracktal_printer`'s 7 global tiers
       vendored (not yet copied in); canonical 3-tier naming already decided
       (`Normal`/`High`/`Ultra`, zero renaming needed — these names already
-      exist unchanged across every quality dir checked). Also: the G-code
-      `;TYPE:` parser has no `SKIRT` bucket — skirt/brim extrusion silently
-      misattributes into whichever of SUPPORT/INFILL/SHELL was active
-      before it (a real precision bug for materials with high
-      `brim_line_count`, e.g. CF-Nylon) — needs its own state + regression
-      test alongside B2.
-- [ ] **New, from the slicer-service full read-through (2026-07-27,
-      → `P2-4`/`P2-5`)**: `upload.py`'s upload-time preview call sends only
+      exist unchanged across every quality dir checked). *(The G-code
+      `;TYPE:SKIRT` misattribution bug mentioned here is already fixed —
+      see PR #62 above.)*
+- [x] **Fixed 2026-08-01 (PR #61).** `InlinePartCard.tsx`'s calculate-time
+      call now sends `materialKey: selectedMaterial?.name` (confirmed both
+      `apps/slicer-service/main.py` and `lib/api.ts` already accepted/
+      threaded it — it was just never sent). **Still open, low priority**:
+      `upload.py`'s upload-time *preview* call still sends only
       `printerId`/`infillPercent=20`/`layerHeight=0.2` hardcoded (every
-      upload previews as PLA) — low priority since it's preview-only.
-      **Higher priority**: `InlinePartCard.tsx`'s calculate-time call (the
-      real, pricing-determining slice) never sends `materialKey` despite a
-      comment claiming otherwise — print time always uses PLA's cooling
-      behavior regardless of selected material; mass still comes out
-      correct only because pricing re-masses the density-independent
-      volume with the real material's DB density afterward. This is the
-      same materialKey-wiring gap confirmed independently on the DFM side
-      too (`CLAUDE.md` backlog #22).
+      upload previews as PLA) — preview-only, doesn't affect the real
+      price, not addressed in this pass.
+- [x] **Fixed 2026-08-01 (PR #62, → `P2-4`/`P2-5`).** Per-TYPE time split
+      from G-code: `wallTimeS`/`infillTimeS`/`supportTimeS`/`skirtTimeS`
+      added to `geometry.py`'s `parse_print_statistics`, threaded through
+      `models.py` → `pricing.py`'s `SlicerInput` → frontend types.
+      Deliberately **not** wired into `pricing_engine.py`'s actual cost
+      formula yet (still one lump `printTimeSeconds`) — additive plumbing
+      for a future refinement, flagged as a decision not an oversight.
+      `labor_cost` → `post_processing_cost` renamed everywhere in the
+      ephemeral `/pricing/calculate` breakdown (backend + frontend); the
+      persisted `QuoteLineItem.laborCost` DB column deliberately left
+      alone (needs a migration, out of scope here). The `SKIRT` G-code
+      bucket bug from B4 below is fixed as part of the same change.
 
 ### §C. Fit-check, split plan, DFM rules & charges (`BE + FE`, → `P3-6`/`P2-9`)
 
@@ -272,8 +364,16 @@ additions below should target whichever schema wins.*
       `pricing_configurations` decision — **check with its author whether
       this is still relevant given H2's pending schema rework**, may be
       moot if that branch gets superseded first.
-- [ ] E2.3/E2.4 (→ `P0-2`) `prisma validate` on schema-change PRs; branch
-      protection blocking merge on red CI.
+- [x] E2.3 ✅ Fixed 2026-08-01 (PR #60, → `P0-2`). `uv run prisma validate`
+      added to `deploy-backend.yml`'s test job, runs on every backend CI
+      pass (unconditional, not path-gated — the check itself is cheap).
+- [ ] E2.4 branch protection blocking merge on red CI — **blocked, not a
+      code problem**: attempted via the GitHub API 2026-08-01, both read
+      and write on `main`'s branch protection return `403 Upgrade to
+      GitHub Pro or make this repository public to enable this feature` —
+      this repo's current GitHub plan doesn't support branch protection
+      rules at all. Needs an org plan upgrade (GitHub Team or higher for
+      private repos), not an engineering fix.
 - [ ] E3.1–E3.5 Railway env hardening (fresh `JWT_SECRET_KEY`, scoped CORS
       origins, `SLICER_SERVICE_URL`/`DFM_SERVICE_URL`), first real staging
       deploy + `seed_config.py` run + `scripts/smoke.py` against staging,
@@ -290,60 +390,39 @@ additions below should target whichever schema wins.*
       §B10.1 is still the live open question (not re-decided by the
       founder's new docs) — needs a PM call: auto-quote-with-charges vs.
       always-consult for the DFM-failure/oversize case.
-- [ ] E6. `apps/slicer-service` repo hygiene — delete stray tracked debug
-      files (`env_files.txt`/`usr_files.txt`, empty `requirements.txt`,
-      unreferenced `tiny.stl`), delete 7 unreachable-by-construction loose
-      `.inst.cfg` files sitting outside any machine subdirectory.
+- [x] **Fixed 2026-08-01 (PR #62).** E6 repo hygiene — deleted
+      `env_files.txt`/`usr_files.txt`/`requirements.txt`/`tiny.stl` and the
+      7 unreachable loose `.inst.cfg` files; added a real
+      `apps/slicer-service/.env.example` (`PROFILES_DIR`,
+      `CORS_ALLOWED_ORIGINS`); wildcard CORS is now env-configurable
+      (defaults to `*`, matching `apps/backend`'s existing pattern); the
+      silent `except Exception: pass` around printer-def parsing in
+      `slicer.py` now logs via `logger.exception(...)`.
 - [ ] **New, from the docs-consistency audit (2026-07-31)**: real per-
       material/per-nozzle-size quality profiles exist under
       `apps/slicer-service/profiles/quality/` but are never read (only the
       generic global quality file applies); a material XML's `<machine>`
       override block is parsed out of scope. Low priority, documented in
       `.claude/skills/slicer-service/SKILL.md`.
-- [ ] **New (2026-07-31, BE, small).** `PrecisionCreate`/`PrecisionUpdate`
-      (`precision.py:37-42`) accept a `description` field that doesn't
-      exist on the `PrecisionOption` schema — an admin-submitted
-      description is silently accepted then silently dropped, never
-      persisted or returned. `infill.py`'s equivalent field does persist
-      correctly — same fix pattern.
-- [ ] **New (2026-07-31, OPS, small).** `apps/slicer-service` has no
-      `.env.example` at all (`materials.py` reads `PROFILES_DIR` from the
-      environment with nothing documenting it, unlike `apps/dfm`'s own
-      `.env.example`); `docker-compose.yml`'s `slicer-service` block passes
-      no environment at all. Also: wildcard CORS
-      (`allow_origins=["*"]`/methods/headers) in `main.py:15-20` with a
-      literal `# Adjust in production` TODO still in place — not
-      env-configurable, unlike `apps/backend`'s `CORS_ALLOWED_ORIGINS`.
-      Low severity (not a public surface today) but a real unresolved TODO.
-- [ ] **New (2026-07-31, BE, small).** Silent, unlogged exception
-      swallowing in `slicer.py:88-111` — the `try/except Exception: pass`
-      around loading `machine_extruder_trains`/nozzle-size extraction means
-      a malformed printer `.def.json` silently skips extruder-definition
-      loading with zero log output, unlike `main.py`'s analogous path
-      (`logger.exception(...)`). A silently-wrong nozzle size affects line
-      width/flow with no trace in logs — add logging at minimum.
-- [ ] **New (2026-07-31, FE, cleanup — do not blindly delete).** A dead
-      component subtree beyond the 4 already-known dead files:
+- [x] **Fixed 2026-08-01 (PR #59).** `PrecisionCreate`/`PrecisionUpdate`'s
+      `description` field silent-data-loss bug — added `description
+      String?` to `PrecisionOption` in `schema.prisma` (matches
+      `InfillOption`'s existing pattern), wired into both the create and
+      update routes, regenerated the Prisma client. **Still open**: the
+      real Postgres migration (`prisma db push`) hasn't been run against
+      any real database yet — needs someone with DB credentials.
+- [x] **Fixed 2026-08-01 (PR #61).** Dead component subtree —
       `PartCard.tsx`/`ThreeModelViewer.tsx`/`STLModel.tsx`/
-      `UnitsSelect.tsx`, reachable only via the already-dead
-      `PartConfigDrawer.tsx` and a barrel (`components/parts/index.ts`)
-      with zero real importers. **Caveat**: `docs/START-HERE.md` names
-      `UnitsSelect` specifically as existing "only in dead components,"
-      implying it's a head start for units handling (a P1 launch-blocker
-      per `ROADMAP.md`) rather than pure noise — don't delete it without
-      checking whether P1's units work plans to revive it. The other three
-      + `lib/printabilityTests.ts` (unreachable, contains a moot
-      `TODO: implement minimum wall thickness check`) are safer deletion
-      candidates on their own. (Already deleted this pass, confirmed truly
-      dead with no future-value caveat: `NavLink.tsx`, `SaveProjectDialog.tsx`,
-      `lib/pricingEngine.ts`, `hooks/usePriceCalculator.ts` — the latter two
-      were live parametric-pricing landmines directly against the project's
-      "never parametric" rule.)
-- [ ] **New (2026-07-31, FE, small).** `items: any[]` on real order data in
-      `InternalOrdersList.tsx:31` and `InternalDashboard.tsx:39` (further
-      `any`-cast per-item in `.map()`/`.reduce()` callbacks) — a properly
-      typed `OrderItem` interface already exists in
-      `InternalOrderDetail.tsx`, just needs reusing.
+      `printabilityTests.ts`/`components/parts/index.ts`/
+      `PartConfigDrawer.tsx` deleted, each confirmed zero real importers.
+      `UnitsSelect.tsx` deliberately **kept** per the caveat below (still
+      earmarked for units-handling revival, not noise).
+- [x] **Fixed 2026-08-01 (PR #61).** `any[]` on order data — moved
+      `OrderItem` into `types/internal.ts` as a shared interface;
+      `InternalOrdersList.tsx`/`InternalDashboard.tsx` now import it
+      instead of using `any[]`. Caught a latent bug in the process:
+      `i.jobItem?.process?.name` doesn't exist on the real shape (was
+      always `undefined`) — corrected to `i.jobItem?.processName`.
 
 ### §F. DFM Checker remainder (`AM`, low priority — needs real usage data first)
 
@@ -356,21 +435,25 @@ additions below should target whichever schema wins.*
 
 ---
 
-## Suggested schedule
+## Suggested schedule (post 2026-08-03 assignment)
+
+All 🚨 CRIT items are done. All remaining work below is assigned per the
+"Team assignments" section above.
 
 | Week | Tasks |
 |---|---|
-| 1 | 🚨 CRIT-1–4 (same day if possible — live PII/write exposure) · §A (finish stabilization + toast fix) · H1 kickoff (you) · H2 sequencing decision (you) |
-| 2 | §B (blocked on H1 resolution for B1/B3's value) · §E hygiene/CI/deploy (parallel, no dependency) |
-| 3 | §C (blocked on H2 schema decision) · §D1 (independent) · §E4 |
-| 4 | §D2/D3 (measurement-bound) · §F (opportunistic) · buffer |
+| 1 | Aniket: §A1 walkthrough (unblocks everyone downstream) · Reeban: §B0.5/B0.6 + §B4 (independent, start immediately) · Naveen: §E4 (independent, start immediately) · Sandhanam: §E1.3 (quick) then start §D1's backend half |
+| 2 | Sandhanam: §B1 backend half (needs §A1 done) · Naveen: §B1 frontend half (needs Sandhanam's backend half) |
+| 3 | Naveen: §B3 (needs §B1 merged) · Sandhanam: finish §D1 |
+| — | H1/H2 (you) — no fixed week, unblocks §B3's real value and all of §C whenever resolved |
 
 ## Dependency map
 
 ```
-CRIT-1–4 ──► independent, no blockers, do first
-H1 (you) ──► B1 ──► B3          H2 (you) ──► C1 ──► C2
-A1 finish ──► everything FE-visible
-E1.3 ──► check against H2 first  E2 ──► protects all merges
-D2 needs real shop numbers (measurement-bound, not code-bound) · D1 independent
+Aniket §A1 ──► Sandhanam §B1(BE) ──► Naveen §B1(FE) ──► Naveen §B3
+Reeban §B0.5/B0.6, §B4 ──► independent, no blockers
+Naveen §E4 ──► independent, no blockers
+Sandhanam §D1 ──► independent (schema is additive, doesn't touch H2's conflict area)
+H1 (you) ──► real value of §B3/B1's "is this slice actually accurate" question
+H2 (you) ──► unblocks §C entirely
 ```

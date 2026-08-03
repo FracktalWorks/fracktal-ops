@@ -2,14 +2,13 @@ import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
 import { registerAdminUser } from '@/lib/api';
-import { useUIStore } from '@/store/uiStore';
+import { toast } from '@/hooks/use-toast';
 import { User, Mail, Lock, ArrowRight, Loader2, Phone, Shield } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 export default function AdminRegisterPage() {
   const navigate = useNavigate();
   const setCredentials = useAuthStore((state) => state.setCredentials);
-  const { addNotification } = useUIStore();
 
   const [formData, setFormData] = useState({
     name: '',
@@ -27,10 +26,10 @@ export default function AdminRegisterPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (formData.password !== formData.confirm_password) {
-      addNotification({
+      toast({
         title: 'Validation Error',
-        message: 'Passwords do not match.',
-        type: 'error',
+        description: 'Passwords do not match.',
+        variant: 'destructive',
       });
       return;
     }
@@ -41,18 +40,17 @@ export default function AdminRegisterPage() {
       const data = await registerAdminUser(formData);
       setCredentials(data.access_token, data.user);
       
-      addNotification({
+      toast({
         title: 'Registration Successful',
-        message: `Welcome, ${data.user.name}! Your admin account has been created.`,
-        type: 'success',
+        description: `Welcome, ${data.user.name}! Your admin account has been created.`,
       });
       
       navigate('/dashboard');
     } catch (err: any) {
-      addNotification({
+      toast({
         title: 'Registration Failed',
-        message: err.response?.data?.detail || 'An error occurred during registration.',
-        type: 'error',
+        description: err.response?.data?.detail || 'An error occurred during registration.',
+        variant: 'destructive',
       });
     } finally {
       setIsLoading(false);

@@ -534,6 +534,7 @@ export function InlinePartCard({
         layerHeight: resolvedLayerHeight,
         qualityType: resolvedQualityType,
         supportEnabled: true,
+        materialKey: selectedMaterial?.name,
       });
 
       setSlicerResult(analysis);
@@ -1141,7 +1142,12 @@ export function InlinePartCard({
                         <>
                           <div className="flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
                             <button
-                              onClick={() => quantity > 1 && onConfigChange({ quantity: quantity - 1 })}
+                              onClick={() => {
+                                if (quantity > 1) {
+                                  onConfigChange({ quantity: quantity - 1 });
+                                  setCalcResult(null);
+                                }
+                              }}
                               disabled={quantity <= 1}
                               className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed text-foreground font-semibold"
                             >
@@ -1311,10 +1317,10 @@ export function InlinePartCard({
                       <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
                     </div>
                   )}
-                  {calcResult.labor_cost > 0 && (
+                  {calcResult.post_processing_cost > 0 && (
                     <div className="flex justify-between text-muted-foreground">
                       <span>Finishing & Setup</span>
-                      <span className="font-mono text-foreground">₹{calcResult.labor_cost.toFixed(2)}</span>
+                      <span className="font-mono text-foreground">₹{calcResult.post_processing_cost.toFixed(2)}</span>
                     </div>
                   )}
                   {calcResult.margin_price > 0 && (
