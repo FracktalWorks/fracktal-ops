@@ -47,7 +47,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Type
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from prisma.enums import ProcessFamily
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -94,6 +94,12 @@ def resolve_process_family(text: str | None) -> ProcessFamily | None:
 
 class VatParamsBase(BaseModel):
     """Shared shape for SLA and DLP (vat photopolymerization)."""
+    # extra="forbid": pydantic v2's default is "ignore", which would silently
+    # DROP a misspelled ProcessParameter key (e.g. "machine_cost_per_hr"
+    # instead of "machine_cost_per_hour") instead of raising — exactly the
+    # "stray extra key" failure mode this module's docstring claims is
+    # already prevented. It wasn't, until this line.
+    model_config = ConfigDict(extra="forbid")
     layer_height_mm: float
     recoat_s_per_layer: float          # peel + recoat + settle
     resin_cost_per_g: float
@@ -114,6 +120,7 @@ class DLPParams(VatParamsBase):
 class PowderBedParams(BaseModel):
     """Shared shape for SLS and MJF (powder bed fusion) — identical fields,
     different tuned values per family."""
+    model_config = ConfigDict(extra="forbid")
     layer_height_mm: float
     recoat_s_per_layer: float          # powder spread per layer (build-wide)
     build_share_fraction: float        # slice of a packed build this part occupies → time amortization
@@ -125,6 +132,7 @@ class PowderBedParams(BaseModel):
 
 
 class PolyJetParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     layer_height_mm: float
     pass_s_per_layer: float            # print-head pass per layer
     resin_cost_per_g: float            # jetting photopolymer is premium
@@ -136,6 +144,7 @@ class PolyJetParams(BaseModel):
 
 
 class VacuumCastingParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     mold_cost_per_cm3_bbox: float      # silicone volume ≈ bounding box + margin
     mold_base_cost: float              # master prep + pour + cure labor baked in
     mold_lifespan_casts: int
