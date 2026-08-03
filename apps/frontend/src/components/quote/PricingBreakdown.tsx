@@ -72,7 +72,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
     { icon: Package,        label: 'Material Cost',   value: pricing.material_cost,    color: 'text-blue-400' },
     { icon: Clock,          label: 'Machine Time',    value: pricing.machineTime_price, color: 'text-amber-400' },
     { icon: Layers,         label: 'Support Cost',    value: pricing.support_cost,      color: 'text-purple-400' },
-    { icon: Rocket,         label: 'Labor Cost',      value: pricing.labor_cost,        color: 'text-emerald-400' },
+    { icon: Rocket,         label: 'Post-Processing', value: pricing.post_processing_cost, color: 'text-emerald-400' },
     { icon: Percent,        label: 'Margin',          value: pricing.margin_price,      color: 'text-primary' },
   ];
 

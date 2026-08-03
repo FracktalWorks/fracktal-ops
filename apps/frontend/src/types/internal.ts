@@ -42,7 +42,7 @@ export interface InternalPricing {
     material_cost: number;
     machineTime_price: number;
     support_cost: number;
-    labor_cost: number;
+    post_processing_cost: number;
   };
   margin_price: number;
   marginPercent: number;

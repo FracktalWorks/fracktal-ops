@@ -29,6 +29,14 @@ class SlicerInput(BaseModel):
     supportVolumeMm3: float
     infillVolumeMm3: float
     shellVolumeMm3: float
+    # Per-TYPE time breakdown derived from G-code distance/modal-feedrate —
+    # see geometry.py::parse_print_statistics in apps/slicer-service.
+    # Optional/additive plumbing for a future pricing refinement; not yet
+    # consumed by calculate_price()'s cost formula.
+    wallTimeS: Optional[float] = None
+    infillTimeS: Optional[float] = None
+    supportTimeS: Optional[float] = None
+    skirtTimeS: Optional[float] = None
 
 
 class JobConfig(BaseModel):
@@ -50,7 +58,7 @@ class BreakDown(BaseModel):
     material_cost:    float
     machineTime_price: float
     support_cost:     float
-    labor_cost:       float
+    post_processing_cost: float
 
 
 class PriceResponse(BaseModel):
