@@ -260,7 +260,10 @@ async def confirm_order(body: ConfirmOrderRequest):
 
 
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
-async def place_order(body: CheckoutRequest):
+async def place_order(
+    body: CheckoutRequest,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
     """
     If orderId is provided, updates the existing confirmed order to order_placed.
     Otherwise creates a new order (legacy flow).
@@ -338,6 +341,11 @@ async def place_order(body: CheckoutRequest):
                 update_data["projectName"] = body.projectName
             if body.projectId:
                 update_data["projectId"] = body.projectId
+            # Backfill userId if confirm-order didn't set it (e.g. the
+            # customer logged in between confirming and checking out) —
+            # never overwrite an existing link.
+            if current_user and not existing_order.userId:
+                update_data["userId"] = current_user["id"]
 
             order = await db.order.update(
                 where={"id": body.orderId},
@@ -353,6 +361,15 @@ async def place_order(body: CheckoutRequest):
                 data=typing.cast(typing.Any, {
                     "orderNumber":       order_number,
                     "customerId":        customer.id,
+                    # Links the order to the logged-in customer's own
+                    # userId so it shows up in their order history
+                    # (/orders/all scopes strictly by userId for a
+                    # logged-in JWT — never falls back to the ids= param
+                    # in that case). Previously left unset here, so any
+                    # order placed through this direct cart checkout
+                    # (as opposed to the confirm-order flow, which does
+                    # set it) was invisible to its own owner.
+                    "userId":            current_user["id"] if current_user else None,
                     "status":            "placed",
                     "deliveryMethod":    delivery_method_enum,
                     "deliveryCost":      delivery_cost,
