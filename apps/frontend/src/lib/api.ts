@@ -199,6 +199,10 @@ export interface CalculateConfig {
   printerId?: string;
   /** Process id, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting); defaults to FDM */
   processId?: string;
+  /** DFM Printability score 0-100 */
+  dfmScore?: number;
+  /** DFM failure flag (< 50) */
+  isDfmFail?: boolean;
 }
 
 export interface CalculateRequest {

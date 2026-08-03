@@ -51,6 +51,8 @@ class JobConfig(BaseModel):
     quantity: int = Field(default=1, ge=1, le=1000, description="Number of copies")
     printerId: Optional[str] = Field(default=None, description="Printer ID or name — machine cost comes from its costPerHour")
     processId: Optional[str] = Field(default=None, description="Process ID, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting). Defaults to FDM.")
+    dfmScore: Optional[float] = Field(default=None, description="DFM Printability Score (0-100)")
+    isDfmFail: Optional[bool] = Field(default=False, description="True if DFM score < 50")
 
 
 class PriceRequest(BaseModel):
@@ -75,6 +77,8 @@ class PriceResponse(BaseModel):
     marginPercent:  float
     calculatedPrice: float
     minimumApplied:  bool
+    charges:         Optional[list[dict]] = None
+    totalCharges:    Optional[float] = 0.0
     # Additive, optional — real per-process cost detail (e.g. vacuum casting's
     # mold amortization, SLS's powder refresh) that the generic break_down
     # buckets above collapse away. None for FDM; every existing consumer of

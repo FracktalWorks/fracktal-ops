@@ -550,6 +550,8 @@ export function InlinePartCard({
           precisionId,
           quantity,
           processId: selectedProcessKey ?? undefined,
+          dfmScore: dfmScore ?? undefined,
+          isDfmFail: isDfmFail,
         },
       });
 
@@ -1397,12 +1399,15 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* DFM<50 warning — Confirm is disabled, Get Help is the live CTA */}
+              {/* DFM<50 warning banner — Option 2: auto-quote-with-charges */}
               {isDfmFail && (
-                <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
-                  <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
-                  <p className="text-xs text-red-400">
-                    DFM score {dfmScore}/100 — too low to auto-quote. Use <span className="font-semibold">Get Help</span> for manual review.
+                <div className="px-4 py-2.5 bg-amber-500/10 border-t border-b border-amber-500/20 flex flex-col gap-1 text-xs text-amber-400">
+                  <div className="flex items-center gap-2 font-semibold text-amber-300">
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                    DFM Printability Warning (Score: {dfmScore}/100)
+                  </div>
+                  <p className="text-[11px] text-amber-400/90 leading-relaxed pl-6">
+                    High printability risk detected. A mandatory DFM Engineering &amp; Support Surcharge (₹500.00) has been applied to cover custom preparation &amp; support removal. Instant checkout is available.
                   </p>
                 </div>
               )}
@@ -1412,11 +1417,10 @@ export function InlinePartCard({
                 {/* Confirm */}
                 <button
                   onClick={onPlaceOrder}
-                  disabled={!calcResult || isDfmFail}
-                  title={isDfmFail ? `DFM score ${dfmScore}/100 is below the auto-quote threshold — use Get Help instead` : undefined}
+                  disabled={!calcResult}
                   className={cn(
                     'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                    calcResult && !isDfmFail
+                    calcResult
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                       : 'bg-secondary text-muted-foreground cursor-not-allowed'
                   )}

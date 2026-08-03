@@ -188,10 +188,27 @@ def calculate_price(payload: dict) -> dict:
         margin_value = unit_price - cost_price
         margin_pct   = (margin_value / cost_price * 100.0) if cost_price > 0 else 0.0
 
+    # ── 5. DFM Surcharge (Option 2: auto-quote-with-charges) ──────────────
+    dfm_score = config.get("dfmScore")
+    is_dfm_fail = config.get("isDfmFail") or (dfm_score is not None and float(dfm_score) < 50.0)
+    charges = []
+    total_charges = 0.0
+
+    if is_dfm_fail:
+        dfm_surcharge = 500.0
+        score_label = f"{float(dfm_score):.0f}" if dfm_score is not None else "<50"
+        charges.append({
+            "label": "DFM Engineering & Support Surcharge",
+            "description": f"Mandatory preparation & support removal for high printability risk (DFM Score {score_label}/100)",
+            "amount": round(dfm_surcharge, 2)
+        })
+        total_charges += dfm_surcharge
+        unit_price += dfm_surcharge
+
     # ── Total price (quantity) ─────────────────────────────────────────────
     total_price = unit_price * quantity
 
-    # ── 5. Shipping price ──────────────────────────────────────────────────
+    # ── 6. Shipping price ──────────────────────────────────────────────────
     gross_weight_kg  = (filament_grams * _setting("shipping_weight_buffer", SHIPPING_WEIGHT_BUFFER) * quantity) / 1000.0
     shipping_price   = max(gross_weight_kg * _setting("shipping_rate_per_kg", SHIPPING_RATE_PER_KG), _setting("shipping_minimum", SHIPPING_MINIMUM))
 
@@ -210,5 +227,7 @@ def calculate_price(payload: dict) -> dict:
         "marginPercent":   round(margin_pct, 2),
         "calculatedPrice": round(calculated_unit, 2),
         "minimumApplied":  minimum_applied,
+        "charges":         charges,
+        "totalCharges":    round(total_charges, 2),
         "processBreakdown": process_breakdown,
     }
