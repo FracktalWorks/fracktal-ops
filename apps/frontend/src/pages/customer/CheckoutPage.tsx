@@ -2,7 +2,7 @@ import { useEffect, useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
-import { useUIStore } from '@/store/uiStore';
+import { toast } from '@/hooks/use-toast';
 import { useAdminStore } from '@/store/adminStore';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
 import { CreditCard,
@@ -76,7 +76,6 @@ export default function CheckoutPage() {
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
   const { cart, getCartTotal, placeOrderWithCheckout, removeFromCart, clearCart, currentJob } = useCustomerJobStore();
-  const { addNotification } = useUIStore();
   const { infillOptions, precisionOptions } = useAdminStore();
 
   const [fetchedOrder, setFetchedOrder] = useState<any>(null);
@@ -147,10 +146,10 @@ export default function CheckoutPage() {
           }
         } catch (err) {
           console.error('Failed to fetch order', err);
-          addNotification({
-            type: 'error',
+          toast({
             title: 'Error',
-            message: 'Failed to load order details.',
+            description: 'Failed to load order details.',
+            variant: 'destructive',
           });
         } finally {
           setIsFetchingOrder(false);
@@ -158,7 +157,7 @@ export default function CheckoutPage() {
       };
       fetchOrder();
     }
-  }, [orderId, addNotification]);
+  }, [orderId]);
 
   if (!orderId && cart.length === 0) {
     return null;
@@ -347,10 +346,9 @@ export default function CheckoutPage() {
       try {
         const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
         await axios.delete(`${BACKEND_URL}/customers/orders/${orderId}/items/${itemId}`);
-        addNotification({
-          type: 'success',
+        toast({
           title: 'Removed from order',
-          message: `${itemName} was removed successfully.`,
+          description: `${itemName} was removed successfully.`,
         });
         
         // Re-fetch the order to update UI
@@ -360,10 +358,10 @@ export default function CheckoutPage() {
         setIsFetchingOrder(false);
       } catch (error) {
         console.error('Failed to remove item from order:', error);
-        addNotification({
-          type: 'error',
+        toast({
           title: 'Error',
-          message: 'Failed to remove item from the order.',
+          description: 'Failed to remove item from the order.',
+          variant: 'destructive',
         });
       }
       return;
@@ -372,37 +370,34 @@ export default function CheckoutPage() {
     const itemExists = cart.some((item) => item.jobItemId === itemId);
 
     if (!itemExists) {
-      addNotification({
-        type: 'error',
+      toast({
         title: 'Item not found',
-        message: 'This part is no longer in the cart.',
+        description: 'This part is no longer in the cart.',
+        variant: 'destructive',
       });
       return;
     }
 
     removeFromCart(itemId);
-    addNotification({
-      type: 'success',
+    toast({
       title: 'Removed from cart',
-      message: `${itemName} was removed successfully.`,
+      description: `${itemName} was removed successfully.`,
     });
   };
 
   const handleClearCart = () => {
     if (cart.length === 0) {
-      addNotification({
-        type: 'warning',
+      toast({
         title: 'Cart already empty',
-        message: 'There is nothing left to clear.',
+        description: 'There is nothing left to clear.',
       });
       return;
     }
 
     clearCart();
-    addNotification({
-      type: 'info',
+    toast({
       title: 'Cart cleared',
-      message: 'All items were removed from the cart.',
+      description: 'All items were removed from the cart.',
     });
     navigate('/');
   };
@@ -443,10 +438,10 @@ export default function CheckoutPage() {
 
   const handleSubmit = async () => {
     if (!validateForm()) {
-      addNotification({
-        type: 'error',
+      toast({
         title: 'Validation Error',
-        message: 'Please fill in all required fields',
+        description: 'Please fill in all required fields',
+        variant: 'destructive',
       });
       return;
     }
@@ -551,10 +546,9 @@ export default function CheckoutPage() {
       });
 
       if (order || orderId) {
-        addNotification({
-          type: 'success',
+        toast({
           title: 'Order Placed!',
-          message: `Your order ${apiOrder.orderNumber || (order && order.orderNumber) || ''} has been placed successfully`,
+          description: `Your order ${apiOrder.orderNumber || (order && order.orderNumber) || ''} has been placed successfully`,
         });
         if (orderId) clearCart();
         navigate('/orders');
@@ -562,19 +556,19 @@ export default function CheckoutPage() {
       }
 
 
-      addNotification({
-        type: 'error',
+      toast({
         title: 'Error',
-        message: 'Something went wrong while placing the order.',
+        description: 'Something went wrong while placing the order.',
+        variant: 'destructive',
       });
       setIsSubmitting(false);
     } catch (err: any) {
       console.error("Order placement failed:", err);
       const backendError = err.response?.data?.detail || err.message;
-      addNotification({
-        type: 'error',
+      toast({
         title: 'Error',
-        message: backendError || 'Something went wrong while placing the order.',
+        description: backendError || 'Something went wrong while placing the order.',
+        variant: 'destructive',
       });
       setIsSubmitting(false);
     }

@@ -170,3 +170,30 @@ export interface ProcessOption {
   family: string;
   baseMultiplier: number;
 }
+
+// Raw order line-item shape as returned by the backend's
+// /api/customers/orders/* endpoints (GET /all, GET /:id) — shared by
+// InternalOrdersList, InternalDashboard, and InternalOrderDetail so all
+// three read the same fields instead of each declaring its own `any[]`.
+export interface OrderItem {
+  id: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+  fileName?: string;
+  materialName?: string;
+  color?: string;
+  folderPath?: string;
+  processName?: string;
+  jobItem?: {
+    id: string;
+    color?: string;
+    quantity: number;
+    unitPrice: number;
+    totalPrice: number;
+    material?: { name: string };
+    file?: { originalName: string; url?: string };
+    infillOption?: { percent: number };
+    processName?: string;
+  };
+}
