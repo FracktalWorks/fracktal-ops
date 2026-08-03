@@ -340,6 +340,15 @@ class TestTypedProcessParams(unittest.TestCase):
     or crashing deep inside a cost function with a bare KeyError."""
 
     def test_unknown_param_key_raises_validation_error(self):
+        """Regression: an extra/misspelled key ALONE (no other type error to
+        mask it) must raise. Before the fix, pydantic v2's default
+        extra="ignore" silently DROPPED an unrecognized key instead of
+        raising — an admin fixing a typo'd ProcessParameter key (e.g.
+        "machine_cost_per_hr" instead of "machine_cost_per_hour") would see
+        the write succeed with no error, but the quote would keep silently
+        using the OLD default forever, exactly the "wrong number from a
+        stray extra key" failure this module's docstring claims is
+        prevented."""
         from pydantic import ValidationError
         from app.services.process_models import compute_process_costs
 
@@ -349,7 +358,39 @@ class TestTypedProcessParams(unittest.TestCase):
                 geometry={"volumeMm3": 10000.0, "boundingBox": [20.0, 20.0, 50.0]},
                 quantity=1,
                 material={},
-                params_override={"totally_made_up_key": 1.0, "layer_height_mm": None},
+                params_override={"totally_made_up_key": 1.0},
+            )
+
+    def test_typo_d_override_does_not_silently_keep_old_default(self):
+        """Concrete instance of the same bug: an admin intends to override
+        machine_cost_per_hour but typos the key. This must fail loudly, not
+        return a result computed with the untouched code-default rate."""
+        from pydantic import ValidationError
+        from app.services.process_models import compute_process_costs
+
+        with self.assertRaises(ValidationError):
+            compute_process_costs(
+                "sla",
+                geometry={"volumeMm3": 10000.0, "boundingBox": [20.0, 20.0, 50.0]},
+                quantity=1,
+                material={},
+                params_override={"machine_cost_per_hr": 99999.0},
+            )
+
+    def test_null_required_field_still_raises_validation_error(self):
+        """A required field explicitly nulled out (e.g. a bad DB row) must
+        also still be rejected — distinct code path from the extra-key case
+        above, kept as its own regression so neither can mask the other."""
+        from pydantic import ValidationError
+        from app.services.process_models import compute_process_costs
+
+        with self.assertRaises(ValidationError):
+            compute_process_costs(
+                "sla",
+                geometry={"volumeMm3": 10000.0, "boundingBox": [20.0, 20.0, 50.0]},
+                quantity=1,
+                material={},
+                params_override={"layer_height_mm": None},
             )
 
     def test_valid_override_still_works(self):
