@@ -63,6 +63,22 @@ audits: backend, frontend, slicer/DFM re-verification, docs).
       right long-term fix (survives a cleared localStorage, works across
       devices), but the severe "every order to any anonymous visitor" hole
       is closed today.
+      **Follow-up found + fixed 2026-08-03** during a live functional pass:
+      the logged-in-customer branch of `list_orders` scopes strictly by
+      `Order.userId` and never falls back to `ids=` when a JWT is present —
+      and `place_order`'s direct cart-checkout path (used whenever a
+      customer checks out without a prior `confirm-order` call) never set
+      `userId` on the Order it created, only `customerId` (a separate,
+      email-keyed table). Net effect: a logged-in customer using the
+      direct-cart checkout flow could never see their own order in their
+      order history. Not a security regression — cross-account/anonymous
+      access still correctly returns nothing, verified live — just a real
+      visibility bug for the account's own data. Fixed: `place_order` now
+      sets `userId` on both the create and (as a non-overwriting backfill)
+      update paths. Verified live end-to-end against the dev Supabase
+      instance: placed an order as a real logged-in test customer,
+      confirmed `Order.userId` now matches, `GET
+      /api/customers/orders/all` now returns exactly that order.
 - [x] **CRIT-3 (BE).** ✅ Fixed 2026-07-31. Path traversal in
       `upload.py`'s `GET /{filename:path}` local-storage fallback —
       resolved the requested path against the `uploads/` directory and

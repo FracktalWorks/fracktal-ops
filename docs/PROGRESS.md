@@ -9,6 +9,68 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-03 — H1 resolved + live functional-testing pass
+
+**H1 (CuraEngine `speed_print`/`infill_sparse_density` insensitivity) —
+root cause found and fixed**, after two prior sessions of black-box CLI
+testing had run out of runway. Root cause required direct experimentation
+against the raw CuraEngine binary (`docker exec ... CuraEngine slice ...`,
+bypassing `slicer.py` entirely): `infill_sparse_density` never drove the
+toolpath — `fdmprinter.def.json`'s `infill_line_distance` does, via a
+`"value"` formula derived from it, and CuraEngine's CLI resolves that
+formula once at JSON-load time, never recomputing it from a later `-s`
+override of its inputs. Confirmed with `-s infill_sparse_density=0` vs.
+`=100` producing byte-identical G-code at every scope, while `-s
+infill_line_distance=<X>` set directly changed output substantially.
+`slicer.py` now computes `infill_line_distance` itself instead of trusting
+the engine to derive it. Also removed the illegal baked `"value"` locks on
+`speed_print`/`infill_sparse_density` across all 10 non-base `.def.json`
+profiles (real but insufficient by itself). Verified end-to-end through
+the live `/analyze` HTTP endpoint: 10% vs. 80% infill on a 20mm test cube
+now produces print time 3703s → 7730s (previously identical at any
+density). 5 new regression tests (`test_slicer.py`, mock-subprocess,
+asserting CLI args per the PR rubric's own requirement) plus all 17
+existing `test_geometry.py` tests still green.
+
+**Full live functional-testing pass**, run against a confirmed dev/staging
+Supabase instance (not local — the founder confirmed this is safe to
+write-test) with backend + slicer-service + DFM brought up in Docker/uv:
+
+- **Slicer-service**: fixed a live regression where `InlinePartCard.tsx`'s
+  real pricing-determining slice call never sent `materialKey` despite a
+  comment claiming it did (the exact gap `CLAUDE.md`'s Slicer Service
+  section already flagged) — every quote was slicing at PLA's temperature/
+  cooling profile regardless of the customer's selected material.
+- **DFM engine**: verified functionally live — real score (94/100 on a
+  test cube), all 9 checks running and reporting correctly, auto-orient
+  producing 40 physically plausible candidate poses with the
+  base-contact-ratio filter correctly deprioritizing unstable poses.
+- **Admin → price pipeline**: verified live that changing a real Printer's
+  `costPerHour` (Julia 200, 100 → 500) immediately changes the next
+  `/pricing/calculate` result — `machineTime_price` scaled exactly 5×
+  (₹214.72 → ₹1073.61), confirming the admin-config → price path is
+  genuinely live, not cosmetic. Reverted after.
+- **Quotes/orders leak check**: confirmed `GET /api/quotes/` correctly
+  401s unauthenticated (CRIT-1 intact); confirmed `GET
+  /api/customers/orders/all` correctly returns empty for both an
+  unauthenticated caller and a freshly-registered customer with zero
+  orders, despite 57 real orders existing in the DB (CRIT-2 intact, no
+  cross-account leak).
+- **Order flow, end-to-end**: placed a real order via `/api/customers/
+  checkout` as a logged-in test customer — subtotal/tax(18%)/shipping/
+  total all computed correctly (₹3274.20 / ₹589.36 / ₹150 / ₹4013.56).
+  This surfaced a real, previously-undocumented bug: the order was
+  invisible in the customer's own order history afterward. Root-caused and
+  fixed — see the CRIT-2 follow-up note in `TEAM-TASKS.md`. Re-verified
+  live after the fix: the same flow now correctly shows the order.
+
+Test artifacts left in the dev DB (all clearly labeled, safe to delete):
+admin account `claude-test-admin@fracktal.internal`, customer account
+`claude-test-customer@fracktal.internal`, and 2 orders under tracking note
+"CLAUDE FUNCTIONAL TEST ORDER - safe to delete" (order numbers
+`FW-19FC6C3A49D` and `FW-19FC6C81AA5`) — no order-delete endpoint exists
+today, so these need a direct DB cleanup rather than an API call.
+
 ## 2026-08-01 — Multi-agent implementation batch (6 PRs, #59-#64)
 
 First implementation pass on `docs/TEAM-TASKS.md`'s Mid/Low tier, run via
