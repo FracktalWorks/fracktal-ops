@@ -170,6 +170,52 @@ cutting schema migrations against live production data again.
 
 ---
 
+## 👥 Team assignments (2026-08-03)
+
+Assigned by Pavan. Everything below is picked up directly, worked in your
+own branch, and opened as a PR against `main` — review happens on the PR,
+nobody needs to sync up before starting. Ping Pavan only if you hit
+something that needs a product/schema decision (anything under 🔴 HARD
+above, or anything you find that isn't already on this board).
+
+**Backend — mid-level:**
+- **[@ReebanAustrive](https://github.com/ReebanAustrive)** — §B0.5/B0.6
+  (vendored material/printer data reconciliation against Fracktory-5) +
+  §B4 (real per-variant quality profiles) + the `profiles/quality/` not-
+  actually-read gap noted in §E (same area, same PR is fine). Read
+  `.claude/skills/slicer-service/SKILL.md` first — it has the exact
+  candidate files/names already researched.
+- **[@SandhanamK](https://github.com/SandhanamK)** — §B1's backend half
+  (`SliceCache` Prisma table + cache-key logic) + §D1's backend half
+  (`OrderItem` actuals fields + capture endpoint) + §E1.3 (quick check-in
+  with the `backend` branch's author on whether `pricing_configurations`
+  is still relevant). **Sequencing note**: §B1 needs §A1 (below) done
+  first to be meaningful — check with Aniket before starting.
+
+**Frontend — mid-level:**
+- **[@aniketmukherjee-jpg](https://github.com/aniketmukherjee-jpg)** —
+  §A1.3/A1.4/A1.6/A1.7: walk the full customer journey live (upload →
+  configure → Calculate → cart → checkout → order), log and fix every
+  break with console/network/backend-log evidence, screen-record the
+  working result and attach it to the PR. This is the one everyone else's
+  work is downstream of — flag Pavan immediately if A1.6 turns up broken
+  in a way that looks like the CuraEngine `speed_print` mystery (🔴 H1
+  above) rather than a new bug, don't spend time chasing that yourself.
+- **[@Naveenthesparrow](https://github.com/Naveenthesparrow)** — §E4
+  (Vitest + RTL setup, ≥10 tests on the money path) + §B1's frontend half
+  (estimate-vs-measured price badge, once Sandhanam's backend half lands)
+  + §B3 (persist DFM auto-orient through to the real slice — needs §B1
+  merged first).
+
+**Not assigned this round** (needs Pavan first, or needs real data):
+§C (blocked on the 🔴 H2 schema decision) · D2 (needs real shop cost data)
+· D3 (separate `DFM-Engine` repo, holding for a dedicated pass) · E3.1–E3.5
+(Railway dashboard access + a sensitive key rotation — Pavan/OPS only) ·
+E5.3 (blocked on the E5.1/E5.2 product decision) · F3.4/F4.2 (need real
+order data).
+
+---
+
 ## 🟡 MID/LOW — assignable to team (review via PR)
 
 ### §A. Finish customer-flow stabilization (`FE + BE pair`, ~1–2 days)
@@ -220,10 +266,6 @@ cutting schema migrations against live production data again.
 - [ ] B1. Slice-result cache (`SliceCache` Prisma table, sha256 cache key
       over geometry+config, estimate-vs-measured price badge in FE) — needs
       A1 done.
-- [ ] B2. Per-TYPE time split from G-code (modal feedrate integration per
-      `;TYPE:` section → `wallTimeS`/`infillTimeS`/`supportTimeS`); includes
-      the already-decided `labor_cost` → `post_processing_cost` rename
-      (coordinate with every FE consumer of that field name in the same PR).
 - [ ] B3. Persist DFM auto-orient recommendation through to the real slice
       (`InlinePartCard.tsx::handleCalculate` currently sends the
       as-uploaded, unrotated file regardless of what auto-orient
@@ -343,22 +385,6 @@ additions below should target whichever schema wins.*
       update routes, regenerated the Prisma client. **Still open**: the
       real Postgres migration (`prisma db push`) hasn't been run against
       any real database yet — needs someone with DB credentials.
-- [ ] **New (2026-07-31, OPS, small).** `apps/slicer-service` has no
-      `.env.example` at all (`materials.py` reads `PROFILES_DIR` from the
-      environment with nothing documenting it, unlike `apps/dfm`'s own
-      `.env.example`); `docker-compose.yml`'s `slicer-service` block passes
-      no environment at all. Also: wildcard CORS
-      (`allow_origins=["*"]`/methods/headers) in `main.py:15-20` with a
-      literal `# Adjust in production` TODO still in place — not
-      env-configurable, unlike `apps/backend`'s `CORS_ALLOWED_ORIGINS`.
-      Low severity (not a public surface today) but a real unresolved TODO.
-- [ ] **New (2026-07-31, BE, small).** Silent, unlogged exception
-      swallowing in `slicer.py:88-111` — the `try/except Exception: pass`
-      around loading `machine_extruder_trains`/nozzle-size extraction means
-      a malformed printer `.def.json` silently skips extruder-definition
-      loading with zero log output, unlike `main.py`'s analogous path
-      (`logger.exception(...)`). A silently-wrong nozzle size affects line
-      width/flow with no trace in logs — add logging at minimum.
 - [x] **Fixed 2026-08-01 (PR #61).** Dead component subtree —
       `PartCard.tsx`/`ThreeModelViewer.tsx`/`STLModel.tsx`/
       `printabilityTests.ts`/`components/parts/index.ts`/
@@ -383,21 +409,25 @@ additions below should target whichever schema wins.*
 
 ---
 
-## Suggested schedule
+## Suggested schedule (post 2026-08-03 assignment)
+
+All 🚨 CRIT items are done. All remaining work below is assigned per the
+"Team assignments" section above.
 
 | Week | Tasks |
 |---|---|
-| 1 | 🚨 CRIT-1–4 (same day if possible — live PII/write exposure) · §A (finish stabilization + toast fix) · H1 kickoff (you) · H2 sequencing decision (you) |
-| 2 | §B (blocked on H1 resolution for B1/B3's value) · §E hygiene/CI/deploy (parallel, no dependency) |
-| 3 | §C (blocked on H2 schema decision) · §D1 (independent) · §E4 |
-| 4 | §D2/D3 (measurement-bound) · §F (opportunistic) · buffer |
+| 1 | Aniket: §A1 walkthrough (unblocks everyone downstream) · Reeban: §B0.5/B0.6 + §B4 (independent, start immediately) · Naveen: §E4 (independent, start immediately) · Sandhanam: §E1.3 (quick) then start §D1's backend half |
+| 2 | Sandhanam: §B1 backend half (needs §A1 done) · Naveen: §B1 frontend half (needs Sandhanam's backend half) |
+| 3 | Naveen: §B3 (needs §B1 merged) · Sandhanam: finish §D1 |
+| — | H1/H2 (you) — no fixed week, unblocks §B3's real value and all of §C whenever resolved |
 
 ## Dependency map
 
 ```
-CRIT-1–4 ──► independent, no blockers, do first
-H1 (you) ──► B1 ──► B3          H2 (you) ──► C1 ──► C2
-A1 finish ──► everything FE-visible
-E1.3 ──► check against H2 first  E2 ──► protects all merges
-D2 needs real shop numbers (measurement-bound, not code-bound) · D1 independent
+Aniket §A1 ──► Sandhanam §B1(BE) ──► Naveen §B1(FE) ──► Naveen §B3
+Reeban §B0.5/B0.6, §B4 ──► independent, no blockers
+Naveen §E4 ──► independent, no blockers
+Sandhanam §D1 ──► independent (schema is additive, doesn't touch H2's conflict area)
+H1 (you) ──► real value of §B3/B1's "is this slice actually accurate" question
+H2 (you) ──► unblocks §C entirely
 ```
