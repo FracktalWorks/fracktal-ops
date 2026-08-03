@@ -109,7 +109,7 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
     breakdown: {
       materialCost: Math.round(result.material_cost),
       printingCost: Math.round(result.machineTime_price),
-      finishingCost: Math.round(result.support_cost + result.labor_cost),
+      finishingCost: Math.round(result.support_cost + result.post_processing_cost),
     },
     estimatedDays: Math.ceil(volumeCm3 / 50) + 2,
   };

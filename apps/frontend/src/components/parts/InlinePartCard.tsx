@@ -533,6 +533,7 @@ export function InlinePartCard({
         layerHeight: resolvedLayerHeight,
         qualityType: resolvedQualityType,
         supportEnabled: true,
+        materialKey: selectedMaterial?.name,
       });
 
       setSlicerResult(analysis);
@@ -1296,10 +1297,10 @@ export function InlinePartCard({
                       <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
                     </div>
                   )}
-                  {calcResult.labor_cost > 0 && (
+                  {calcResult.post_processing_cost > 0 && (
                     <div className="flex justify-between text-muted-foreground">
                       <span>Finishing & Setup</span>
-                      <span className="font-mono text-foreground">₹{calcResult.labor_cost.toFixed(2)}</span>
+                      <span className="font-mono text-foreground">₹{calcResult.post_processing_cost.toFixed(2)}</span>
                     </div>
                   )}
                   {calcResult.margin_price > 0 && (

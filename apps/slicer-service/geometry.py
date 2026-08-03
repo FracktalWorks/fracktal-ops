@@ -104,14 +104,51 @@ def parse_print_statistics(
     mass_grams = filament_volume_mm3 * density_g_per_mm3
     filament_grams = mass_grams  # kept for backward compatibility
 
-    # --- Parse G-code for layer count and extrusion breakdown ---
+    # --- Parse G-code for layer count, extrusion breakdown, and per-TYPE time ---
+    #
+    # ;TYPE: → bucket mapping (CuraEngine feature-type labels seen in the wild):
+    #   WALL-OUTER, WALL-INNER, SKIN                -> "SHELL" (wall bucket)
+    #   FILL                                        -> "INFILL"
+    #   SUPPORT, SUPPORT-INTERFACE                  -> "SUPPORT"
+    #   SKIRT, BRIM                                 -> "SKIRT" (its own bucket —
+    #       previously had NO explicit handling at all, so a ;TYPE:SKIRT line
+    #       matched none of the if/elif branches below and left `current_state`
+    #       unchanged, silently misattributing skirt/brim extrusion+time into
+    #       whatever type happened to be active before it (reported failure
+    #       mode: high brim_line_count materials inflating SUPPORT numbers).
+    #   anything else (PRIME-TOWER, unrecognized labels, or moves before the
+    #       first ;TYPE: comment at all) -> folded into the wall/"SHELL"
+    #       bucket, since it's typically prime/travel overhead, not a distinct
+    #       cost center worth its own bucket.
+    #
+    # Time-per-type is derived from the G-code itself (CuraEngine's stdout log
+    # only reports one aggregate print time): the modal feedrate F persists
+    # across G0/G1 moves until explicitly changed, so for every move we know
+    # the commanded speed even on lines that omit F. time_s = distance / F
+    # (F is mm/min) accumulated into whichever bucket is active when the move
+    # executes. This is an approximation (no acceleration/jerk modeling, same
+    # as any G-code-only time estimate) but is internally consistent and lets
+    # pricing reason about "how much of this print is support vs. shell" —
+    # something the single aggregate printTimeSeconds cannot answer.
     layers = 0
     support_extrusion_mm = 0.0
     infill_extrusion_mm = 0.0
     shell_extrusion_mm = 0.0
 
+    wall_time_s = 0.0
+    infill_time_s = 0.0
+    support_time_s = 0.0
+    skirt_time_s = 0.0
+
     current_state = None
     max_e = 0.0
+
+    # Modal machine state for the time split: F (feedrate, mm/min) and the
+    # last-commanded X/Y/Z persist across lines until explicitly overwritten.
+    current_feedrate = 0.0
+    pos_x = 0.0
+    pos_y = 0.0
+    pos_z = 0.0
 
     if Path(gcode_path).exists():
         with open(gcode_path, 'r', encoding='utf-8') as f:
@@ -121,16 +158,47 @@ def parse_print_statistics(
                     layers += 1
                 elif line.startswith(';TYPE:'):
                     type_str = line[6:].strip().upper()
-                    if "SUPPORT" in type_str:
+                    if "SKIRT" in type_str or "BRIM" in type_str:
+                        current_state = "SKIRT"
+                    elif "SUPPORT" in type_str:
                         current_state = "SUPPORT"
                     elif "FILL" in type_str:
                         current_state = "INFILL"
                     elif "WALL" in type_str or "SKIN" in type_str:
                         current_state = "SHELL"
-                elif line.startswith('G1 '):
+                    else:
+                        current_state = "SHELL"  # unrecognized type -> fold into wall bucket
+                elif line.startswith('G1 ') or line.startswith('G0 '):
                     parts = line.split()
+                    new_x, new_y, new_z = pos_x, pos_y, pos_z
+                    moved_x = moved_y = moved_z = False
                     for part in parts[1:]:
-                        if part.startswith('E'):
+                        axis = part[0]
+                        if axis == 'X':
+                            try:
+                                new_x = float(part[1:])
+                                moved_x = True
+                            except ValueError:
+                                pass
+                        elif axis == 'Y':
+                            try:
+                                new_y = float(part[1:])
+                                moved_y = True
+                            except ValueError:
+                                pass
+                        elif axis == 'Z':
+                            try:
+                                new_z = float(part[1:])
+                                moved_z = True
+                            except ValueError:
+                                pass
+                        elif axis == 'F':
+                            try:
+                                current_feedrate = float(part[1:])
+                            except ValueError:
+                                pass
+                        elif axis == 'E' and line.startswith('G1 '):
+                            # Extrusion tracking (G0 travel moves never extrude).
                             try:
                                 current_e = float(part[1:])
                                 if current_e > max_e:
@@ -140,11 +208,39 @@ def parse_print_statistics(
                                         support_extrusion_mm += delta_e
                                     elif current_state == "INFILL":
                                         infill_extrusion_mm += delta_e
-                                    elif current_state == "SHELL":
+                                    else:
+                                        # SHELL and SKIRT both feed the shell/wall
+                                        # volume bucket — no separate skirt volume
+                                        # field is exposed today, but this at
+                                        # least stops skirt volume from leaking
+                                        # into SUPPORT/INFILL as it silently did
+                                        # before this fix.
                                         shell_extrusion_mm += delta_e
                             except ValueError:
                                 pass
-                            break
+
+                    # Time = distance / modal feedrate, attributed to whichever
+                    # ;TYPE: section is active for this move (this deliberately
+                    # includes G0 travel moves — CuraEngine's own per-feature
+                    # time reporting counts the travel-to-start-point move as
+                    # part of that feature's section too).
+                    if current_feedrate > 0:
+                        dx = new_x - pos_x if moved_x else 0.0
+                        dy = new_y - pos_y if moved_y else 0.0
+                        dz = new_z - pos_z if moved_z else 0.0
+                        distance_mm = math.sqrt(dx * dx + dy * dy + dz * dz)
+                        if distance_mm > 0:
+                            segment_time_s = (distance_mm / current_feedrate) * 60.0
+                            if current_state == "SUPPORT":
+                                support_time_s += segment_time_s
+                            elif current_state == "INFILL":
+                                infill_time_s += segment_time_s
+                            elif current_state == "SKIRT":
+                                skirt_time_s += segment_time_s
+                            else:
+                                wall_time_s += segment_time_s
+
+                    pos_x, pos_y, pos_z = new_x, new_y, new_z
                 elif line.startswith('G92 '):
                     parts = line.split()
                     for part in parts[1:]:
@@ -168,5 +264,12 @@ def parse_print_statistics(
         "layers": int(layers),
         "supportVolumeMm3": float(support_volume_mm3),
         "infillVolumeMm3": float(infill_volume_mm3),
-        "shellVolumeMm3": float(shell_volume_mm3)
+        "shellVolumeMm3": float(shell_volume_mm3),
+        # Per-TYPE time breakdown, derived from G-code distance/modal-feedrate
+        # (see mapping comment above) — additive plumbing for future pricing
+        # refinement, not yet consumed by pricing_engine.py's cost formula.
+        "wallTimeS": float(wall_time_s),
+        "infillTimeS": float(infill_time_s),
+        "supportTimeS": float(support_time_s),
+        "skirtTimeS": float(skirt_time_s),
     }

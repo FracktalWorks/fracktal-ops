@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
+import type { OrderItem } from '@/types/internal';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -35,7 +36,7 @@ interface Order {
   totalAmount: number;
   placedAt: string;
   customer: { name: string; company?: string } | null;
-  items: any[];
+  items: OrderItem[];
 }
 
 const orderStatusColors: Record<string, string> = {

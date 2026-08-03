@@ -12,6 +12,14 @@ class SlicerOutput(BaseModel):
     supportVolumeMm3: float
     infillVolumeMm3: float
     shellVolumeMm3: float
+    # Per-TYPE time breakdown derived from G-code distance/modal-feedrate —
+    # see the mapping comment in geometry.py::parse_print_statistics.
+    # Additive plumbing for future pricing refinement; not yet consumed by
+    # pricing_engine.py's cost formula.
+    wallTimeS: float = 0.0
+    infillTimeS: float = 0.0
+    supportTimeS: float = 0.0
+    skirtTimeS: float = 0.0
 
 class GeometryOutput(BaseModel):
     volumeMm3: float

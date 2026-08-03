@@ -5,10 +5,10 @@ Each AM/manufacturing process has genuinely different cost physics — a single
 formula with fudge factors is how quotes drift from reality. Every model here
 computes the same four cost components from first principles for its process:
 
-    material_cost      what is consumed (resin / powder / filament / casting PU)
-    machine_cost       occupancy time × the machine's hourly rate
-    support_cost       process-specific (powder-bed processes have NONE)
-    labor_cost         setup + post-processing touch time
+    material_cost         what is consumed (resin / powder / filament / casting PU)
+    machine_cost          occupancy time × the machine's hourly rate
+    support_cost          process-specific (powder-bed processes have NONE)
+    post_processing_cost  setup + post-processing touch time
 
 FDM is NOT here — it stays in pricing_engine.py because it is the only process
 backed by a real CuraEngine slice (measured time/mass). The models below are
@@ -274,7 +274,7 @@ def _vat_model(family: ProcessFamily, geometry: dict, quantity: int, material: d
         "material_cost": part_g * rate,
         "machine_cost": hours * p["machine_cost_per_hour"],
         "support_cost": support_g * rate,
-        "labor_cost": p["post_process_labor"] / max(quantity, 1),
+        "post_processing_cost": p["post_process_labor"] / max(quantity, 1),
         "mass_grams": part_g + support_g,
         "print_time_hours": hours,
     }
@@ -301,7 +301,7 @@ def _powder_bed_model(family: ProcessFamily, geometry: dict, quantity: int, mate
         "material_cost": consumed_g * rate,
         "machine_cost": hours * p["machine_cost_per_hour"],
         "support_cost": 0.0,   # the powder bed IS the support — a real SLS/MJF advantage
-        "labor_cost": p["post_process_labor"] / max(quantity, 1),
+        "post_processing_cost": p["post_process_labor"] / max(quantity, 1),
         "mass_grams": part_g,
         "print_time_hours": hours,
     }
@@ -327,7 +327,7 @@ def _polyjet_model(geometry: dict, quantity: int, material: dict, p: dict) -> di
         "material_cost": part_g * rate,
         "machine_cost": hours * p["machine_cost_per_hour"],
         "support_cost": support_g * p["support_cost_per_g"],
-        "labor_cost": p["post_process_labor"] / max(quantity, 1),
+        "post_processing_cost": p["post_process_labor"] / max(quantity, 1),
         "mass_grams": part_g + support_g,
         "print_time_hours": hours,
     }
@@ -352,7 +352,7 @@ def _vacuum_casting_model(geometry: dict, quantity: int, material: dict, p: dict
         "material_cost": part_g * rate,
         "machine_cost": p["cast_cycle_hours"] * p["machine_cost_per_hour"],
         "support_cost": 0.0,
-        "labor_cost": p["labor_per_cast"] + mold_per_unit,  # mold amortization rides labor
+        "post_processing_cost": p["labor_per_cast"] + mold_per_unit,  # mold amortization rides post-processing
         "mass_grams": part_g,
         "print_time_hours": p["cast_cycle_hours"],
     }

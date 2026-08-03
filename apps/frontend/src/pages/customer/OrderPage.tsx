@@ -6,7 +6,6 @@ import {
   Package,
   Truck,
   Clock,
-  Download,
   Mail,
   Phone,
   MapPin,
@@ -339,18 +338,6 @@ export default function OrderPage() {
                 )}
               </div>
             )}
-          </div>
-
-          {/* Actions */}
-          <div className="card-industrial p-5 space-y-3">
-            <button className="w-full btn-secondary">
-              <Download className="h-4 w-4" />
-              Download Invoice
-            </button>
-            <button className="w-full btn-secondary">
-              <Mail className="h-4 w-4" />
-              Email Confirmation
-            </button>
           </div>
         </div>
       </div>

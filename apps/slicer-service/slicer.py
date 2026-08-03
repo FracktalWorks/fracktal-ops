@@ -1,7 +1,10 @@
+import logging
 import subprocess
 import tempfile
 import os
 from fastapi import HTTPException
+
+logger = logging.getLogger("uvicorn")
 
 # Maps printer ID to the global quality profile directory name.
 # CuraEngine inherits from a parent definition; the quality profiles
@@ -108,7 +111,17 @@ def slice_object(stl_path: str, config: dict) -> dict:
                         "-s", f"line_width={nozzle_size}"
                     ]
         except Exception:
-            pass
+            # A malformed/unexpected printer .def.json (missing metadata keys,
+            # bad JSON, unreadable extruder file, etc.) used to fail this
+            # entirely silently — no -j extruder flags and no nozzle-size
+            # overrides would be added, and the caller would have no idea
+            # why. Log it so a bad printer definition shows up in the
+            # service's own logs instead of just quietly slicing wrong.
+            logger.exception(
+                f"Failed to parse extruder trains / nozzle size from printer "
+                f"definition '{printer_def_path}' — continuing without "
+                f"per-extruder defs or a nozzle-size override."
+            )
 
     # Load the global quality profile so CuraEngine uses the same speed/layer
     # settings as the Fracktory GUI, which gives a much closer time estimate.

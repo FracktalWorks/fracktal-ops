@@ -11,7 +11,7 @@ export interface PricingBreakdown {
   material_cost: number;
   machineTime_price: number;
   support_cost: number;
-  labor_cost: number;
+  post_processing_cost: number;
   margin_price: number;
   marginPercent: number;
   unit_price: number;
@@ -51,5 +51,14 @@ export interface SlicerAnalysisResult {
     supportVolumeMm3: number;
     infillVolumeMm3: number;
     shellVolumeMm3: number;
+    /**
+     * Per-TYPE time breakdown derived from G-code distance/modal-feedrate
+     * (wall/shell, infill, support, skirt+brim). Optional — plumbing for a
+     * future pricing refinement, not yet consumed by the cost formula.
+     */
+    wallTimeS?: number;
+    infillTimeS?: number;
+    supportTimeS?: number;
+    skirtTimeS?: number;
   };
 }

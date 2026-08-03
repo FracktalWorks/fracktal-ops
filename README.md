@@ -200,3 +200,52 @@ see `docs/TEAM-TASKS.md`'s Hard section.
 ## License
 
 MIT © Fracktal Works
+
+---
+
+## Local development
+
+### Prerequisites
+
+- Node.js >= 18, npm >= 9 (frontend)
+- Python >= 3.11, [uv](https://docs.astral.sh/uv/) (backend, dfm, slicer-service)
+- `apps/dfm` submodule checked out: `git submodule update --init --recursive`
+  (only needed if you're working on DFM checks locally — see `CLAUDE.md`'s
+  "Submodule mechanics" section)
+- Docker Desktop running, if you need the real CuraEngine slicing path (see
+  below) rather than the degraded bare `uv run` slicer-service
+
+### One command
+
+```powershell
+./scripts/dev.ps1
+```
+
+This checks ports 8001 (backend), 8002 (slicer-service), 8006 (dfm), 8080
+(frontend) for anything already listening, reports what it finds (prompting
+before killing anything — pass `-Force` to skip the prompt), then starts each
+service that isn't already running as its own background PowerShell job and
+prints a health-matrix summary once they're up. It returns control to your
+terminal immediately; use `Get-Job` / `Receive-Job -Name dev-<service>` /
+`Stop-Job -Name dev-<service>` to inspect or stop individual services
+afterwards.
+
+### Common failure modes
+
+- **Slicer-service prints/slices look wrong or the process errors on
+  startup**: the real CuraEngine binary this service wraps is only unpacked
+  and wired up inside its Docker image (`apps/slicer-service/Dockerfile`) —
+  running it bare via `uv run uvicorn` (what `dev.ps1` does) is dev-only and
+  degraded. Use `docker compose up slicer-service` instead if you need real
+  slicing behavior, not just the API shape.
+- **Port 8080 (frontend) is reported as "in use" but you don't remember
+  starting it**: a previous `npm run dev` / Vite process is very likely still
+  alive in the background (Vite doesn't always exit cleanly when a terminal
+  is closed). `dev.ps1` will show you the owning PID — kill it (or re-run
+  with `-Force`) before starting a fresh one.
+- **A service starts but its health check reports "down"**: check for a
+  missing `.env` file in that app's directory first (`apps/backend`,
+  `apps/slicer-service`, `apps/dfm` each expect their own `.env`, none of
+  which are committed) — a missing `DATABASE_URL` etc. will make `backend`
+  fail to boot even though `uv run uvicorn` appears to start. Check job
+  output with `Receive-Job -Name dev-<service>` for the actual error.

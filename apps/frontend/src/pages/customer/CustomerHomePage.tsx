@@ -3,7 +3,6 @@ import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useAdminStore } from '@/store/adminStore';
-import { useUIStore } from '@/store/uiStore';
 import { useProjectStore } from '@/store/projectStore';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
@@ -82,7 +81,6 @@ export default function CustomerHomePage() {
   const jobItems = currentJob?.items || [];
 
   const { materials, processes, infillOptions, precisionOptions, fetchConfigurations } = useAdminStore();
-  const { addNotification } = useUIStore();
   const {
     projects,
     addProject,

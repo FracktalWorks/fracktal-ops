@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useProjectStore, type SavedProject } from '@/store/projectStore';
 import { useCustomerJobStore } from '@/store/customerJobStore';
-import { useUIStore } from '@/store/uiStore';
+import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import {
   FolderOpen,
@@ -32,7 +32,6 @@ import {
 function ProjectCard({ project }: { project: SavedProject }) {
   const navigate = useNavigate();
   const { updateProject, removeProject, deleteFromBackend, setActiveSessionProject } = useProjectStore();
-  const { addNotification } = useUIStore();
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState(project.name);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
@@ -48,7 +47,7 @@ function ProjectCard({ project }: { project: SavedProject }) {
   const handleDelete = async () => {
     await deleteFromBackend(project.id);
     removeProject(project.id);
-    addNotification({ type: 'success', title: 'Project removed', message: project.name });
+    toast({ title: 'Project removed', description: project.name });
   };
 
   const handleEditConfig = (e: React.MouseEvent) => {
@@ -61,10 +60,10 @@ function ProjectCard({ project }: { project: SavedProject }) {
     e.stopPropagation();
 
     if (!project.items || project.items.length === 0) {
-      addNotification({
-        type: 'error',
+      toast({
         title: 'Empty Project',
-        message: 'This project has no parts to order. Please upload parts first.',
+        description: 'This project has no parts to order. Please upload parts first.',
+        variant: 'destructive',
       });
       return;
     }
@@ -72,21 +71,21 @@ function ProjectCard({ project }: { project: SavedProject }) {
     const allPriced = project.items.every(i => i.totalPrice && i.totalPrice > 0);
 
     if (project.status === 'ordered' || project.status === 'needs_help' || project.status === 'in_review') {
-      addNotification({
-        type: 'error',
+      toast({
         title: 'Action Not Allowed',
-        message: project.status === 'ordered'
+        description: project.status === 'ordered'
           ? 'This project has already been ordered.'
           : 'This project is currently under review by our support team.',
+        variant: 'destructive',
       });
       return;
     }
 
     if (!allPriced && project.status !== 'quoted') {
-      addNotification({
-        type: 'error',
+      toast({
         title: 'Incomplete Configuration',
-        message: 'Please calculate prices for all parts before placing an order.',
+        description: 'Please calculate prices for all parts before placing an order.',
+        variant: 'destructive',
       });
       return;
     }
@@ -173,10 +172,9 @@ function ProjectCard({ project }: { project: SavedProject }) {
 
     // Navigate to checkout
     navigate('/checkout');
-    addNotification({
-      type: 'success',
+    toast({
       title: 'Proceeding to checkout',
-      message: `Loaded ${project.name} parts into your cart.`,
+      description: `Loaded ${project.name} parts into your cart.`,
     });
   };
 

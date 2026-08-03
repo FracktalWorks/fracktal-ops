@@ -51,7 +51,7 @@ class TestDefaults(unittest.TestCase):
             "margin_price", "marginPercent", "calculatedPrice", "minimumApplied",
         ):
             self.assertIn(key, result)
-        for key in ("material_cost", "machineTime_price", "support_cost", "labor_cost"):
+        for key in ("material_cost", "machineTime_price", "support_cost", "post_processing_cost"):
             self.assertIn(key, result["break_down"])
 
 
@@ -68,12 +68,12 @@ class TestMaterialOverrides(unittest.TestCase):
         self.assertEqual(low_margin["marginPercent"], 5.0)
         self.assertEqual(high_margin["marginPercent"], 80.0)
 
-    def test_price_per_area_override_changes_labor_cost(self):
+    def test_price_per_area_override_changes_post_processing_cost(self):
         cheap = calculate_price(make_payload(resolvedMaterial={"pricePerArea": 0.001}))
         expensive = calculate_price(make_payload(resolvedMaterial={"pricePerArea": 1.0}))
         self.assertLess(
-            cheap["break_down"]["labor_cost"],
-            expensive["break_down"]["labor_cost"],
+            cheap["break_down"]["post_processing_cost"],
+            expensive["break_down"]["post_processing_cost"],
         )
 
     def test_printer_cost_per_hour_override_changes_machine_cost(self):
