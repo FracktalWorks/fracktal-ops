@@ -533,6 +533,7 @@ export function InlinePartCard({
         layerHeight: resolvedLayerHeight,
         qualityType: resolvedQualityType,
         supportEnabled: true,
+        materialKey: selectedMaterial?.name,
       });
 
       setSlicerResult(analysis);

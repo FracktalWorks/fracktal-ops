@@ -112,36 +112,53 @@ and the full customer/internal app flow:
 
 ### H1. CuraEngine `speed_print` / `infill_sparse_density` insensitivity (was B0.7)
 
-Exhaustively tested across every settings-scope theory (general/scene,
-`-e0` extruder, per-mesh after `-l`, explicit `infill_extruder_nr=0`) — none
-made a difference, even though `support_enable` (same `settable_per_mesh`
-metadata as `infill_sparse_density`) responds correctly from plain `-e0`
-scope. A real version mismatch was found and ruled out as a red herring
-(vendored `CuraEngine 5.5.0` vs. Fracktory-5's real `5.9.2` — worth fixing
-regardless, but not this bug's cause, since the actual `layer_height`/
-`material_bed_temperature` scope bug was found and fixed separately by
-reading CuraEngine's own `--help` text on `-g` semantics).
+✅ **Root cause found and fixed 2026-08-03**, verified against the real
+CuraEngine binary (not just the API wrapper) and end-to-end through the
+live `/analyze` HTTP endpoint.
 
-**One untested lead** (2026-07-28): `julia_basic.def.json` bakes
-`speed_print` in as a forced `"value"` formula (always recomputed, not a
-`"default_value"` fallback) — if CuraEngine resolves a definition's own
-`"value"` formula *after* CLI `-s` overrides, that would silently discard
-the quality profile's speed override regardless of scope. Concrete next
-step: slice the same STL at two different `-s speed_print=` values and
-diff the actual per-move `F` values in the output G-code (not just
-`printTimeSeconds`) to see whether the CLI value reaches the toolpath at
-all. `infill_sparse_density` has no equivalent baked `"value"` in
-`julia_basic.def.json`, so this lead may only explain half the bug — check
-the other Julia SKU `.def.json` files for the same pattern before assuming
-it's the whole answer.
+**Root cause**: every Julia/Volterra/Snowflake/Twin-Dragon `.def.json`
+baked `speed_print` and `infill_sparse_density` as forced `"value"`
+formulas (constants — `"value": "50"`, `"value": "20"`) instead of plain
+`"default_value"`. That part matched the old suspicion above. But fixing
+*only* that turned out insufficient — direct testing against the raw
+CuraEngine binary (`docker exec ... /app/bin/CuraEngine slice ...`, bypassing
+slicer.py entirely) showed `-s infill_sparse_density=0` vs. `=100` still
+producing **byte-identical G-code**, in every scope (global/`-e0`/mesh).
 
-**Why this is reserved, not delegated**: two rounds of CLI-level
-experimentation already ran out of runway; the next step is either
-CuraEngine source-level debugging or a direct line to the Fracktory team
-who get correct infill-sensitive results through the desktop GUI — not
-more black-box CLI trial and error. **This blocks trusting B1–B4 below** —
-every FDM quote today may not actually reflect the customer's infill/
-layer-height/quality selection.
+The real mechanism: `infill_sparse_density` doesn't drive the toolpath
+directly — `fdmprinter.def.json`'s own `infill_line_distance` setting does,
+via a `"value"` formula that derives it *from* `infill_sparse_density`.
+CuraEngine's CLI resolves that formula **once, at JSON-load time** — it
+never recomputes a `"value"`-formula setting from a later `-s` override of
+its inputs. Confirmed conclusively: `-s infill_line_distance=<X>` set
+*directly* changed print time/mass substantially; overriding its input
+(`infill_sparse_density`) never did, at any value, on any scope.
+`speed_print`'s downstream child speeds (`speed_wall`, `speed_infill`, etc.)
+have the identical structural problem, but in practice **no live caller
+ever passes `speedPrint`** — real quotes get their wall/infill speeds from
+the quality profile's `.inst.cfg` (flat literal numbers, not formulas), so
+that half of the bug, while now fully explained, wasn't actually affecting
+customer-facing prices. `infillPercent` *is* always passed by every real
+quote, so that was the one silently wrong number in every FDM quote.
+
+**Fix**: `apps/slicer-service/slicer.py` now computes `infill_line_distance`
+itself (same formula CuraEngine uses for the `grid` pattern, forced
+explicitly so it doesn't depend on whatever pattern a given machine's
+`.def.json` happens to bake) and passes it straight through via `-s`,
+instead of trusting the engine to derive it. All 10 non-base `.def.json`
+files had their illegal `speed_print`/`infill_sparse_density` `"value"`
+locks removed too, so both are at least correctly overridable now even
+though only infill needed the deeper fix.
+**Verified**: 20mm test cube, 10% vs. 80% infill — print time 3703s → 7730s,
+mass 3.9g → 8.8g (previously byte-identical at any density). 5 new
+regression tests in `apps/slicer-service/test_slicer.py` (mock-subprocess,
+asserting the CLI args per the PR rubric's own requirement for `slicer.py`
+changes) + all 17 existing `test_geometry.py` tests still green.
+Also fixed in the same pass: `InlinePartCard.tsx`'s real pricing-determining
+slice call never sent `materialKey` despite a comment claiming it did
+(the exact gap CLAUDE.md's Slicer Service section already flagged) — now
+does, so material choice affects print temperature/cooling too, not just
+mass.
 
 ### H2. Reconcile the pricing/schema architecture against the founder's spec
 

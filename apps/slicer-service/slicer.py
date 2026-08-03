@@ -84,6 +84,7 @@ def slice_object(stl_path: str, config: dict) -> dict:
     ]
 
     # Load extruder definitions (required for multi-extruder printers and correct nozzle limits)
+    nozzle_size = 0.4
     if os.path.exists(printer_def_path):
         try:
             with open(printer_def_path, 'r', encoding='utf-8') as f:
@@ -134,14 +135,29 @@ def slice_object(stl_path: str, config: dict) -> dict:
 
     # material_print_temperature IS settable_per_extruder:true (unlike
     # material_bed_temperature above), so extruder scope is correct for it.
-    # infill_sparse_density is extruder-scoped here too — this is where it's
-    # always lived; it's still unresolved as of 2026-07-16 despite testing
-    # every scope CuraEngine's CLI supports (general/extruder/mesh, with and
-    # without explicit infill_extruder_nr) — see TEAM-TASKS.md B0.7. Left
-    # here rather than moved, since moving it did not fix it either.
     print_temp = config.get('printTemperature') or 200
+
+    # Root cause found 2026-08-03 (H1, TEAM-TASKS.md): infill_sparse_density
+    # never reached the toolpath, at ANY scope, because CuraEngine's CLI
+    # resolves a "value"-formula setting (fdmprinter.def.json's
+    # infill_line_distance = f(infill_sparse_density, infill_line_width,
+    # infill_pattern)) exactly once, at JSON-load time — it does not
+    # recompute the formula from a later -s override of its inputs.
+    # Confirmed empirically: -s infill_sparse_density=0 vs =100 produced
+    # byte-identical G-code; -s infill_line_distance=<value> directly
+    # changed print time/mass substantially. So we compute the derived
+    # setting ourselves (same formula CuraEngine uses for the 'grid'
+    # pattern, forced explicitly here so the result doesn't depend on
+    # whatever pattern a given machine's .def.json happens to bake) and
+    # pass it straight through instead of trusting the engine to derive it.
+    infill_percent = float(config['infillPercent'])
+    infill_line_distance = (
+        0 if infill_percent <= 0 else round((nozzle_size * 100) / infill_percent * 2, 3)
+    )
     cmd += [
-        "-s", f"infill_sparse_density={config['infillPercent']}",
+        "-s", f"infill_sparse_density={infill_percent}",
+        "-s", "infill_pattern=grid",
+        "-s", f"infill_line_distance={infill_line_distance}",
         "-s", f"material_print_temperature={print_temp}",
     ]
     

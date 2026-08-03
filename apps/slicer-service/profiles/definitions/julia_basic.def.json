@@ -127,7 +127,6 @@
             "default_value": "grid"
         },
         "infill_sparse_density": {
-            "value": "20",
             "default_value": 20
         },
         "jerk_enabled": {
@@ -294,8 +293,7 @@
             "default_value": 30
         },
         "speed_print": {
-            "value": "50",
-            "default_value": 60
+            "default_value": 50
         },
         "speed_support_bottom": {
             "value": "speed_support_interface/2 if int(support_interface_extruder_nr) == 1 else speed_support_interface",
