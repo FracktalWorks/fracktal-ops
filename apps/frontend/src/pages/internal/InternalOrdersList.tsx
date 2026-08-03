@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Package, Filter, AlertCircle } from 'lucide-react';
 import { getAuthHeaders } from '@/lib/api';
@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { StatCard } from '@/components/dashboard/StatCard';
+import type { OrderItem } from '@/types/internal';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -28,13 +29,24 @@ interface Order {
     company?: string;
     phone?: string;
   } | null;
-  items: any[];
+  items: OrderItem[];
 }
+
+const STATUS_LABELS: Record<string, string> = {
+  placed: 'Placed',
+  confirmed: 'Confirmed',
+  in_production: 'In Production',
+  quality_check: 'Quality Check',
+  ready: 'Ready',
+  shipped: 'Shipped',
+  delivered: 'Delivered',
+};
 
 export default function InternalOrdersList() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>('all');
 
   useEffect(() => {
     const fetchOrders = async () => {
@@ -54,6 +66,16 @@ export default function InternalOrdersList() {
     };
     fetchOrders();
   }, []);
+
+  const statusesPresent = useMemo(
+    () => Array.from(new Set(orders.map((o) => o.status))),
+    [orders]
+  );
+
+  const filteredOrders = useMemo(
+    () => (statusFilter === 'all' ? orders : orders.filter((o) => o.status === statusFilter)),
+    [orders, statusFilter]
+  );
 
   const columns: DataTableColumn<Order>[] = [
     {
@@ -86,7 +108,7 @@ export default function InternalOrdersList() {
       header: 'Process',
       render: (order) =>
         order.items.length > 0
-          ? Array.from(new Set(order.items.map((i: any) => i.processName || i.jobItem?.process?.name || 'FDM'))).join(', ')
+          ? Array.from(new Set(order.items.map((i) => i.processName || i.jobItem?.processName || 'FDM'))).join(', ')
           : 'FDM',
     },
     {
@@ -94,7 +116,7 @@ export default function InternalOrdersList() {
       header: 'Material',
       render: (order) =>
         order.items.length > 0
-          ? Array.from(new Set(order.items.map((i: any) => i.materialName || i.jobItem?.material?.name || '—'))).join(', ')
+          ? Array.from(new Set(order.items.map((i) => i.materialName || i.jobItem?.material?.name || '—'))).join(', ')
           : '—',
     },
     {
@@ -102,13 +124,13 @@ export default function InternalOrdersList() {
       header: 'Color',
       render: (order) =>
         order.items.length > 0
-          ? Array.from(new Set(order.items.map((i: any) => i.color || i.jobItem?.color || '—'))).join(', ')
+          ? Array.from(new Set(order.items.map((i) => i.color || i.jobItem?.color || '—'))).join(', ')
           : '—',
     },
     {
       key: 'qty',
       header: 'Qty',
-      render: (order) => order.items?.reduce((sum: number, i: any) => sum + (i.quantity || 1), 0) || 0,
+      render: (order) => order.items?.reduce((sum, i) => sum + (i.quantity || 1), 0) || 0,
     },
     {
       key: 'total',
@@ -144,10 +166,22 @@ export default function InternalOrdersList() {
         title="Orders"
         subtitle="Track and manage production orders"
         actions={
-          <button className="btn-secondary">
-            <Filter className="h-4 w-4" />
-            Filter
-          </button>
+          <div className="relative">
+            <Filter className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="btn-secondary appearance-none pl-9 pr-3"
+              aria-label="Filter orders by status"
+            >
+              <option value="all">All statuses</option>
+              {statusesPresent.map((status) => (
+                <option key={status} value={status}>
+                  {STATUS_LABELS[status] || status}
+                </option>
+              ))}
+            </select>
+          </div>
         }
       />
 
@@ -172,11 +206,11 @@ export default function InternalOrdersList() {
       {!error && (
         <DataTable
           columns={columns}
-          data={orders}
+          data={filteredOrders}
           getRowKey={(o) => o.id}
           loading={loading}
           loadingMessage="Loading orders..."
-          emptyMessage="No orders yet"
+          emptyMessage={statusFilter === 'all' ? 'No orders yet' : `No ${STATUS_LABELS[statusFilter] || statusFilter} orders`}
           searchPlaceholder="Search orders..."
           searchKeys={(o) => [o.orderNumber, o.customer?.name, o.customer?.company, o.status]}
         />

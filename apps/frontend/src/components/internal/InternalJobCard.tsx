@@ -308,9 +308,9 @@ export function InternalJobCard({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">labor</span>
+                  <span className="text-slate-500">post-processing</span>
                   <span className="text-emerald-400">
-                    ₹{item.pricing.breakdown.labor_cost}
+                    ₹{item.pricing.breakdown.post_processing_cost}
                   </span>
                 </div>
                 <div className="flex justify-between pt-1 border-t border-slate-700">

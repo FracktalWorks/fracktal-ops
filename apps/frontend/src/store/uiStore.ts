@@ -32,22 +32,11 @@ interface UIState {
     onConfirm?: () => void;
   };
   filePreviewModal: ModalState & { fileUrl?: string; fileName?: string };
-  
-  // Notifications
-  notifications: Notification[];
-  
+
   // Loading states
   isUploading: boolean;
   uploadProgress: number;
   isCalculating: boolean;
-}
-
-interface Notification {
-  id: string;
-  type: 'success' | 'error' | 'warning' | 'info';
-  title: string;
-  message?: string;
-  duration?: number;
 }
 
 interface UIActions {
@@ -75,11 +64,6 @@ interface UIActions {
   openFilePreview: (fileUrl: string, fileName: string) => void;
   closeFilePreview: () => void;
   
-  // Notifications
-  addNotification: (notification: Omit<Notification, 'id'>) => void;
-  removeNotification: (id: string) => void;
-  clearNotifications: () => void;
-  
   // Loading states
   setUploading: (isUploading: boolean, progress?: number) => void;
   setCalculating: (isCalculating: boolean) => void;
@@ -95,9 +79,7 @@ export const useUIStore = create<UIState & UIActions>((set) => ({
   
   confirmModal: { isOpen: false },
   filePreviewModal: { isOpen: false },
-  
-  notifications: [],
-  
+
   isUploading: false,
   uploadProgress: 0,
   isCalculating: false,
@@ -127,20 +109,6 @@ export const useUIStore = create<UIState & UIActions>((set) => ({
   openFilePreview: (fileUrl, fileName) =>
     set({ filePreviewModal: { isOpen: true, fileUrl, fileName } }),
   closeFilePreview: () => set({ filePreviewModal: { isOpen: false } }),
-
-  // Notifications
-  addNotification: (notification) =>
-    set((state) => ({
-      notifications: [
-        ...state.notifications,
-        { ...notification, id: crypto.randomUUID() },
-      ],
-    })),
-  removeNotification: (id) =>
-    set((state) => ({
-      notifications: state.notifications.filter((n) => n.id !== id),
-    })),
-  clearNotifications: () => set({ notifications: [] }),
 
   // Loading states
   setUploading: (isUploading, progress = 0) => set({ isUploading, uploadProgress: progress }),

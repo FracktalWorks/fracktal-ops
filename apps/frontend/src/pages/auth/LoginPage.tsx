@@ -2,14 +2,13 @@ import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
 import { loginUser } from '@/lib/api';
-import { useUIStore } from '@/store/uiStore';
+import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 export default function LoginPage() {
   const navigate = useNavigate();
   const setCredentials = useAuthStore((state) => state.setCredentials);
-  const { addNotification } = useUIStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,10 +22,9 @@ export default function LoginPage() {
       const data = await loginUser({ email, password });
       setCredentials(data.access_token, data.user);
       
-      addNotification({
+      toast({
         title: 'Login Successful',
-        message: `Welcome back, ${data.user.name}!`,
-        type: 'success',
+        description: `Welcome back, ${data.user.name}!`,
       });
       
       // Redirect based on user role
@@ -37,10 +35,10 @@ export default function LoginPage() {
         navigate('/');
       }
     } catch (err: any) {
-      addNotification({
+      toast({
         title: 'Login Failed',
-        message: err.response?.data?.detail || 'Invalid email or password.',
-        type: 'error',
+        description: err.response?.data?.detail || 'Invalid email or password.',
+        variant: 'destructive',
       });
     } finally {
       setIsLoading(false);

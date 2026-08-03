@@ -5,10 +5,10 @@ Each AM/manufacturing process has genuinely different cost physics — a single
 formula with fudge factors is how quotes drift from reality. Every model here
 computes the same four cost components from first principles for its process:
 
-    material_cost      what is consumed (resin / powder / filament / casting PU)
-    machine_cost       occupancy time × the machine's hourly rate
-    support_cost       process-specific (powder-bed processes have NONE)
-    labor_cost         setup + post-processing touch time
+    material_cost         what is consumed (resin / powder / filament / casting PU)
+    machine_cost          occupancy time × the machine's hourly rate
+    support_cost          process-specific (powder-bed processes have NONE)
+    post_processing_cost  setup + post-processing touch time
 
 FDM is NOT here — it stays in pricing_engine.py because it is the only process
 backed by a real CuraEngine slice (measured time/mass). The models below are
@@ -47,7 +47,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Type
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from prisma.enums import ProcessFamily
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -94,6 +94,12 @@ def resolve_process_family(text: str | None) -> ProcessFamily | None:
 
 class VatParamsBase(BaseModel):
     """Shared shape for SLA and DLP (vat photopolymerization)."""
+    # extra="forbid": pydantic v2's default is "ignore", which would silently
+    # DROP a misspelled ProcessParameter key (e.g. "machine_cost_per_hr"
+    # instead of "machine_cost_per_hour") instead of raising — exactly the
+    # "stray extra key" failure mode this module's docstring claims is
+    # already prevented. It wasn't, until this line.
+    model_config = ConfigDict(extra="forbid")
     layer_height_mm: float
     recoat_s_per_layer: float          # peel + recoat + settle
     resin_cost_per_g: float
@@ -114,6 +120,7 @@ class DLPParams(VatParamsBase):
 class PowderBedParams(BaseModel):
     """Shared shape for SLS and MJF (powder bed fusion) — identical fields,
     different tuned values per family."""
+    model_config = ConfigDict(extra="forbid")
     layer_height_mm: float
     recoat_s_per_layer: float          # powder spread per layer (build-wide)
     build_share_fraction: float        # slice of a packed build this part occupies → time amortization
@@ -125,6 +132,7 @@ class PowderBedParams(BaseModel):
 
 
 class PolyJetParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     layer_height_mm: float
     pass_s_per_layer: float            # print-head pass per layer
     resin_cost_per_g: float            # jetting photopolymer is premium
@@ -136,6 +144,7 @@ class PolyJetParams(BaseModel):
 
 
 class VacuumCastingParams(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     mold_cost_per_cm3_bbox: float      # silicone volume ≈ bounding box + margin
     mold_base_cost: float              # master prep + pour + cure labor baked in
     mold_lifespan_casts: int
@@ -265,7 +274,7 @@ def _vat_model(family: ProcessFamily, geometry: dict, quantity: int, material: d
         "material_cost": part_g * rate,
         "machine_cost": hours * p["machine_cost_per_hour"],
         "support_cost": support_g * rate,
-        "labor_cost": p["post_process_labor"] / max(quantity, 1),
+        "post_processing_cost": p["post_process_labor"] / max(quantity, 1),
         "mass_grams": part_g + support_g,
         "print_time_hours": hours,
     }
@@ -292,7 +301,7 @@ def _powder_bed_model(family: ProcessFamily, geometry: dict, quantity: int, mate
         "material_cost": consumed_g * rate,
         "machine_cost": hours * p["machine_cost_per_hour"],
         "support_cost": 0.0,   # the powder bed IS the support — a real SLS/MJF advantage
-        "labor_cost": p["post_process_labor"] / max(quantity, 1),
+        "post_processing_cost": p["post_process_labor"] / max(quantity, 1),
         "mass_grams": part_g,
         "print_time_hours": hours,
     }
@@ -318,7 +327,7 @@ def _polyjet_model(geometry: dict, quantity: int, material: dict, p: dict) -> di
         "material_cost": part_g * rate,
         "machine_cost": hours * p["machine_cost_per_hour"],
         "support_cost": support_g * p["support_cost_per_g"],
-        "labor_cost": p["post_process_labor"] / max(quantity, 1),
+        "post_processing_cost": p["post_process_labor"] / max(quantity, 1),
         "mass_grams": part_g + support_g,
         "print_time_hours": hours,
     }
@@ -343,7 +352,7 @@ def _vacuum_casting_model(geometry: dict, quantity: int, material: dict, p: dict
         "material_cost": part_g * rate,
         "machine_cost": p["cast_cycle_hours"] * p["machine_cost_per_hour"],
         "support_cost": 0.0,
-        "labor_cost": p["labor_per_cast"] + mold_per_unit,  # mold amortization rides labor
+        "post_processing_cost": p["labor_per_cast"] + mold_per_unit,  # mold amortization rides post-processing
         "mass_grams": part_g,
         "print_time_hours": p["cast_cycle_hours"],
     }
