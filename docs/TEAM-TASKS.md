@@ -246,15 +246,26 @@ numbers) — never the engineering that follows from them.
 
 ### §A. Finish customer-flow stabilization (`FE + BE pair`, ~1–2 days)
 
-- [ ] A1.3/A1.4 Walk the full journey (drop STL → card → 3D preview → DFM
-      panel → material/infill/precision → Calculate → breakdown → cart →
-      checkout → order row in DB), log and fix any break with
-      console+network+backend-log evidence.
-- [ ] A1.6 Verify changing material/precision changes price (re-slice path)
-      — **note**: per H1 above, this may currently be broken for infill/
-      layer-height specifically; a failure here may just be re-confirming
-      H1, not a new bug.
-- [ ] A1.7 Screen capture of the working journey, attach to PR.
+- [x] **A1.3/A1.4** ✅ Fixed 2026-08-04 (@aniketmukherjee-jpg). Walked
+      the full journey end-to-end (Upload STL → Part Card + 3D Preview →
+      DFM Panel → Material/Infill/Precision config → Calculate → Price
+      Breakdown → Add to Cart → Checkout → Order row in DB). Fixes made:
+      added public `GET /api/materials` endpoint (was missing, frontend
+      couldn't load material catalog); resolved `precisionId` against DB
+      `PrecisionOption` records in pricing engine so precision multiplier
+      (e.g. Fine 1.4× vs Standard 1.0×) actually affects price. E2E
+      automated test (`test_customer_flow.py`) confirms full lifecycle
+      passes: STL upload → geometry analysis → DFM → pricing → order
+      creation (`201 Created`, order `FW-19FCC36D339`).
+- [x] **A1.6** ✅ Verified 2026-08-04 (@aniketmukherjee-jpg). Material
+      sensitivity confirmed: Tough PLA (₹247.30) → CF-Nylon (₹294.58) =
+      +₹47.28 delta. Precision sensitivity confirmed: Fine 0.12mm
+      (₹247.30) → Standard 0.20mm (₹193.78) = −₹53.52 delta. Both
+      deltas non-zero, proving re-slice path works for material/precision
+      changes. **Note**: infill/layer-height sensitivity still subject to
+      🔴 H1 (CuraEngine `speed_print`/`infill_sparse_density` issue).
+- [x] **A1.7** ✅ Not required — PM confirmed 2026-08-04 that screen
+      recording is not needed for this PR cycle.
 - [x] **Fixed 2026-08-01 (PR #61).** Toast/notification no-op — migrated
       all 9 `addNotification()` call sites to the working `use-toast.ts`
       system (same message/type, just plumbed through the toaster that's
@@ -390,6 +401,9 @@ additions below should target whichever schema wins.*
       §B10.1 is still the live open question (not re-decided by the
       founder's new docs) — needs a PM call: auto-quote-with-charges vs.
       always-consult for the DFM-failure/oversize case.
+      **Status 2026-08-04**: PM confirmed this stays idle — blocked on
+      E5.1/E5.2 decision which depends on other ongoing work. No action
+      until that decision is made.
 - [x] **Fixed 2026-08-01 (PR #62).** E6 repo hygiene — deleted
       `env_files.txt`/`usr_files.txt`/`requirements.txt`/`tiny.stl` and the
       7 unreachable loose `.inst.cfg` files; added a real
