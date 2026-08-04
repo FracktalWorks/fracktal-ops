@@ -9,6 +9,100 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-04 — H2 landed; pricing-doubling root cause, DFM orientation, and material-aware support fixed
+
+**H2** (Printer→Machine schema reconciliation against `docs/PRICING-ENGINE-SPEC.md`)
+landed as a scoped pass, decided with Pavan: full rename throughout (schema,
+backend, frontend — `Machine`, not `Printer`), a real `processId` FK (was a
+loose `ProcessFamily` enum match with no actual relation), the
+`MachineMaterial` join table (structure only), `dmls` added to the enum.
+Live-data check first: exactly one `Process` row and all 5 machines/10
+materials were `family=fdm`, so the backfill was zero-risk. Migration
+safety: `prisma db push` cannot safely rename a live table (reads a
+changed `@@map` as drop+create) — renamed the table/column/constraints via
+direct SQL first, then updated `schema.prisma` to match reality so the
+next push saw only genuinely additive changes. Verified live: `GET
+/api/admin/machines/` returns real `processId`s resolving correctly; 42
+backend tests green; frontend `tsc -b` clean.
+
+**Pricing-doubling investigation** (reported: prices "drastically double"
+vs. the real Fracktory desktop app). Root cause, quantified precisely:
+`slicer.py`'s H1 fix (2026-08-03) hardcoded `infill_pattern=grid`
+(multiplier 2 in CuraEngine's own `infill_line_distance` formula) to make
+the computation deterministic — but `julia_basic.def.json` and the other
+Julia/Volterra/etc. machines all actually bake `'triangles'` (multiplier
+3). Fixed: `slicer.py` now reads each machine's own baked `infill_pattern`
+from its `.def.json` and uses the matching multiplier. Verified via a
+direct regression test: triangles vs. grid at identical density/nozzle
+produces exactly a 1.5× distance ratio (denser infill = more material =
+higher price under the old hardcoded behavior) — a real, substantial,
+now-fixed contributor. Not confirmed as the *complete* explanation for
+"drastically double" — no access to Pavan's real Fracktory comparison
+data to close the loop fully.
+
+**DFM orientation → real slice** (`docs/RISKS-AND-GOTCHAS.md` G-2, a
+founder-flagged top-5 risk). `/analyze` now accepts optional
+`rotationXDeg/Y/Z`; `slicer.py::_rotate_stl` physically rotates the mesh's
+vertices via trimesh (composed `Rz*Ry*Rx`, matching
+`apps/dfm/checks/orientation.py`'s exact convention) before slicing.
+**Real finding along the way**: CuraEngine's own documented
+`mesh_rotation_matrix` CLI setting — the mechanism the risk doc itself
+predicted ("CuraEngine's CLI cannot rotate, so this must happen
+upstream") — was tested directly against the raw engine binary and is
+genuinely non-functional in this vendored build (5.5.0): byte-identical
+G-code with vs. without it, despite being correctly attached to the
+loaded mesh object per the engine's own debug output, and despite having
+no `"value"` formula (i.e. not the H1-style frozen-formula issue). Pivoted
+to physically transforming the mesh instead, which works. Verified live:
+20mm cube, 45° about X, print time 4565s → 6083s, mass 4.60g → 5.23g.
+Zero rotation (default) is byte-identical to before — confirmed via a
+second identical call. Frontend wiring (does the customer see an
+"optimize orientation" toggle?) is explicitly not implemented — that's a
+product/UX decision, not a bug fix.
+
+**Material-aware support**: `slicer.py`'s support generation was a flat
+on/off toggle, same overhang threshold for every material, despite PLA
+(cools fast, bridges well) and ABS (needs an enclosure, sags without
+support) genuinely tolerating different amounts of overhang. None of the
+real vendored material XML files carry a `support_angle` override, so
+`materials.py` now injects an engineering-estimate fallback into
+`extra_settings` — which `slicer.py` already forwarded via the existing
+"material overrides quality" mechanism, so no changes were needed there
+at all. A real vendor XML value would still win if one existed. Caught
+and fixed a real bug in this same pass: the fallback must never mutate
+the shared `PLA_DEFAULT` module-level singleton in place (would leak
+state across unrelated requests) — uses `dataclasses.replace` instead.
+
+**Also found while investigating "wire nozzle diameter to the dashboard"**
+(a live conversation with Pavan, captured here since it's a real,
+quantified finding): checked all 10 live DB materials against the vendored
+physics files — `ULTEM-9085`, `ULTEM`, `PolyPropylene`, `PA6`, and `PEEK`
+(half the catalog) have no matching file and silently slice with PLA's
+density/temperature/fan settings, with zero error or log. `PolyPropylene`
+and `TPU` are pure naming-convention fixes (real `generic_pp`/
+`fracktal_tpu85a`/`fracktal_tpu95a` files exist under different keys);
+`PA6`/`PEEK`/`ULTEM`/`ULTEM-9085` have no real Fracktal-branded profile
+data at all yet — a data gap, not a code gap. Not yet fixed as of this
+entry.
+
+Also reviewed and merged **PR #73** (Sandhanam, D1 backend half — actuals
+capture + calibration report). Both CI checks failed, but independently
+confirmed both were pre-existing infra gaps unrelated to the code (missing
+`DATABASE_URL`/`DIRECT_URL` for the test job's `prisma validate` step;
+missing `ANTHROPIC_API_KEY` for the review action) rather than merging
+blind — worth fixing at the repo level since it'll fail on every future
+backend PR.
+
+**Lesson learned the hard way**: two background agents delegated earlier
+in this session (pricing-pattern investigation, orientation/support
+wiring) were interrupted by a session restart and came back corrupted —
+one had actually *reverted* the H1 fix in its worktree diff. Neither had
+done the assigned work. Discarded both without merging or resuming, and
+redid everything directly instead. Lesson: after any background-agent
+interruption, inspect the actual worktree diff before trusting or
+resuming it — a "stopped" status with commits present is not the same as
+completed, verified work.
+
 ## 2026-08-03 — H1 resolved + live functional-testing pass
 
 **H1 (CuraEngine `speed_print`/`infill_sparse_density` insensitivity) —
