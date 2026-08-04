@@ -180,6 +180,23 @@ async def calculate_price_endpoint(request: PriceRequest):
             "costPerHour": printer_match.costPerHour,
         }
 
+    # Resolve precision level option (DB precisionoption lookup by UUID, label, or keyword)
+    resolved_precision = None
+    precision_ref = request.config.precisionId
+    if precision_ref:
+        precisions = await db.precisionoption.find_many(where={"isActive": True})
+        prec_match = next(
+            (p for p in precisions if p.id == precision_ref or p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
+            None,
+        )
+        if prec_match:
+            resolved_precision = {
+                "id": prec_match.id,
+                "label": prec_match.label,
+                "multiplier": prec_match.multiplier,
+                "layerHeightMm": prec_match.layerHeightMm,
+            }
+
     payload = request.model_dump()
     if resolved_material:
         payload["resolvedMaterial"] = resolved_material
@@ -187,6 +204,8 @@ async def calculate_price_endpoint(request: PriceRequest):
         payload["resolvedPrinter"] = resolved_printer
     if resolved_process:
         payload["resolvedProcess"] = resolved_process
+    if resolved_precision:
+        payload["resolvedPrecision"] = resolved_precision
     # DB-configured engine settings + process params (cached; falls back to
     # the engine's code defaults if config is empty/unavailable).
     payload["resolvedConfig"] = await engine_config.get_config()

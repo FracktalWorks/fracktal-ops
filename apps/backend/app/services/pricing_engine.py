@@ -72,16 +72,19 @@ def calculate_price(payload: dict) -> dict:
         return float(val) if val is not None else default
 
     # ── Resolve lookups ────────────────────────────────────────────────────
-    precision_id = config.get("precisionId", "standard")
-    quantity     = max(int(config.get("quantity", 1)), 1)
-
     material = payload.get("resolvedMaterial", {})
     printer  = payload.get("resolvedPrinter", {})
 
-    precision_mul = _setting(
-        f"precision_factor_{precision_id}",
-        PRECISION_FACTORS.get(precision_id, 1.0),
-    )
+    precision_info = payload.get("resolvedPrecision") or {}
+    if precision_info and "multiplier" in precision_info:
+        precision_mul = float(precision_info["multiplier"])
+    else:
+        precision_id = config.get("precisionId", "standard")
+        precision_mul = _setting(
+            f"precision_factor_{precision_id}",
+            PRECISION_FACTORS.get(precision_id, 1.0),
+        )
+    quantity = max(int(config.get("quantity", 1)), 1)
 
     # ── Pull per-material pricing variables (material override → engine
     #    setting → code default) ────────────────────────────────────────────
