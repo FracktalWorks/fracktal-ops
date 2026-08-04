@@ -22,7 +22,7 @@ model Material {
   marginPercent      Float?
   pricePerArea       Float?
   startupCostBase    Float?
-  printerCostPerHour Float?
+  machineCostPerHour Float?
   // Which process this material is used with (one family per row — a resin
   // is SLA/DLP, a filament is FDM, etc). Defaults to fdm since every
   // existing row today is a real FDM material; enforced going forward via
@@ -31,6 +31,7 @@ model Material {
   jobItems           JobItem[]
   quoteLineItems     QuoteLineItem[]
   dfmRules           DfmRule[]
+  machineMaterials   MachineMaterial[]
 
   @@map("materials")
 }
@@ -49,6 +50,7 @@ model Process {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   quoteLineItems QuoteLineItem[]
+  machines       Machine[]
 
   @@map("processes")
 }
@@ -146,7 +148,7 @@ model PostProcessingCharge {
   @@map("post_processing_charges")
 }
 
-model Printer {
+model Machine {
   id             String          @id @default(uuid()) @db.Uuid
   name           String
   model          String
@@ -156,15 +158,42 @@ model Printer {
   nozzleSizeMm   Float
   costPerHour    Float
   isAvailable    Boolean         @default(true)
-  // Which process this machine actually runs — one family per printer (a
+  // Which process this machine actually runs — one family per machine (a
   // physical machine is always one process type). Defaults to fdm since
   // every existing row today is a real FDM machine.
   family         ProcessFamily   @default(fdm)
+  // FK to the actual Process row this machine belongs to (H2 reconciliation,
+  // 2026-08-03) — previously only the matching `family` enum value linked a
+  // machine to a process, with no real relation; two Process rows could
+  // share a family with no way to tell which one a given machine ran under.
+  processId      String          @db.Uuid
+  process        Process         @relation(fields: [processId], references: [id])
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   quoteLineItems QuoteLineItem[]
+  machineMaterials MachineMaterial[]
 
-  @@map("printers")
+  @@map("machines")
+}
+
+// Which materials a given machine can run, with optional per-pair rate
+// overrides (H2 reconciliation, 2026-08-03, docs/PRICING-ENGINE-SPEC.md
+// §4.2). Table only in this pass — CRUD routes/UI and wiring into
+// pricing_engine.py's resolution chain are follow-up work (TEAM-TASKS.md
+// §C1/§C2), not part of this schema-shape reconciliation.
+model MachineMaterial {
+  id                  String   @id @default(uuid()) @db.Uuid
+  machineId           String   @db.Uuid
+  materialId          String   @db.Uuid
+  machine             Machine  @relation(fields: [machineId], references: [id])
+  material            Material @relation(fields: [materialId], references: [id])
+  costPerHourOverride Float?
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([machineId, materialId])
+  @@map("machine_materials")
 }
 
 model InfillOption {
@@ -389,12 +418,12 @@ model OrderItem {
 }
 
 model QuoteLineItem {
-  id               String      @id @default(uuid()) @db.Uuid
-  customerId       String?     @db.Uuid
-  orderId          String?     @db.Uuid
-  materialId       String?     @db.Uuid
-  processId        String?     @db.Uuid
-  printerId        String?     @db.Uuid
+  id               String       @id @default(uuid()) @db.Uuid
+  customerId       String?      @db.Uuid
+  orderId          String?      @db.Uuid
+  materialId       String?      @db.Uuid
+  processId        String?      @db.Uuid
+  machineId        String?      @db.Uuid
   color            String?
   quantity         Int         @default(1)
   supportType      SupportType @default(none)
@@ -414,12 +443,12 @@ model QuoteLineItem {
   taxAmount        Float       @default(0)
   shippingPrice    Float       @default(150)
   internalNotes    String?
-  createdAt        DateTime    @default(now())
-  customer         Customer?   @relation(fields: [customerId], references: [id])
-  material         Material?   @relation(fields: [materialId], references: [id])
-  order            Order?      @relation(fields: [orderId], references: [id])
-  printer          Printer?    @relation(fields: [printerId], references: [id])
-  process          Process?    @relation(fields: [processId], references: [id])
+  createdAt        DateTime     @default(now())
+  customer         Customer?    @relation(fields: [customerId], references: [id])
+  material         Material?    @relation(fields: [materialId], references: [id])
+  order            Order?       @relation(fields: [orderId], references: [id])
+  machine          Machine?     @relation(fields: [machineId], references: [id])
+  process          Process?     @relation(fields: [processId], references: [id])
   // Lets a quote be raised against a Project (a "needs_help" lead) as well as
   // against an Order — the two are separate customer-facing entry points into
   // the same internal quoting flow.
@@ -492,6 +521,11 @@ enum ProcessFamily {
   mjf
   polyjet
   vacuum_casting
+  // Added 2026-08-03 (H2 reconciliation, docs/PRICING-ENGINE-SPEC.md) —
+  // quote-on-request only per the spec, no auto-priced cost model in
+  // process_models.py yet. Adding the enum value unblocks admins creating
+  // a DMLS Process/Machine row; real DMLS costing is separate follow-up work.
+  dmls
 }
 
 model Project {

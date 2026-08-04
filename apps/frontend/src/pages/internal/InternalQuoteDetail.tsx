@@ -19,7 +19,7 @@ interface QuoteItem {
   createdAt: string;
   material: { name: string } | null;
   process: { name: string } | null;
-  printer: { name: string } | null;
+  machine: { name: string } | null;
   quantity: number;
   supportType: string;
   supportDensity?: number;

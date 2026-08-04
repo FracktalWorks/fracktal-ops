@@ -9,6 +9,188 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-04 — H2 landed; pricing-doubling root cause, DFM orientation, and material-aware support fixed
+
+**H2** (Printer→Machine schema reconciliation against `docs/PRICING-ENGINE-SPEC.md`)
+landed as a scoped pass, decided with Pavan: full rename throughout (schema,
+backend, frontend — `Machine`, not `Printer`), a real `processId` FK (was a
+loose `ProcessFamily` enum match with no actual relation), the
+`MachineMaterial` join table (structure only), `dmls` added to the enum.
+Live-data check first: exactly one `Process` row and all 5 machines/10
+materials were `family=fdm`, so the backfill was zero-risk. Migration
+safety: `prisma db push` cannot safely rename a live table (reads a
+changed `@@map` as drop+create) — renamed the table/column/constraints via
+direct SQL first, then updated `schema.prisma` to match reality so the
+next push saw only genuinely additive changes. Verified live: `GET
+/api/admin/machines/` returns real `processId`s resolving correctly; 42
+backend tests green; frontend `tsc -b` clean.
+
+**Pricing-doubling investigation** (reported: prices "drastically double"
+vs. the real Fracktory desktop app). Root cause, quantified precisely:
+`slicer.py`'s H1 fix (2026-08-03) hardcoded `infill_pattern=grid`
+(multiplier 2 in CuraEngine's own `infill_line_distance` formula) to make
+the computation deterministic — but `julia_basic.def.json` and the other
+Julia/Volterra/etc. machines all actually bake `'triangles'` (multiplier
+3). Fixed: `slicer.py` now reads each machine's own baked `infill_pattern`
+from its `.def.json` and uses the matching multiplier. Verified via a
+direct regression test: triangles vs. grid at identical density/nozzle
+produces exactly a 1.5× distance ratio (denser infill = more material =
+higher price under the old hardcoded behavior) — a real, substantial,
+now-fixed contributor. Not confirmed as the *complete* explanation for
+"drastically double" at the time this was written — closed the loop the
+same day, see the dedicated entry below.
+
+---
+
+## 2026-08-04 (same day, later) — real Fracktory-vs-our-app slicing comparison, on real customer STL files
+
+Pavan pointed at the real, installed Fracktory 5.9.13 desktop app
+(`C:\Program Files\Fracktory 5.9.13`) and 3 real STL files
+(`laptop-stand.stl`, `Stanford_Bunny.stl`, `caliper.stl`) and asked for the
+exact parameter values that produce a given price, so it could be checked
+against our own app — directly the missing half of the "prices drastically
+double" investigation above (that entry explicitly said it lacked this
+data). Found the desktop app bundles its own `CuraEngine.exe` directly
+(version 5.9.2 — newer than our vendored 5.5.0), so it could be driven by
+CLI exactly like `apps/slicer-service/slicer.py` does, no GUI automation
+needed.
+
+**Method**: sliced all 3 files through the real `CuraEngine.exe`, using the
+real `julia_250` printer definition (closest real machine to our
+`julia_basic`, which per §B0.5 has no exact upstream equivalent) and the
+real default material (`fracktal_plapluss_175`, PLA+, 205°C/60°C, density
+1.24 g/cm³), across 7 configs each: baseline (0.4mm nozzle/20% infill/
+Normal quality), infill 10%/50%, quality High (0.15mm)/Coarse (0.4mm),
+nozzle 0.25mm/0.6mm. Ran the identical files through our own
+`apps/slicer-service` (rebuilt container, closest printer `julia_basic`,
+material `pla` — 190°C, since we don't carry a `plapluss` profile — see
+§B0.5/B0.6) at matched settings. One real engine quirk hit along the way:
+the real 5.9.2 binary errors `Trying to retrieve setting with no value
+given: roofing_layer_count` unless it's forced explicitly via `-s`, even
+though its own def.json default is a literal `0` — forced it to unblock
+slicing, unrelated to anything being measured.
+
+**Raw results** (`print time` / `mass`, real Fracktory vs. our app):
+
+| File | Config | Real time | Our time | Time ratio | Real mass | Our mass | Mass ratio |
+|---|---|---|---|---|---|---|---|
+| laptop-stand | baseline (20% infill, Normal, 0.4mm) | 16066s | 22967s | 1.43× | 56.51g | 57.16g | 1.01× |
+| laptop-stand | infill 10% | 13429s | 19260s | 1.43× | 44.57g | 44.95g | 1.01× |
+| laptop-stand | infill 50% | 23797s | 31419s | 1.32× | 91.05g | 91.48g | 1.00× |
+| laptop-stand | quality High (0.15mm) | 20101s | 29161s | 1.45× | 54.44g | 54.80g | 1.01× |
+| laptop-stand | quality Coarse/Fast (0.4mm real vs 0.3mm ours — not exact) | 10009s | 16650s | 1.66× | 64.81g | 61.28g | 0.95× |
+| laptop-stand | nozzle 0.25mm | 18921s | 27078s | 1.43× | 69.96g | 70.63g | 1.01× |
+| laptop-stand | nozzle 0.6mm | 14425s | 20044s | 1.39× | 48.79g | 49.25g | 1.01× |
+| Stanford_Bunny | baseline | 27924s | 49994s | 1.79× | 103.74g | 104.51g | 1.01× |
+| Stanford_Bunny | infill 10% | 21882s | 46741s | 2.14× | 73.07g | 73.40g | 1.00× |
+| Stanford_Bunny | infill 50% | 45277s | 64357s | 1.42× | 195.75g | 196.70g | 1.00× |
+| Stanford_Bunny | quality High | 33671s | 64148s | 1.91× | 98.72g | 99.77g | 1.01× |
+| Stanford_Bunny | quality Coarse/Fast | 19221s | 36382s | 1.89× | 124.48g | 114.76g | 0.92× |
+| Stanford_Bunny | nozzle 0.25mm | 34634s | 55228s | 1.59× | 140.61g | 141.59g | 1.01× |
+| Stanford_Bunny | nozzle 0.6mm | 24105s | 48021s | 1.99× | 83.26g | 83.78g | 1.01× |
+| caliper | baseline | 1502s | 3697s | 2.46× | 2.73g | 2.69g | 0.99× |
+| caliper | infill 10% | 1448s | 3460s | 2.39× | 2.65g | 2.60g | 0.98× |
+| caliper | infill 50% | 1581s | 4118s | 2.60× | 2.98g | 2.96g | 0.99× |
+| caliper | quality High | 1910s | 4709s | 2.47× | 2.60g | 2.61g | 1.00× |
+| caliper | quality Coarse/Fast | 850s | 2603s | 3.06× | 3.01g | 2.82g | 0.94× |
+| caliper | nozzle 0.25mm | 1351s | 3862s | 2.86× | 2.82g | 2.79g | 0.99× |
+| caliper | nozzle 0.6mm | 1474s | 3460s | 2.35× | 2.65g | 2.60g | 0.98× |
+
+(bounding boxes sanity-checked via trimesh first, to rule out a units-scale
+artifact: laptop-stand 224×80×35mm, Stanford_Bunny ~108mm cube, caliper
+12×16×37mm — all physically reasonable, not a meters-vs-mm mixup.)
+
+**Conclusion**: mass is correct (0.5–8% agreement, mostly ~1%) — the
+density/volume pipeline is sound. **Print time is not** — overestimated
+1.3×–3.06× across every single config, and the ratio gets *worse* as the
+part gets smaller (caliper 2.3×–3.06×, laptop-stand 1.3×–1.66×, bunny
+1.4×–2.1×). This is very likely why customers report small/detailed parts
+quoting absurdly high specifically, more than large ones — a flat
+percentage markup wouldn't produce this size-dependent shape.
+
+**Ruled out live**, not guessed: forced `cool_min_layer_time=6` (the real
+engine's value) against our engine's own default of 75 on the caliper —
+byte-identical output to the unforced run (3697s both ways), meaning this
+part's layers already print slower than either threshold so the clamp
+never engages. `retraction_combing` is `off` in both real and vendored
+definitions — not a differentiator either.
+
+**Not yet root-caused.** This needs the same rigorous methodology H1 used —
+dump every resolved setting from both engines via verbose output for one
+matched config, diff line-by-line, isolate the actual divergent setting(s)
+— not another guess. Candidates not yet examined: wall/skin speed ratios,
+z-seam and travel-optimization settings, and the fact that these are
+genuinely different engine builds (5.5.0 vendored vs. 5.9.2 real) that may
+have different stock defaults for anything neither side explicitly
+overrides. Flagged to Reeban (already owns §B0.5/§B0.6, the same
+"reconcile our defs against the real Fracktory-5 source" work) as the
+natural next owner, per `docs/TEAM-TASKS.md`.
+
+---
+
+**DFM orientation → real slice** (`docs/RISKS-AND-GOTCHAS.md` G-2, a
+founder-flagged top-5 risk). `/analyze` now accepts optional
+`rotationXDeg/Y/Z`; `slicer.py::_rotate_stl` physically rotates the mesh's
+vertices via trimesh (composed `Rz*Ry*Rx`, matching
+`apps/dfm/checks/orientation.py`'s exact convention) before slicing.
+**Real finding along the way**: CuraEngine's own documented
+`mesh_rotation_matrix` CLI setting — the mechanism the risk doc itself
+predicted ("CuraEngine's CLI cannot rotate, so this must happen
+upstream") — was tested directly against the raw engine binary and is
+genuinely non-functional in this vendored build (5.5.0): byte-identical
+G-code with vs. without it, despite being correctly attached to the
+loaded mesh object per the engine's own debug output, and despite having
+no `"value"` formula (i.e. not the H1-style frozen-formula issue). Pivoted
+to physically transforming the mesh instead, which works. Verified live:
+20mm cube, 45° about X, print time 4565s → 6083s, mass 4.60g → 5.23g.
+Zero rotation (default) is byte-identical to before — confirmed via a
+second identical call. Frontend wiring (does the customer see an
+"optimize orientation" toggle?) is explicitly not implemented — that's a
+product/UX decision, not a bug fix.
+
+**Material-aware support**: `slicer.py`'s support generation was a flat
+on/off toggle, same overhang threshold for every material, despite PLA
+(cools fast, bridges well) and ABS (needs an enclosure, sags without
+support) genuinely tolerating different amounts of overhang. None of the
+real vendored material XML files carry a `support_angle` override, so
+`materials.py` now injects an engineering-estimate fallback into
+`extra_settings` — which `slicer.py` already forwarded via the existing
+"material overrides quality" mechanism, so no changes were needed there
+at all. A real vendor XML value would still win if one existed. Caught
+and fixed a real bug in this same pass: the fallback must never mutate
+the shared `PLA_DEFAULT` module-level singleton in place (would leak
+state across unrelated requests) — uses `dataclasses.replace` instead.
+
+**Also found while investigating "wire nozzle diameter to the dashboard"**
+(a live conversation with Pavan, captured here since it's a real,
+quantified finding): checked all 10 live DB materials against the vendored
+physics files — `ULTEM-9085`, `ULTEM`, `PolyPropylene`, `PA6`, and `PEEK`
+(half the catalog) have no matching file and silently slice with PLA's
+density/temperature/fan settings, with zero error or log. `PolyPropylene`
+and `TPU` are pure naming-convention fixes (real `generic_pp`/
+`fracktal_tpu85a`/`fracktal_tpu95a` files exist under different keys);
+`PA6`/`PEEK`/`ULTEM`/`ULTEM-9085` have no real Fracktal-branded profile
+data at all yet — a data gap, not a code gap. Not yet fixed as of this
+entry.
+
+Also reviewed and merged **PR #73** (Sandhanam, D1 backend half — actuals
+capture + calibration report). Both CI checks failed, but independently
+confirmed both were pre-existing infra gaps unrelated to the code (missing
+`DATABASE_URL`/`DIRECT_URL` for the test job's `prisma validate` step;
+missing `ANTHROPIC_API_KEY` for the review action) rather than merging
+blind — worth fixing at the repo level since it'll fail on every future
+backend PR.
+
+**Lesson learned the hard way**: two background agents delegated earlier
+in this session (pricing-pattern investigation, orientation/support
+wiring) were interrupted by a session restart and came back corrupted —
+one had actually *reverted* the H1 fix in its worktree diff. Neither had
+done the assigned work. Discarded both without merging or resuming, and
+redid everything directly instead. Lesson: after any background-agent
+interruption, inspect the actual worktree diff before trusting or
+resuming it — a "stopped" status with commits present is not the same as
+completed, verified work.
+
 ## 2026-08-03 — H1 resolved + live functional-testing pass
 
 **H1 (CuraEngine `speed_print`/`infill_sparse_density` insensitivity) —

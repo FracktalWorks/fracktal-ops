@@ -6,13 +6,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
-import type { PrinterOption } from '@/types/internal';
+import type { MachineOption } from '@/types/internal';
 
-export default function AdminPrinters() {
-  const { printers, addPrinter, updatePrinter, deletePrinter } = useAdminStore();
+export default function AdminMachines() {
+  const { machines, processes, addMachine, updateMachine, deleteMachine } = useAdminStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
-  const [selectedPrinter, setSelectedPrinter] = useState<PrinterOption | null>(null);
+  const [selectedMachine, setSelectedMachine] = useState<MachineOption | null>(null);
 
   // Form states
   const [name, setName] = useState('');
@@ -23,7 +23,12 @@ export default function AdminPrinters() {
   const [nozzleDiameter, setNozzleDiameter] = useState('');
   const [costPerHour, setCostPerHour] = useState('');
   const [family, setFamily] = useState(PROCESS_FAMILIES[0].value);
+  const [processId, setProcessId] = useState('');
   const [isAvailable, setIsAvailable] = useState(true);
+
+  // Only processes matching the selected family are valid — mirrors the
+  // backend's own 400 check (process.family must equal machine.family).
+  const processesForFamily = processes.filter((p) => p.family === family);
 
   const openAddModal = () => {
     setName('');
@@ -34,28 +39,39 @@ export default function AdminPrinters() {
     setNozzleDiameter('0.4');
     setCostPerHour('150');
     setFamily(PROCESS_FAMILIES[0].value);
+    setProcessId(processes.find((p) => p.family === PROCESS_FAMILIES[0].value)?.id ?? '');
     setIsAvailable(true);
     setModalMode('add');
     setIsModalOpen(true);
   };
 
-  const openEditModal = (printer: PrinterOption) => {
-    setSelectedPrinter(printer);
-    setName(printer.name);
-    setModel(printer.model);
-    setBuildVolumeX(printer.buildVolume[0].toString());
-    setBuildVolumeY(printer.buildVolume[1].toString());
-    setBuildVolumeZ(printer.buildVolume[2].toString());
-    setNozzleDiameter(printer.nozzleDiameter.toString());
-    setCostPerHour(printer.costPerHour.toString());
-    setFamily(printer.family);
-    setIsAvailable(printer.isAvailable);
+  const openEditModal = (machine: MachineOption) => {
+    setSelectedMachine(machine);
+    setName(machine.name);
+    setModel(machine.model);
+    setBuildVolumeX(machine.buildVolume[0].toString());
+    setBuildVolumeY(machine.buildVolume[1].toString());
+    setBuildVolumeZ(machine.buildVolume[2].toString());
+    setNozzleDiameter(machine.nozzleDiameter.toString());
+    setCostPerHour(machine.costPerHour.toString());
+    setFamily(machine.family);
+    setProcessId(machine.processId ?? '');
+    setIsAvailable(machine.isAvailable);
     setModalMode('edit');
     setIsModalOpen(true);
   };
 
+  const handleFamilyChange = (nextFamily: string) => {
+    setFamily(nextFamily);
+    // Reset processId if it no longer belongs to the newly selected family.
+    const stillValid = processes.some((p) => p.id === processId && p.family === nextFamily);
+    if (!stillValid) {
+      setProcessId(processes.find((p) => p.family === nextFamily)?.id ?? '');
+    }
+  };
+
   const handleSave = () => {
-    const printerData = {
+    const machineData = {
       name,
       model,
       buildVolume: [
@@ -66,72 +82,73 @@ export default function AdminPrinters() {
       nozzleDiameter: parseFloat(nozzleDiameter) || 0.4,
       costPerHour: parseFloat(costPerHour) || 0,
       family,
+      processId,
       isAvailable,
     };
 
     if (modalMode === 'add') {
-      addPrinter({
+      addMachine({
         id: crypto.randomUUID(),
-        ...printerData,
+        ...machineData,
       });
-    } else if (selectedPrinter) {
-      updatePrinter(selectedPrinter.id, printerData);
+    } else if (selectedMachine) {
+      updateMachine(selectedMachine.id, machineData);
     }
     setIsModalOpen(false);
   };
 
   const handleDelete = (id: string) => {
-    if (confirm("Are you sure you want to delete this printer?")) {
-      deletePrinter(id);
+    if (confirm("Are you sure you want to delete this machine?")) {
+      deleteMachine(id);
     }
   };
 
-  const columns: DataTableColumn<PrinterOption>[] = [
+  const columns: DataTableColumn<MachineOption>[] = [
     {
-      key: 'printer',
-      header: 'Printer',
-      render: (printer) => (
+      key: 'machine',
+      header: 'Machine',
+      render: (machine) => (
         <>
-          <p className="font-medium text-foreground">{printer.name}</p>
-          <p className="text-xs text-muted-foreground">{printer.model}</p>
+          <p className="font-medium text-foreground">{machine.name}</p>
+          <p className="text-xs text-muted-foreground">{machine.model}</p>
         </>
       ),
     },
     {
       key: 'buildVolume',
       header: 'Build Volume',
-      render: (printer) => <span className="font-mono text-sm text-foreground">{printer.buildVolume.join(' × ')} mm</span>,
+      render: (machine) => <span className="font-mono text-sm text-foreground">{machine.buildVolume.join(' × ')} mm</span>,
     },
     {
       key: 'nozzle',
       header: 'Nozzle',
-      render: (printer) => <span className="font-mono text-foreground">{printer.nozzleDiameter}mm</span>,
+      render: (machine) => <span className="font-mono text-foreground">{machine.nozzleDiameter}mm</span>,
     },
     {
       key: 'family',
       header: 'Process',
-      render: (printer) => (
+      render: (machine) => (
         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-primary/10 text-primary">
-          {processFamilyLabel(printer.family)}
+          {processFamilyLabel(machine.family)}
         </span>
       ),
     },
     {
       key: 'cost',
       header: 'Cost/Hour',
-      render: (printer) => <span className="font-mono text-foreground">₹{printer.costPerHour}</span>,
+      render: (machine) => <span className="font-mono text-foreground">₹{machine.costPerHour}</span>,
     },
     {
       key: 'status',
       header: 'Status',
-      render: (printer) => (
+      render: (machine) => (
         <span
           className={cn(
             'inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium',
-            printer.isAvailable ? 'bg-success/10 text-success' : 'bg-muted text-muted-foreground'
+            machine.isAvailable ? 'bg-success/10 text-success' : 'bg-muted text-muted-foreground'
           )}
         >
-          {printer.isAvailable ? (
+          {machine.isAvailable ? (
             <>
               <Check className="h-3 w-3" />
               Available
@@ -149,12 +166,12 @@ export default function AdminPrinters() {
       key: 'actions',
       header: 'Actions',
       align: 'right',
-      render: (printer) => (
+      render: (machine) => (
         <div className="flex justify-end gap-2">
-          <button onClick={() => openEditModal(printer)} className="p-2 rounded hover:bg-muted transition-colors">
+          <button onClick={() => openEditModal(machine)} className="p-2 rounded hover:bg-muted transition-colors">
             <Pencil className="h-4 w-4 text-muted-foreground" />
           </button>
-          <button onClick={() => handleDelete(printer.id)} className="p-2 rounded hover:bg-destructive/10 transition-colors">
+          <button onClick={() => handleDelete(machine.id)} className="p-2 rounded hover:bg-destructive/10 transition-colors">
             <Trash2 className="h-4 w-4 text-destructive" />
           </button>
         </div>
@@ -166,27 +183,27 @@ export default function AdminPrinters() {
     <div className="space-y-6">
       <PageHeader
         icon={Printer}
-        title="Printers"
-        subtitle="Manage printer fleet and availability"
+        title="Machines"
+        subtitle="Manage machine fleet and availability"
         actions={
           <button onClick={openAddModal} className="btn-primary">
             <Plus className="h-4 w-4" />
-            Add Printer
+            Add Machine
           </button>
         }
       />
 
-      <DataTable columns={columns} data={printers} getRowKey={(p) => p.id} emptyMessage="No printers yet." />
+      <DataTable columns={columns} data={machines} getRowKey={(m) => m.id} emptyMessage="No machines yet." />
 
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{modalMode === 'add' ? 'Add Printer' : 'Edit Printer'}</DialogTitle>
+            <DialogTitle>{modalMode === 'add' ? 'Add Machine' : 'Edit Machine'}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-sm font-medium text-foreground">Printer Name</label>
+                  <label className="text-sm font-medium text-foreground">Machine Name</label>
                   <input
                     type="text"
                     value={name}
@@ -234,13 +251,26 @@ export default function AdminPrinters() {
               </div>
               <div>
                 <label className="text-sm font-medium text-foreground">Process Family</label>
-                <select value={family} onChange={(e) => setFamily(e.target.value)} className="input-field mt-1 w-full">
+                <select value={family} onChange={(e) => handleFamilyChange(e.target.value)} className="input-field mt-1 w-full">
                   {PROCESS_FAMILIES.map((f) => (
                     <option key={f.value} value={f.value}>{f.label}</option>
                   ))}
                 </select>
                 <p className="text-xs text-muted-foreground mt-1">
                   A physical machine is always one process type — this determines which materials/processes it's compatible with at quote time.
+                </p>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Process</label>
+                <select value={processId} onChange={(e) => setProcessId(e.target.value)} className="input-field mt-1 w-full">
+                  <option value="" disabled>Select a process…</option>
+                  {processesForFamily.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Which Process row this machine belongs to — must match the Process Family above.
+                  {processesForFamily.length === 0 && ' No processes exist yet for this family; create one under Processes first.'}
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -284,7 +314,7 @@ export default function AdminPrinters() {
             <button onClick={() => setIsModalOpen(false)} className="btn-secondary">
               Cancel
             </button>
-            <button onClick={handleSave} className="btn-primary" disabled={!name || !model || !costPerHour}>
+            <button onClick={handleSave} className="btn-primary" disabled={!name || !model || !costPerHour || !processId}>
               Save
             </button>
           </DialogFooter>

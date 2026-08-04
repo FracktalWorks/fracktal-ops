@@ -12,7 +12,7 @@ router = APIRouter()
 # Pydantic Schemas
 # ──────────────────────────────────────────────
 
-class PrinterCreate(BaseModel):
+class MachineCreate(BaseModel):
     name: str
     model: str
     buildVolumeX: float
@@ -20,14 +20,18 @@ class PrinterCreate(BaseModel):
     buildVolumeZ: float
     nozzleSizeMm: float
     costPerHour: float
-    # One family per printer — a physical machine is always one process
+    # One family per machine — a physical machine is always one process
     # type. Defaults to fdm since that's the only process with real
     # machines in the fleet today.
     family: ProcessFamily = ProcessFamily.fdm
+    # FK to the Process row this machine belongs to (H2 reconciliation,
+    # 2026-08-03) — validated against `family` below so a machine can never
+    # be linked to a process of a different technology.
+    processId: str
     isAvailable: bool = True
 
 
-class PrinterUpdate(BaseModel):
+class MachineUpdate(BaseModel):
     name: Optional[str] = None
     model: Optional[str] = None
     buildVolumeX: Optional[float] = None
@@ -36,37 +40,57 @@ class PrinterUpdate(BaseModel):
     nozzleSizeMm: Optional[float] = None
     costPerHour: Optional[float] = None
     family: Optional[ProcessFamily] = None
+    processId: Optional[str] = None
     isAvailable: Optional[bool] = None
 
 
+async def _validate_process(process_id: str, family: ProcessFamily) -> None:
+    """Confirms processId refers to a real Process row whose own family
+    matches the machine's family — the concrete integrity check that closes
+    the "a machine isn't really tied to a process row" gap (H2)."""
+    process = await db.process.find_unique(where={"id": process_id})
+    if process is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Process with id '{process_id}' not found.",
+        )
+    if process.family != family:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Process '{process.name}' is a {process.family} process, not compatible with a {family} machine.",
+        )
+
+
 # ──────────────────────────────────────────────
-# GET  /  — List all printers
+# GET  /  — List all machines
 # ──────────────────────────────────────────────
 
 @router.get("/")
-async def get_printers():
-    """Return every printer, newest first."""
+async def get_machines():
+    """Return every machine, newest first."""
     try:
-        printers = await db.printer.find_many(
+        machines = await db.machine.find_many(
             order={"createdAt": "desc"},
+            include={"process": True},
         )
-        return {"printers": printers}
+        return {"machines": machines}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch printers: {str(e)}",
+            detail=f"Failed to fetch machines: {str(e)}",
         )
 
 
 # ──────────────────────────────────────────────
-# POST  /  — Create a new printer
+# POST  /  — Create a new machine
 # ──────────────────────────────────────────────
 
 @router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
-async def create_printer(body: PrinterCreate):
-    """Create a new printer record."""
+async def create_machine(body: MachineCreate):
+    """Create a new machine record."""
+    await _validate_process(body.processId, body.family)
     try:
-        printer = await db.printer.create(
+        machine = await db.machine.create(
             data={
                 "name": body.name,
                 "model": body.model,
@@ -76,24 +100,27 @@ async def create_printer(body: PrinterCreate):
                 "nozzleSizeMm": body.nozzleSizeMm,
                 "costPerHour": body.costPerHour,
                 "family": body.family,
+                "processId": body.processId,
                 "isAvailable": body.isAvailable,
             }
         )
-        return {"message": "Printer created successfully", "printer": printer}
+        return {"message": "Machine created successfully", "machine": machine}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create printer: {str(e)}",
+            detail=f"Failed to create machine: {str(e)}",
         )
 
 
 # ──────────────────────────────────────────────
-# PATCH  /{printer_id}  — Update a printer
+# PATCH  /{machine_id}  — Update a machine
 # ──────────────────────────────────────────────
 
-@router.patch("/{printer_id}", dependencies=[Depends(require_role(["admin"]))])
-async def update_printer(printer_id: str, body: PrinterUpdate):
-    """Partially update an existing printer."""
+@router.patch("/{machine_id}", dependencies=[Depends(require_role(["admin"]))])
+async def update_machine(machine_id: str, body: MachineUpdate):
+    """Partially update an existing machine."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
 
     if not update_data:
@@ -103,49 +130,54 @@ async def update_printer(printer_id: str, body: PrinterUpdate):
         )
 
     try:
-        existing = await db.printer.find_unique(where={"id": printer_id})
+        existing = await db.machine.find_unique(where={"id": machine_id})
         if not existing:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Printer with id '{printer_id}' not found.",
+                detail=f"Machine with id '{machine_id}' not found.",
             )
+
+        if "processId" in update_data or "family" in update_data:
+            effective_process_id = update_data.get("processId", existing.processId)
+            effective_family = update_data.get("family", existing.family)
+            await _validate_process(effective_process_id, effective_family)
 
         import typing
-        printer = await db.printer.update(
-            where={"id": printer_id},
+        machine = await db.machine.update(
+            where={"id": machine_id},
             data=typing.cast(typing.Any, update_data),
         )
-        return {"message": "Printer updated successfully", "printer": printer}
+        return {"message": "Machine updated successfully", "machine": machine}
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update printer: {str(e)}",
+            detail=f"Failed to update machine: {str(e)}",
         )
 
 
 # ──────────────────────────────────────────────
-# DELETE  /{printer_id}  — Delete a printer
+# DELETE  /{machine_id}  — Delete a machine
 # ──────────────────────────────────────────────
 
-@router.delete("/{printer_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
-async def delete_printer(printer_id: str):
-    """Delete a printer by its UUID."""
+@router.delete("/{machine_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
+async def delete_machine(machine_id: str):
+    """Delete a machine by its UUID."""
     try:
-        existing = await db.printer.find_unique(where={"id": printer_id})
+        existing = await db.machine.find_unique(where={"id": machine_id})
         if not existing:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Printer with id '{printer_id}' not found.",
+                detail=f"Machine with id '{machine_id}' not found.",
             )
 
-        await db.printer.delete(where={"id": printer_id})
-        return {"message": f"Printer '{existing.name}' deleted successfully."}
+        await db.machine.delete(where={"id": machine_id})
+        return {"message": f"Machine '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete printer: {str(e)}",
+            detail=f"Failed to delete machine: {str(e)}",
         )

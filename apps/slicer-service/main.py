@@ -41,6 +41,10 @@ async def analyze_file(
     supportEnabled: bool = Form(False),  # whether to enable support structures
     materialKey: str = Form(None),       # e.g. 'pla', 'abs', 'cf-nylon' — resolves density/diameter/temps from profiles/materials
     materialDensity: float = Form(None), # g/cm³ — explicit override for materials outside the library
+    nozzleSizeMm: float = Form(None),    # mm — real Machine.nozzleSizeMm override; None keeps the static-file guess
+    rotationXDeg: float = Form(0.0),     # degrees — mesh is physically rotated before slicing
+    rotationYDeg: float = Form(0.0),     # e.g. from DFM's auto-orient best_orientation
+    rotationZDeg: float = Form(0.0),     # composition order MUST match apps/dfm's Rz*Ry*Rx convention — see slicer.py's _rotate_stl()
 ):
     if not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
@@ -68,6 +72,10 @@ async def analyze_file(
             "printTemperature": material.print_temperature_c,
             "bedTemperature": material.bed_temperature_c,
             "materialSettings": material.extra_settings,
+            "nozzleSizeMm": nozzleSizeMm,
+            "rotationXDeg": rotationXDeg,
+            "rotationYDeg": rotationYDeg,
+            "rotationZDeg": rotationZDeg,
         }
 
         # Slice the object (returns gcode path + raw logs)

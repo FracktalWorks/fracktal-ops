@@ -51,7 +51,7 @@ def calculate_price(payload: dict) -> dict:
     ----------
     payload : dict
         Must contain keys: geometry, slicer, config.
-        Optionally contains resolvedMaterial and resolvedPrinter
+        Optionally contains resolvedMaterial and resolvedMachine
         (injected by the /pricing/calculate route).
 
     Returns
@@ -76,7 +76,7 @@ def calculate_price(payload: dict) -> dict:
     quantity     = max(int(config.get("quantity", 1)), 1)
 
     material = payload.get("resolvedMaterial", {})
-    printer  = payload.get("resolvedPrinter", {})
+    machine  = payload.get("resolvedMachine", {})
 
     precision_mul = _setting(
         f"precision_factor_{precision_id}",
@@ -94,14 +94,14 @@ def calculate_price(payload: dict) -> dict:
     # ── Machine hourly rate: the machine owns its economics ────────────────
     # Precedence: explicit per-material override (admin exception, e.g. a
     # material that requires a hardened-nozzle machine) → the selected
-    # printer's costPerHour (the normal case — each Julia variant has its
+    # machine's costPerHour (the normal case — each Julia variant has its
     # own rate) → global default.
-    if material.get("printerCostPerHour") is not None:
-        printer_cost_per_h = float(material["printerCostPerHour"])
-    elif printer.get("costPerHour") is not None:
-        printer_cost_per_h = float(printer["costPerHour"])
+    if material.get("machineCostPerHour") is not None:
+        machine_cost_per_h = float(material["machineCostPerHour"])
+    elif machine.get("costPerHour") is not None:
+        machine_cost_per_h = float(machine["costPerHour"])
     else:
-        printer_cost_per_h = _setting("default_printer_cost_per_hour", DEFAULT_PRINTER_COST_PER_HR)
+        machine_cost_per_h = _setting("default_printer_cost_per_hour", DEFAULT_PRINTER_COST_PER_HR)
 
     # ── Process dispatch ────────────────────────────────────────────────────
     # FDM (the default) prices from REAL slicer output. Every other family
@@ -149,7 +149,7 @@ def calculate_price(payload: dict) -> dict:
 
         # ── 2. Machine time cost ───────────────────────────────────────────
         print_time_hrs = slicer.get("printTimeSeconds", 0.0) / 3600.0
-        machine_cost   = print_time_hrs * printer_cost_per_h * precision_mul
+        machine_cost   = print_time_hrs * machine_cost_per_h * precision_mul
 
         # ── 3. Support material cost ───────────────────────────────────────
         support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)

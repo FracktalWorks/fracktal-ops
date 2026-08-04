@@ -30,7 +30,7 @@ class MaterialCreate(BaseModel):
     marginPercent: Optional[float] = None
     pricePerArea: Optional[float] = None
     startupCostBase: Optional[float] = None
-    printerCostPerHour: Optional[float] = None
+    machineCostPerHour: Optional[float] = None
 
 
 class MaterialUpdate(BaseModel):
@@ -44,7 +44,7 @@ class MaterialUpdate(BaseModel):
     marginPercent: Optional[float] = None
     pricePerArea: Optional[float] = None
     startupCostBase: Optional[float] = None
-    printerCostPerHour: Optional[float] = None
+    machineCostPerHour: Optional[float] = None
 
 
 # ──────────────────────────────────────────────
@@ -99,7 +99,7 @@ async def create_material(body: MaterialCreate):
                 "marginPercent": body.marginPercent,
                 "pricePerArea": body.pricePerArea,
                 "startupCostBase": body.startupCostBase,
-                "printerCostPerHour": body.printerCostPerHour,
+                "machineCostPerHour": body.machineCostPerHour,
                 })
         )
         if material and hasattr(material, 'colors') and isinstance(material.colors, str):

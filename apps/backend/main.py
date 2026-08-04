@@ -10,7 +10,7 @@ from app.api.core.db import db          # single shared Prisma instance
 from app.api.routes import upload
 from app.api.routes import materials
 from app.api.routes import processes
-from app.api.routes import printers
+from app.api.routes import machines
 from app.api.routes import infill
 from app.api.routes import precision
 from app.api.routes.infill import public_router as infill_public_router
@@ -52,7 +52,7 @@ app.add_middleware(
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
 app.include_router(materials.router,  prefix="/api/admin/materials",   tags=["materials"])
 app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["processes"])
-app.include_router(printers.router,   prefix="/api/admin/printers",    tags=["printers"])
+app.include_router(machines.router,   prefix="/api/admin/machines",    tags=["machines"])
 app.include_router(infill.router,           prefix="/api/admin/infill",   tags=["infill"])
 app.include_router(precision.router,        prefix="/api/admin/precision", tags=["precision"])
 app.include_router(infill_public_router,    prefix="/api/infill",          tags=["infill-public"])
