@@ -134,6 +134,10 @@ def slice_object(stl_path: str, config: dict) -> dict:
                        Loads the matching global quality profile so that speed
                        settings match the GUI. Defaults to 'normal'.
       speedPrint     - optional explicit print speed override (mm/s)
+      nozzleSizeMm   - optional explicit nozzle size override (mm) — the
+                       real Machine.nozzleSizeMm DB field, when the caller
+                       has a selected machine to read it from. Overrides
+                       the static-file preferred_variant_name guess.
       printTemperature - optional material print temp °C (default 200)
       bedTemperature   - optional bed temp °C (default 60)
       rotationXDeg/rotationYDeg/rotationZDeg - optional pre-slice rotation in
@@ -234,6 +238,25 @@ def slice_object(stl_path: str, config: dict) -> dict:
                             infill_pattern = candidate
         except Exception:
             pass
+
+    # Explicit nozzle size override (2026-08-04) — the real, admin-editable
+    # Machine.nozzleSizeMm field from the DB, when the caller has an actual
+    # selected machine to read it from. Previously nozzle size ONLY ever
+    # came from regex-parsing a hardcoded preferred_variant_name string
+    # inside the machine's own .def.json — editing it in the dashboard did
+    # nothing to the real slice. This takes priority over that static-file
+    # guess (last -s for the same key wins, same pattern as the explicit
+    # speedPrint override below). Appends -e0 itself if the static-file
+    # block above never found a nozzle size to add it for.
+    explicit_nozzle = config.get('nozzleSizeMm')
+    if explicit_nozzle:
+        nozzle_size = float(explicit_nozzle)
+        if "-e0" not in cmd:
+            cmd += ["-e0"]
+        cmd += [
+            "-s", f"machine_nozzle_size={nozzle_size}",
+            "-s", f"line_width={nozzle_size}",
+        ]
 
     # Load the global quality profile so CuraEngine uses the same speed/layer
     # settings as the Fracktory GUI, which gives a much closer time estimate.

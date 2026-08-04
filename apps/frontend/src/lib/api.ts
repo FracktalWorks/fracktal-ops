@@ -149,6 +149,15 @@ export interface AnalyzeParams {
   supportEnabled?: boolean;
   /** Material key (e.g. 'pla', 'abs', 'cf-nylon') — slicer resolves real density/diameter/temps from its material library */
   materialKey?: string;
+  /** Real nozzle size (mm) from the selected Machine's own DB record — overrides
+   *  the static printer-profile guess. Only meaningful once a real machine is
+   *  selected (internal flow); omit for the customer flow, which has no
+   *  machine-selection UI yet (see backlog #21, auto printer selection). */
+  nozzleSizeMm?: number;
+  /** Pre-slice rotation in degrees (e.g. DFM's accepted auto-orient recommendation) */
+  rotationXDeg?: number;
+  rotationYDeg?: number;
+  rotationZDeg?: number;
 }
 
 /**
@@ -178,6 +187,18 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
   }
   if (params.materialKey) {
     formData.append('materialKey', params.materialKey);
+  }
+  if (params.nozzleSizeMm !== undefined) {
+    formData.append('nozzleSizeMm', String(params.nozzleSizeMm));
+  }
+  if (params.rotationXDeg !== undefined) {
+    formData.append('rotationXDeg', String(params.rotationXDeg));
+  }
+  if (params.rotationYDeg !== undefined) {
+    formData.append('rotationYDeg', String(params.rotationYDeg));
+  }
+  if (params.rotationZDeg !== undefined) {
+    formData.append('rotationZDeg', String(params.rotationZDeg));
   }
 
   const response = await slicerClient.post<SlicerAnalysisResult>('/analyze', formData);

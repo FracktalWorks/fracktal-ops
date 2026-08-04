@@ -236,6 +236,9 @@ export default function InternalQuoteBuilder() {
 
   const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
     try {
+      const item = currentInternalQuote?.items.find((i) => i.id === itemId);
+      if (!item) throw new Error('Item not found in the current quote.');
+
       // Strip query params and extract the stored filename from the Supabase URL
       const urlWithoutQuery = url.split('?')[0];
       const storedFilename = urlWithoutQuery.split('/').pop() || '';
@@ -262,8 +265,29 @@ export default function InternalQuoteBuilder() {
       const blob = await response.blob();
       const file = new File([blob], finalFilename, { type: 'application/octet-stream' });
 
+      // Resolve the item's actual config — previously this call ignored it
+      // entirely and always sliced with analyzeFile's hardcoded defaults
+      // (julia_basic/20%/0.2mm/normal) regardless of what the internal
+      // user configured (fixed 2026-08-04). Also wires the real
+      // Machine.nozzleSizeMm DB field into the slice for the first time —
+      // previously nozzle size only ever came from a static profile file,
+      // never the dashboard.
+      const { materials, precisionOptions } = useAdminStore.getState();
+      const selectedMaterial = materials.find((m) => m.id === item.config.materialId);
+      const selectedPrecision = precisionOptions.find((p) => p.id === item.config.precisionId);
+      const selectedMachine = machines.find((m) => m.id === item.config.machineId);
+      const layerHeight = selectedPrecision?.layerHeight ?? 0.2;
+      const qualityType = layerHeight < 0.15 ? 'high' : layerHeight > 0.25 ? 'draft' : 'normal';
+
       // Call slicer API
-      const result = await analyzeFile({ file });
+      const result = await analyzeFile({
+        file,
+        infillPercent: item.config.infillPercent,
+        layerHeight,
+        qualityType,
+        materialKey: selectedMaterial?.name,
+        nozzleSizeMm: selectedMachine?.nozzleDiameter,
+      });
 
       // Update item with real geometry
       updateItemFile(itemId, {

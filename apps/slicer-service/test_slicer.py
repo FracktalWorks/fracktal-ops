@@ -224,5 +224,65 @@ class TestMeshRotation(unittest.TestCase):
                 self.assertAlmostEqual(val, expected_val, places=6)
 
 
+class TestExplicitNozzleSizeOverride(unittest.TestCase):
+    """
+    Regression tests for wiring the real Machine.nozzleSizeMm DB field into
+    the slice (2026-08-04) — previously nozzle size ONLY ever came from
+    regex-parsing a hardcoded preferred_variant_name string inside the
+    machine's own .def.json; editing the dashboard field did nothing.
+    """
+
+    def _slice_with_nozzle(self, nozzle_size_mm=None):
+        fake_run, captured = _fake_run_factory()
+        config = {
+            'printerId': 'julia_basic',
+            'layerHeight': 0.2,
+            'infillPercent': 20,
+        }
+        if nozzle_size_mm is not None:
+            config['nozzleSizeMm'] = nozzle_size_mm
+        with patch.object(slicer.subprocess, 'run', side_effect=fake_run), \
+             patch.object(slicer.tempfile, 'mkstemp', return_value=(1, '/tmp/fake.gcode')), \
+             patch.object(slicer.os, 'close'), \
+             patch.object(slicer.os.path, 'exists', return_value=False):
+            slicer.slice_object('/tmp/fake.stl', config)
+        return captured['cmd']
+
+    def _setting(self, cmd, key):
+        value = None
+        for i, tok in enumerate(cmd):
+            if tok == '-s' and i + 1 < len(cmd) and cmd[i + 1].startswith(f"{key}="):
+                value = cmd[i + 1].split('=', 1)[1]
+        return value
+
+    def test_no_override_emits_no_explicit_nozzle_flag(self):
+        # No printer .def.json found (mocked away) and no explicit
+        # override -> no -s machine_nozzle_size flag at all (0.4 is only
+        # the internal Python default used for infill_line_distance below,
+        # never emitted as its own CLI flag unless something set it).
+        cmd = self._slice_with_nozzle()
+        self.assertIsNone(self._setting(cmd, 'machine_nozzle_size'))
+
+    def test_explicit_override_wins(self):
+        cmd = self._slice_with_nozzle(nozzle_size_mm=0.6)
+        self.assertEqual(self._setting(cmd, 'machine_nozzle_size'), '0.6')
+
+    def test_explicit_override_also_updates_line_width(self):
+        # line_width must track the real nozzle size too, same as the
+        # static-file-parsed path already does.
+        cmd = self._slice_with_nozzle(nozzle_size_mm=0.6)
+        self.assertEqual(self._setting(cmd, 'line_width'), '0.6')
+
+    def test_explicit_override_also_updates_infill_line_distance(self):
+        # infill_line_distance is derived from nozzle_size — the override
+        # must actually flow through to it, not just to machine_nozzle_size.
+        default_cmd = self._slice_with_nozzle()
+        override_cmd = self._slice_with_nozzle(nozzle_size_mm=0.8)
+        default_distance = float(self._setting(default_cmd, 'infill_line_distance'))
+        override_distance = float(self._setting(override_cmd, 'infill_line_distance'))
+        # distance scales linearly with nozzle size at fixed density/pattern
+        self.assertAlmostEqual(override_distance / default_distance, 0.8 / 0.4, places=3)
+
+
 if __name__ == '__main__':
     unittest.main()
