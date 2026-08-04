@@ -110,7 +110,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         companyEmail: 'quotes@fracktal.in',
         defaultTaxRate: 18,
         defaultMargin: 35,
-        maxFileSize: 40 * 1024 * 1024, // 40MB
+        maxFileSize: 100 * 1024 * 1024, // 100MB — display default only, see note below; not read by any real upload enforcement path
         maxFilesPerUpload: 50,
         quoteValidityDays: 30,
       },

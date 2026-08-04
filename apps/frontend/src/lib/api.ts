@@ -112,7 +112,7 @@ export interface UploadResponse {
 /**
  * Uploads an array of 3D model files to the backend endpoint.
  * Accepts: .stl, .step, .stp, .3mf, .obj, .iges, .igs
- * Max file size: 40MB — Max files: 50
+ * Max file size: 100MB — Max files: 50
  */
 export const uploadFiles = async (
   files: File[],
