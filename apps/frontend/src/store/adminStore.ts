@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
-import type { PrinterOption, ProcessOption } from '@/types/internal';
+import type { MachineOption, ProcessOption } from '@/types/internal';
 import axios from 'axios';
 import { useAuthStore } from '@/store/authStore';
 
@@ -34,8 +34,8 @@ interface AdminState {
   // Precision options
   precisionOptions: PrecisionOption[];
   
-  // Printers (internal only)
-  printers: PrinterOption[];
+  // Machines (internal only)
+  machines: MachineOption[];
   
   // Processes (internal only)
   processes: ProcessOption[];
@@ -73,10 +73,10 @@ interface AdminActions {
   updatePrecisionOption: (id: string, updates: Partial<PrecisionOption>) => void;
   deletePrecisionOption: (id: string) => void;
   
-  // Printers
-  addPrinter: (printer: PrinterOption) => void;
-  updatePrinter: (id: string, updates: Partial<PrinterOption>) => void;
-  deletePrinter: (id: string) => void;
+  // Machines
+  addMachine: (machine: MachineOption) => void;
+  updateMachine: (id: string, updates: Partial<MachineOption>) => void;
+  deleteMachine: (id: string) => void;
   
   // Processes
   addProcess: (process: ProcessOption) => void;
@@ -103,7 +103,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         { id: 'opt-normal', name: 'Normal', layerHeight: 0.2 },
         { id: 'opt-low', name: 'Low', layerHeight: 0.3 },
       ],
-      printers: [],
+      machines: [],
       processes: [],
       settings: {
         companyName: 'Fracktal Works',
@@ -129,7 +129,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             marginPercent: material.marginPercent,
             pricePerArea: material.pricePerArea,
             startupCostBase: material.startupCostBase,
-            printerCostPerHour: material.printerCostPerHour,
+            machineCostPerHour: material.machineCostPerHour,
           });
         } catch (err) {
           console.error("Failed to add material in backend:", err);
@@ -148,7 +148,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             marginPercent: updates.marginPercent,
             pricePerArea: updates.pricePerArea,
             startupCostBase: updates.startupCostBase,
-            printerCostPerHour: updates.printerCostPerHour,
+            machineCostPerHour: updates.machineCostPerHour,
           });
         } catch (err) {
           console.error("Failed to update material in backend:", err);
@@ -284,28 +284,29 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         }));
       },
 
-      // Printers
-      addPrinter: async (printer) => {
+      // Machines
+      addMachine: async (machine) => {
         try {
-          await adminApi.post(`${API_BASE_URL}/admin/printers/`, {
-            name: printer.name,
-            model: printer.model,
-            buildVolumeX: printer.buildVolume[0],
-            buildVolumeY: printer.buildVolume[1],
-            buildVolumeZ: printer.buildVolume[2],
-            nozzleSizeMm: printer.nozzleDiameter,
-            costPerHour: printer.costPerHour,
-            family: printer.family,
-            isAvailable: printer.isAvailable,
+          await adminApi.post(`${API_BASE_URL}/admin/machines/`, {
+            name: machine.name,
+            model: machine.model,
+            buildVolumeX: machine.buildVolume[0],
+            buildVolumeY: machine.buildVolume[1],
+            buildVolumeZ: machine.buildVolume[2],
+            nozzleSizeMm: machine.nozzleDiameter,
+            costPerHour: machine.costPerHour,
+            family: machine.family,
+            processId: machine.processId,
+            isAvailable: machine.isAvailable,
           });
         } catch (err) {
-          console.error("Failed to add printer in backend:", err);
+          console.error("Failed to add machine in backend:", err);
         }
-        set((state) => ({ printers: [...state.printers, printer] }));
+        set((state) => ({ machines: [...state.machines, machine] }));
       },
-      updatePrinter: async (id, updates) => {
+      updateMachine: async (id, updates) => {
         try {
-          await adminApi.patch(`${API_BASE_URL}/admin/printers/${id}`, {
+          await adminApi.patch(`${API_BASE_URL}/admin/machines/${id}`, {
             name: updates.name,
             model: updates.model,
             buildVolumeX: updates.buildVolume?.[0],
@@ -314,25 +315,26 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             nozzleSizeMm: updates.nozzleDiameter,
             costPerHour: updates.costPerHour,
             family: updates.family,
+            processId: updates.processId,
             isAvailable: updates.isAvailable,
           });
         } catch (err) {
-          console.error("Failed to update printer in backend:", err);
+          console.error("Failed to update machine in backend:", err);
         }
         set((state) => ({
-          printers: state.printers.map((p) =>
-            p.id === id ? { ...p, ...updates } : p
+          machines: state.machines.map((m) =>
+            m.id === id ? { ...m, ...updates } : m
           ),
         }));
       },
-      deletePrinter: async (id) => {
+      deleteMachine: async (id) => {
         try {
-          await adminApi.delete(`${API_BASE_URL}/admin/printers/${id}`);
+          await adminApi.delete(`${API_BASE_URL}/admin/machines/${id}`);
         } catch (err) {
-          console.error("Failed to delete printer in backend:", err);
+          console.error("Failed to delete machine in backend:", err);
         }
         set((state) => ({
-          printers: state.printers.filter((p) => p.id !== id),
+          machines: state.machines.filter((m) => m.id !== id),
         }));
       },
 
@@ -402,7 +404,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               marginPercent: m.marginPercent ?? undefined,
               pricePerArea: m.pricePerArea ?? undefined,
               startupCostBase: m.startupCostBase ?? undefined,
-              printerCostPerHour: m.printerCostPerHour ?? undefined,
+              machineCostPerHour: m.machineCostPerHour ?? undefined,
             }));
             set({ materials: mapped });
           }
@@ -410,24 +412,25 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           console.error("Failed to fetch materials from backend:", err);
         }
 
-        // 2. Fetch Printers
+        // 2. Fetch Machines
         try {
-          const res = await adminApi.get(`${API_BASE_URL}/admin/printers/`);
-          if (res.data && Array.isArray(res.data.printers) && res.data.printers.length > 0) {
-            const mapped = res.data.printers.map((p: any) => ({
-              id: p.id,
-              name: p.name,
-              model: p.model,
-              buildVolume: [p.buildVolumeX || 0, p.buildVolumeY || 0, p.buildVolumeZ || 0] as [number, number, number],
-              nozzleDiameter: p.nozzleSizeMm || 0,
-              costPerHour: p.costPerHour || 0,
-              family: p.family || 'fdm',
-              isAvailable: p.isAvailable ?? true,
+          const res = await adminApi.get(`${API_BASE_URL}/admin/machines/`);
+          if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
+            const mapped = res.data.machines.map((m: any) => ({
+              id: m.id,
+              name: m.name,
+              model: m.model,
+              buildVolume: [m.buildVolumeX || 0, m.buildVolumeY || 0, m.buildVolumeZ || 0] as [number, number, number],
+              nozzleDiameter: m.nozzleSizeMm || 0,
+              costPerHour: m.costPerHour || 0,
+              family: m.family || 'fdm',
+              processId: m.processId,
+              isAvailable: m.isAvailable ?? true,
             }));
-            set({ printers: mapped });
+            set({ machines: mapped });
           }
         } catch (err) {
-          console.error("Failed to fetch printers from backend:", err);
+          console.error("Failed to fetch machines from backend:", err);
         }
 
         // 3. Fetch Processes

@@ -29,7 +29,7 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
   const [marginPercent, setMarginPercent] = useState(initial?.marginPercent?.toString() ?? '');
   const [pricePerArea, setPricePerArea] = useState(initial?.pricePerArea?.toString() ?? '');
   const [startupCostBase, setStartupCostBase] = useState(initial?.startupCostBase?.toString() ?? '');
-  const [printerCostPerHour, setPrinterCostPerHour] = useState(initial?.printerCostPerHour?.toString() ?? '');
+  const [machineCostPerHour, setMachineCostPerHour] = useState(initial?.machineCostPerHour?.toString() ?? '');
 
   const handleSave = () => {
     const colorList = colors.split(',').map((c) => c.trim()).filter(Boolean);
@@ -43,7 +43,7 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
       marginPercent: marginPercent ? parseFloat(marginPercent) : undefined,
       pricePerArea: pricePerArea ? parseFloat(pricePerArea) : undefined,
       startupCostBase: startupCostBase ? parseFloat(startupCostBase) : undefined,
-      printerCostPerHour: printerCostPerHour ? parseFloat(printerCostPerHour) : undefined,
+      machineCostPerHour: machineCostPerHour ? parseFloat(machineCostPerHour) : undefined,
     });
   };
 
@@ -159,12 +159,12 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
                 />
               </div>
               <div>
-                <label className="text-sm font-medium text-foreground">Printer Cost (₹/hr)</label>
+                <label className="text-sm font-medium text-foreground">Machine Cost (₹/hr)</label>
                 <input
                   type="number"
                   step="1"
-                  value={printerCostPerHour}
-                  onChange={(e) => setPrinterCostPerHour(e.target.value)}
+                  value={machineCostPerHour}
+                  onChange={(e) => setMachineCostPerHour(e.target.value)}
                   className="input-field mt-1 w-full"
                   placeholder="e.g. 100"
                 />

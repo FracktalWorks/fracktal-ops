@@ -303,7 +303,7 @@ export default function AdminEngine() {
           {tab === 'fdm' ? (
             <SectionCard
               title="Parameters"
-              note="FDM prices from a real CuraEngine slice — time and mass are measured, not estimated. These are its only fixed fallbacks (used when a printer/material record is missing a value)."
+              note="FDM prices from a real CuraEngine slice — time and mass are measured, not estimated. These are its only fixed fallbacks (used when a machine/material record is missing a value)."
             >
               <table className="w-full">
                 <thead>

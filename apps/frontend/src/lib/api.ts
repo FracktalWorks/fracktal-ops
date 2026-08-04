@@ -195,8 +195,8 @@ export interface CalculateConfig {
   precisionId: string;
   /** Number of copies to produce */
   quantity: number;
-  /** Printer DB id or name — machine cost comes from its costPerHour */
-  printerId?: string;
+  /** Machine DB id or name — machine cost comes from its costPerHour */
+  machineId?: string;
   /** Process id, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting); defaults to FDM */
   processId?: string;
 }

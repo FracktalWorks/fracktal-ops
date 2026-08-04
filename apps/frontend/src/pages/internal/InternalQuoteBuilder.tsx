@@ -49,7 +49,7 @@ export default function InternalQuoteBuilder() {
     updateItemSlicerOutput,
   } = useInternalQuoteStore();
 
-  const { printers, processes } = useAdminStore();
+  const { machines, processes } = useAdminStore();
 
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
@@ -339,7 +339,7 @@ export default function InternalQuoteBuilder() {
       folderPath: i.file.url,
       materialId: i.config.materialId || undefined,
       processId: i.config.processId || undefined,
-      printerId: i.config.printerId || undefined,
+      machineId: i.config.machineId || undefined,
       color: i.config.color,
       supportType: i.config.supportType || 'none',
       supportDensity: i.config.supportDensity,
@@ -643,7 +643,7 @@ export default function InternalQuoteBuilder() {
                   <InternalJobCard
                     key={item.id}
                     item={item}
-                    printers={printers}
+                    machines={machines}
                     processes={processes}
                     onRemove={() => removeItemFromQuote(item.id)}
                     onUpdateConfig={(config) => {

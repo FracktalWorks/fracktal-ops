@@ -218,7 +218,7 @@ export interface MaterialOption {
   marginPercent?: number;
   pricePerArea?: number;
   startupCostBase?: number;
-  printerCostPerHour?: number;
+  machineCostPerHour?: number;
 }
 
 export interface InfillOption {
