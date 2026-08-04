@@ -168,28 +168,28 @@ model Printer {
 }
 
 model InfillOption {
-  id             String          @id @default(uuid()) @db.Uuid
-  label          String          @unique
-  description    String?
-  percent        Int
-  isActive       Boolean         @default(true)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  jobItems       JobItem[]
+  id          String    @id @default(uuid()) @db.Uuid
+  label       String    @unique
+  description String?
+  percent     Int
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  jobItems    JobItem[]
 
   @@map("infill_options")
 }
 
 model PrecisionOption {
-  id             String          @id @default(uuid()) @db.Uuid
-  label          String          @unique
-  description    String?
-  layerHeightMm  Float
-  multiplier     Float           @default(1.0)
-  isActive       Boolean         @default(true)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  jobItems       JobItem[]
+  id            String    @id @default(uuid()) @db.Uuid
+  label         String    @unique
+  description   String?
+  layerHeightMm Float
+  multiplier    Float     @default(1.0)
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  jobItems      JobItem[]
 
   @@map("precision_options")
 }
@@ -209,12 +209,13 @@ model User {
   orders       Order[]
   projects     Project[]
   jobs         Job[]
+
   @@map("users")
 }
 
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
-  userId         String?         @db.Uuid @unique
+  userId         String?         @unique @db.Uuid
   name           String
   email          String          @unique
   phone          String?
@@ -234,22 +235,22 @@ model Customer {
 }
 
 model UploadedFile {
-  id             String          @id @default(uuid()) @db.Uuid
-  originalName   String
-  fileUrl        String
-  fileSizeBytes  Int
-  fileType       String
-  geometryHash   String
-  volumeMm3      Float?
-  surfaceAreaMm2 Float?
-  boundingBoxX   Float?
-  boundingBoxY   Float?
-  boundingBoxZ   Float?
-  triangleCount  Int?
-  isManifold     Boolean?
-  analysisStatus AnalysisStatus  @default(pending)
-  uploadedAt     DateTime        @default(now())
-  jobItems       JobItem[]
+  id               String            @id @default(uuid()) @db.Uuid
+  originalName     String
+  fileUrl          String
+  fileSizeBytes    Int
+  fileType         String
+  geometryHash     String
+  volumeMm3        Float?
+  surfaceAreaMm2   Float?
+  boundingBoxX     Float?
+  boundingBoxY     Float?
+  boundingBoxZ     Float?
+  triangleCount    Int?
+  isManifold       Boolean?
+  analysisStatus   AnalysisStatus    @default(pending)
+  uploadedAt       DateTime          @default(now())
+  jobItems         JobItem[]
   dfmShadowResults DfmShadowResult[]
 
   @@map("uploaded_files")
@@ -328,11 +329,11 @@ model CartItem {
 }
 
 model Order {
-  id                String         @id @default(uuid()) @db.Uuid
-  orderNumber       String         @unique
-  customerId        String?        @db.Uuid
-  userId            String?        @db.Uuid
-  status            OrderStatus    @default(confirmed)
+  id                String          @id @default(uuid()) @db.Uuid
+  orderNumber       String          @unique
+  customerId        String?         @db.Uuid
+  userId            String?         @db.Uuid
+  status            OrderStatus     @default(confirmed)
   deliveryMethod    DeliveryMethod
   deliveryCost      Float
   estimatedDays     Int
@@ -343,12 +344,12 @@ model Order {
   estimatedDelivery DateTime?
   trackingNumber    String?
   notes             String?
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
-  projectId         String?        @db.Uuid
-  customer          Customer?      @relation(fields: [customerId], references: [id])
-  user              User?          @relation(fields: [userId], references: [id])
-  project           Project?       @relation(fields: [projectId], references: [id])
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  projectId         String?         @db.Uuid
+  customer          Customer?       @relation(fields: [customerId], references: [id])
+  user              User?           @relation(fields: [userId], references: [id])
+  project           Project?        @relation(fields: [projectId], references: [id])
   items             OrderItem[]
   quoteLineItems    QuoteLineItem[]
   projectName       String?
@@ -375,19 +376,28 @@ model OrderItem {
   jobItem           JobItem? @relation(fields: [jobItemId], references: [id])
   order             Order    @relation(fields: [orderId], references: [id])
 
+  // Actuals capture (Task D1)
+  actualMachineTimeSeconds Int?
+  actualMaterialGrams      Float?
+  failedPartsCount         Int       @default(0)
+  reworkCount              Int       @default(0)
+  operatorNotes            String?
+  actualsCapturedAt        DateTime?
+  actualsCapturedBy        String?   @db.Uuid
+
   @@map("order_items")
 }
 
 model QuoteLineItem {
-  id               String       @id @default(uuid()) @db.Uuid
-  customerId       String?      @db.Uuid
-  orderId          String?      @db.Uuid
-  materialId       String?      @db.Uuid
-  processId        String?      @db.Uuid
-  printerId        String?      @db.Uuid
+  id               String      @id @default(uuid()) @db.Uuid
+  customerId       String?     @db.Uuid
+  orderId          String?     @db.Uuid
+  materialId       String?     @db.Uuid
+  processId        String?     @db.Uuid
+  printerId        String?     @db.Uuid
   color            String?
-  quantity         Int          @default(1)
-  supportType      SupportType  @default(none)
+  quantity         Int         @default(1)
+  supportType      SupportType @default(none)
   supportDensity   Float?
   printTimeSeconds Int?
   filamentGrams    Float?
@@ -401,25 +411,25 @@ model QuoteLineItem {
   supportCost      Float?
   laborCost        Float?
   calculatedPrice  Float
-  taxAmount        Float        @default(0)
-  shippingPrice    Float        @default(150)
+  taxAmount        Float       @default(0)
+  shippingPrice    Float       @default(150)
   internalNotes    String?
-  createdAt        DateTime     @default(now())
-  customer         Customer?    @relation(fields: [customerId], references: [id])
-  material         Material?    @relation(fields: [materialId], references: [id])
-  order            Order?       @relation(fields: [orderId], references: [id])
-  printer          Printer?     @relation(fields: [printerId], references: [id])
-  process          Process?     @relation(fields: [processId], references: [id])
+  createdAt        DateTime    @default(now())
+  customer         Customer?   @relation(fields: [customerId], references: [id])
+  material         Material?   @relation(fields: [materialId], references: [id])
+  order            Order?      @relation(fields: [orderId], references: [id])
+  printer          Printer?    @relation(fields: [printerId], references: [id])
+  process          Process?    @relation(fields: [processId], references: [id])
   // Lets a quote be raised against a Project (a "needs_help" lead) as well as
   // against an Order — the two are separate customer-facing entry points into
   // the same internal quoting flow.
-  projectId        String?      @db.Uuid
-  project          Project?     @relation(fields: [projectId], references: [id])
+  projectId        String?     @db.Uuid
+  project          Project?    @relation(fields: [projectId], references: [id])
   // draft | sent | accepted | rejected — the frontend previously computed
   // this value and silently discarded it (saveQuoteToBackend never sent it,
   // and this column didn't exist), so "Save Draft" vs "Send to Customer"
   // were indistinguishable in the DB.
-  status           String?      @default("draft")
+  status           String?     @default("draft")
 
   @@map("quote_line_items")
 }
@@ -484,22 +494,20 @@ enum ProcessFamily {
   vacuum_casting
 }
 
-
-
 model Project {
-  id                  String        @id @default(uuid()) @db.Uuid
-  userId              String?       @db.Uuid
-  name                String
-  customerEmail       String?
-  status              ProjectStatus @default(needs_help)
-  totalPrice          Float?
-  notes               String?
-  createdAt           DateTime      @default(now())
-  updatedAt           DateTime      @updatedAt
-  items               ProjectItem[]
-  orders              Order[]
-  quoteLineItems      QuoteLineItem[]
-  user                User?         @relation(fields: [userId], references: [id])
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String?         @db.Uuid
+  name           String
+  customerEmail  String?
+  status         ProjectStatus   @default(needs_help)
+  totalPrice     Float?
+  notes          String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  items          ProjectItem[]
+  orders         Order[]
+  quoteLineItems QuoteLineItem[]
+  user           User?           @relation(fields: [userId], references: [id])
 
   @@map("projects")
 }
@@ -524,10 +532,10 @@ model ProjectItem {
   // lets the server enforce "DFM < 50 => needs_help" regardless of what the
   // client requested.
   dfmScore            Int?
-  dfmVerdict          String?   // "pass" | "warn" | "fail" (>=80 / 50-79 / <50)
-  dfmCheckedAt         DateTime?
+  dfmVerdict          String? // "pass" | "warn" | "fail" (>=80 / 50-79 / <50)
+  dfmCheckedAt        DateTime?
 
-  project             Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@map("project_items")
 }
