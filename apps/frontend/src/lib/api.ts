@@ -239,7 +239,7 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
     material_cost: d.break_down?.material_cost ?? d.material_cost ?? 0,
     machineTime_price: d.break_down?.machineTime_price ?? d.machineTime_price ?? 0,
     support_cost: d.break_down?.support_cost ?? d.support_cost ?? 0,
-    labor_cost: d.break_down?.labor_cost ?? d.labor_cost ?? 0,
+    post_processing_cost: d.break_down?.post_processing_cost ?? d.post_processing_cost ?? 0,
     margin_price: d.margin_price,
     marginPercent: d.marginPercent,
     unit_price: d.unit_price,

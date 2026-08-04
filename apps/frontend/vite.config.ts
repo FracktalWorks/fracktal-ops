@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => ({
     proxy: {
       // Proxy /slicer-api → slicer-service
       "/slicer-api": {
-        target: "http://127.0.0.1:8003",
+        target: "http://127.0.0.1:8002",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/slicer-api/, ""),
       },
@@ -44,3 +44,5 @@ export default defineConfig(({ mode }) => ({
     },
   },
 }));
+
+

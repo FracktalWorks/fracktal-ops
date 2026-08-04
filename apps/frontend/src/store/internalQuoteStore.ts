@@ -109,7 +109,7 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
 const ZERO_PRICING: InternalPricing = {
   calculatedPrice: 0,
   finalPrice: 0,
-  breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, labor_cost: 0 },
+  breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 },
   margin_price: 0,
   marginPercent: 0,
 };
@@ -149,7 +149,7 @@ const calculateRealInternalPricing = async (
       material_cost: Math.round(result.material_cost),
       machineTime_price: Math.round(result.machineTime_price),
       support_cost: Math.round(result.support_cost),
-      labor_cost: Math.round(result.labor_cost),
+      post_processing_cost: Math.round(result.post_processing_cost),
     },
     margin_price: Math.round(result.margin_price),
     marginPercent: result.marginPercent,

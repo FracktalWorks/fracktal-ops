@@ -1,8 +1,11 @@
+import logging
 import math
 import subprocess
 import tempfile
 import os
 from fastapi import HTTPException
+
+logger = logging.getLogger("uvicorn")
 
 # Mirrors fdmprinter.def.json's own infill_line_distance formula:
 #   (infill_line_width * 100) / infill_sparse_density * PATTERN_MULTIPLIER
@@ -237,7 +240,17 @@ def slice_object(stl_path: str, config: dict) -> dict:
                         if candidate in _INFILL_PATTERN_MULTIPLIER:
                             infill_pattern = candidate
         except Exception:
-            pass
+            # A malformed/unexpected printer .def.json (missing metadata keys,
+            # bad JSON, unreadable extruder file, etc.) used to fail this
+            # entirely silently — no -j extruder flags and no nozzle-size
+            # overrides would be added, and the caller would have no idea
+            # why. Log it so a bad printer definition shows up in the
+            # service's own logs instead of just quietly slicing wrong.
+            logger.exception(
+                f"Failed to parse extruder trains / nozzle size from printer "
+                f"definition '{printer_def_path}' — continuing without "
+                f"per-extruder defs or a nozzle-size override."
+            )
 
     # Explicit nozzle size override (2026-08-04) — the real, admin-editable
     # Machine.nozzleSizeMm field from the DB, when the caller has an actual

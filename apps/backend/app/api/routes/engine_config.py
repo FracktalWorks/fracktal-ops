@@ -8,6 +8,7 @@ Every write validates against the row's min/max range (when present) and
 invalidates the backend config cache so the next quote uses the new value.
 """
 
+import math
 from typing import Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
@@ -53,9 +54,27 @@ class ChargeUpdate(BaseModel):
 
 _VALID_ACTIONS = {"pass", "warn", "surcharge", "consult", "block"}
 _VALID_SEVERITIES = {"info", "warning", "critical"}
+# Every check dfm_policy.py::_check_violated actually knows how to evaluate.
+# A DfmRule with any other `check` string was previously accepted (no
+# validation existed) and would then silently NEVER fire — _check_violated
+# falls through to `return False` for an unrecognized check name, so a
+# misspelled rule (e.g. "thinwall") looks like it saved fine in the admin
+# console but is dead weight forever, with no error anywhere.
+_VALID_CHECKS = {"thin_wall", "manifold", "overhang", "support_burn", "oversize"}
+
+
+def _require_finite(value: float, label: str):
+    # NaN/±inf compare False against both bounds below (`nan < min_v` and
+    # `nan > max_v` are both False), so _check_range on its own lets a NaN
+    # value through untouched — it then propagates silently into every
+    # subsequent quote's arithmetic (round(nan, 2) == nan, still "succeeds").
+    if not math.isfinite(value):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"{label} must be a finite number, got {value!r}")
 
 
 def _check_range(value: float, min_v, max_v, label: str):
+    _require_finite(value, label)
     if min_v is not None and value < min_v:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"{label} must be >= {min_v}")
@@ -135,6 +154,10 @@ async def create_dfm_rule(body: DfmRuleCreate):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"action must be one of {sorted(_VALID_ACTIONS)}")
     if body.severity not in _VALID_SEVERITIES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"severity must be one of {sorted(_VALID_SEVERITIES)}")
+    if body.check not in _VALID_CHECKS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"check must be one of {sorted(_VALID_CHECKS)}")
+    if body.threshold is not None:
+        _require_finite(body.threshold, "threshold")
     if body.materialId:
         material = await db.material.find_unique(where={"id": body.materialId})
         if not material:
@@ -162,6 +185,8 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
     if "severity" in data and data["severity"] not in _VALID_SEVERITIES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"severity must be one of {sorted(_VALID_SEVERITIES)}")
+    if data.get("threshold") is not None:
+        _require_finite(data["threshold"], "threshold")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
     import typing
@@ -190,8 +215,10 @@ async def update_charge(charge_id: str, body: ChargeUpdate):
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Charge not found")
     data = body.model_dump(exclude_unset=True)
-    if "amount" in data and data["amount"] < 0:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "amount must be >= 0")
+    if "amount" in data:
+        _require_finite(data["amount"], "amount")
+        if data["amount"] < 0:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "amount must be >= 0")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
     import typing

@@ -375,7 +375,7 @@ export default function InternalQuoteBuilder() {
       materialCost: i.pricing.breakdown?.material_cost,
       machineTimeCost: i.pricing.breakdown?.machineTime_price,
       supportCost: i.pricing.breakdown?.support_cost,
-      laborCost: i.pricing.breakdown?.labor_cost,
+      laborCost: i.pricing.breakdown?.post_processing_cost,
       
       supportVolumeMm3: i.slicerOutput?.supportVolumeMm3,
       infillVolumeMm3: i.slicerOutput?.infillVolumeMm3,
@@ -495,7 +495,7 @@ export default function InternalQuoteBuilder() {
             material_cost: priceData.material_cost,
             machineTime_price: priceData.machineTime_price,
             support_cost: priceData.support_cost,
-            labor_cost: priceData.labor_cost,
+            post_processing_cost: priceData.post_processing_cost,
           },
           margin_price: priceData.margin_price,
           marginPercent: priceData.marginPercent,
@@ -518,9 +518,9 @@ export default function InternalQuoteBuilder() {
       material_cost:    acc.material_cost    + (item.pricing?.breakdown?.material_cost    || 0) * qty,
       machineTime_price: acc.machineTime_price + (item.pricing?.breakdown?.machineTime_price || 0) * qty,
       support_cost:     acc.support_cost     + (item.pricing?.breakdown?.support_cost     || 0) * qty,
-      labor_cost:       acc.labor_cost       + (item.pricing?.breakdown?.labor_cost       || 0) * qty,
+      post_processing_cost: acc.post_processing_cost + (item.pricing?.breakdown?.post_processing_cost || 0) * qty,
     };
-  }, { material_cost: 0, machineTime_price: 0, support_cost: 0, labor_cost: 0 });
+  }, { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 });
 
   const handleUpdateBreakdown = (key: keyof InternalPricing['breakdown'], valStr: string) => {
     const newTotalValue = parseFloat(valStr);
@@ -847,7 +847,7 @@ export default function InternalQuoteBuilder() {
                     { label: 'Material Cost',   key: 'material_cost'    as const },
                     { label: 'Machine Time',    key: 'machineTime_price' as const },
                     { label: 'Support Cost',    key: 'support_cost'     as const },
-                    { label: 'Labor Cost',      key: 'labor_cost'       as const },
+                    { label: 'Post-Processing', key: 'post_processing_cost' as const },
                   ].map(({ label, key }) => (
                     <div key={key} className="flex justify-between items-center text-sm">
                       <span className="text-muted-foreground">{label}</span>

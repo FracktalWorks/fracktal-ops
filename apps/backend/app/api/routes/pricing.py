@@ -11,24 +11,37 @@ router = APIRouter()
 # ── Pydantic Models ────────────────────────────────────────────────────────
 
 class GeometryInput(BaseModel):
-    volumeMm3: float
-    surfaceAreaMm2: float
+    # ge=0 on every physical quantity below: without it a negative volume/area
+    # (a malformed upload, a buggy caller) flows straight into arithmetic and
+    # silently produces a negative material_cost / discounted price instead of
+    # a 400 — see process_models.py's per-part cost models, which trust these
+    # values as-is.
+    volumeMm3: float = Field(ge=0)
+    surfaceAreaMm2: float = Field(ge=0)
     boundingBox: list[float]
-    triangleCount: int
+    triangleCount: int = Field(ge=0)
     isManifold: bool
 
 
 class SlicerInput(BaseModel):
-    printTimeSeconds: float
-    filamentGrams: float
-    filamentMeters: float
+    printTimeSeconds: float = Field(ge=0)
+    filamentGrams: float = Field(ge=0)
+    filamentMeters: float = Field(ge=0)
     # Density-independent extruded volume from the slicer — preferred mass basis.
     # Optional so older cached slicer results keep working (falls back to filamentGrams).
-    filamentVolumeMm3: Optional[float] = None
-    layers: int
-    supportVolumeMm3: float
-    infillVolumeMm3: float
-    shellVolumeMm3: float
+    filamentVolumeMm3: Optional[float] = Field(default=None, ge=0)
+    layers: int = Field(ge=0)
+    supportVolumeMm3: float = Field(ge=0)
+    infillVolumeMm3: float = Field(ge=0)
+    shellVolumeMm3: float = Field(ge=0)
+    # Per-TYPE time breakdown derived from G-code distance/modal-feedrate —
+    # see geometry.py::parse_print_statistics in apps/slicer-service.
+    # Optional/additive plumbing for a future pricing refinement; not yet
+    # consumed by calculate_price()'s cost formula.
+    wallTimeS: Optional[float] = Field(default=None, ge=0)
+    infillTimeS: Optional[float] = Field(default=None, ge=0)
+    supportTimeS: Optional[float] = Field(default=None, ge=0)
+    skirtTimeS: Optional[float] = Field(default=None, ge=0)
 
 
 class JobConfig(BaseModel):
@@ -50,7 +63,7 @@ class BreakDown(BaseModel):
     material_cost:    float
     machineTime_price: float
     support_cost:     float
-    labor_cost:       float
+    post_processing_cost: float
 
 
 class PriceResponse(BaseModel):
@@ -110,8 +123,17 @@ async def calculate_price_endpoint(request: PriceRequest):
         (m for m in materials if m.name.lower() == material_id.lower() or m.id == material_id),
         None,
     )
+    # An unmatched materialId used to silently fall back to materials[0] —
+    # whatever the DB happened to return first — so a stale/typo'd/deleted
+    # material id quoted using a COMPLETELY DIFFERENT material's rate/density/
+    # margin with no error anywhere. printerId/processId below already 400 on
+    # no match; materialId is now consistent with that instead of being the
+    # one silent-substitution path into the price.
     if match is None and materials:
-        match = materials[0] # Fallback to first material
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Unknown material '{material_id}' — no active Material row matches this id or name.",
+        )
 
     if match and match.family != effective_family:
         raise HTTPException(

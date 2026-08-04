@@ -34,7 +34,7 @@ SHIPPING_WEIGHT_BUFFER:      float = 1.20    # 20% packaging overhead
 SHIPPING_RATE_PER_KG:        float = 80.0    # ₹/kg
 SHIPPING_MINIMUM:            float = 40.0    # ₹ minimum per order
 
-LABOR_COST_FACTOR:           float = 1.0     # multiplier reserved for future scaling
+POST_PROCESSING_COST_FACTOR: float = 1.0     # multiplier reserved for future scaling
 
 
 def _get(material: dict, key: str, default: float) -> float:
@@ -133,7 +133,7 @@ def calculate_price(payload: dict) -> dict:
         # Surface-area finishing + amortized startup apply across processes.
         surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
         startup_cost      = (startup_cost_base * precision_mul) / quantity
-        labor_cost        = (pc["labor_cost"] + surface_area_mm2 * price_per_area + startup_cost) * LABOR_COST_FACTOR
+        post_processing_cost = (pc["post_processing_cost"] + surface_area_mm2 * price_per_area + startup_cost) * POST_PROCESSING_COST_FACTOR
         filament_grams    = pc["mass_grams"]   # feeds shipping weight below
     else:
         # ── 1. Material cost — mass from extruded VOLUME × the chosen material's
@@ -156,11 +156,11 @@ def calculate_price(payload: dict) -> dict:
         support_grams   = support_vol_mm3 * (density / 1000.0)
         support_cost    = support_grams * rate_per_gram * _setting("support_cost_factor", SUPPORT_COST_FACTOR)
 
-        # ── 4. Labor cost (setup + surface finishing) ────────────────────────
+        # ── 4. Post-processing cost (setup + surface finishing) ─────────────
         surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
         surface_area_cost = surface_area_mm2 * price_per_area
         startup_cost      = (startup_cost_base * precision_mul) / quantity
-        labor_cost        = (surface_area_cost + startup_cost) * LABOR_COST_FACTOR
+        post_processing_cost = (surface_area_cost + startup_cost) * POST_PROCESSING_COST_FACTOR
 
     # ── Subtotal (cost price) ──────────────────────────────────────────────
     # The admin-configured Process.multiplier scales the whole cost base —
@@ -169,7 +169,7 @@ def calculate_price(payload: dict) -> dict:
         material_cost
         + machine_cost
         + support_cost
-        + labor_cost
+        + post_processing_cost
     ) * process_multiplier
 
     # ── Margin ─────────────────────────────────────────────────────────────
@@ -204,7 +204,7 @@ def calculate_price(payload: dict) -> dict:
             "material_cost":    round(material_cost, 2),
             "machineTime_price": round(machine_cost, 2),
             "support_cost":     round(support_cost, 2),
-            "labor_cost":       round(labor_cost, 2),
+            "post_processing_cost": round(post_processing_cost, 2),
         },
         "margin_price":    round(margin_value, 2),
         "marginPercent":   round(margin_pct, 2),

@@ -3,7 +3,6 @@ import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useAdminStore } from '@/store/adminStore';
-import { useUIStore } from '@/store/uiStore';
 import { useProjectStore } from '@/store/projectStore';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
@@ -37,6 +36,11 @@ import {
 const ACCEPTED_EXTENSIONS = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
 const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
+// Matches InlinePartCard's own isDfmFail threshold (printability_score is
+// 0.0-1.0, scaled to the same 0-100 int used there and by projects.py's
+// DFM_LEAD_THRESHOLD) — kept in sync manually since there is no shared
+// constant module yet.
+const DFM_FAIL_THRESHOLD = 50;
 
 interface FileWithStatus {
   id: string;
@@ -82,7 +86,6 @@ export default function CustomerHomePage() {
   const jobItems = currentJob?.items || [];
 
   const { materials, processes, infillOptions, precisionOptions, fetchConfigurations } = useAdminStore();
-  const { addNotification } = useUIStore();
   const {
     projects,
     addProject,
@@ -179,13 +182,15 @@ export default function CustomerHomePage() {
           type: '.stl',
           url: item.fileUrl || '',
           uploadedAt: new Date(proj.savedAt),
-          volumeMm3: 0,
-          surfaceAreaMm2: 0,
-          boundingBox: [0, 0, 0] as [number, number, number],
-          triangleCount: 0,
-          isManifold: true,
+          volumeMm3: item.volumeMm3 || 0,
+          surfaceAreaMm2: item.surfaceAreaMm2 || 0,
+          boundingBox: item.boundingBox || [0, 0, 0] as [number, number, number],
+          triangleCount: item.triangleCount || 0,
+          isManifold: item.isManifold ?? true,
           geometryHash: '',
           analysisStatus: 'ready' as const,
+          slicer: item.slicer,
+          dfm: item.dfm,
         },
         config: {
           materialId: mat?.id || '1',
@@ -593,7 +598,8 @@ export default function CustomerHomePage() {
     unitPrice: number,
     totalPrice: number,
     slicerData?: any,
-    dfmData?: any
+    dfmData?: any,
+    geometryData?: any
   ) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
@@ -612,6 +618,13 @@ export default function CustomerHomePage() {
                     ...i.file,
                     ...(slicerData ? { slicer: slicerData } : {}),
                     ...(dfmData ? { dfm: dfmData } : {}),
+                    ...(geometryData ? {
+                      volumeMm3: geometryData.volumeMm3,
+                      surfaceAreaMm2: geometryData.surfaceAreaMm2,
+                      boundingBox: geometryData.boundingBox,
+                      triangleCount: geometryData.triangleCount,
+                      isManifold: geometryData.isManifold,
+                    } : {}),
                   },
                   pricing: {
                     unitPrice,
@@ -667,6 +680,26 @@ export default function CustomerHomePage() {
       toast({
         title: 'Cannot place order yet',
         description: 'Please wait for all parts to be calculated.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    // Mirror InlinePartCard's per-item DFM gate at the project level. Each
+    // card's own "Confirm" button is disabled below this score, but this
+    // "Get Quote for Entire Project" button is the only one actually wired
+    // to a network call (each card's onPlaceOrder is a no-op) — without this
+    // check here, a low-DFM part's per-card gate was purely decorative:
+    // adding it to a job with other calculated parts and clicking this
+    // button confirmed the order anyway, DFM score notwithstanding.
+    const failingDfmItems = currentJob.items.filter((i) => {
+      const score = i.file.dfm?.printability_score;
+      return score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
+    });
+    if (failingDfmItems.length > 0) {
+      toast({
+        title: 'Cannot place order yet',
+        description: `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Use "Get Help" on ${failingDfmItems.length > 1 ? 'those parts' : 'that part'} for manual review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'} before confirming.`,
         variant: 'destructive',
       });
       return;
@@ -936,6 +969,31 @@ export default function CustomerHomePage() {
             rawFile = cachedFile;
             fileUrl = URL.createObjectURL(cachedFile);
           }
+
+          // Look up rich local metadata from the local project store to prevent backend updates from wiping it
+          const localItem = localProj?.items?.find((i) => i.id === item.id || i.fileName === item.fileName);
+
+          let volumeMm3 = item.volumeMm3 || localItem?.volumeMm3 || 0;
+          let surfaceAreaMm2 = item.surfaceAreaMm2 || localItem?.surfaceAreaMm2 || 0;
+          let boundingBox = item.boundingBox || localItem?.boundingBox || [0, 0, 0];
+          let triangleCount = item.triangleCount || localItem?.triangleCount || 0;
+          let isManifold = item.isManifold ?? localItem?.isManifold ?? true;
+          const slicer = item.slicer || localItem?.slicer;
+          const dfm = item.dfm || localItem?.dfm;
+
+          // Fallback: If we have the raw file cached but volume/boundingBox are 0, re-analyze it locally
+          if (rawFile && (volumeMm3 === 0 || boundingBox[0] === 0)) {
+            try {
+              const localAnalysis = await analyzeSTLFile(rawFile);
+              volumeMm3 = localAnalysis.volumeMm3;
+              surfaceAreaMm2 = localAnalysis.surfaceAreaMm2;
+              boundingBox = localAnalysis.boundingBox;
+              triangleCount = localAnalysis.triangleCount;
+              isManifold = localAnalysis.isManifold;
+            } catch (err) {
+              console.warn('Failed to re-analyze cached file:', err);
+            }
+          }
           
           return {
             id: item.id || crypto.randomUUID(),
@@ -947,15 +1005,15 @@ export default function CustomerHomePage() {
               url: fileUrl,
               rawFile: rawFile,
               uploadedAt: new Date(projData?.savedAt || new Date()),
-              volumeMm3: item.volumeMm3 || 0,
-              surfaceAreaMm2: item.surfaceAreaMm2 || 0,
-              boundingBox: item.boundingBox || [0, 0, 0],
-              triangleCount: item.triangleCount || 0,
-              isManifold: item.isManifold ?? true,
+              volumeMm3,
+              surfaceAreaMm2,
+              boundingBox,
+              triangleCount,
+              isManifold,
               geometryHash: '',
               analysisStatus: 'ready' as const,
-              slicer: item.slicer,
-              dfm: item.dfm,
+              slicer,
+              dfm,
             },
             config: {
               materialId: mat?.id || (materials[0]?.id || '1'),
@@ -1357,7 +1415,7 @@ export default function CustomerHomePage() {
                         totalPrice={item.pricing?.totalPrice}
                         onRemove={() => handleRemoveFile(item.file.id)}
                         onConfigChange={(config) => handleConfigChange(item.id, config)}
-                        onPriceCalculated={(u, t, s, d) => handlePriceCalculated(item.id, u, t, s, d)}
+                        onPriceCalculated={(u, t, s, d, g) => handlePriceCalculated(item.id, u, t, s, d, g)}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                         onPlaceOrder={() => {}}
                         onGetHelp={() => handleGetHelp(item.id)}
@@ -1399,7 +1457,14 @@ export default function CustomerHomePage() {
               <div className="mt-8 pt-6 border-t border-border flex justify-end px-2">
                 <button
                   onClick={handlePlaceProjectOrder}
-                  disabled={isPlacingOrder || jobItems.some(i => !i.pricing || i.pricing.totalPrice === undefined)}
+                  disabled={
+                    isPlacingOrder ||
+                    jobItems.some(i => !i.pricing || i.pricing.totalPrice === undefined) ||
+                    jobItems.some(i => {
+                      const score = i.file.dfm?.printability_score;
+                      return score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
+                    })
+                  }
                   className="group relative inline-flex items-center gap-2 px-6 py-3 rounded-lg font-semibold text-sm transition-colors duration-200 bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isPlacingOrder ? <Loader2 className="h-4 w-4 animate-spin" /> : <Package className="h-4 w-4" />}

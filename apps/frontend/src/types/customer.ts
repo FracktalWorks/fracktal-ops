@@ -24,6 +24,15 @@ export interface SlicerData {
   supportVolumeMm3: number;
   infillVolumeMm3: number;
   shellVolumeMm3: number;
+  /**
+   * Per-TYPE time breakdown derived from G-code distance/modal-feedrate
+   * (wall/shell, infill, support, skirt+brim). Optional — plumbing for a
+   * future pricing refinement, not yet consumed by the cost formula.
+   */
+  wallTimeS?: number;
+  infillTimeS?: number;
+  supportTimeS?: number;
+  skirtTimeS?: number;
 }
 
 export interface AnalyzedFile extends UploadedFile {

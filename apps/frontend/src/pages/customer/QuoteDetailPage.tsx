@@ -1,6 +1,6 @@
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
-import { useUIStore } from '@/store/uiStore';
+import { toast } from '@/hooks/use-toast';
 import {
   FileText,
   Package,
@@ -18,7 +18,6 @@ export default function QuoteDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { quotes, approveQuote, rejectQuote } = useCustomerJobStore();
-  const { addNotification } = useUIStore();
 
   const quote = quotes.find((q) => q.id === id);
 
@@ -46,19 +45,17 @@ export default function QuoteDetailPage() {
 
   const handleApprove = () => {
     approveQuote(quote!.id);
-    addNotification({
-      type: 'success',
+    toast({
       title: 'Quote Approved',
-      message: 'The quote has been approved. Our team will contact you shortly.',
+      description: 'The quote has been approved. Our team will contact you shortly.',
     });
   };
 
   const handleReject = () => {
     rejectQuote(quote!.id);
-    addNotification({
-      type: 'info',
+    toast({
       title: 'Quote Rejected',
-      message: 'The quote has been rejected.',
+      description: 'The quote has been rejected.',
     });
     navigate('/quotes');
   };

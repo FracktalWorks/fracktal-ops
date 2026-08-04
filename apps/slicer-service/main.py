@@ -12,9 +12,16 @@ app = FastAPI()
 
 logger = logging.getLogger("uvicorn")
 
+# CORS_ALLOWED_ORIGINS (comma-separated) makes this configurable for a real
+# deployment, mirroring apps/backend/main.py's pattern — unset defaults to
+# "*" so local dev (and today's internal-network-only deployments) keep
+# working exactly as before.
+_cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "")
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Adjust in production
+    allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
