@@ -1,8 +1,12 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · pending work only, as of 2026-07-31
+**Status:** active tactical board · updated 2026-08-04.
 **Rule for every task:** done = subtasks checked + tests green (`unittest` / `tsc`) + verified live on the running stack + PR reviewed by one teammate.
-Owner keys: **BE** backend · **FE** frontend · **AM** DFM/geometry (dfm-engine author) · **OPS** devops-leaning dev · **PM** you.
+**Every open task below now names its actual owner directly** (not just in
+the "Team assignments" summary section) — if you're reading a task with no
+name on it, it's either already done or genuinely still Pavan's (flagged
+🔴 HARD). If a task names someone else and you think it's actually yours,
+ask Pavan before starting — don't just reassign it to yourself.
 
 **Looking for what's already done?** → `docs/PROGRESS.md`. This file used
 to carry a condensed "recently completed" section; it's been split out
@@ -176,30 +180,63 @@ slice call never sent `materialKey` despite a comment claiming it did
 does, so material choice affects print temperature/cooling too, not just
 mass.
 
+**Follow-up found + fixed 2026-08-04, same root shape as H1**: the H1 fix
+itself hardcoded `infill_pattern=grid` (multiplier 2 in CuraEngine's own
+`infill_line_distance` formula) to make the computation deterministic —
+but every Julia/Volterra/etc. machine actually bakes `triangles`
+(multiplier 3). `slicer.py` now reads each machine's own baked pattern
+from its `.def.json` instead of assuming grid. Verified: triangles vs.
+grid at identical density/nozzle is exactly a 1.5× distance ratio — a
+real, substantial, now-fixed overestimate of both mass and machine time
+on every Julia-family machine. (Reported as "prices drastically double
+vs. the real Fracktory desktop app" — this is a real, quantified
+contributor; not confirmed as the *complete* explanation without a
+side-by-side against Pavan's actual Fracktory comparison data.)
+
+**Also fixed 2026-08-04, same session**: `Machine.nozzleSizeMm` (the
+dashboard field) now actually reaches the real slice as an explicit
+override — previously nozzle size only ever came from regex-parsing a
+hardcoded string inside the machine's own `.def.json`, so editing it in
+the dashboard did nothing. Wired through for the internal quote builder
+(which has real machine selection); the customer flow still has no
+machine-selection UI at all (see §C1/backlog #21, auto printer selection)
+so there's no "selected machine" to pull a real nozzle size from there yet
+— that's a separate, bigger ticket, not re-scoped here.
+
 ### H2. Reconcile the pricing/schema architecture against the founder's spec
 
-This session built a `ProcessFamily`-enum-based per-process schema
-(typed Pydantic cost models, `PROCESS_MODEL_REGISTRY`) and migrated it live
-against production data. The founder's `docs/PRICING-ENGINE-SPEC.md`
-(pulled 2026-07-30, → `P2-7`/`P2-8`) specifies a materially different
-design: `Printer` → `Machine` rename + `processId` FK, a new
-`MachineMaterial` join table, `ParameterSet`/`PostProcessingStep`/
-`CustomerPricingAgreement`/`EngineConfigAudit`/`MachineMaterialCalibration`
-tables, a six-level config resolution chain with mandatory `resolvedFrom`
-provenance, `POST /api/pricing/quote` replacing `/pricing/calculate`
-(persisted `QuoteLine`, integer-paise money, mandatory `idempotencyKey`,
-DFM snapshotting, `confidence`/`gate` workflow), volume-based costing modes
-for non-FDM processes, and build-packing/batch quoting for powder-bed
-processes. DMLS (in the founder's process list, not in this session's
-enum) ships quote-on-request only, never auto-priced.
+✅ **Done 2026-08-04 — scoped pass, decided with Pavan.** The full target
+(persisted `QuoteLine`, integer-paise money, `ParameterSet`/
+`PostProcessingStep`/`CustomerPricingAgreement`/`EngineConfigAudit`/
+`MachineMaterialCalibration`, six-level resolution with `resolvedFrom`
+provenance, `POST /api/pricing/quote`) is explicitly **deferred as a
+separate, larger P0 ticket** — not started, not part of this pass.
 
-**Why this is reserved**: it's a full schema + API-contract rework
-touching every pricing consumer (customer flow, dashboard quote builder,
-admin config pages), decided mid-session to be done "everything, including
-the P0 stateful rewrite" — then explicitly paused before any implementation
-began so this task-extraction pass could happen first. Needs your call on
-sequencing against Phase 2's other tickets before a team member starts
-cutting schema migrations against live production data again.
+**What actually landed**: `Printer` renamed to `Machine` throughout
+(schema, backend routes, frontend — was a full rename, not just an alias);
+real `processId` FK on `Machine` (previously only a loose `ProcessFamily`
+enum match, no actual relation — two `Process` rows could share a family
+with no way to tell which one a given machine belonged to); new
+`MachineMaterial` join table (structure only — no CRUD routes/UI yet, see
+§C2); `dmls` added to the `ProcessFamily` enum (no cost model yet,
+quote-on-request only per the founder's own spec).
+
+**Migration safety note for whoever touches `schema.prisma` next**: this
+project has no `prisma/migrations/` history — `prisma db push` diffs the
+schema against the live DB directly. It does **not** detect a `@@map()`
+rename as a rename — it reads it as "drop old table, create new empty
+one." Renaming `Printer`→`Machine` this way would have silently deleted
+all 5 live machine rows and orphaned `quote_line_items.printerId` across
+every real order. Fixed by running the rename as raw SQL first (`ALTER
+TABLE ... RENAME`), then updating `schema.prisma` to match reality so the
+next `db push` only saw genuinely additive changes. If you're doing
+another table/column rename, follow the same order — SQL first, schema
+file second, never the other way around.
+
+Verified live against the dev Supabase instance: `GET
+/api/admin/machines/` returns all 5 rows with a real `processId` resolving
+correctly to the `FDM` `Process` row. 42 backend tests green, frontend
+`tsc -b` clean (0 errors).
 
 ---
 
@@ -219,59 +256,76 @@ The only things genuinely reserved for Pavan himself are the *decisions*
 (🔴 HARD above, E5.1/E5.2's product call, supplying D2/F3.4's real
 numbers) — never the engineering that follows from them.
 
+**H1 and H2 are both done as of 2026-08-04** — nothing below is blocked on
+them anymore. §C1/§C2 specifically are now fully startable, not just
+"start once unblocked" — the schema foundation they needed is live.
+
 **Backend — mid-level:**
-- **[@ReebanAustrive](https://github.com/ReebanAustrive)** — §B0.5/B0.6
-  (vendored material/printer data reconciliation against Fracktory-5) +
-  §B4 (real per-variant quality profiles) + the `profiles/quality/` not-
-  actually-read gap noted in §E (same area, same PR is fine). Read
-  `.claude/skills/slicer-service/SKILL.md` first — it has the exact
-  candidate files/names already researched. **Also owns, start once
-  unblocked**: §C1 (machine-fit schema + split-plan service — blocked on
-  Pavan's 🔴 H2 schema call, don't start the schema fields yet, but the
-  6-permutation bbox-fit algorithm itself has no dependency and can be
-  written now against either schema shape) and §F3.4 (seed real
-  per-material DFM thresholds — blocked on Pavan supplying real shop
-  calibration numbers; the admin-entry plumbing can be built now against
-  placeholder values, swap in real ones when Pavan has them).
-- **[@SandhanamK](https://github.com/SandhanamK)** — §B1's backend half
-  (`SliceCache` Prisma table + cache-key logic) + §D1's backend half
-  (`OrderItem` actuals fields + capture endpoint) + §E1.3 (quick check-in
-  with the `backend` branch's author on whether `pricing_configurations`
-  is still relevant). **Sequencing note**: §B1 needs §A1 (below) done
-  first to be meaningful — check with Aniket before starting. **Also
-  owns, start once unblocked**: §C2 (wire `DfmRule` actions/charges into
-  quoting — blocked on 🔴 H2 same as C1), §D2 (tune process parameters —
-  the admin-entry + back-test engineering is yours; Pavan/finance still
-  need to supply the actual invoice/utilization numbers first), §D3
-  (per-process DFM rules in the separate `DFM-Engine` repo — you already
-  have context there from the footprint-tolerance fix), §E3.1–E3.5
-  (Railway env hardening — confirm you have dashboard access with Pavan
-  first; **the Supabase `service_role` key rotation specifically needs
-  Pavan looped in before you rotate it**, it's a shared production
-  secret, not because you can't do the mechanical work), and §F4.2
-  (promote DFM checks into the live `DfmRule` pipeline — this one's a
-  real "not yet, not enough data" trigger rather than a today-task; keep
-  an eye on real order volume and raise it once it looks worth doing).
+- **[@ReebanAustrive](https://github.com/ReebanAustrive)** —
+  1. **§B0.5/B0.6** — vendored material/printer data reconciliation
+     against Fracktory-5. Read `.claude/skills/slicer-service/SKILL.md`
+     first — it has the exact candidate files/names already researched.
+  2. **§B4** — real per-variant quality profiles, plus the
+     `profiles/quality/` not-actually-read gap noted in §E (same area,
+     do it in the same PR).
+  3. **§C1** — machine-fit analyzer + split plan. Fully unblocked now
+     (H2 landed) — build the new `Machine`/`Material` fields directly,
+     no more "don't start the schema yet" caveat.
+  4. **§F3.4** — seed real per-material DFM thresholds. Blocked on Pavan
+     supplying real shop calibration numbers; build the admin-entry
+     plumbing now against placeholder values, swap in real ones when he
+     has them.
+- **[@SandhanamK](https://github.com/SandhanamK)** —
+  1. **§B1 (backend half)** — `SliceCache` Prisma table + cache-key
+     logic. **Needs §A1 (Aniket) done first to be meaningful** — check
+     with him before starting.
+  2. **§D1 — done, see §D. table** (PR #73, merged). One known
+     limitation flagged there for whenever this area gets touched again.
+  3. **§C2** — wire `DfmRule` actions/charges into quoting, plus
+     `MachineMaterial` CRUD routes/UI (table exists from H2, no admin
+     screen yet — bundle it into the same PR). Fully unblocked now.
+  4. **§D2** — tune process parameters + author the missing `PA6`/
+     `PEEK`/`ULTEM`/`ULTEM-9085` material profiles. Both need real
+     numbers from Pavan/finance first — build the admin-entry/profile-
+     authoring plumbing now, swap in real values once supplied.
+  5. **§D3** — per-process DFM rules, in the separate `DFM-Engine` repo
+     (you already have context there from the footprint-tolerance fix).
+  6. **§E3.1–E3.5** — Railway env hardening. Confirm dashboard access
+     with Pavan first. **The Supabase `service_role` key rotation
+     specifically needs Pavan looped in before you rotate it** — shared
+     production secret, not a work-blocker.
+  7. **§F4.2** — a "watch and raise it" trigger, not a today-task: keep
+     an eye on real order volume, raise it once there's enough data to
+     act on.
+  8. **§E1.3** — quick check-in with the `backend` branch's author on
+     whether `pricing_configurations` is still relevant now that H2
+     landed. Should be a 10-minute conversation, not new engineering.
 
 **Frontend — mid-level:**
 - **[@aniketmukherjee-jpg](https://github.com/aniketmukherjee-jpg)** —
-  §A1.3/A1.4/A1.6/A1.7: walk the full customer journey live (upload →
-  configure → Calculate → cart → checkout → order), log and fix every
-  break with console/network/backend-log evidence, screen-record the
-  working result and attach it to the PR. This is the one everyone else's
-  work is downstream of — flag Pavan immediately if A1.6 turns up broken
-  in a way that looks like the CuraEngine `speed_print` mystery (🔴 H1
-  above) rather than a new bug, don't spend time chasing that yourself.
-  **Also owns, start once unblocked**: §E5.3 (build the actual DFM-failure
-  gate/banner/hand-off UI — the fields it needs already reach the
-  frontend; blocked only on Pavan's E5.1/E5.2 call on which UX pattern —
-  auto-quote-with-charges vs. always-consult — ping him for that decision
-  specifically, then build whichever he picks).
-- **[@Naveenthesparrow](https://github.com/Naveenthesparrow)** — §E4
-  (Vitest + RTL setup, ≥10 tests on the money path) + §B1's frontend half
-  (estimate-vs-measured price badge, once Sandhanam's backend half lands)
-  + §B3 (persist DFM auto-orient through to the real slice — needs §B1
-  merged first).
+  1. **§A1.3/A1.4/A1.6/A1.7** — walk the full customer journey live
+     (upload → configure → Calculate → cart → checkout → order), fix
+     every break with console/network/backend-log evidence, screen-record
+     the working result for the PR. Everyone else's downstream work
+     depends on this landing.
+  2. **§C1 (frontend half)** — build the customer-facing "optimize
+     orientation" UX once you and Pavan agree on the UX pattern (see the
+     flag below) — the backend plumbing (`rotationXDeg/Y/Z` params) is
+     already live and tested, just needs a real caller.
+  3. **§E5.3** — build the DFM-failure gate/banner/hand-off UI — the
+     fields it needs already reach the frontend.
+
+  **Two product decisions to get from Pavan before finishing #2 and #3
+  above** (flag both in one conversation, don't guess): (a) should DFM's
+  recommended orientation auto-apply, or does the customer see a toggle
+  to accept/decline it? (b) for a DFM-failing part, auto-quote-with-
+  charges vs. always-route-to-consult?
+- **[@Naveenthesparrow](https://github.com/Naveenthesparrow)** —
+  1. **§E4** — Vitest + RTL setup, ≥10 tests on the money path.
+  2. **§B1 (frontend half)** — estimate-vs-measured price badge, once
+     Sandhanam's backend half lands.
+  3. **§B3** — persist DFM auto-orient through to the real slice. Needs
+     §B1 merged first.
 
 ---
 
@@ -279,15 +333,30 @@ numbers) — never the engineering that follows from them.
 
 ### §A. Finish customer-flow stabilization (`FE + BE pair`, ~1–2 days)
 
-- [ ] A1.3/A1.4 Walk the full journey (drop STL → card → 3D preview → DFM
-      panel → material/infill/precision → Calculate → breakdown → cart →
-      checkout → order row in DB), log and fix any break with
-      console+network+backend-log evidence.
-- [ ] A1.6 Verify changing material/precision changes price (re-slice path)
-      — **note**: per H1 above, this may currently be broken for infill/
-      layer-height specifically; a failure here may just be re-confirming
-      H1, not a new bug.
-- [ ] A1.7 Screen capture of the working journey, attach to PR.
+**Owner: Aniket (@aniketmukherjee-jpg).** Everyone else's downstream work
+(Sandhanam's §B1 backend half, then Naveen's §B1 frontend half and §B3)
+is blocked on this landing — pick it up first, this week.
+
+- [ ] A1.3/A1.4 **(Aniket)** Walk the full journey yourself, live, in a
+      browser: drop an STL → part card appears → 3D preview renders → DFM
+      panel shows a score → change material/infill/precision → click
+      Calculate → price breakdown appears → add to cart → checkout →
+      confirm you can see the resulting row in the `Order` table (ask
+      Sandhanam/Reeban for DB read access if you don't have it). Log the
+      exact step, console error, network response, and backend log line
+      for every break you hit — "it doesn't work" isn't enough to act on,
+      the evidence is what makes the fix reviewable.
+- [ ] A1.6 **(Aniket)** Specifically verify: does changing material change
+      the price? Does changing precision (layer height) change the price?
+      **Read this first**: H1 above already found and fixed a real bug
+      where layer-height/infill changes weren't reaching the slice — if
+      you find this still broken after pulling latest `main`, it's likely
+      a *regression* of an already-fixed bug (report it as such, tag
+      Pavan), not a new one to investigate from scratch.
+- [ ] A1.7 **(Aniket)** Screen-record the full working journey from A1.3/
+      A1.4 above (any tool — Loom, OBS, Windows Game Bar) and attach the
+      video to your PR. This is the acceptance evidence for the whole
+      section, not a nice-to-have.
 - [x] **Fixed 2026-08-01 (PR #61).** Toast/notification no-op — migrated
       all 9 `addNotification()` call sites to the working `use-toast.ts`
       system (same message/type, just plumbed through the toaster that's
@@ -309,33 +378,45 @@ numbers) — never the engineering that follows from them.
       bring the stack up end-to-end) — a real fresh-clone smoke test is
       still worth doing before trusting this fully.
 
-### §B. FDM quoting accuracy remainder (`BE + FE`, needs H1 resolved first for B1/B3 to be meaningful)
+### §B. FDM quoting accuracy remainder (`BE + FE`, needs H1 resolved first for B1/B3 to be meaningful — H1 is now done, no longer a blocker)
 
 *Full technical context: `.claude/skills/slicer-service/SKILL.md`.*
 
-- [ ] B0.5/B0.6 Reconcile vendored data against the real `Fracktory-5`
-      source: `julia_basic` has no upstream equivalent (real candidates
-      found: `julia_250` for the basic tier, `volterra_300_alf` for the
-      heated-chamber/engineering-material tier — decision needed, replace
-      outright or keep as placeholder + add real rows); material list has
-      3 divergent/missing entries each way (ours: `fracktal_aquatek-bvoh`
-      vs. their `fracktal_bvoh`, plus an untracked `fracktal_cpe`; theirs:
-      `abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`peek`/`plapluss`/`ultem9085` we
-      don't carry).
-- [ ] B1. Slice-result cache (`SliceCache` Prisma table, sha256 cache key
-      over geometry+config, estimate-vs-measured price badge in FE) — needs
-      A1 done.
-- [ ] B3. Persist DFM auto-orient recommendation through to the real slice
-      (`InlinePartCard.tsx::handleCalculate` currently sends the
-      as-uploaded, unrotated file regardless of what auto-orient
-      recommends) — needs B1.
-- [ ] B4. Real per-variant quality profiles (→ `P2-5`) — `julia_250`/
-      `volterra_300_alf` need `base_fracktal_printer`'s 7 global tiers
-      vendored (not yet copied in); canonical 3-tier naming already decided
-      (`Normal`/`High`/`Ultra`, zero renaming needed — these names already
-      exist unchanged across every quality dir checked). *(The G-code
-      `;TYPE:SKIRT` misattribution bug mentioned here is already fixed —
-      see PR #62 above.)*
+- [ ] B0.5/B0.6 **(Reeban, independent — start immediately, no blockers.)**
+      Reconcile our vendored printer/material data against the real
+      `Fracktory-5` source repo. Two concrete decisions to bring back for
+      Pavan to confirm, don't just pick one silently: (1) `julia_basic` has
+      no direct upstream match — `julia_250` looks right for the basic
+      tier, `volterra_300_alf` for the heated-chamber/engineering-material
+      tier; replace our placeholder outright or add the real rows
+      alongside it? (2) material list mismatch both ways — we carry
+      `fracktal_aquatek-bvoh` where they have `fracktal_bvoh`, plus an
+      untracked `fracktal_cpe` on our side; they carry `abs+`/`cf-abs`/
+      `cf-pc`/`cf-petg`/`peek`/`plapluss`/`ultem9085` that we don't have at
+      all — which of those are we actually planning to support?
+- [ ] B1. **(Sandhanam — backend half; Naveen — frontend half, after
+      Sandhanam's lands. Both need Aniket's §A1 merged first — the cache
+      only pays off once the customer flow it sits underneath is actually
+      working.)** Slice-result cache: new `SliceCache` Prisma table, cache
+      key = sha256(geometry hash + full slice config), skip re-invoking
+      CuraEngine on an exact repeat. Naveen: once Sandhanam's table/lookup
+      is live, add an "estimated" vs. "measured" badge in the customer UI
+      so it's honest about which number a shown price came from.
+- [ ] B3. **(Naveen — needs B1 merged first.)** `InlinePartCard.tsx`'s
+      `handleCalculate` currently sends the as-uploaded, unrotated STL to
+      the slicer regardless of what DFM's auto-orient recommended — wire
+      the accepted `best_orientation` (rotationXDeg/Y/Z — plumbing already
+      live server-side, see H1's note above and §C1) through to that real
+      slice call so the customer actually gets priced in their improved
+      orientation, not the as-uploaded one.
+- [ ] B4. **(Reeban, same PR as B0.5/B0.6 is fine — → `P2-5`.)** Author real
+      per-variant quality profiles: `julia_250`/`volterra_300_alf` need
+      `base_fracktal_printer`'s 7 global quality tiers vendored in (not yet
+      copied — currently borrowing another variant's speeds, see
+      CLAUDE.md backlog #20). Naming is already decided, don't relitigate
+      it: `Normal`/`High`/`Ultra`, unchanged across every quality dir
+      checked. *(The G-code `;TYPE:SKIRT` misattribution bug once
+      mentioned here is already fixed — see PR #62 below, nothing to do.)*
 - [x] **Fixed 2026-08-01 (PR #61).** `InlinePartCard.tsx`'s calculate-time
       call now sends `materialKey: selectedMaterial?.name` (confirmed both
       `apps/slicer-service/main.py` and `lib/api.ts` already accepted/
@@ -366,30 +447,40 @@ list below (`slicerId`/`bedMarginMm`/`qualityDirName`/`heatedChamber`/
 `maxNozzleTempC`, `slicerMaterialKey`) is **additive work on top of that
 foundation**, not blocked by it anymore — start whenever picked up.
 
-- [ ] C1. Machine-fit analyzer + split plan — additive schema fields
-      (`slicerId`/`bedMarginMm`/`qualityDirName`/`heatedChamber`/
-      `maxNozzleTempC` on `Machine`, `slicerMaterialKey` on `Material`),
-      6-permutation bbox-fit service reusing the same algorithm
-      `apps/dfm`'s `build_volume.py` already has (now cross-repo —
-      reimplement rather than import, see
-      `.claude/skills/slicer-pricing-architecture/SKILL.md`), split-plan
-      ceil-division into segments/seams.
-      **New, related, and worth picking up in the same pass**: DFM's
-      accepted auto-orient recommendation now has real plumbing all the
-      way to the slice (`apps/slicer-service` `/analyze`'s
+- [ ] C1. **(Reeban — backend/service half; Aniket — frontend half, after
+      a product call from Pavan, see below.)** Machine-fit analyzer + split
+      plan. Reeban: add the additive schema fields (`slicerId`/
+      `bedMarginMm`/`qualityDirName`/`heatedChamber`/`maxNozzleTempC` on
+      `Machine`, `slicerMaterialKey` on `Material` — H2 already landed the
+      `Machine` rename and `processId` FK these build on top of, no more
+      "wait for schema" caveat), then a 6-permutation bbox-fit service
+      (reuse the algorithm `apps/dfm`'s `build_volume.py` already has —
+      it's a separate repo now, so reimplement rather than import; see
+      `.claude/skills/slicer-pricing-architecture/SKILL.md`) and the
+      split-plan ceil-division into segments/seams for parts too big for
+      any single machine.
+      Aniket: DFM's accepted auto-orient recommendation already has real
+      plumbing all the way to the slice (`apps/slicer-service` `/analyze`'s
       `rotationXDeg/Y/Z` params, fixed 2026-08-04 — see
-      `docs/RISKS-AND-GOTCHAS.md` G-2) but nothing in the frontend calls
-      it with real values yet. Building the actual customer-facing
-      "optimize orientation" UX (toggle? auto-apply? — needs a product
-      call, flag to Pavan) and threading DFM's `best_orientation` through
-      `InlinePartCard.tsx`'s `slicerAnalyze()` call fits naturally here.
-- [ ] C2. Wire `DfmRule` actions + charges into quoting — `dfm_policy.py`'s
-      pass/warn/surcharge/consult/block resolution is scaffolding today,
-      zero wiring into `/pricing/calculate` (its own docstring says so);
-      needs `dfmVerdict`/`fitReport`/`charges[]` on the response, verdict
-      banners + split-plan notice in FE, live-editable rule behavior
-      verified with no redeploy. `MachineMaterial` CRUD routes/UI (table
-      exists, no admin screen yet) fits naturally in the same pass.
+      `docs/RISKS-AND-GOTCHAS.md` G-2) but nothing in the frontend calls it
+      with real values yet — build the actual customer-facing "optimize
+      orientation" UX and thread DFM's `best_orientation` through
+      `InlinePartCard.tsx`'s `slicerAnalyze()` call. **Get this one product
+      decision from Pavan before you build it, don't guess**: does the
+      recommended orientation auto-apply, or does the customer see a
+      toggle to accept/decline it first?
+- [ ] C2. **(Sandhanam.)** Wire `DfmRule` actions + charges into quoting.
+      `dfm_policy.py`'s pass/warn/surcharge/consult/block resolution is
+      scaffolding today — its own docstring says wiring into
+      `/pricing/calculate` is unscheduled, and `pricing.py` has zero DFM
+      references. Add `dfmVerdict`/`fitReport`/`charges[]` to the
+      `/pricing/calculate` response, verdict banners + split-plan notice in
+      the FE, and confirm a rule edited live in Admin changes quoting
+      behavior with no redeploy (that's the actual acceptance test — not
+      just "the field exists"). **Bundle into the same PR**: `H2` added the
+      `MachineMaterial` table (per-machine-per-material cost override) but
+      no CRUD routes or admin screen exist for it yet — build both, same
+      shape as the existing Material/Machine admin CRUD.
 
 ### §D. Calibration & multi-process hardening (`BE + FE + AM`)
 
@@ -402,30 +493,40 @@ foundation**, not blocked by it anymore — start whenever picked up.
       with two items of the same process/material could pair actuals with
       the wrong item's quote. Low-stakes (internal reporting only), worth
       hardening whenever this area gets touched again.
-- [ ] D2. Tune process parameters with real shop numbers (→ `P4-7`) —
-      source sheet from invoices/utilization/measured recoat times, enter
-      via the existing Admin → Pricing Engine page, back-test against 2–3
-      known past jobs per process. **DMLS note (per founder spec)**: stays
-      quote-on-request only until this calibration lands, never auto-priced.
-      **Related, same "need real numbers" shape**: 5 of 10 live materials
+- [ ] D2. **(Sandhanam — blocked on Pavan/finance supplying real numbers;
+      build the plumbing now against placeholders, swap in real values
+      once supplied, don't wait idle → `P4-7`.)** Tune process parameters
+      with real shop numbers: get a source sheet from Pavan/finance
+      (invoices, machine utilization, measured recoat times), enter it via
+      the existing Admin → Pricing Engine page, back-test against 2–3
+      known past jobs per process to confirm the output price matches
+      reality. **DMLS note (per founder spec)**: stays quote-on-request
+      only until this calibration lands — do not wire it to auto-price.
+      **Bundle in the same PR, same blocker shape**: 5 of 10 live materials
       (`ULTEM-9085`/`ULTEM`/`PolyPropylene`/`PA6`/`PEEK`) had no matching
-      physics profile and silently sliced as PLA — `PolyPropylene`/`TPU`
-      fixed 2026-08-04 (real files existed under different keys), but
-      `PA6`/`PEEK`/`ULTEM`/`ULTEM-9085` have no real Fracktal-branded
-      `.xml.fdm_material` data at all yet. Needs real datasheets (density,
-      print/bed temp) before a profile can be authored — same
-      "Pavan/finance supplies the numbers" shape as this ticket, worth
-      bundling with whoever picks up D2.
-- [ ] D3. Per-process DFM rules for SLA/DLP/SLS/MJF/PolyJet (→ `P4-2`,
-      `CLAUDE.md` backlog #8/#23) — min-wall/trapped-volume/powder-escape/
-      clearance checks, thresholds via the already-ready `DfmRule` table.
+      physics profile and were silently slicing as PLA — `PolyPropylene`/
+      `TPU` already fixed 2026-08-04 (real files existed under different
+      keys, just needed the alias). `PA6`/`PEEK`/`ULTEM`/`ULTEM-9085` still
+      have zero real Fracktal-branded `.xml.fdm_material` data — get real
+      datasheets (density, print/bed temp) from Pavan/finance, then author
+      those 4 profiles the same way the existing ones are structured
+      (`apps/slicer-service/profiles/materials/`).
+- [ ] D3. **(Sandhanam — you already have context here from the
+      footprint-tolerance fix in the separate `DFM-Engine` repo → `P4-2`,
+      `CLAUDE.md` backlog #8/#23.)** Per-process DFM rules for SLA/DLP/
+      SLS/MJF/PolyJet: min-wall, trapped-volume, powder-escape, and
+      clearance checks each need their own thresholds (today everything
+      uses FDM's numbers regardless of process) — wire them through the
+      already-existing `DfmRule` table, no new schema needed.
 
 ### §E. Hygiene, CI, deployment (`OPS`, parallel, low-risk)
 
-- [ ] E1.3 Rebase/align the `backend` branch on the `EngineSetting`-over-
-      `pricing_configurations` decision — **check with its author whether
-      this is still relevant given H2's pending schema rework**, may be
-      moot if that branch gets superseded first.
+- [ ] E1.3 **(Sandhanam — quick, ~10-minute conversation, not new
+      engineering.)** Check with the `backend` branch's author whether its
+      `pricing_configurations` table is still relevant now that H2 has
+      landed the `Machine`/`MachineMaterial`/`processId` schema — it may
+      be entirely superseded, in which case the task is just closing it
+      out, not reconciling it.
 - [x] E2.3 ✅ Fixed 2026-08-01 (PR #60, → `P0-2`). `uv run prisma validate`
       added to `deploy-backend.yml`'s test job, runs on every backend CI
       pass (unconditional, not path-gated — the check itself is cheap).
@@ -436,22 +537,33 @@ foundation**, not blocked by it anymore — start whenever picked up.
       this repo's current GitHub plan doesn't support branch protection
       rules at all. Needs an org plan upgrade (GitHub Team or higher for
       private repos), not an engineering fix.
-- [ ] E3.1–E3.5 Railway env hardening (fresh `JWT_SECRET_KEY`, scoped CORS
-      origins, `SLICER_SERVICE_URL`/`DFM_SERVICE_URL`), first real staging
-      deploy + `seed_config.py` run + `scripts/smoke.py` against staging,
-      **rotate the Supabase service_role key** (it transited a chat
-      earlier — do this regardless of anything else here), confirm the
-      slicer image's `materials.py` fix survived into the built image.
-- [ ] E4. Frontend test foundation (→ `P1-8`) — Vitest + RTL setup,
-      ≥10 tests on the money path (pricing adapter, `addToCart` skip-unpriced
-      regression, `InlinePartCard` real-endpoint calls), wire into CI.
-- [ ] E5.3 Implement the DFM-failure UX decision once made — fields
-      (`dfmError`/`analysisError`) already reach the FE, just need the
-      actual gate/banner/hand-off behavior built. **E5.1/E5.2 (the decision
-      itself + where to record it)**: `docs/PRICING-ENGINE-V2-PROPOSAL.md`
-      §B10.1 is still the live open question (not re-decided by the
-      founder's new docs) — needs a PM call: auto-quote-with-charges vs.
-      always-consult for the DFM-failure/oversize case.
+- [ ] E3.1–E3.5 **(Sandhanam — confirm Railway dashboard access with Pavan
+      first.)** Railway env hardening: fresh `JWT_SECRET_KEY`, scoped CORS
+      origins, `SLICER_SERVICE_URL`/`DFM_SERVICE_URL` set correctly; a
+      first real staging deploy, run `seed_config.py` against it, run
+      `scripts/smoke.py` against staging and confirm it's green; confirm
+      the slicer image's `materials.py`/nozzle-size fixes actually survived
+      into the deployed image (don't assume — check a live response).
+      **Rotate the Supabase `service_role` key** — it transited a chat
+      earlier, do this regardless of anything else in this list, but
+      **loop Pavan in before you actually rotate it**, it's a shared
+      production secret and rotating it blind could break another
+      service's access.
+- [ ] E4. **(Naveen — independent, no blockers, start immediately.)**
+      Frontend test foundation (→ `P1-8`): set up Vitest + React Testing
+      Library, write ≥10 tests covering the actual money path (the pricing
+      response adapter in `lib/api.ts`, the `addToCart` skip-unpriced-item
+      regression test, `InlinePartCard`'s real-endpoint calls), wire the
+      suite into CI so it runs on every PR.
+- [ ] E5.3 **(Aniket — blocked on one product decision from Pavan, flag it
+      explicitly, don't guess and build the wrong one.)** Build the actual
+      DFM-failure gate/banner/hand-off UI — `dfmError`/`analysisError`
+      already reach the frontend, this is purely the UI layer. **Decision
+      needed first (E5.1/E5.2)**: `docs/PRICING-ENGINE-V2-PROPOSAL.md`
+      §B10.1 has the open question, still unresolved by any of the
+      founder's newer docs — for a DFM-failing or oversize part, does the
+      system auto-quote with extra charges, or always route to a human
+      consult? Get Pavan's call on this specific question before starting.
 - [x] **Fixed 2026-08-01 (PR #62).** E6 repo hygiene — deleted
       `env_files.txt`/`usr_files.txt`/`requirements.txt`/`tiny.stl` and the
       7 unreachable loose `.inst.cfg` files; added a real
@@ -488,12 +600,18 @@ foundation**, not blocked by it anymore — start whenever picked up.
 
 ### §F. DFM Checker remainder (`AM`, low priority — needs real usage data first)
 
-- [ ] F3.4 Seed real per-material DFM thresholds — deliberately still open,
-      needs shop calibration input, not fabricated values.
-- [ ] F4.2 Promote specific DFM engine checks into the live `DfmRule`
-      pipeline — deliberately deferred until compared against enough real
-      orders to trust; not a build task yet, a "when we have the data"
-      trigger.
+- [ ] F3.4 **(Reeban — blocked on Pavan supplying real shop calibration
+      numbers; build the admin-entry plumbing now against placeholder
+      values so it's ready to receive them, don't fabricate the numbers
+      yourself.)** Seed real per-material DFM thresholds (min wall
+      thickness, overhang angle, etc. per material rather than one global
+      2mm/45° default).
+- [ ] F4.2 **(Sandhanam — not a today-task, a "watch and raise it"
+      trigger.)** Promote specific DFM engine checks into the live
+      `DfmRule` pricing pipeline. Deliberately deferred until there's
+      enough real order volume to trust the comparison — keep an eye on
+      order counts and bring it back up once it looks worth doing, don't
+      start building it speculatively now.
 
 ---
 
