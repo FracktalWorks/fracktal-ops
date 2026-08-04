@@ -237,9 +237,20 @@ export default function DfmCheckPage() {
   const highlights = report && selectedCheck ? getFaceHighlightsForCheck(report, selectedCheck) ?? undefined : undefined;
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="force-light min-h-screen bg-background">
       <div className="max-w-5xl mx-auto px-6 py-12 space-y-8">
         <div className="text-center space-y-2">
+          {/* Always the light-background logo variant, not BrandLogo's
+              dark:-driven pair -- this page is force-light regardless of the
+              visitor's OS theme (see the .force-light wrapper above), but
+              dark: variants key off <html>'s .dark class, which we don't
+              touch, so BrandLogo would still pick its dark-mode logo for a
+              dark-mode OS and look wrong against this always-white page. */}
+          <img
+            src="/fracktal-logo.png"
+            alt="Fracktal Works"
+            className="h-8 w-auto object-contain mx-auto mb-1"
+          />
           <div className="inline-flex items-center gap-2 text-primary text-sm font-medium">
             <Sparkles className="h-4 w-4" />
             Free printability check

@@ -12,6 +12,11 @@ app = FastAPI()
 
 logger = logging.getLogger("uvicorn")
 
+# No size cap existed here at all previously — an unbounded stream could
+# fill disk with a temp file of arbitrary size. Matches apps/dfm/main.py's
+# and apps/backend/upload.py's/dfm.py's 100MB cap.
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100MB
+
 # CORS_ALLOWED_ORIGINS (comma-separated) makes this configurable for a real
 # deployment, mirroring apps/backend/main.py's pattern — unset defaults to
 # "*" so local dev (and today's internal-network-only deployments) keep
@@ -51,8 +56,12 @@ async def analyze_file(
 
     fd, temp_path = tempfile.mkstemp(suffix=".stl")
     try:
+        size = 0
         with os.fdopen(fd, 'wb') as f:
             while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="File exceeds the 100MB limit.")
                 f.write(chunk)
 
         geometry_data = analyze_geometry(temp_path)

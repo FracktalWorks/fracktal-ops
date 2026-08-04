@@ -2,9 +2,15 @@
 
 For the `OPS` person driving the Railway dashboard. Target: `backend`,
 `slicer-service`, `dfm`, and `frontend`, each as their own Railway service
-in one project. `backend`/`slicer-service`/`frontend` deploy via this repo's
-own GitHub Actions workflows (`.github/workflows/deploy-{backend,slicer,
-frontend}.yml`). **`dfm` moved to its own repo** (`FracktalWorks/DFM-Engine`)
+in one project. **As of 2026-08-04, `backend`/`slicer-service`/`frontend`
+no longer deploy via GitHub Actions** — `.github/workflows/deploy-
+{backend,slicer,frontend}.yml` (test + auto-deploy on push) were removed;
+see `docs/PROGRESS.md` for why. Each service now deploys however Railway's
+own dashboard is configured for it (its native GitHub-push auto-deploy, or
+a manual `railway up` — confirm which with whoever owns the Railway
+project, this doc doesn't assume one). `.github/workflows/claude.yml` and
+`claude-pr-review.yml` (the Claude Code GitHub integration/review bot)
+are unaffected. **`dfm` moved to its own repo** (`FracktalWorks/DFM-Engine`)
 — it's an independently versioned/deployed service now, decoupled from
 `fracktal-ops` at the code level (HTTP + JSON wire shape only, same as
 before the move), so it deploys from its own `deploy.yml` in that repo

@@ -190,7 +190,18 @@ function Model({ geometry, rotationDeg, markers, transform, highlights }: ModelP
       // visually rotates the mesh but Center keeps applying the offset it
       // computed for the PRE-rotation bounding box, so the model ends up
       // floating/dipping relative to the grid instead of resting on it.
-      <Center cacheKey={rotationDeg ? rotationDeg.join(',') : 'unrotated'}>
+      //
+      // `top` (not `bottom` — drei's naming is inverted from what it sounds
+      // like; verified against Center's own source: vAlign = top ? +height/2
+      // : bottom ? -height/2 : 0, which pins the box's BOTTOM to y=0 when
+      // `top` is set) replaces the previous no-alignment default, which only
+      // centered the bounding box vertically. That looked fine for a part
+      // whose height happened to be close to the viewer's fixed max-dimension
+      // scale, and floated with an obvious gap for anything flatter/wider —
+      // the gap size depended on each part's own proportions and, after
+      // auto-orient, on which axis became "up", instead of the part actually
+      // resting on the grid the way a real build plate would show it.
+      <Center cacheKey={rotationDeg ? rotationDeg.join(',') : 'unrotated'} top>
         <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
           {/* rotationDeg lives on this inner group (not the mesh) so markers,
               rendered as siblings of the mesh here, inherit the exact same
@@ -365,9 +376,13 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       {/* Model */}
       <Model geometry={geometry} rotationDeg={rotationDeg} markers={markers} transform={transform} highlights={highlights} />
 
-      {/* Ground */}
+      {/* Ground — sits a hair below y=0, matching Center's `top` alignment
+          above (the model's bottom face lands exactly at y=0 regardless of
+          the part's shape or rotation). A tiny epsilon rather than exactly 0
+          avoids z-fighting flicker between the grid plane and the model's
+          own flat bottom face when they'd otherwise coincide exactly. */}
       <Grid
-        position={[0, -1.05, 0]}
+        position={[0, -0.01, 0]}
         args={[500, 500]}
         cellSize={10}
         cellThickness={1}
