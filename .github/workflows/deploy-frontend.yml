@@ -43,6 +43,9 @@ jobs:
       - name: Type-check
         run: npx tsc -b --force
 
+      - name: Run tests
+        run: npm test
+
   deploy:
     name: Deploy to Railway
     needs: typecheck
