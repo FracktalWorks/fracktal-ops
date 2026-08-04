@@ -16,6 +16,20 @@ up elsewhere to know what to do.
 If you don't see your name anywhere below, you have nothing currently
 assigned — check with Pavan rather than picking up someone else's task.
 
+**⚠️ Status change, 2026-08-04**: `.github/workflows/deploy-{backend,
+frontend,slicer}.yml` were deleted (each bundled a test/type-check job
+with an auto-deploy-on-push job) — removed per explicit request, not a
+default recommendation. Net effect: **there is currently no automated
+test gate on this repo at all** — `ROADMAP.md`'s P0-2 ("a PR that breaks
+types or tests cannot merge") is now further from true than before, not
+closer, and this repo's GitHub plan already couldn't enforce branch
+protection anyway (see E2.4 below), so nothing blocks a red PR from being
+merged. Separately, the one CI check still wired up
+(`claude-pr-review.yml`) has been failing on every run since before this
+change too, but for an unrelated reason — the repo is missing an
+`ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN` secret, so the action can't
+even start. Flagged to Sandhanam's env-hardening section below.
+
 **Looking for what's already done?** → `docs/PROGRESS.md` is the narrative
 history. The "✅ Completed reference" section near the bottom of this file
 also lists finished tickets with their PR numbers, kept only so ticket IDs
@@ -262,17 +276,36 @@ project has no `prisma/migrations/` history — `prisma db push` diffs the
 schema against the live DB directly. It does **not** detect a `@@map()`
 rename as a rename — it reads it as "drop old table, create new empty
 one." Renaming `Printer`→`Machine` this way would have silently deleted
-all 5 live machine rows and orphaned `quote_line_items.printerId` across
-every real order. Fixed by running the rename as raw SQL first (`ALTER
-TABLE ... RENAME`), then updating `schema.prisma` to match reality so the
-next `db push` only saw genuinely additive changes. If you're doing
-another table/column rename, follow the same order — SQL first, schema
-file second, never the other way around.
+every live machine row and orphaned `quote_line_items.printerId` across
+every real order. The safe order is SQL rename first (`ALTER TABLE ...
+RENAME`), then `schema.prisma` updated to match reality so the next
+`db push` only sees genuinely additive changes — SQL first, schema file
+second, never the other way around.
 
-Verified live against the dev Supabase instance: `GET
-/api/admin/machines/` returns all 5 rows with a real `processId` resolving
-correctly to the `FDM` `Process` row. 42 backend tests green, frontend
-`tsc -b` clean (0 errors).
+⚠️ **Correction, 2026-08-04 (later the same day)**: this section previously
+said the above was already verified live against the dev Supabase
+instance, returning "all 5 rows." **That was wrong — the SQL rename had
+never actually been run.** Live debugging (chasing why `/dashboard/
+machines` showed nothing and `pricing/calculate` 400'd on every request)
+found the real database still had a `printers` table with 2 rows (not 5),
+`materials.printerCostPerHour` under its old name, `quote_line_items.
+printerId` unrenamed, no `machine_materials` table, and **zero rows in
+`processes`** (the H2 plan's own "live-data check" claiming one FDM
+`Process` row already existed was also never actually true). The code
+(`schema.prisma`, generated Prisma client) had been changed to expect all
+of this and nothing in the database had caught up — every admin
+machines/materials read had been silently 500ing since H2 "landed."
+**Actually fixed for real this time**: ran the exact SQL rename above
+(preserving both real machine rows — Julia Basic ₹100/hr, Julia Extended
+₹150/hr), created the missing FDM `Process` row, backfilled `processId`
+on both machines, then `prisma db push` for the remaining additive pieces
+(`machine_materials`, the FK, the `dmls` enum value). Verified live this
+time, not just claimed: `GET /api/admin/machines/`, `GET /api/admin/
+materials/`, and `POST /api/pricing/calculate` all confirmed returning 200
+with real data straight after. **Lesson for anyone reading an older
+"verified live" claim in this repo's docs**: re-check against the actual
+running system before trusting it — a claim can go stale, or turn out to
+have never been true, and this file just proved both.
 
 ---
 
@@ -416,6 +449,16 @@ ping him before starting. Everything else here is independent.
    rotate it**, it's a shared production secret and rotating it blind
    could break another service's access.
 
+   **New, found 2026-08-04**: `claude-pr-review.yml` (the automated PR
+   review bot, still active — not one of the deleted deploy workflows)
+   fails on every single run with `Environment variable validation
+   failed: Either ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, or workload
+   identity federation... is required`. This is a missing GitHub repo/org
+   secret, not a code problem — needs whoever has admin access to this
+   repo's Settings → Secrets to add one. Likely needs Pavan specifically
+   (org-level credential), same as the Supabase key above — confirm before
+   assuming you have the access yourself.
+
 7. **DFM engine checks into pricing** (`F4.2`) — not a today-task, a
    "watch and raise it" trigger. Promote specific DFM engine checks into
    the live `DfmRule` pricing pipeline once there's enough real order
@@ -541,8 +584,12 @@ narrative version of all of these lives in `docs/PROGRESS.md`.
       everywhere in the ephemeral `/pricing/calculate` breakdown.
 - [x] **D1 — Done 2026-08-04 (PR #73, Sandhanam).** See Sandhanam's
       section above for the one known limitation.
-- [x] **E2.3 — Fixed 2026-08-01 (PR #60, → `P0-2`).** `uv run prisma
-      validate` added to `deploy-backend.yml`'s test job.
+- [x] **E2.3 — Fixed 2026-08-01 (PR #60, → `P0-2`), superseded 2026-08-04.**
+      `uv run prisma validate` was added to `deploy-backend.yml`'s test
+      job — that workflow file no longer exists (see the status note near
+      the top of this doc), so this check doesn't run anywhere anymore.
+      Not re-opening as a task; noted here so nobody goes looking for a
+      workflow file that's gone.
 - [x] **E2.4 — blocked, not a code problem.** Branch protection blocking
       merge on red CI: GitHub API returns `403 Upgrade to GitHub Pro or
       make this repository public` — this repo's plan doesn't support
@@ -565,6 +612,43 @@ narrative version of all of these lives in `docs/PROGRESS.md`.
       `OrderItem` into `types/internal.ts` as a shared interface; caught
       and fixed a latent bug in the process (`i.jobItem?.process?.name`
       didn't exist on the real shape, corrected to `i.jobItem?.processName`).
+- [x] **Fixed 2026-08-04.** Upload size limits inconsistent across
+      services — `apps/slicer-service` had **no cap at all** (unbounded
+      stream straight to a temp file); added the same 100MB streaming cap
+      `apps/dfm`/`apps/backend` already enforce. Also corrected two
+      frontend values still at the old 40MB
+      (`InternalQuoteBuilder.tsx`'s `MAX_FILE_SIZE`, `adminStore.ts`'s
+      `settings.maxFileSize`) — neither is actually wired to real
+      enforcement today, same "editable but does nothing" shape as
+      `Machine.nozzleSizeMm` before that was fixed; corrected for honesty,
+      not because they gate anything yet.
+- [x] **Fixed 2026-08-04.** `/dfm-check` now always renders the light
+      theme regardless of the visitor's OS/browser dark-mode setting
+      (previously followed `next-themes`' `system` default like every
+      other page, so a dark-mode visitor saw the whole public tool
+      rendered dark) — scoped to this one standalone route via a
+      `.force-light` CSS class, not an app-wide change. Added the Fracktal
+      Works logo to the page header, using the light-background variant
+      directly rather than `BrandLogo` (whose light/dark logo swap keys
+      off `<html>`'s `.dark` class, which this fix deliberately doesn't
+      touch — using `BrandLogo` as-is would've shown the wrong logo
+      variant for a dark-mode visitor against this now-always-light page).
+- [x] **Fixed 2026-08-04.** Real, previously-undiscovered bug in the
+      shared `ModelViewer.tsx` (used by both `/dfm-check` and the real
+      customer flow's `InlinePartCard`): every uploaded part rendered
+      floating above the grid with a visible gap, worse for flatter/wider
+      parts — reported live via screenshots. Root cause: drei's `<Center>`
+      had no vertical-alignment prop, so it centered the full bounding
+      box regardless of shape; a tall part's height happened to roughly
+      match the viewer's fixed scale so the gap was small by coincidence,
+      a flat part's much smaller height left it floating well clear of
+      the grid. Fixed by adding `top` (drei's prop naming here is
+      counterintuitive — verified against `Center`'s own source math that
+      `top` is what pins the bounding box's *bottom* face to y=0, not
+      `bottom`), so every part's bottom now lands at a fixed y regardless
+      of shape or which axis becomes "up" after auto-orient's rotation;
+      moved the grid to match (from a guessed `-1.05` to `-0.01`). This
+      was not previously tracked as anyone's task — genuinely new.
 
 ---
 
