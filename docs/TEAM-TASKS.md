@@ -359,34 +359,63 @@ numbers) — never the engineering that follows from them.
 
 ### §C. Fit-check, split plan, DFM rules & charges (`BE + FE`, → `P3-6`/`P2-9`)
 
-*Depends on H2's schema decision landing first — `Printer`/`Machine` field
-additions below should target whichever schema wins.*
+✅ **Unblocked 2026-08-04 — H2 landed.** `Machine.processId` (real FK,
+replacing the old loose `ProcessFamily` enum match) and the
+`MachineMaterial` join table (structure only) both exist now. C1's field
+list below (`slicerId`/`bedMarginMm`/`qualityDirName`/`heatedChamber`/
+`maxNozzleTempC`, `slicerMaterialKey`) is **additive work on top of that
+foundation**, not blocked by it anymore — start whenever picked up.
 
 - [ ] C1. Machine-fit analyzer + split plan — additive schema fields
-      (`processFamily`/`slicerId`/`bedMarginMm`/`qualityDirName`/
-      `heatedChamber`/`maxNozzleTempC` on Printer-or-Machine,
-      `slicerMaterialKey` on Material), 6-permutation bbox-fit service
-      reusing the same algorithm `apps/dfm`'s `build_volume.py` already has
-      (now cross-repo — reimplement rather than import, see
+      (`slicerId`/`bedMarginMm`/`qualityDirName`/`heatedChamber`/
+      `maxNozzleTempC` on `Machine`, `slicerMaterialKey` on `Material`),
+      6-permutation bbox-fit service reusing the same algorithm
+      `apps/dfm`'s `build_volume.py` already has (now cross-repo —
+      reimplement rather than import, see
       `.claude/skills/slicer-pricing-architecture/SKILL.md`), split-plan
       ceil-division into segments/seams.
+      **New, related, and worth picking up in the same pass**: DFM's
+      accepted auto-orient recommendation now has real plumbing all the
+      way to the slice (`apps/slicer-service` `/analyze`'s
+      `rotationXDeg/Y/Z` params, fixed 2026-08-04 — see
+      `docs/RISKS-AND-GOTCHAS.md` G-2) but nothing in the frontend calls
+      it with real values yet. Building the actual customer-facing
+      "optimize orientation" UX (toggle? auto-apply? — needs a product
+      call, flag to Pavan) and threading DFM's `best_orientation` through
+      `InlinePartCard.tsx`'s `slicerAnalyze()` call fits naturally here.
 - [ ] C2. Wire `DfmRule` actions + charges into quoting — `dfm_policy.py`'s
       pass/warn/surcharge/consult/block resolution is scaffolding today,
       zero wiring into `/pricing/calculate` (its own docstring says so);
       needs `dfmVerdict`/`fitReport`/`charges[]` on the response, verdict
       banners + split-plan notice in FE, live-editable rule behavior
-      verified with no redeploy.
+      verified with no redeploy. `MachineMaterial` CRUD routes/UI (table
+      exists, no admin screen yet) fits naturally in the same pass.
 
 ### §D. Calibration & multi-process hardening (`BE + FE + AM`)
 
-- [ ] D1. Actuals capture + quoted-vs-actual report (→ `P3-3`) — `OrderItem`
-      actuals fields, internal-role capture endpoint, admin calibration
-      report (mean/P90 error per process/material).
+- [x] D1. ✅ **Done 2026-08-04 (PR #73, Sandhanam).** Actuals capture +
+      quoted-vs-actual report — `OrderItem` actuals fields,
+      `PATCH /orders/items/{id}/actuals` (internal-role capture),
+      `GET /reports/calibration` (mean/P90 error per process/material).
+      **Known limitation, not a blocker**: process+material matching is a
+      "naive" first-match against same-order `QuoteLineItem`s — an order
+      with two items of the same process/material could pair actuals with
+      the wrong item's quote. Low-stakes (internal reporting only), worth
+      hardening whenever this area gets touched again.
 - [ ] D2. Tune process parameters with real shop numbers (→ `P4-7`) —
       source sheet from invoices/utilization/measured recoat times, enter
       via the existing Admin → Pricing Engine page, back-test against 2–3
       known past jobs per process. **DMLS note (per founder spec)**: stays
       quote-on-request only until this calibration lands, never auto-priced.
+      **Related, same "need real numbers" shape**: 5 of 10 live materials
+      (`ULTEM-9085`/`ULTEM`/`PolyPropylene`/`PA6`/`PEEK`) had no matching
+      physics profile and silently sliced as PLA — `PolyPropylene`/`TPU`
+      fixed 2026-08-04 (real files existed under different keys), but
+      `PA6`/`PEEK`/`ULTEM`/`ULTEM-9085` have no real Fracktal-branded
+      `.xml.fdm_material` data at all yet. Needs real datasheets (density,
+      print/bed temp) before a profile can be authored — same
+      "Pavan/finance supplies the numbers" shape as this ticket, worth
+      bundling with whoever picks up D2.
 - [ ] D3. Per-process DFM rules for SLA/DLP/SLS/MJF/PolyJet (→ `P4-2`,
       `CLAUDE.md` backlog #8/#23) — min-wall/trapped-volume/powder-escape/
       clearance checks, thresholds via the already-ready `DfmRule` table.
