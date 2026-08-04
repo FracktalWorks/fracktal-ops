@@ -193,6 +193,52 @@ vs. the real Fracktory desktop app" — this is a real, quantified
 contributor; not confirmed as the *complete* explanation without a
 side-by-side against Pavan's actual Fracktory comparison data.)
 
+**That side-by-side now exists, run 2026-08-04** — the real Fracktory 5.9.13
+desktop app (installed locally, `C:\Program Files\Fracktory 5.9.13`, bundles
+CuraEngine 5.9.2) was sliced directly via its own `CuraEngine.exe` CLI
+against 3 real STL files (`laptop-stand`, `Stanford_Bunny`, `caliper`) across
+7 configs each (infill 10/20/50%, quality Normal/High/Coarse, nozzle
+0.25/0.4/0.6mm), using its own real printer (`julia_250`), its own real
+default material (`fracktal_plapluss_175`, PLA+, 205°C/60°C, density 1.24),
+and compared against our `apps/slicer-service` slicing the *identical* files
+at matched settings (closest available printer: `julia_basic`; material:
+our vendored `pla`, 190°C — we don't carry a `plapluss` profile, a real gap,
+see §B0.5/B0.6). Full 21-row raw data (both engines' print time/mass/
+filament-volume per config) is preserved in `docs/PROGRESS.md`'s
+2026-08-04 entry.
+
+**Result — mass matches, time does not**: filament mass agreed within
+0.5–8% across all 21 configs (validates the density/volume math end to
+end). Print time was **consistently and substantially overestimated by our
+app — 1.3× to 3.06×** — and the overestimate gets *worse* the smaller the
+part (caliper, the smallest of the 3: 2.3×–3.06×; laptop-stand, mid-sized:
+1.3×–1.66×; bunny: 1.4×–2.1×, noisier). This inverse-with-size pattern is
+the strongest lead yet on the "prices drastically double" complaint being
+about **time, not mass** — small/detailed parts are penalized hardest,
+which matches customer reports of small parts quoting absurdly high more
+than large ones.
+
+**Ruled out live** (both tested directly against the running container,
+not guessed): `cool_min_layer_time` — our vendored def bakes 75s vs. the
+real Fracktory chain's 6s, a striking-looking mismatch, but forcing it to 6s
+on the caliper reproduced byte-identical output (3697s either way) —
+per-layer time here never actually dropped below either threshold, so the
+clamp isn't biting. `retraction_combing` — identical (`off`) in both real
+and vendored defs, not the differentiator.
+
+**Not yet root-caused** — this needs the same rigorous `-v` verbose-output
+diff methodology H1 itself used (dump every resolved setting from both
+engines for the same config, diff line-by-line, isolate exactly which
+setting(s) diverge), not another guess-and-test cycle. Prime candidates
+still unexamined: wall/skin speed ratios (`speed_wall_0` vs `speed_wall_x`),
+z-seam/travel-optimization settings, and the two engine versions being
+genuinely different builds (5.5.0 vendored vs. 5.9.2 real) with possibly
+different stock defaults for settings neither side explicitly overrides.
+**Whoever picks up §B0.5/B0.6 (Reeban) is best positioned for this** — it's
+the same "compare our vendored defs against the real Fracktory-5 source"
+work, just with a live, quantified target to chase now instead of a vague
+complaint.
+
 **Also fixed 2026-08-04, same session**: `Machine.nozzleSizeMm` (the
 dashboard field) now actually reaches the real slice as an explicit
 override — previously nozzle size only ever came from regex-parsing a
@@ -265,6 +311,15 @@ them anymore. §C1/§C2 specifically are now fully startable, not just
   1. **§B0.5/B0.6** — vendored material/printer data reconciliation
      against Fracktory-5. Read `.claude/skills/slicer-service/SKILL.md`
      first — it has the exact candidate files/names already researched.
+     **Also read H1's 2026-08-04 side-by-side entry above first** — a real
+     Fracktory-vs-our-app comparison run that day found print time
+     consistently overestimated 1.3×–3× (worse on small parts), mass
+     matching within ~1–8%; two candidate causes were tested and ruled
+     out live. This needs an `-v` verbose-output diff between both
+     engines for the same config to actually root-cause, same rigor as
+     H1's own investigation — worth doing as part of this same
+     reconciliation pass since it's the same "our defs vs. the real ones"
+     work either way.
   2. **§B4** — real per-variant quality profiles, plus the
      `profiles/quality/` not-actually-read gap noted in §E (same area,
      do it in the same PR).

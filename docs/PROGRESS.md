@@ -37,8 +37,96 @@ direct regression test: triangles vs. grid at identical density/nozzle
 produces exactly a 1.5× distance ratio (denser infill = more material =
 higher price under the old hardcoded behavior) — a real, substantial,
 now-fixed contributor. Not confirmed as the *complete* explanation for
-"drastically double" — no access to Pavan's real Fracktory comparison
-data to close the loop fully.
+"drastically double" at the time this was written — closed the loop the
+same day, see the dedicated entry below.
+
+---
+
+## 2026-08-04 (same day, later) — real Fracktory-vs-our-app slicing comparison, on real customer STL files
+
+Pavan pointed at the real, installed Fracktory 5.9.13 desktop app
+(`C:\Program Files\Fracktory 5.9.13`) and 3 real STL files
+(`laptop-stand.stl`, `Stanford_Bunny.stl`, `caliper.stl`) and asked for the
+exact parameter values that produce a given price, so it could be checked
+against our own app — directly the missing half of the "prices drastically
+double" investigation above (that entry explicitly said it lacked this
+data). Found the desktop app bundles its own `CuraEngine.exe` directly
+(version 5.9.2 — newer than our vendored 5.5.0), so it could be driven by
+CLI exactly like `apps/slicer-service/slicer.py` does, no GUI automation
+needed.
+
+**Method**: sliced all 3 files through the real `CuraEngine.exe`, using the
+real `julia_250` printer definition (closest real machine to our
+`julia_basic`, which per §B0.5 has no exact upstream equivalent) and the
+real default material (`fracktal_plapluss_175`, PLA+, 205°C/60°C, density
+1.24 g/cm³), across 7 configs each: baseline (0.4mm nozzle/20% infill/
+Normal quality), infill 10%/50%, quality High (0.15mm)/Coarse (0.4mm),
+nozzle 0.25mm/0.6mm. Ran the identical files through our own
+`apps/slicer-service` (rebuilt container, closest printer `julia_basic`,
+material `pla` — 190°C, since we don't carry a `plapluss` profile — see
+§B0.5/B0.6) at matched settings. One real engine quirk hit along the way:
+the real 5.9.2 binary errors `Trying to retrieve setting with no value
+given: roofing_layer_count` unless it's forced explicitly via `-s`, even
+though its own def.json default is a literal `0` — forced it to unblock
+slicing, unrelated to anything being measured.
+
+**Raw results** (`print time` / `mass`, real Fracktory vs. our app):
+
+| File | Config | Real time | Our time | Time ratio | Real mass | Our mass | Mass ratio |
+|---|---|---|---|---|---|---|---|
+| laptop-stand | baseline (20% infill, Normal, 0.4mm) | 16066s | 22967s | 1.43× | 56.51g | 57.16g | 1.01× |
+| laptop-stand | infill 10% | 13429s | 19260s | 1.43× | 44.57g | 44.95g | 1.01× |
+| laptop-stand | infill 50% | 23797s | 31419s | 1.32× | 91.05g | 91.48g | 1.00× |
+| laptop-stand | quality High (0.15mm) | 20101s | 29161s | 1.45× | 54.44g | 54.80g | 1.01× |
+| laptop-stand | quality Coarse/Fast (0.4mm real vs 0.3mm ours — not exact) | 10009s | 16650s | 1.66× | 64.81g | 61.28g | 0.95× |
+| laptop-stand | nozzle 0.25mm | 18921s | 27078s | 1.43× | 69.96g | 70.63g | 1.01× |
+| laptop-stand | nozzle 0.6mm | 14425s | 20044s | 1.39× | 48.79g | 49.25g | 1.01× |
+| Stanford_Bunny | baseline | 27924s | 49994s | 1.79× | 103.74g | 104.51g | 1.01× |
+| Stanford_Bunny | infill 10% | 21882s | 46741s | 2.14× | 73.07g | 73.40g | 1.00× |
+| Stanford_Bunny | infill 50% | 45277s | 64357s | 1.42× | 195.75g | 196.70g | 1.00× |
+| Stanford_Bunny | quality High | 33671s | 64148s | 1.91× | 98.72g | 99.77g | 1.01× |
+| Stanford_Bunny | quality Coarse/Fast | 19221s | 36382s | 1.89× | 124.48g | 114.76g | 0.92× |
+| Stanford_Bunny | nozzle 0.25mm | 34634s | 55228s | 1.59× | 140.61g | 141.59g | 1.01× |
+| Stanford_Bunny | nozzle 0.6mm | 24105s | 48021s | 1.99× | 83.26g | 83.78g | 1.01× |
+| caliper | baseline | 1502s | 3697s | 2.46× | 2.73g | 2.69g | 0.99× |
+| caliper | infill 10% | 1448s | 3460s | 2.39× | 2.65g | 2.60g | 0.98× |
+| caliper | infill 50% | 1581s | 4118s | 2.60× | 2.98g | 2.96g | 0.99× |
+| caliper | quality High | 1910s | 4709s | 2.47× | 2.60g | 2.61g | 1.00× |
+| caliper | quality Coarse/Fast | 850s | 2603s | 3.06× | 3.01g | 2.82g | 0.94× |
+| caliper | nozzle 0.25mm | 1351s | 3862s | 2.86× | 2.82g | 2.79g | 0.99× |
+| caliper | nozzle 0.6mm | 1474s | 3460s | 2.35× | 2.65g | 2.60g | 0.98× |
+
+(bounding boxes sanity-checked via trimesh first, to rule out a units-scale
+artifact: laptop-stand 224×80×35mm, Stanford_Bunny ~108mm cube, caliper
+12×16×37mm — all physically reasonable, not a meters-vs-mm mixup.)
+
+**Conclusion**: mass is correct (0.5–8% agreement, mostly ~1%) — the
+density/volume pipeline is sound. **Print time is not** — overestimated
+1.3×–3.06× across every single config, and the ratio gets *worse* as the
+part gets smaller (caliper 2.3×–3.06×, laptop-stand 1.3×–1.66×, bunny
+1.4×–2.1×). This is very likely why customers report small/detailed parts
+quoting absurdly high specifically, more than large ones — a flat
+percentage markup wouldn't produce this size-dependent shape.
+
+**Ruled out live**, not guessed: forced `cool_min_layer_time=6` (the real
+engine's value) against our engine's own default of 75 on the caliper —
+byte-identical output to the unforced run (3697s both ways), meaning this
+part's layers already print slower than either threshold so the clamp
+never engages. `retraction_combing` is `off` in both real and vendored
+definitions — not a differentiator either.
+
+**Not yet root-caused.** This needs the same rigorous methodology H1 used —
+dump every resolved setting from both engines via verbose output for one
+matched config, diff line-by-line, isolate the actual divergent setting(s)
+— not another guess. Candidates not yet examined: wall/skin speed ratios,
+z-seam and travel-optimization settings, and the fact that these are
+genuinely different engine builds (5.5.0 vendored vs. 5.9.2 real) that may
+have different stock defaults for anything neither side explicitly
+overrides. Flagged to Reeban (already owns §B0.5/§B0.6, the same
+"reconcile our defs against the real Fracktory-5 source" work) as the
+natural next owner, per `docs/TEAM-TASKS.md`.
+
+---
 
 **DFM orientation → real slice** (`docs/RISKS-AND-GOTCHAS.md` G-2, a
 founder-flagged top-5 risk). `/analyze` now accepts optional
