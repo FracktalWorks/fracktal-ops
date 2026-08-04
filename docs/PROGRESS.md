@@ -9,6 +9,98 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-04 (same day, later still) — H2's real DB migration finally applied; PR #74/#75 merged; 3D viewer + DFM-check fixes
+
+**The H2 "verified live" claim below was false — corrected here, not
+silently edited above, so the mistake stays visible.** Live debugging of
+"why is `/dashboard/machines` empty and `pricing/calculate` always 400ing"
+found the dev Supabase database still had the *pre-H2* shape entirely: a
+`printers` table (2 rows, not the 5 claimed), `materials.
+printerCostPerHour` unrenamed, `quote_line_items.printerId` unrenamed, no
+`machine_materials` table, and zero rows in `processes` (so the single FDM
+`Process` row H2's own migration plan assumed already existed had never
+actually been created either). `schema.prisma` and the generated Prisma
+client had been updated to expect all of this weeks... hours earlier that
+same day, and nothing in the database had caught up — every admin
+machines/materials read had been silently 500ing the entire time. Actually
+fixed this time: ran the real `ALTER TABLE`/`ALTER TABLE ... RENAME
+COLUMN` statements (preserving both real machine rows — Julia Basic
+₹100/hr, Julia Extended ₹150/hr), created the missing FDM `Process` row,
+backfilled `processId`, then `prisma db push` for the remaining additive
+pieces. Verified live by actually calling the endpoints afterward: `GET
+/api/admin/machines/`, `GET /api/admin/materials/`, `POST /api/pricing/
+calculate` all 200, real data. **Process lesson, worth internalizing**: a
+"verified live" claim in this repo's own docs turned out to have never
+been true — always re-check against the actually-running system before
+trusting a prior claim, this one included.
+
+**PR #74 → merged, then PR #75 (same branch, auto-opened by a further
+push) → also merged.** Along the way, `apps/backend/prisma/schema.prisma`
+and `apps/slicer-service/slicer.py` both had real merge conflicts against
+`main` (which had picked up PR #73's D1 work, branched before H2 landed).
+Resolving `slicer.py`'s conflict surfaced another real, previously-hidden
+drift: `main` had a `logger.exception(...)` fix (PR #62, "E6" — replacing
+a silent `except Exception: pass` around printer-def parsing) that this
+branch had quietly never actually picked up despite `CLAUDE.md`/
+`TEAM-TASKS.md` documenting it as done — resolving the conflict correctly
+restored it. Separately fixed as part of getting the PR green: `apps/
+frontend/package-lock.json` had drifted into an internally-inconsistent
+state from the 3-way merge (stale root-package entries like `hls.js` that
+don't exist in `package.json`, wrong `dev`/`optional` flags on several
+transitive deps) — `npm ci` (what CI runs) failed on it even though local
+`npm install` silently self-healed and masked the problem. Regenerated
+and verified with a clean `npm ci`, matching CI's own behavior.
+
+**`.github/workflows/deploy-{backend,frontend,slicer}.yml` deleted**, per
+explicit request — each bundled a test/type-check job with an
+auto-deploy-on-push job to Railway. `claude.yml`/`claude-pr-review.yml`
+kept. Net effect, worth being clear-eyed about: there is currently no
+automated test gate on this repo at all, which is a real regression
+against `ROADMAP.md`'s P0-2 exit criterion, not a neutral cleanup — see
+the status note added to `TEAM-TASKS.md`'s header for the live
+consequence (a red PR can merge with nothing to stop it, which is
+literally what happened with #74/#75's stale/broken checks above).
+Separately found while investigating: `claude-pr-review.yml` (kept, still
+wired up) fails on every run with a missing `ANTHROPIC_API_KEY`/
+`CLAUDE_CODE_OAUTH_TOKEN` — a missing repo secret, not a code problem,
+flagged to Sandhanam/Pavan in `TEAM-TASKS.md`.
+
+**Upload size limits aligned to 100MB everywhere.** `apps/slicer-service`
+had no cap at all — an unbounded stream could fill disk with a temp file
+of arbitrary size; added the same streaming 100MB cap `apps/dfm`/`apps/
+backend` already had (413 on overflow). Also corrected two frontend
+values still at the old 40MB default (`InternalQuoteBuilder.tsx`,
+`adminStore.ts`) — neither is actually wired to real enforcement today,
+same "editable but does nothing" shape as `Machine.nozzleSizeMm` before
+that was fixed.
+
+**`/dfm-check` force-light theme + logo.** The public tool previously
+followed `next-themes`' `system` default like every other page, so a
+visitor with a dark-mode OS saw it rendered dark. Scoped a `.force-light`
+CSS class to this one standalone route (not an app-wide theme change) and
+added the Fracktal Works logo using the light-background variant
+directly — `BrandLogo`'s own light/dark swap keys off `<html>`'s `.dark`
+class, which this fix deliberately doesn't touch, so reusing it as-is
+would have shown the wrong logo for a dark-mode visitor against an
+always-light page.
+
+**Real, previously-undiscovered 3D viewer bug, found via live
+screenshots**: every uploaded part in `ModelViewer.tsx` (shared by both
+`/dfm-check` and the real customer flow's `InlinePartCard`) rendered
+floating above the grid with a visible gap, worse for flatter/wider parts.
+Root cause: drei's `<Center>` had no vertical-alignment prop, so it
+centered the full bounding box regardless of shape — a tall part's height
+happened to roughly match the viewer's fixed 2-unit scale so the gap was
+small by coincidence; a flat part's much smaller height left it floating
+well clear of the grid, and the gap changed unpredictably per part after
+auto-orient's rotation too. Fixed by adding `top` (drei's boolean prop
+naming is counterintuitive here — confirmed against `Center`'s own source
+math that `top` is what pins the bounding box's *bottom* face to y=0, not
+`bottom`), and moved the grid from a guessed `-1.05` to `-0.01` to match.
+This had never been assigned to or investigated by anyone — genuinely new.
+
+---
+
 ## 2026-08-04 — H2 landed; pricing-doubling root cause, DFM orientation, and material-aware support fixed
 
 **H2** (Printer→Machine schema reconciliation against `docs/PRICING-ENGINE-SPEC.md`)
