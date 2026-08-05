@@ -329,11 +329,30 @@ to just start working through top-to-bottom — see the note at the end.
 - **P0-4 · Error tracking & structured logs** · `OPS` · 2d. Zero Sentry
   anywhere across all 4 services — confirmed by grep, the only "sentry"
   hits are inside the vendored Cura AppImage, unrelated.
-- **P0-6 (remaining half) · Delete dead code** · `FE+BE` · ~0.5d. `Job`/
-  `JobItem`/`CartItem` models and their dead frontend components
-  (`MainLayout`/`Sidebar`/`JobItemDrawer`/`PartConfigDrawer`/
-  `ConfigSelector`/`StickyCartSummary`) confirmed dead, deliberately left
-  alone per an earlier call — still sitting there.
+- [x] **P0-6 (remaining half) · Delete dead code — done 2026-08-05**,
+  except one step needs your go-ahead. `MainLayout`/`PartConfigDrawer`
+  had already been deleted in an earlier pass; `Sidebar`
+  (`components/ui/sidebar.tsx`, unused shadcn boilerplate), `JobItemDrawer`,
+  `ConfigSelector`, `StickyCartSummary` all confirmed zero real importers
+  and deleted. `Job`/`JobItem`/`CartItem` Prisma models removed from
+  `schema.prisma` along with every back-relation across `Material`/
+  `InfillOption`/`PrecisionOption`/`User`/`Customer`/`UploadedFile`, and
+  `OrderItem`'s `jobItemId`/`jobItem` fields (confirmed always-null in
+  practice — zero backend code ever wrote a real value, zero of the real
+  `order_items` rows have one set). `customer.py`'s now-broken `include`/
+  write-path fixed to match. Verified: `prisma validate` clean, `main.py`
+  imports with all 67 routes intact, 44/44 backend tests pass, `tsc -b`
+  clean. **Still needs `prisma db push --accept-data-loss` run against the
+  real dev DB to actually drop the `jobs`/`job_items`/`cart_items` tables
+  and the `order_items.jobItemId` column** — confirmed live first (all
+  three tables are 0 rows, zero `order_items` reference a `jobItemId`),
+  but the write itself was blocked by the harness's own safety classifier,
+  same as H2's migration — needs you to run it or explicitly say go.
+  `CheckoutPage.tsx`/`customerJobStore.ts`/`types/customer.ts`'s own
+  `JobItem`/`CartItem` — a same-named but *entirely separate*, client-side-
+  only concept with no backend route behind it at all — deliberately left
+  untouched; that's a different, bigger question about whether that whole
+  legacy customer flow is still needed, not a P0-6 cleanup item.
 - **P0-7 · Adopt React Query** · `FE` · 3d. Installed, mounted, still
   unused — confirmed today, zero `useQuery`/`useMutation` call sites.
 - **P0-2 · CI correctness gates** 🔒 — **this one got worse today, not
@@ -388,15 +407,28 @@ no assignee, no started work, nothing.
   backlog #21. Reeban's C1 covers the bbox-fit *analyzer* (does a part
   fit a given machine); the actual "pick the cheapest available machine
   that fits" dispatch logic on top of it isn't explicitly scoped anywhere.
-- **P2-5 (leftover) · Drop the hardcoded upload-preview slice.**
-  `upload.py`'s preview call still sends fixed `20%`/`0.2mm` regardless
-  of the real part — low priority, doesn't affect the real price, but
-  genuinely nobody's picked it up.
-- **CLAUDE.md #22 (leftover) · `InlinePartCard.tsx`'s "Full DFM Report"
-  call never sends `materialKey`** — confirmed still true today (line
-  227, `analyzeDfm({ file: rawFile, autoOrient: true, ... })`, no
-  `materialKey`). Small, real, still on the global 2mm/45° default
-  regardless of the customer's selected material.
+- **P2-5 (leftover) · Upload-preview slice's hardcoded 20%/0.2mm — turns
+  out not independently fixable, investigated 2026-08-05.** This call
+  fires from `upload.py::process_single_file` at raw upload time, before
+  the customer has selected material/infill/precision/machine at all —
+  there's no real per-part config to substitute in yet, and no machine
+  selection UI exists in the customer flow either (backlog #21). The
+  actual fix is replacing this eager real-CuraEngine-slice with a fast
+  geometry-only estimate once one exists — i.e. this is blocked on P2-1/
+  2/3 (the Tier 1 estimator, `apps/estimator`, unstarted), not a
+  standalone task. Left in the unassigned list under P2-1/2/3 rather than
+  as its own item now.
+- [x] **CLAUDE.md #22 — fixed 2026-08-05.** `InlinePartCard.tsx`'s "Full
+  DFM Report" call never sent `materialKey` — was always stuck on the
+  generic 2mm/45° default regardless of the customer's selected material.
+  Now passes it, resolving real per-material thresholds
+  (`apps/dfm/material_thresholds.py`). **Deliberate trade-off, documented
+  in the fix's own comment**: the quick DFM score shown elsewhere on the
+  same card is computed once at upload time (before any material is
+  selected) and has no re-analysis-on-material-change plumbing — that's
+  a separate, bigger gap, not fixed here — so this on-demand detailed
+  report can now show a genuinely more accurate number than the quick
+  score above it, not necessarily the same one. `tsc -b` clean.
 - **P2-12 (remaining scope) · Admin pricing console.** What exists today
   (Admin → Pricing Engine, the tabs you were just looking at) is a real
   start, but the spec'd target — tabs generated dynamically from

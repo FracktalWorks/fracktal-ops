@@ -219,12 +219,21 @@ export function InlinePartCard({
     setDfmV2Loading(true);
     setDfmV2Error(null);
     try {
-      // Match the DFM Analysis panel's thresholds (analyzeDFM in lib/api.ts)
-      // so the two panels are comparable — apps/dfm's own /analyze defaults
-      // (0.4mm/45deg) differ and made an identical part look like a
-      // disagreement between the two panels when it was really just a
-      // parameter mismatch.
-      const report = await analyzeDfm({ file: rawFile, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 });
+      // Pass the customer's actually-selected material so this on-demand
+      // detailed report resolves real per-material thresholds
+      // (apps/dfm/material_thresholds.py) instead of the generic 2mm/45°
+      // default it was silently stuck on before (CLAUDE.md backlog #22).
+      // Deliberate trade-off, not an oversight: the quick DFM score shown
+      // elsewhere on this card is computed once at upload time, before any
+      // material is selected, and doesn't re-run when material changes
+      // (that's a separate, bigger gap — no re-analysis-on-change plumbing
+      // exists yet) — so this Full Report can now show a genuinely more
+      // accurate, material-specific number than the quick score above it.
+      // analyzeDfm() only sends an explicit threshold when materialKey is
+      // absent, so passing materialKey and omitting thinWallLimit/
+      // overhangThreshold here is what actually turns the resolution on —
+      // passing both would just make materialKey a no-op.
+      const report = await analyzeDfm({ file: rawFile, autoOrient: true, materialKey: selectedMaterial?.name });
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
         const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;

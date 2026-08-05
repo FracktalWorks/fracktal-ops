@@ -28,7 +28,6 @@ model Material {
   // existing row today is a real FDM material; enforced going forward via
   // the admin CRUD schema, not just this DB default.
   family             ProcessFamily   @default(fdm)
-  jobItems           JobItem[]
   quoteLineItems     QuoteLineItem[]
   dfmRules           DfmRule[]
   machineMaterials   MachineMaterial[]
@@ -204,7 +203,6 @@ model InfillOption {
   isActive    Boolean   @default(true)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
-  jobItems    JobItem[]
 
   @@map("infill_options")
 }
@@ -218,7 +216,6 @@ model PrecisionOption {
   isActive      Boolean   @default(true)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
-  jobItems      JobItem[]
 
   @@map("precision_options")
 }
@@ -234,10 +231,8 @@ model User {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   customer     Customer?
-  jobItems     JobItem[]
   orders       Order[]
   projects     Project[]
-  jobs         Job[]
 
   @@map("users")
 }
@@ -255,7 +250,6 @@ model Customer {
   pincode        String?
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
-  jobs           Job[]
   orders         Order[]
   user           User?           @relation(fields: [userId], references: [id])
   quoteLineItems QuoteLineItem[]
@@ -279,7 +273,6 @@ model UploadedFile {
   isManifold       Boolean?
   analysisStatus   AnalysisStatus    @default(pending)
   uploadedAt       DateTime          @default(now())
-  jobItems         JobItem[]
   dfmShadowResults DfmShadowResult[]
 
   @@map("uploaded_files")
@@ -305,57 +298,6 @@ model DfmShadowResult {
   @@map("dfm_shadow_results")
 }
 
-model Job {
-  id         String    @id @default(uuid()) @db.Uuid
-  customerId String?   @db.Uuid
-  userId     String?   @db.Uuid
-  status     String    @default("active")
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  items      JobItem[]
-  customer   Customer? @relation(fields: [customerId], references: [id])
-  user       User?     @relation(fields: [userId], references: [id])
-
-  @@map("jobs")
-}
-
-model JobItem {
-  id                String          @id @default(uuid()) @db.Uuid
-  jobId             String          @db.Uuid
-  fileId            String          @db.Uuid
-  materialId        String          @db.Uuid
-  color             String
-  infillOptionId    String          @db.Uuid
-  precisionOptionId String          @db.Uuid
-  quantity          Int             @default(1)
-  unitPrice         Float
-  totalPrice        Float
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
-  cartItems         CartItem[]
-  file              UploadedFile    @relation(fields: [fileId], references: [id])
-  infillOption      InfillOption    @relation(fields: [infillOptionId], references: [id])
-  job               Job             @relation(fields: [jobId], references: [id])
-  material          Material        @relation(fields: [materialId], references: [id])
-  precisionOption   PrecisionOption @relation(fields: [precisionOptionId], references: [id])
-  orderItems        OrderItem[]
-  user              User?           @relation(fields: [userId], references: [id])
-  userId            String?         @db.Uuid
-
-  @@map("job_items")
-}
-
-model CartItem {
-  id         String   @id @default(uuid()) @db.Uuid
-  jobItemId  String   @db.Uuid
-  quantity   Int
-  unitPrice  Float
-  totalPrice Float
-  addedAt    DateTime @default(now())
-  jobItem    JobItem  @relation(fields: [jobItemId], references: [id])
-
-  @@map("cart_items")
-}
 
 model Order {
   id                String          @id @default(uuid()) @db.Uuid
@@ -389,7 +331,6 @@ model Order {
 model OrderItem {
   id                String   @id @default(uuid()) @db.Uuid
   orderId           String   @db.Uuid
-  jobItemId         String?  @db.Uuid
   quantity          Int
   unitPrice         Float
   totalPrice        Float
@@ -402,7 +343,6 @@ model OrderItem {
   infillOptionId    String?  @db.Uuid
   precisionLabel    String?
   precisionOptionId String?  @db.Uuid
-  jobItem           JobItem? @relation(fields: [jobItemId], references: [id])
   order             Order    @relation(fields: [orderId], references: [id])
 
   // Actuals capture (Task D1)
