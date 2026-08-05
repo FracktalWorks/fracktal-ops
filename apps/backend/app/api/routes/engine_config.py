@@ -308,9 +308,26 @@ async def backtest_price(body: BacktestRequest):
         "processId": process.id if process else None,
     }
     
-    resolved_material = material.model_dump() if material else None
+    # calculate_price() reads specific renamed keys (ratePerGram, not the raw
+    # Prisma field pricePerGram; resolvedMachine, not resolvedPrinter) — see
+    # pricing.py's own resolver, which this mirrors. A raw model_dump() here
+    # previously missed both renames, so the backtest silently fell back to
+    # the hardcoded default rate/machine cost instead of this order's real
+    # material/machine economics, no matter which ones were actually used.
+    resolved_material = {
+        "ratePerGram":        material.pricePerGram,
+        "density":            material.density,
+        "label":              material.name,
+        "marginPercent":      material.marginPercent,
+        "pricePerArea":       material.pricePerArea,
+        "startupCostBase":    material.startupCostBase,
+        "machineCostPerHour": material.machineCostPerHour,
+    } if material else None
     resolved_process = process.model_dump() if process else None
-    resolved_printer = machine.model_dump() if machine else None
+    resolved_machine = {
+        "name":        machine.name,
+        "costPerHour": machine.costPerHour,
+    } if machine else None
 
     resolved_config = await engine_config.get_config()
 
@@ -319,7 +336,7 @@ async def backtest_price(body: BacktestRequest):
         "slicer": slicer,
         "config": config,
         "resolvedMaterial": resolved_material,
-        "resolvedPrinter": resolved_printer,
+        "resolvedMachine": resolved_machine,
         "resolvedProcess": resolved_process,
         "resolvedConfig": resolved_config
     }
