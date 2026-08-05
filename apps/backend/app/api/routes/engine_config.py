@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
+from app.services.pricing_engine import calculate_price
 from prisma.enums import ProcessFamily
 
 router = APIRouter(dependencies=[Depends(require_role(["admin"]))])
@@ -333,3 +334,131 @@ async def update_charge(charge_id: str, body: ChargeUpdate):
     updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=typing.cast(typing.Any, data))
     engine_config.invalidate()
     return {"charge": updated}
+
+# ── Back-Test (Task D2) ──────────────────────────────────────────────────────
+
+class BacktestRequest(BaseModel):
+    orderItemId: str
+
+@router.post("/backtest")
+async def backtest_price(body: BacktestRequest):
+    order_item = await db.orderitem.find_unique(
+        where={"id": body.orderItemId},
+        include={
+            "order": {
+                "include": {
+                    "quoteLineItems": {
+                        "include": {
+                            "process": True,
+                            "material": True,
+                            "machine": True
+                        }
+                    }
+                }
+            }
+        }
+    )
+    if not order_item:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "OrderItem not found")
+
+    # Match slicer data from QuoteLineItem
+    matched_qli = None
+    if order_item.order and order_item.order.quoteLineItems:
+        for qli in order_item.order.quoteLineItems:
+            qli_process = qli.process.name if qli.process else None
+            qli_material = qli.material.name if qli.material else None
+            if (qli.folderPath == order_item.folderPath) or (qli_process == order_item.processName and qli_material == order_item.materialName):
+                matched_qli = qli
+                break
+
+    if not matched_qli:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Could not match OrderItem to a QuoteLineItem for slicer data")
+
+    # Try to find UploadedFile to get geometry
+    file_data = None
+    if order_item.folderPath:
+        file_data = await db.uploadedfile.find_first(
+            where={"fileUrl": order_item.folderPath}
+        )
+
+    geometry = {
+        "volumeMm3": file_data.volumeMm3 if (file_data and file_data.volumeMm3) else 0.0,
+        "surfaceAreaMm2": file_data.surfaceAreaMm2 if (file_data and file_data.surfaceAreaMm2) else 0.0,
+        "boundingBox": [
+            file_data.boundingBoxX if (file_data and file_data.boundingBoxX) else 0, 
+            file_data.boundingBoxY if (file_data and file_data.boundingBoxY) else 0, 
+            file_data.boundingBoxZ if (file_data and file_data.boundingBoxZ) else 0
+        ],
+        "triangleCount": file_data.triangleCount if (file_data and file_data.triangleCount) else 0,
+        "isManifold": file_data.isManifold if (file_data and file_data.isManifold) else False
+    }
+
+    slicer = {
+        "printTimeSeconds": matched_qli.printTimeSeconds or 0.0,
+        "filamentGrams": matched_qli.filamentGrams or 0.0,
+        "filamentMeters": 0.0,
+        "filamentVolumeMm3": (matched_qli.filamentGrams * 1000.0 / 1.24) if matched_qli.filamentGrams else 0.0, # naive fallback
+        "layers": matched_qli.layers or 0,
+        "supportVolumeMm3": matched_qli.supportVolumeMm3 or 0.0,
+        "infillVolumeMm3": matched_qli.infillVolumeMm3 or 0.0,
+        "shellVolumeMm3": matched_qli.shellVolumeMm3 or 0.0,
+    }
+
+    process = matched_qli.process
+    material = matched_qli.material
+    machine = matched_qli.machine
+
+    config = {
+        "materialId": material.id if material else None,
+        "precisionId": order_item.precisionLabel or "standard",
+        "quantity": order_item.quantity,
+        "printerId": machine.id if machine else None,
+        "processId": process.id if process else None,
+    }
+    
+    # calculate_price() reads specific renamed keys (ratePerGram, not the raw
+    # Prisma field pricePerGram; resolvedMachine, not resolvedPrinter) — see
+    # pricing.py's own resolver, which this mirrors. A raw model_dump() here
+    # previously missed both renames, so the backtest silently fell back to
+    # the hardcoded default rate/machine cost instead of this order's real
+    # material/machine economics, no matter which ones were actually used.
+    resolved_material = {
+        "ratePerGram":        material.pricePerGram,
+        "density":            material.density,
+        "label":              material.name,
+        "marginPercent":      material.marginPercent,
+        "pricePerArea":       material.pricePerArea,
+        "startupCostBase":    material.startupCostBase,
+        "machineCostPerHour": material.machineCostPerHour,
+    } if material else None
+    resolved_process = process.model_dump() if process else None
+    resolved_machine = {
+        "name":        machine.name,
+        "costPerHour": machine.costPerHour,
+    } if machine else None
+
+    resolved_config = await engine_config.get_config()
+
+    payload = {
+        "geometry": geometry,
+        "slicer": slicer,
+        "config": config,
+        "resolvedMaterial": resolved_material,
+        "resolvedMachine": resolved_machine,
+        "resolvedProcess": resolved_process,
+        "resolvedConfig": resolved_config
+    }
+
+    try:
+        price_data = calculate_price(payload)
+        return {
+            "oldPrice": order_item.totalPrice,
+            "newPrice": price_data["total_price"],
+            "breakdown": price_data["break_down"],
+            "processBreakdown": price_data.get("processBreakdown")
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to backtest price: {str(e)}",
+        )

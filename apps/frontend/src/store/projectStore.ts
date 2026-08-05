@@ -269,8 +269,18 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         if (!backendId) return;
         try {
           await axios.patch(`${BACKEND_BASE_URL}/projects/${backendId}`, updates);
-        } catch (err) {
-          console.warn('Failed to patch project on backend:', err);
+        } catch (err: any) {
+          if (err?.response?.status === 404) {
+            console.warn('Project not found on backend. Clearing backendId and re-syncing...');
+            set((state) => ({
+              projects: state.projects.map((p) =>
+                p.id === id ? { ...p, backendId: undefined } : p
+              )
+            }));
+            get().syncToBackend(id);
+          } else {
+            console.warn('Failed to patch project on backend:', err);
+          }
         }
       },
 
@@ -352,7 +362,15 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           }
           return null;
         } catch (err: any) {
-          if (err?.response?.status !== 404) {
+          if (err?.response?.status === 404) {
+            set((state) => ({
+              projects: state.projects.map((p) =>
+                (p.id === idOrBackendId || p.backendId === idOrBackendId)
+                  ? { ...p, backendId: undefined }
+                  : p
+              )
+            }));
+          } else {
             console.warn('Failed to fetch project from backend:', err);
           }
           return null;
