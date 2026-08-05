@@ -237,37 +237,21 @@ async def backtest_price(body: BacktestRequest):
     order_item = await db.orderitem.find_unique(
         where={"id": body.orderItemId},
         include={
-            "jobItem": {
-                "include": {
-                    "file": True,
-                    "material": True,
-                    "precisionOption": True,
-                    "infillOption": True
-                }
-            },
             "order": {
                 "include": {
                     "quoteLineItems": {
                         "include": {
                             "process": True,
-                            "material": True
+                            "material": True,
+                            "machine": True
                         }
                     }
                 }
             }
         }
     )
-    if not order_item or not order_item.jobItem or not order_item.jobItem.file:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "OrderItem, JobItem, or File not found")
-
-    file_data = order_item.jobItem.file
-    geometry = {
-        "volumeMm3": file_data.volumeMm3 or 0.0,
-        "surfaceAreaMm2": file_data.surfaceAreaMm2 or 0.0,
-        "boundingBox": [file_data.boundingBoxX or 0, file_data.boundingBoxY or 0, file_data.boundingBoxZ or 0],
-        "triangleCount": file_data.triangleCount or 0,
-        "isManifold": file_data.isManifold or False
-    }
+    if not order_item:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "OrderItem not found")
 
     # Match slicer data from QuoteLineItem
     matched_qli = None
@@ -275,44 +259,58 @@ async def backtest_price(body: BacktestRequest):
         for qli in order_item.order.quoteLineItems:
             qli_process = qli.process.name if qli.process else None
             qli_material = qli.material.name if qli.material else None
-            if qli_process == order_item.processName and qli_material == order_item.materialName:
+            if (qli.folderPath == order_item.folderPath) or (qli_process == order_item.processName and qli_material == order_item.materialName):
                 matched_qli = qli
                 break
 
-    slicer = {
-        "printTimeSeconds": matched_qli.printTimeSeconds if matched_qli else 0.0,
-        "filamentGrams": matched_qli.filamentGrams if matched_qli else 0.0,
-        "filamentMeters": 0.0,
-        "filamentVolumeMm3": (matched_qli.filamentGrams * 1000.0 / 1.24) if matched_qli and matched_qli.filamentGrams else 0.0, # naive fallback
-        "layers": matched_qli.layers if matched_qli else 0,
-        "supportVolumeMm3": matched_qli.supportVolumeMm3 if matched_qli else 0.0,
-        "infillVolumeMm3": matched_qli.infillVolumeMm3 if matched_qli else 0.0,
-        "shellVolumeMm3": matched_qli.shellVolumeMm3 if matched_qli else 0.0,
+    if not matched_qli:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Could not match OrderItem to a QuoteLineItem for slicer data")
+
+    # Try to find UploadedFile to get geometry
+    file_data = None
+    if order_item.folderPath:
+        file_data = await db.uploadedfile.find_first(
+            where={"fileUrl": order_item.folderPath}
+        )
+
+    geometry = {
+        "volumeMm3": file_data.volumeMm3 if (file_data and file_data.volumeMm3) else 0.0,
+        "surfaceAreaMm2": file_data.surfaceAreaMm2 if (file_data and file_data.surfaceAreaMm2) else 0.0,
+        "boundingBox": [
+            file_data.boundingBoxX if (file_data and file_data.boundingBoxX) else 0, 
+            file_data.boundingBoxY if (file_data and file_data.boundingBoxY) else 0, 
+            file_data.boundingBoxZ if (file_data and file_data.boundingBoxZ) else 0
+        ],
+        "triangleCount": file_data.triangleCount if (file_data and file_data.triangleCount) else 0,
+        "isManifold": file_data.isManifold if (file_data and file_data.isManifold) else False
     }
 
-    process = None
-    if matched_qli and matched_qli.process:
-        process = matched_qli.process
+    slicer = {
+        "printTimeSeconds": matched_qli.printTimeSeconds or 0.0,
+        "filamentGrams": matched_qli.filamentGrams or 0.0,
+        "filamentMeters": 0.0,
+        "filamentVolumeMm3": (matched_qli.filamentGrams * 1000.0 / 1.24) if matched_qli.filamentGrams else 0.0, # naive fallback
+        "layers": matched_qli.layers or 0,
+        "supportVolumeMm3": matched_qli.supportVolumeMm3 or 0.0,
+        "infillVolumeMm3": matched_qli.infillVolumeMm3 or 0.0,
+        "shellVolumeMm3": matched_qli.shellVolumeMm3 or 0.0,
+    }
+
+    process = matched_qli.process
+    material = matched_qli.material
+    machine = matched_qli.machine
 
     config = {
-        "materialId": order_item.jobItem.materialId,
-        "precisionId": order_item.jobItem.precisionOption.label if order_item.jobItem.precisionOption else "standard",
+        "materialId": material.id if material else None,
+        "precisionId": order_item.precisionLabel or "standard",
         "quantity": order_item.quantity,
-        "printerId": matched_qli.printerId if matched_qli else None,
+        "printerId": machine.id if machine else None,
         "processId": process.id if process else None,
     }
     
-    resolved_material = order_item.jobItem.material.model_dump() if order_item.jobItem.material else None
-    
-    resolved_process = None
-    if process:
-        resolved_process = process.model_dump()
-        
-    resolved_printer = None
-    if matched_qli and matched_qli.printerId:
-        p = await db.printer.find_unique(where={"id": matched_qli.printerId})
-        if p:
-            resolved_printer = p.model_dump()
+    resolved_material = material.model_dump() if material else None
+    resolved_process = process.model_dump() if process else None
+    resolved_printer = machine.model_dump() if machine else None
 
     resolved_config = await engine_config.get_config()
 
