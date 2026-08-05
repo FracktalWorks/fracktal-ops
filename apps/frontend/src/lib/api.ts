@@ -149,6 +149,8 @@ export interface AnalyzeParams {
   supportEnabled?: boolean;
   /** Material key (e.g. 'pla', 'abs', 'cf-nylon') — slicer resolves real density/diameter/temps from its material library */
   materialKey?: string;
+  /** Optional rotation in degrees [x, y, z] to apply prior to slicing */
+  rotationDeg?: [number, number, number];
 }
 
 /**
@@ -178,6 +180,11 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
   }
   if (params.materialKey) {
     formData.append('materialKey', params.materialKey);
+  }
+  if (params.rotationDeg) {
+    formData.append('rotationX', String(params.rotationDeg[0]));
+    formData.append('rotationY', String(params.rotationDeg[1]));
+    formData.append('rotationZ', String(params.rotationDeg[2]));
   }
 
   const response = await slicerClient.post<SlicerAnalysisResult>('/analyze', formData);

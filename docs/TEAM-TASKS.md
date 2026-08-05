@@ -222,18 +222,9 @@ numbers) — never the engineering that follows from them.
 
 **Frontend — mid-level:**
 - **[@aniketmukherjee-jpg](https://github.com/aniketmukherjee-jpg)** —
-  §A1.3/A1.4/A1.6/A1.7: walk the full customer journey live (upload →
-  configure → Calculate → cart → checkout → order), log and fix every
-  break with console/network/backend-log evidence, screen-record the
-  working result and attach it to the PR. This is the one everyone else's
-  work is downstream of — flag Pavan immediately if A1.6 turns up broken
-  in a way that looks like the CuraEngine `speed_print` mystery (🔴 H1
-  above) rather than a new bug, don't spend time chasing that yourself.
-  **Also owns, start once unblocked**: §E5.3 (build the actual DFM-failure
-  gate/banner/hand-off UI — the fields it needs already reach the
-  frontend; blocked only on Pavan's E5.1/E5.2 call on which UX pattern —
-  auto-quote-with-charges vs. always-consult — ping him for that decision
-  specifically, then build whichever he picks).
+  §A1.3/A1.4/A1.6/A1.7 (Customer journey stabilization — ✅ A1.3/A1.4/A1.6 done, A1.7 closed as PM confirmed recording is NOT required) +
+  §C1 (DFM optimize orientation UX, frontend half — ✅ completed in `InlinePartCard.tsx`, `lib/orientationUtils.ts`, `lib/api.ts` slicer rotation params, unit tested).
+  **Also owns, start once unblocked**: §E5.3 (DFM-failure gate/banner/hand-off UI — **ON HOLD / BLOCKED per PM instruction**; depends on upstream E5.1/E5.2 decision. Active code currently enforces threshold 50 across `CustomerHomePage.tsx`, `InlinePartCard.tsx`, and `projects.py`; any move to 30 is deferred until E5.3 reactivation).
 - **[@Naveenthesparrow](https://github.com/Naveenthesparrow)** — §E4
   (Vitest + RTL setup, ≥10 tests on the money path) + §B1's frontend half
   (estimate-vs-measured price badge, once Sandhanam's backend half lands)
@@ -264,8 +255,8 @@ numbers) — never the engineering that follows from them.
       deltas non-zero, proving re-slice path works for material/precision
       changes. **Note**: infill/layer-height sensitivity still subject to
       🔴 H1 (CuraEngine `speed_print`/`infill_sparse_density` issue).
-- [x] **A1.7** ✅ Not required — PM confirmed 2026-08-04 that screen
-      recording is not needed for this PR cycle.
+- [x] **A1.7** ✅ Closed — PM confirmed 2026-08-04 that screen
+      recording is NOT required for this PR cycle.
 - [x] **Fixed 2026-08-01 (PR #61).** Toast/notification no-op — migrated
       all 9 `addNotification()` call sites to the working `use-toast.ts`
       system (same message/type, just plumbed through the toaster that's
@@ -303,10 +294,14 @@ numbers) — never the engineering that follows from them.
 - [ ] B1. Slice-result cache (`SliceCache` Prisma table, sha256 cache key
       over geometry+config, estimate-vs-measured price badge in FE) — needs
       A1 done.
-- [ ] B3. Persist DFM auto-orient recommendation through to the real slice
-      (`InlinePartCard.tsx::handleCalculate` currently sends the
-      as-uploaded, unrotated file regardless of what auto-orient
-      recommends) — needs B1.
+- [x] **B3 / C1 (Frontend half)** ✅ Fixed 2026-08-05 (@aniketmukherjee-jpg).
+      Persist DFM auto-orient recommendation through to the UI and real slice:
+      implemented DFM Orientation Recommendation Card in `InlinePartCard.tsx`,
+      added safe numeric guardrail parsing in `lib/orientationUtils.ts`,
+      supported Mode A (Auto-apply) vs Mode B (Manual opt-in) behind
+      `DEFAULT_ORIENTATION_MODE`, threaded `rotationDeg` (`rotationX`, `rotationY`,
+      `rotationZ`) through `lib/api.ts` into `slicerAnalyze()` on re-slice, and
+      added unit test suite (`src/__tests__/C1DFMOrientation.test.ts`, 100% pass).
 - [ ] B4. Real per-variant quality profiles (→ `P2-5`) — `julia_250`/
       `volterra_300_alf` need `base_fracktal_printer`'s 7 global tiers
       vendored (not yet copied in); canonical 3-tier naming already decided
@@ -398,12 +393,13 @@ additions below should target whichever schema wins.*
       (`dfmError`/`analysisError`) already reach the FE, just need the
       actual gate/banner/hand-off behavior built. **E5.1/E5.2 (the decision
       itself + where to record it)**: `docs/PRICING-ENGINE-V2-PROPOSAL.md`
-      §B10.1 is still the live open question (not re-decided by the
-      founder's new docs) — needs a PM call: auto-quote-with-charges vs.
+      §B10.1 is still the live open question — needs a PM call: auto-quote-with-charges vs.
       always-consult for the DFM-failure/oversize case.
-      **Status 2026-08-04**: PM confirmed this stays idle — blocked on
-      E5.1/E5.2 decision which depends on other ongoing work. No action
-      until that decision is made.
+      **Status 2026-08-05 (ON HOLD / BLOCKED)**: Kept idle per PM instruction;
+      depends on upstream work. **Note on DFM threshold**: Active code currently
+      enforces threshold 50 (`DFM_FAIL_THRESHOLD = 50` in `CustomerHomePage.tsx`,
+      `isDfmFail = dfmScore < 50` in `InlinePartCard.tsx`, and `DFM_LEAD_THRESHOLD = 50`
+      in `projects.py`). Any move to 30 is deferred until E5.3 reactivation.
 - [x] **Fixed 2026-08-01 (PR #62).** E6 repo hygiene — deleted
       `env_files.txt`/`usr_files.txt`/`requirements.txt`/`tiny.stl` and the
       7 unreachable loose `.inst.cfg` files; added a real
