@@ -100,6 +100,48 @@
     --sidebar-border: 0 0% 18%;
     --sidebar-ring: 5 86% 63%;
   }
+
+  /* Forces the light palette regardless of the visitor's OS/browser theme
+     preference (next-themes' defaultTheme="system" would otherwise render
+     this dark for anyone on a dark-mode system) -- scoped to a wrapper div
+     rather than changed here, so it opts one page in without touching the
+     app-wide default. Mirrors :root's light values exactly; re-declare
+     both together if the light palette above ever changes. */
+  .force-light {
+    --background: 0 0% 100%;
+    --foreground: 0 0% 23.5%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 23.5%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 23.5%;
+
+    --primary: 5 86% 63%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 0 0% 95%;
+    --secondary-foreground: 0 0% 23.5%;
+
+    --muted: 0 0% 95%;
+    --muted-foreground: 0 0% 35.3%;
+
+    --accent: 5 86% 63%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 210 40% 98%;
+
+    --success: 142 76% 40%;
+    --success-foreground: 210 40% 98%;
+
+    --warning: 47 96% 48%;
+    --warning-foreground: 210 40% 98%;
+
+    --border: 0 0% 90.2%;
+    --input: 0 0% 90.2%;
+    --ring: 5 86% 63%;
+  }
 }
 
 @layer base {

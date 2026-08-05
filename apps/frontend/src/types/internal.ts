@@ -14,7 +14,7 @@ export type InternalQuoteStatus =
   | 'rejected' 
   | 'expired';
 
-// Internal job item config (power mode - includes printer, support, etc.)
+// Internal job item config (power mode - includes machine, support, etc.)
 export interface InternalJobItemConfig {
   materialId: string;
   color: string;
@@ -22,7 +22,7 @@ export interface InternalJobItemConfig {
   precisionId: string;
   quantity: number;
   // Internal-only fields
-  printerId?: string;
+  machineId?: string;
   processId?: string;
   supportType?: 'none' | 'normal' | 'tree' | 'organic';
   supportDensity?: number;
@@ -148,16 +148,18 @@ export interface InternalOrder {
   productionNotes?: string;
 }
 
-// Printer option (internal only)
-export interface PrinterOption {
+// Machine option (internal only) — H2 reconciliation, 2026-08-03: was PrinterOption
+export interface MachineOption {
   id: string;
   name: string;
   model: string;
   buildVolume: [number, number, number];
   nozzleDiameter: number;
   costPerHour: number;
-  /** One process family per printer, e.g. "fdm" | "sla" | "sls" — see apps/frontend/src/config/processFamilies.ts */
+  /** One process family per machine, e.g. "fdm" | "sla" | "sls" — see apps/frontend/src/config/processFamilies.ts */
   family: string;
+  /** FK to the Process row this machine belongs to (H2) */
+  processId: string;
   isAvailable: boolean;
 }
 

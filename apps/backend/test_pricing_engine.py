@@ -6,7 +6,7 @@ Tests for app/services/pricing_engine.py's calculate_price().
 This is the one piece of the backend that's a pure function (no DB, no
 network), so it's the highest-value place to have real tests — it's also
 exactly the code where a real bug was found and fixed: per-material pricing
-overrides (marginPercent, pricePerArea, startupCostBase, printerCostPerHour)
+overrides (marginPercent, pricePerArea, startupCostBase, machineCostPerHour)
 were being silently ignored because the Prisma Material model didn't have
 those columns. These tests pin down the expected behavior so a regression
 like that would show up as a failing test, not a silent no-op.
@@ -77,8 +77,8 @@ class TestMaterialOverrides(unittest.TestCase):
         )
 
     def test_printer_cost_per_hour_override_changes_machine_cost(self):
-        cheap = calculate_price(make_payload(resolvedMaterial={"printerCostPerHour": 10.0}))
-        expensive = calculate_price(make_payload(resolvedMaterial={"printerCostPerHour": 1000.0}))
+        cheap = calculate_price(make_payload(resolvedMaterial={"machineCostPerHour": 10.0}))
+        expensive = calculate_price(make_payload(resolvedMaterial={"machineCostPerHour": 1000.0}))
         self.assertLess(
             cheap["break_down"]["machineTime_price"],
             expensive["break_down"]["machineTime_price"],
@@ -163,14 +163,14 @@ class TestShipping(unittest.TestCase):
 
 class TestPrinterResolution(unittest.TestCase):
     """
-    Machine cost belongs to the machine: resolvedPrinter.costPerHour drives
-    machine time cost, with a per-material printerCostPerHour kept only as an
+    Machine cost belongs to the machine: resolvedMachine.costPerHour drives
+    machine time cost, with a per-material machineCostPerHour kept only as an
     explicit admin exception, and the global default as last resort.
     """
 
     def test_printer_cost_per_hour_drives_machine_cost(self):
-        cheap = calculate_price(make_payload(resolvedPrinter={"costPerHour": 50.0}))
-        pricey = calculate_price(make_payload(resolvedPrinter={"costPerHour": 500.0}))
+        cheap = calculate_price(make_payload(resolvedMachine={"costPerHour": 50.0}))
+        pricey = calculate_price(make_payload(resolvedMachine={"costPerHour": 500.0}))
         # 2h print: machine cost 100 vs 1000
         self.assertAlmostEqual(
             pricey["break_down"]["machineTime_price"] - cheap["break_down"]["machineTime_price"],
@@ -179,14 +179,14 @@ class TestPrinterResolution(unittest.TestCase):
 
     def test_material_override_beats_printer_rate(self):
         result = calculate_price(make_payload(
-            resolvedMaterial={"ratePerGram": 3.5, "printerCostPerHour": 999.0},
-            resolvedPrinter={"costPerHour": 50.0},
+            resolvedMaterial={"ratePerGram": 3.5, "machineCostPerHour": 999.0},
+            resolvedMachine={"costPerHour": 50.0},
         ))
         self.assertAlmostEqual(result["break_down"]["machineTime_price"], 2.0 * 999.0, delta=0.01)
 
     def test_no_printer_no_override_falls_back_to_default(self):
         with_default = calculate_price(make_payload())
-        explicit_default = calculate_price(make_payload(resolvedPrinter={"costPerHour": 100.0}))
+        explicit_default = calculate_price(make_payload(resolvedMachine={"costPerHour": 100.0}))
         self.assertEqual(
             with_default["break_down"]["machineTime_price"],
             explicit_default["break_down"]["machineTime_price"],

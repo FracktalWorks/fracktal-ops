@@ -112,7 +112,7 @@ export interface UploadResponse {
 /**
  * Uploads an array of 3D model files to the backend endpoint.
  * Accepts: .stl, .step, .stp, .3mf, .obj, .iges, .igs
- * Max file size: 40MB — Max files: 50
+ * Max file size: 100MB — Max files: 50
  */
 export const uploadFiles = async (
   files: File[],
@@ -151,6 +151,12 @@ export interface AnalyzeParams {
   materialKey?: string;
   /** Optional rotation in degrees [x, y, z] to apply prior to slicing */
   rotationDeg?: [number, number, number];
+  /** Real nozzle size (mm) from the selected Machine's own DB record */
+  nozzleSizeMm?: number;
+  /** Pre-slice rotation in degrees */
+  rotationXDeg?: number;
+  rotationYDeg?: number;
+  rotationZDeg?: number;
 }
 
 /**
@@ -181,13 +187,26 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
   if (params.materialKey) {
     formData.append('materialKey', params.materialKey);
   }
-  if (params.rotationDeg) {
-    formData.append('rotationX', String(params.rotationDeg[0]));
-    formData.append('rotationY', String(params.rotationDeg[1]));
-    formData.append('rotationZ', String(params.rotationDeg[2]));
+  if (params.nozzleSizeMm !== undefined) {
+    formData.append('nozzleSizeMm', String(params.nozzleSizeMm));
+  }
+  const rotX = params.rotationDeg ? params.rotationDeg[0] : params.rotationXDeg;
+  const rotY = params.rotationDeg ? params.rotationDeg[1] : params.rotationYDeg;
+  const rotZ = params.rotationDeg ? params.rotationDeg[2] : params.rotationZDeg;
+  if (rotX !== undefined) {
+    formData.append('rotationX', String(rotX));
+    formData.append('rotationXDeg', String(rotX));
+  }
+  if (rotY !== undefined) {
+    formData.append('rotationY', String(rotY));
+    formData.append('rotationYDeg', String(rotY));
+  }
+  if (rotZ !== undefined) {
+    formData.append('rotationZ', String(rotZ));
+    formData.append('rotationZDeg', String(rotZ));
   }
 
-  const response = await slicerClient.post<SlicerAnalysisResult>('/analyze', formData);
+  const response = await apiClient.post<SlicerAnalysisResult>('/slicer/analyze', formData);
   return response.data;
 };
 
@@ -202,8 +221,8 @@ export interface CalculateConfig {
   precisionId: string;
   /** Number of copies to produce */
   quantity: number;
-  /** Printer DB id or name — machine cost comes from its costPerHour */
-  printerId?: string;
+  /** Machine DB id or name — machine cost comes from its costPerHour */
+  machineId?: string;
   /** Process id, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting); defaults to FDM */
   processId?: string;
   /** DFM Printability score 0-100 */

@@ -31,7 +31,7 @@ Why this matters for quoting accuracy:
 import os
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, asdict, field
+from dataclasses import dataclass, asdict, field, replace
 
 _NS = {
     "m": "http://www.ultimaker.com/material",
@@ -68,10 +68,57 @@ PLA_DEFAULT = MaterialProfile(
     print_temperature_c=None, bed_temperature_c=None, source="default",
 )
 
+# Fallback CuraEngine support_angle (degrees — the overhang angle threshold
+# above which support is generated) per material, injected into
+# extra_settings only when the real vendored XML doesn't already carry one
+# (none do today — checked). Engineering estimates (typical FDM guidance
+# per material family), not lab-measured — same honest caveat as
+# apps/dfm/material_thresholds.py's analogous table, which this
+# deliberately does NOT import (apps/dfm is a separate repo/submodule;
+# this is an independent, slicing-physics angle, not DFM's detection
+# threshold, even though the underlying material behavior driving both is
+# the same). Before this, every material generated support at CuraEngine's
+# single generic default regardless of how well it actually bridges.
+_SUPPORT_ANGLE_FALLBACK_DEG: dict[str, float] = {
+    "pla": 55,             # cools fast, bridges well — most tolerant of overhang
+    "petg": 50,
+    "abs": 45,              # needs an enclosure, sags more without support
+    "asa": 45,
+    "hips": 48,
+    "nylon": 45,
+    "cf-nylon": 40,         # engineering material, less forgiving
+    "pc": 40,
+    "tpu": 45,              # flexible — support is hard to remove regardless
+    "tpu85a": 45,
+    "tpu95a": 45,
+    "pva": 50,              # support/breakaway material itself
+    "breakaway": 50,
+    "aquatek-bvoh": 50,
+    "cpe": 48,
+}
+_DEFAULT_SUPPORT_ANGLE_DEG = 50  # CuraEngine's own stock default
+
 
 def normalize_key(raw: str) -> str:
     """'CF Nylon' / 'cf_nylon' / ' CF-NYLON ' → 'cf-nylon'"""
     return re.sub(r"[\s_]+", "-", raw.strip().lower())
+
+
+# Found 2026-08-04 auditing all 10 live DB materials against the vendored
+# physics files: real Fracktal-branded profiles exist for some of these,
+# but under a different key than what the DB material is actually named,
+# so they were silently missed and fell all the way through to the PLA
+# default. Each entry here is a real, existing file — verified, not
+# guessed. This is NOT a substitute for adding real profiles for materials
+# that genuinely have none yet (PA6, PEEK, ULTEM, ULTEM-9085 as of this
+# writing — no fracktal_* or generic_* file exists for any of them; that's
+# a missing-vendor-data gap, not a naming fix, and deliberately left
+# alone rather than fabricated).
+_KEY_ALIASES: dict[str, str] = {
+    "polypropylene": "pp",  # DB material "PolyPropylene" -> generic_pp.xml.fdm_material
+    "tpu": "tpu85a",        # DB material "TPU" -> fracktal_tpu85a_175 (the common durometer),
+                             # instead of falling through to the generic-tier tpu file
+}
 
 
 def _candidate_files(key: str) -> list[str]:
@@ -88,17 +135,43 @@ def load_material(raw_key: str | None) -> MaterialProfile:
     PLA defaults with source='default' so callers can distinguish a real hit.
     """
     if not raw_key:
-        return PLA_DEFAULT
+        return _with_support_angle_fallback(PLA_DEFAULT)
 
     key = normalize_key(raw_key)
-    for fname in _candidate_files(key):
-        path = os.path.join(_MATERIALS_DIR, fname)
-        if os.path.exists(path):
-            try:
-                return _parse_fdm_material(path, key, fname)
-            except Exception:
-                continue  # malformed file — try the next candidate
-    return PLA_DEFAULT
+    # The alias (if any) is tried FIRST, ahead of the literal key's own
+    # candidate tiers — it exists specifically to route to a more specific/
+    # branded file the plain key wouldn't reach on its own (e.g. "tpu"
+    # alone already resolves via its generic-tier candidate, which would
+    # short-circuit before ever trying "tpu85a" if checked second).
+    keys_to_try = []
+    if key in _KEY_ALIASES:
+        keys_to_try.append(_KEY_ALIASES[key])
+    keys_to_try.append(key)
+
+    for lookup_key in keys_to_try:
+        for fname in _candidate_files(lookup_key):
+            path = os.path.join(_MATERIALS_DIR, fname)
+            if os.path.exists(path):
+                try:
+                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
+                except Exception:
+                    continue  # malformed file — try the next candidate
+    return _with_support_angle_fallback(PLA_DEFAULT)
+
+
+def _with_support_angle_fallback(profile: MaterialProfile) -> MaterialProfile:
+    """Returns a copy of profile with a fallback support_angle injected into
+    extra_settings, keyed by the profile's own resolved key, only if the
+    real XML didn't already supply one (material overrides quality — see
+    slicer.py's own precedence comment — so a real vendor-supplied value
+    always wins over this). Returns a COPY, never mutates in place —
+    PLA_DEFAULT is a shared module-level singleton reused on every
+    unmatched lookup, so mutating its extra_settings dict directly would
+    leak state across unrelated requests."""
+    if "support_angle" in profile.extra_settings:
+        return profile
+    angle = _SUPPORT_ANGLE_FALLBACK_DEG.get(profile.key, _DEFAULT_SUPPORT_ANGLE_DEG)
+    return replace(profile, extra_settings={**profile.extra_settings, "support_angle": str(angle)})
 
 
 def _parse_fdm_material(path: str, key: str, fname: str) -> MaterialProfile:

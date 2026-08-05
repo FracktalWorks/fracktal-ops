@@ -137,7 +137,7 @@ const calculateRealInternalPricing = async (
       infillPercent: config.infillPercent,
       precisionId: config.precisionId,
       quantity: config.quantity,
-      printerId: config.printerId,
+      machineId: config.machineId,
       processId: config.processId,
     },
   });

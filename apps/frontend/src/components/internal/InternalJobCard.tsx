@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { cn } from '@/lib/utils';
 import type { InternalQuoteItem, InternalJobItemConfig } from '@/types/internal';
-import type { PrinterOption, ProcessOption } from '@/types/internal';
+import type { MachineOption, ProcessOption } from '@/types/internal';
 import {
   Package,
   Settings2,
@@ -19,7 +19,7 @@ import {
 
 interface InternalJobCardProps {
   item: InternalQuoteItem;
-  printers: PrinterOption[];
+  machines: MachineOption[];
   processes: ProcessOption[];
   onRemove: () => void;
   onUpdateConfig: (config: Partial<InternalJobItemConfig>) => void;
@@ -30,7 +30,7 @@ interface InternalJobCardProps {
 
 export function InternalJobCard({
   item,
-  printers,
+  machines,
   processes,
   onRemove,
   onUpdateConfig,
@@ -43,7 +43,7 @@ export function InternalJobCard({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
   const volumeCm3 = item.file.volumeMm3 / 1000;
-  const selectedPrinter = printers.find((p) => p.id === item.config.printerId);
+  const selectedMachine = machines.find((m) => m.id === item.config.machineId);
 
   return (
     <div
@@ -94,9 +94,9 @@ export function InternalJobCard({
               <span className="px-2 py-0.5 rounded bg-muted text-xs text-muted-foreground">
                 Qty: {item.config.quantity}
               </span>
-              {selectedPrinter && (
+              {selectedMachine && (
                 <span className="px-2 py-0.5 rounded bg-primary/10 text-xs text-primary">
-                  {selectedPrinter.name}
+                  {selectedMachine.name}
                 </span>
               )}
             </div>
@@ -199,18 +199,18 @@ export function InternalJobCard({
       {/* Expanded config */}
       {isExpanded && (
         <div className="p-4 bg-muted/30 border-t border-border space-y-4">
-          {/* Printer selection */}
+          {/* Machine selection */}
           <div>
-            <label className="text-xs font-medium text-foreground">Printer</label>
+            <label className="text-xs font-medium text-foreground">Machine</label>
             <select
-              value={item.config.printerId || ''}
-              onChange={(e) => onUpdateConfig({ printerId: e.target.value })}
+              value={item.config.machineId || ''}
+              onChange={(e) => onUpdateConfig({ machineId: e.target.value })}
               className="input-field mt-1 text-sm"
             >
               <option value="">Auto-assign</option>
-              {printers.map((printer) => (
-                <option key={printer.id} value={printer.id} disabled={!printer.isAvailable}>
-                  {printer.name} {!printer.isAvailable && '(Unavailable)'}
+              {machines.map((machine) => (
+                <option key={machine.id} value={machine.id} disabled={!machine.isAvailable}>
+                  {machine.name} {!machine.isAvailable && '(Unavailable)'}
                 </option>
               ))}
             </select>

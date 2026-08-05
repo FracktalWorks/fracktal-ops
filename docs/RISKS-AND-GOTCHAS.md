@@ -59,6 +59,27 @@ a loss-making order.
 
 ### G-2 🔴 The recommended orientation never reaches the slicer
 
+> [Annotation, `fix/architecture-beta`, 2026-08-04] **Mechanism (item 1)
+> fixed** — `apps/slicer-service/main.py`'s `/analyze` now accepts optional
+> `rotationXDeg`/`rotationYDeg`/`rotationZDeg`, and `slicer.py::_rotate_stl`
+> physically rotates the mesh's vertices (via trimesh, `Rz*Ry*Rx` composed
+> to match `apps/dfm/checks/orientation.py`'s exact convention) and slices
+> the rotated copy — confirmed this is genuinely required, not just the
+> more-correct option: CuraEngine's own documented `mesh_rotation_matrix`
+> CLI setting (exactly what this doc's own note 1 predicted wouldn't work)
+> was tested directly against the raw engine binary and produced
+> byte-identical G-code with vs. without it, at every scope tried, despite
+> being correctly attached to the loaded mesh object. Verified live via
+> the real `/analyze` endpoint: 20mm test cube, 45° about X, print time
+> 4565s → 6083s, mass 4.60g → 5.23g (previously identical either way).
+> Zero rotation (the default) is unchanged — no `_rotate_stl` call at all.
+> **Still open**: items 2–4 (persisting the transform on `QuoteLine`, the
+> job-card display, re-estimating if the customer declines the
+> recommendation) — the frontend doesn't yet call `/analyze` with these
+> new params at all; that UX wiring (does the customer see an "optimize
+> orientation" toggle, is it opt-in or automatic?) is a product decision,
+> not implemented here.
+
 **Verified:** no rotation is applied to a mesh anywhere before slicing.
 `ModelThumbnail.tsx` accepts a `rotationDeg` prop for *display*, and the DFM
 engine returns `auto_orient.best_orientation` — but nothing transforms the mesh

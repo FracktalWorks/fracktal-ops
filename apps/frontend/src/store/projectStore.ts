@@ -109,15 +109,17 @@ function generateProjectName(existingCount: number): string {
 /**
  * Derives the persisted DFM fields from an item's raw analysis result.
  * `dfm.printability_score` is 0.0-1.0 (legacy shape, see dfm_adapter.py) —
- * scaled to 0-100 here to match projects.py's DFM_LEAD_THRESHOLD (50) and
- * the pass/warn/fail bucketing (>=80 / >=50 / <50) used across the internal
- * Projects UI.
+ * scaled to 0-100 here to match projects.py's DFM_LEAD_THRESHOLD (30) and
+ * the pass/warn/fail bucketing (>=80 / >=30 / <30) used across the internal
+ * Projects UI. Lowered from 50 to 30 2026-08-04 per Pavan — 'fail' here
+ * means the same thing as the real order-blocking gate, not just "below
+ * average", so this stays aligned with that threshold rather than its own.
  */
 function computeDfmFields(item: SavedProjectItem): Pick<SavedProjectItem, 'dfmScore' | 'dfmVerdict' | 'dfmCheckedAt'> {
   const rawScore = item.dfm?.printability_score;
   if (rawScore === undefined || rawScore === null) return {};
   const dfmScore = Math.round(rawScore * 100);
-  const dfmVerdict = dfmScore >= 80 ? 'pass' : dfmScore >= 50 ? 'warn' : 'fail';
+  const dfmVerdict = dfmScore >= 80 ? 'pass' : dfmScore >= 30 ? 'warn' : 'fail';
   return { dfmScore, dfmVerdict, dfmCheckedAt: new Date().toISOString() };
 }
 
@@ -267,8 +269,18 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         if (!backendId) return;
         try {
           await axios.patch(`${BACKEND_BASE_URL}/projects/${backendId}`, updates);
-        } catch (err) {
-          console.warn('Failed to patch project on backend:', err);
+        } catch (err: any) {
+          if (err?.response?.status === 404) {
+            console.warn('Project not found on backend. Clearing backendId and re-syncing...');
+            set((state) => ({
+              projects: state.projects.map((p) =>
+                p.id === id ? { ...p, backendId: undefined } : p
+              )
+            }));
+            get().syncToBackend(id);
+          } else {
+            console.warn('Failed to patch project on backend:', err);
+          }
         }
       },
 
@@ -350,7 +362,15 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           }
           return null;
         } catch (err: any) {
-          if (err?.response?.status !== 404) {
+          if (err?.response?.status === 404) {
+            set((state) => ({
+              projects: state.projects.map((p) =>
+                (p.id === idOrBackendId || p.backendId === idOrBackendId)
+                  ? { ...p, backendId: undefined }
+                  : p
+              )
+            }));
+          } else {
             console.warn('Failed to fetch project from backend:', err);
           }
           return null;

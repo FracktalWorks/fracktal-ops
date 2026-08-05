@@ -2,7 +2,7 @@
  * The 7 process families the pricing engine actually knows how to cost
  * (apps/backend/prisma/schema.prisma's ProcessFamily enum) — single shared
  * source for every place that used to hardcode this list separately
- * (AdminProcesses/AdminPrinters/AdminMaterials's family picker, AdminEngine's
+ * (AdminProcesses/AdminMachines/AdminMaterials's family picker, AdminEngine's
  * per-process tabs).
  */
 export interface ProcessFamilyOption {

@@ -51,7 +51,7 @@ def calculate_price(payload: dict) -> dict:
     ----------
     payload : dict
         Must contain keys: geometry, slicer, config.
-        Optionally contains resolvedMaterial and resolvedPrinter
+        Optionally contains resolvedMaterial and resolvedMachine
         (injected by the /pricing/calculate route).
 
     Returns
@@ -73,8 +73,14 @@ def calculate_price(payload: dict) -> dict:
 
     # ── Resolve lookups ────────────────────────────────────────────────────
     material = payload.get("resolvedMaterial", {})
-    printer  = payload.get("resolvedPrinter", {})
+    machine  = payload.get("resolvedMachine", {})
 
+    # A real DB PrecisionOption (resolved by the route) wins over the
+    # hardcoded PRECISION_FACTORS table — previously an admin editing a
+    # precision's multiplier in Admin had zero effect on the actual quote,
+    # since this always fell back to the code constant regardless of what
+    # was stored. Same "engine setting overrides code default" pattern the
+    # rest of this function already uses for material fields.
     precision_info = payload.get("resolvedPrecision") or {}
     if precision_info and "multiplier" in precision_info:
         precision_mul = float(precision_info["multiplier"])
@@ -97,14 +103,14 @@ def calculate_price(payload: dict) -> dict:
     # ── Machine hourly rate: the machine owns its economics ────────────────
     # Precedence: explicit per-material override (admin exception, e.g. a
     # material that requires a hardened-nozzle machine) → the selected
-    # printer's costPerHour (the normal case — each Julia variant has its
+    # machine's costPerHour (the normal case — each Julia variant has its
     # own rate) → global default.
-    if material.get("printerCostPerHour") is not None:
-        printer_cost_per_h = float(material["printerCostPerHour"])
-    elif printer.get("costPerHour") is not None:
-        printer_cost_per_h = float(printer["costPerHour"])
+    if material.get("machineCostPerHour") is not None:
+        machine_cost_per_h = float(material["machineCostPerHour"])
+    elif machine.get("costPerHour") is not None:
+        machine_cost_per_h = float(machine["costPerHour"])
     else:
-        printer_cost_per_h = _setting("default_printer_cost_per_hour", DEFAULT_PRINTER_COST_PER_HR)
+        machine_cost_per_h = _setting("default_printer_cost_per_hour", DEFAULT_PRINTER_COST_PER_HR)
 
     # ── Process dispatch ────────────────────────────────────────────────────
     # FDM (the default) prices from REAL slicer output. Every other family
@@ -152,7 +158,7 @@ def calculate_price(payload: dict) -> dict:
 
         # ── 2. Machine time cost ───────────────────────────────────────────
         print_time_hrs = slicer.get("printTimeSeconds", 0.0) / 3600.0
-        machine_cost   = print_time_hrs * printer_cost_per_h * precision_mul
+        machine_cost   = print_time_hrs * machine_cost_per_h * precision_mul
 
         # ── 3. Support material cost ───────────────────────────────────────
         support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)

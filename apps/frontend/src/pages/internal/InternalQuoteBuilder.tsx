@@ -28,7 +28,7 @@ import { useSearchParams} from 'react-router-dom';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
-const MAX_FILE_SIZE = 40 * 1024 * 1024;
+const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB — matches CustomerHomePage.tsx/upload.py/dfm.py/apps/dfm/slicer-service
 
 export default function InternalQuoteBuilder() {
   const navigate = useNavigate();
@@ -49,7 +49,7 @@ export default function InternalQuoteBuilder() {
     updateItemSlicerOutput,
   } = useInternalQuoteStore();
 
-  const { printers, processes } = useAdminStore();
+  const { machines, processes } = useAdminStore();
 
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
@@ -152,7 +152,7 @@ export default function InternalQuoteBuilder() {
     }
   }, [orderId]);
 
-  // Parallel branch: build a quote against a Project (a DFM<50 lead) instead
+  // Parallel branch: build a quote against a Project (a DFM<30 lead) instead
   // of an Order — same shape, different source endpoint/fields.
   useEffect(() => {
     if (!currentInternalQuote) return;
@@ -236,6 +236,9 @@ export default function InternalQuoteBuilder() {
 
   const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
     try {
+      const item = currentInternalQuote?.items.find((i) => i.id === itemId);
+      if (!item) throw new Error('Item not found in the current quote.');
+
       // Strip query params and extract the stored filename from the Supabase URL
       const urlWithoutQuery = url.split('?')[0];
       const storedFilename = urlWithoutQuery.split('/').pop() || '';
@@ -262,8 +265,29 @@ export default function InternalQuoteBuilder() {
       const blob = await response.blob();
       const file = new File([blob], finalFilename, { type: 'application/octet-stream' });
 
+      // Resolve the item's actual config — previously this call ignored it
+      // entirely and always sliced with analyzeFile's hardcoded defaults
+      // (julia_basic/20%/0.2mm/normal) regardless of what the internal
+      // user configured (fixed 2026-08-04). Also wires the real
+      // Machine.nozzleSizeMm DB field into the slice for the first time —
+      // previously nozzle size only ever came from a static profile file,
+      // never the dashboard.
+      const { materials, precisionOptions } = useAdminStore.getState();
+      const selectedMaterial = materials.find((m) => m.id === item.config.materialId);
+      const selectedPrecision = precisionOptions.find((p) => p.id === item.config.precisionId);
+      const selectedMachine = machines.find((m) => m.id === item.config.machineId);
+      const layerHeight = selectedPrecision?.layerHeight ?? 0.2;
+      const qualityType = layerHeight < 0.15 ? 'high' : layerHeight > 0.25 ? 'draft' : 'normal';
+
       // Call slicer API
-      const result = await analyzeFile({ file });
+      const result = await analyzeFile({
+        file,
+        infillPercent: item.config.infillPercent,
+        layerHeight,
+        qualityType,
+        materialKey: selectedMaterial?.name,
+        nozzleSizeMm: selectedMachine?.nozzleDiameter,
+      });
 
       // Update item with real geometry
       updateItemFile(itemId, {
@@ -339,7 +363,7 @@ export default function InternalQuoteBuilder() {
       folderPath: i.file.url,
       materialId: i.config.materialId || undefined,
       processId: i.config.processId || undefined,
-      printerId: i.config.printerId || undefined,
+      machineId: i.config.machineId || undefined,
       color: i.config.color,
       supportType: i.config.supportType || 'none',
       supportDensity: i.config.supportDensity,
@@ -643,7 +667,7 @@ export default function InternalQuoteBuilder() {
                   <InternalJobCard
                     key={item.id}
                     item={item}
-                    printers={printers}
+                    machines={machines}
                     processes={processes}
                     onRemove={() => removeItemFromQuote(item.id)}
                     onUpdateConfig={(config) => {

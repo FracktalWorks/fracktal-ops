@@ -10,7 +10,7 @@ from app.api.core.db import db          # single shared Prisma instance
 from app.api.routes import upload
 from app.api.routes import materials
 from app.api.routes import processes
-from app.api.routes import printers
+from app.api.routes import machines
 from app.api.routes import infill
 from app.api.routes import precision
 from app.api.routes.materials import public_router as materials_public_router
@@ -23,6 +23,7 @@ from app.api.routes import auth
 from app.api.routes import pricing
 from app.api.routes import engine_config
 from app.api.routes import dfm
+from app.api.routes import slicer
 
 logger = logging.getLogger("uvicorn")
 
@@ -53,7 +54,7 @@ app.add_middleware(
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
 app.include_router(materials.router,  prefix="/api/admin/materials",   tags=["materials"])
 app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["processes"])
-app.include_router(printers.router,   prefix="/api/admin/printers",    tags=["printers"])
+app.include_router(machines.router,   prefix="/api/admin/machines",    tags=["machines"])
 app.include_router(infill.router,           prefix="/api/admin/infill",   tags=["infill"])
 app.include_router(precision.router,        prefix="/api/admin/precision", tags=["precision"])
 app.include_router(materials_public_router, prefix="/api/materials",       tags=["materials-public"])
@@ -66,6 +67,7 @@ app.include_router(auth.router,             prefix="/api/auth",            tags=
 app.include_router(pricing.router,          prefix="/api/pricing",         tags=["pricing"])
 app.include_router(engine_config.router,    prefix="/api/admin/engine",    tags=["engine-config"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
+app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
 
 def main():
     print("Hello from Backend")

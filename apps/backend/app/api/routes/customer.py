@@ -62,7 +62,6 @@ class PaymentInfo(BaseModel):
 
 class CartItemPayload(BaseModel):
     """Mirrors the frontend CartItem shape."""
-    jobItemId: Optional[str] = None
     quantity: int
     unitPrice: float
     totalPrice: float
@@ -260,7 +259,10 @@ async def confirm_order(body: ConfirmOrderRequest):
 
 
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
-async def place_order(body: CheckoutRequest):
+async def place_order(
+    body: CheckoutRequest,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
     """
     If orderId is provided, updates the existing confirmed order to order_placed.
     Otherwise creates a new order (legacy flow).
@@ -338,6 +340,11 @@ async def place_order(body: CheckoutRequest):
                 update_data["projectName"] = body.projectName
             if body.projectId:
                 update_data["projectId"] = body.projectId
+            # Backfill userId if confirm-order didn't set it (e.g. the
+            # customer logged in between confirming and checking out) —
+            # never overwrite an existing link.
+            if current_user and not existing_order.userId:
+                update_data["userId"] = current_user["id"]
 
             order = await db.order.update(
                 where={"id": body.orderId},
@@ -353,6 +360,15 @@ async def place_order(body: CheckoutRequest):
                 data=typing.cast(typing.Any, {
                     "orderNumber":       order_number,
                     "customerId":        customer.id,
+                    # Links the order to the logged-in customer's own
+                    # userId so it shows up in their order history
+                    # (/orders/all scopes strictly by userId for a
+                    # logged-in JWT — never falls back to the ids= param
+                    # in that case). Previously left unset here, so any
+                    # order placed through this direct cart checkout
+                    # (as opposed to the confirm-order flow, which does
+                    # set it) was invisible to its own owner.
+                    "userId":            current_user["id"] if current_user else None,
                     "status":            "placed",
                     "deliveryMethod":    delivery_method_enum,
                     "deliveryCost":      delivery_cost,
@@ -382,7 +398,6 @@ async def place_order(body: CheckoutRequest):
                         "folderPath": item.folderPath,
                         "infillLabel": item.infillLabel,
                         "precisionLabel": item.precisionLabel,
-                        "jobItemId": item.jobItemId,
                     }
                     if item.infillOptionId:
                         infill_exists = await db.infilloption.find_unique(where={"id": item.infillOptionId})
@@ -603,7 +618,7 @@ async def get_order(order_id: str):
     try:
         order = await db.order.find_unique(
             where={"id": order_id},
-            include={"customer": True, "items": {"include": {"jobItem": {"include": {"file": True}}}}},
+            include={"customer": True, "items": True},
         )
         if not order:
             raise HTTPException(
@@ -725,4 +740,144 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update order status: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PATCH /api/customers/orders/items/{item_id}/actuals  — capture actuals (Task D1)
+# ──────────────────────────────────────────────────────────────────────────────
+
+class OrderItemActualsUpdate(BaseModel):
+    actualMachineTimeSeconds: Optional[int] = None
+    actualMaterialGrams: Optional[float] = None
+    failedPartsCount: int = 0
+    reworkCount: int = 0
+    operatorNotes: Optional[str] = None
+
+@router.patch("/orders/items/{item_id}/actuals", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def update_order_item_actuals(
+    item_id: str,
+    body: OrderItemActualsUpdate,
+    user: dict = Depends(get_current_user_optional)
+):
+    """Update actuals for a specific order item (called by internal ops team)."""
+    try:
+        existing = await db.orderitem.find_unique(where={"id": item_id})
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order item '{item_id}' not found.",
+            )
+
+        data = body.dict(exclude_unset=True)
+        import datetime
+        data["actualsCapturedAt"] = datetime.datetime.utcnow()
+        if user:
+            data["actualsCapturedBy"] = user.get("id")
+
+        updated_item = await db.orderitem.update(
+            where={"id": item_id},
+            data=typing.cast(typing.Any, data),
+        )
+        return {"message": "Order item actuals captured successfully", "item": updated_item}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to capture order item actuals: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/reports/calibration  — Quoted-vs-actual report (Task D1)
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/reports/calibration", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def get_calibration_report():
+    """
+    Returns mean and P90 error between quoted and actual values (print time, material)
+    grouped by process and material.
+    """
+    try:
+        order_items = await db.orderitem.find_many(
+            where={
+                "actualsCapturedAt": {"not": None}
+            },
+            include={
+                "order": {
+                    "include": {
+                        "quoteLineItems": {
+                            "include": {
+                                "process": True,
+                                "material": True
+                            }
+                        }
+                    }
+                }
+            }
+        )
+
+        results: typing.Dict[str, typing.Dict[str, typing.Any]] = {}
+        for item in order_items:
+            process = item.processName or "Unknown"
+            material = item.materialName or "Unknown"
+            key = f"{process}::{material}"
+            
+            if key not in results:
+                results[key] = {
+                    "processName": process,
+                    "materialName": material,
+                    "timeErrors": [],
+                    "materialErrors": []
+                }
+                
+            actual_time = item.actualMachineTimeSeconds
+            actual_material = item.actualMaterialGrams
+            
+            if item.order and item.order.quoteLineItems:
+                for qli in item.order.quoteLineItems:
+                    # Naive match by process and material
+                    qli_process = qli.process.name if qli.process else None
+                    qli_material = qli.material.name if qli.material else None
+                    
+                    if qli_process == process and qli_material == material:
+                        quoted_time = qli.printTimeSeconds
+                        quoted_material = qli.filamentGrams
+                        
+                        if actual_time is not None and quoted_time is not None and quoted_time > 0:
+                            results[key]["timeErrors"].append(abs(actual_time - quoted_time) / quoted_time)
+                        if actual_material is not None and quoted_material is not None and quoted_material > 0:
+                            results[key]["materialErrors"].append(abs(actual_material - quoted_material) / quoted_material)
+                        break
+
+        report = []
+        for key, data in results.items():
+            time_errors = sorted(data.pop("timeErrors"))
+            mat_errors = sorted(data.pop("materialErrors"))
+            
+            def get_mean(arr):
+                return sum(arr) / len(arr) if arr else None
+                
+            def get_p90(arr):
+                if not arr: return None
+                k = (len(arr) - 1) * 0.90
+                f = int(k)
+                c = int(k) + 1 if int(k) + 1 < len(arr) else int(k)
+                if f == c: return arr[f]
+                return arr[f] + (k - f) * (arr[c] - arr[f])
+                
+            data["timeErrorMean"] = get_mean(time_errors)
+            data["timeErrorP90"] = get_p90(time_errors)
+            data["materialErrorMean"] = get_mean(mat_errors)
+            data["materialErrorP90"] = get_p90(mat_errors)
+            data["samples"] = max(len(time_errors), len(mat_errors))
+            
+            report.append(data)
+            
+        return {"report": report}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate calibration report: {str(e)}",
         )

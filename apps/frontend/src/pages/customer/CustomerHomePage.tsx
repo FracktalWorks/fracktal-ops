@@ -39,8 +39,9 @@ const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
 // Matches InlinePartCard's own isDfmFail threshold (printability_score is
 // 0.0-1.0, scaled to the same 0-100 int used there and by projects.py's
 // DFM_LEAD_THRESHOLD) — kept in sync manually since there is no shared
-// constant module yet.
-const DFM_FAIL_THRESHOLD = 50;
+// constant module yet. Lowered from 50 to 30 2026-08-04 per Pavan: no gate
+// at all above 30, hard block below it, no surcharge tier.
+const DFM_FAIL_THRESHOLD = 30;
 
 interface FileWithStatus {
   id: string;

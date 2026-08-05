@@ -37,7 +37,7 @@ import InternalProjectDetail from "@/pages/internal/InternalProjectDetail";
 // Admin pages
 import AdminMaterials from "@/pages/admin/AdminMaterials";
 import AdminProcesses from "@/pages/admin/AdminProcesses";
-import AdminPrinters from "@/pages/admin/AdminPrinters";
+import AdminMachines from "@/pages/admin/AdminMachines";
 import AdminInfill from "@/pages/admin/AdminInfill";
 import AdminEngine from "@/pages/admin/AdminEngine";
 import AdminSettings from "@/pages/admin/AdminSettings";
@@ -123,10 +123,10 @@ const router = createBrowserRouter(
           ),
         },
         {
-          path: "printers",
+          path: "machines",
           element: (
             <ProtectedRoute allowedRoles={["admin"]}>
-              <AdminPrinters />
+              <AdminMachines />
             </ProtectedRoute>
           ),
         },
@@ -169,7 +169,8 @@ const router = createBrowserRouter(
     { path: "/admin", element: <Navigate to="/dashboard" replace /> },
     { path: "/admin/materials", element: <Navigate to="/dashboard/materials" replace /> },
     { path: "/admin/processes", element: <Navigate to="/dashboard/processes" replace /> },
-    { path: "/admin/printers", element: <Navigate to="/dashboard/printers" replace /> },
+    { path: "/admin/printers", element: <Navigate to="/dashboard/machines" replace /> },
+    { path: "/dashboard/printers", element: <Navigate to="/dashboard/machines" replace /> },
     { path: "/admin/infill", element: <Navigate to="/dashboard/infill" replace /> },
     { path: "/admin/engine", element: <Navigate to="/dashboard/engine" replace /> },
     { path: "/admin/settings", element: <Navigate to="/dashboard/settings" replace /> },

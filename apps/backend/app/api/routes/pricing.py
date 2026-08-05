@@ -49,7 +49,7 @@ class JobConfig(BaseModel):
     infillPercent: int = Field(default=20, ge=0, le=100, description="Infill percentage (0-100)")
     precisionId: str = Field(default="standard", description="Precision level (draft, standard, high)")
     quantity: int = Field(default=1, ge=1, le=1000, description="Number of copies")
-    printerId: Optional[str] = Field(default=None, description="Printer ID or name — machine cost comes from its costPerHour")
+    machineId: Optional[str] = Field(default=None, description="Machine ID or name — machine cost comes from its costPerHour")
     processId: Optional[str] = Field(default=None, description="Process ID, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting). Defaults to FDM.")
     dfmScore: Optional[float] = Field(default=None, description="DFM Printability Score (0-100)")
     isDfmFail: Optional[bool] = Field(default=False, description="True if DFM score < 50")
@@ -95,7 +95,7 @@ async def calculate_price_endpoint(request: PriceRequest):
     """
     material_id = request.config.materialId
 
-    # Resolve the manufacturing process family FIRST — Material/Printer
+    # Resolve the manufacturing process family FIRST — Material/Machine
     # compatibility below is validated against it. Reads Process.family
     # directly (an admin-set enum) instead of keyword-matching name/
     # description text, which used to silently default unrecognized
@@ -154,33 +154,36 @@ async def calculate_price_endpoint(request: PriceRequest):
             "marginPercent":      match.marginPercent,
             "pricePerArea":       match.pricePerArea,
             "startupCostBase":    match.startupCostBase,
-            "printerCostPerHour": match.printerCostPerHour,
+            "machineCostPerHour": match.machineCostPerHour,
         }
 
-    # Resolve the printer so machine cost comes from the machine's own
-    # economics (Printer.costPerHour per Julia variant), not a material-level
+    # Resolve the machine so machine cost comes from the machine's own
+    # economics (Machine.costPerHour per Julia variant), not a material-level
     # constant. Matches by DB id or (case-insensitive) name.
-    resolved_printer = None
-    printer_id = request.config.printerId
-    if printer_id:
-        printers = await db.printer.find_many(where={"isAvailable": True})
-        printer_match = next(
-            (p for p in printers if p.id == printer_id or p.name.lower() == printer_id.lower()),
+    resolved_machine = None
+    machine_id = request.config.machineId
+    if machine_id:
+        machines = await db.machine.find_many(where={"isAvailable": True})
+        machine_match = next(
+            (m for m in machines if m.id == machine_id or m.name.lower() == machine_id.lower()),
             None,
         )
-        if printer_match is None:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown printer '{printer_id}'.")
-        if printer_match.family != effective_family:
+        if machine_match is None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown machine '{machine_id}'.")
+        if machine_match.family != effective_family:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
-                f"Printer '{printer_match.name}' is a {printer_match.family} machine, not compatible with the {effective_family} process.",
+                f"Machine '{machine_match.name}' is a {machine_match.family} machine, not compatible with the {effective_family} process.",
             )
-        resolved_printer = {
-            "name":        printer_match.name,
-            "costPerHour": printer_match.costPerHour,
+        resolved_machine = {
+            "name":        machine_match.name,
+            "costPerHour": machine_match.costPerHour,
         }
 
-    # Resolve precision level option (DB precisionoption lookup by UUID, label, or keyword)
+    # Resolve precision against the real DB PrecisionOption record (by UUID,
+    # label, or keyword) instead of pricing_engine.py's own hardcoded
+    # PRECISION_FACTORS fallback — an admin editing a precision's multiplier
+    # in Admin previously had zero effect on the actual quote.
     resolved_precision = None
     precision_ref = request.config.precisionId
     if precision_ref:
@@ -200,8 +203,8 @@ async def calculate_price_endpoint(request: PriceRequest):
     payload = request.model_dump()
     if resolved_material:
         payload["resolvedMaterial"] = resolved_material
-    if resolved_printer:
-        payload["resolvedPrinter"] = resolved_printer
+    if resolved_machine:
+        payload["resolvedMachine"] = resolved_machine
     if resolved_process:
         payload["resolvedProcess"] = resolved_process
     if resolved_precision:

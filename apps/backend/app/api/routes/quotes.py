@@ -33,7 +33,7 @@ class QuoteLineItemCreate(BaseModel):
     status: Optional[str] = "draft"  # draft | sent | accepted | rejected
     materialId: Optional[str] = None
     processId: Optional[str] = None
-    printerId: Optional[str] = None
+    machineId: Optional[str] = None
     color: Optional[str] = None
     quantity: int = 1
     supportType: str = "none"
@@ -66,7 +66,7 @@ class QuoteLineItemUpdate(BaseModel):
     status: Optional[str] = None
     materialId: Optional[str] = None
     processId: Optional[str] = None
-    printerId: Optional[str] = None
+    machineId: Optional[str] = None
     color: Optional[str] = None
     quantity: Optional[int] = None
     supportType: Optional[str] = None
@@ -95,7 +95,7 @@ class QuoteLineItemResponse(BaseModel):
     status: Optional[str] = None
     materialId: Optional[str] = None
     processId: Optional[str] = None
-    printerId: Optional[str] = None
+    machineId: Optional[str] = None
     color: Optional[str] = None
     quantity: int
     supportType: str
@@ -123,7 +123,7 @@ class QuoteLineItemResponse(BaseModel):
     project: Optional[Any] = None
     material: Optional[Any] = None
     process: Optional[Any] = None
-    printer: Optional[Any] = None
+    machine: Optional[Any] = None
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items
@@ -157,7 +157,7 @@ async def list_quote_line_items(
                 "order": True,
                 "project": True,
                 "material": True,
-                "printer": True,
+                "machine": True,
                 "process": True,
             },
         )
@@ -192,7 +192,7 @@ async def get_quote_line_item(item_id: str):
                 "order": True,
                 "project": True,
                 "material": True,
-                "printer": True,
+                "machine": True,
                 "process": True,
             },
         )
@@ -250,8 +250,8 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 data["material"] = {"connect": {"id": item.materialId}}
             if item.processId and is_valid_uuid(item.processId):
                 data["process"] = {"connect": {"id": item.processId}}
-            if item.printerId and is_valid_uuid(item.printerId):
-                data["printer"] = {"connect": {"id": item.printerId}}
+            if item.machineId and is_valid_uuid(item.machineId):
+                data["machine"] = {"connect": {"id": item.machineId}}
                 
             import typing
             new_item = await db.quotelineitem.create(
@@ -278,7 +278,7 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
         import typing
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}
-        for key in ["customerId", "orderId", "projectId", "materialId", "processId", "printerId"]:
+        for key in ["customerId", "orderId", "projectId", "materialId", "processId", "machineId"]:
             if key in update_data:
                 val = update_data.pop(key)
                 if val and is_valid_uuid(val):
@@ -297,7 +297,7 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                 "order": True,
                 "project": True,
                 "material": True,
-                "printer": True,
+                "machine": True,
                 "process": True,
             },
         )
@@ -341,10 +341,10 @@ def _serialize_line_item(item):
             "id": item.process.id,
             "name": item.process.name,
         }
-    if getattr(item, "printer", None):
-        d["printer"] = {
-            "id": item.printer.id,
-            "name": item.printer.name,
+    if getattr(item, "machine", None):
+        d["machine"] = {
+            "id": item.machine.id,
+            "name": item.machine.name,
         }
         
     return d
