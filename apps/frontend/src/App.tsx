@@ -36,7 +36,6 @@ import InternalProjectDetail from "@/pages/internal/InternalProjectDetail";
 
 // Admin pages
 import AdminMaterials from "@/pages/admin/AdminMaterials";
-import AdminProcesses from "@/pages/admin/AdminProcesses";
 import AdminMachines from "@/pages/admin/AdminMachines";
 import AdminInfill from "@/pages/admin/AdminInfill";
 import AdminEngine from "@/pages/admin/AdminEngine";
@@ -114,14 +113,10 @@ const router = createBrowserRouter(
             </ProtectedRoute>
           ),
         },
-        {
-          path: "processes",
-          element: (
-            <ProtectedRoute allowedRoles={["admin"]}>
-              <AdminProcesses />
-            </ProtectedRoute>
-          ),
-        },
+        // Processes are now managed inline on the Pricing Engine page
+        // (Phase C, "Make Process the real top-level entity") — this path
+        // stays only as a redirect for anyone with the old URL bookmarked.
+        { path: "processes", element: <Navigate to="/dashboard/engine" replace /> },
         {
           path: "machines",
           element: (
@@ -168,7 +163,7 @@ const router = createBrowserRouter(
     { path: "/internal/projects/:id", element: <ParamRedirect to="/dashboard/projects/:id" /> },
     { path: "/admin", element: <Navigate to="/dashboard" replace /> },
     { path: "/admin/materials", element: <Navigate to="/dashboard/materials" replace /> },
-    { path: "/admin/processes", element: <Navigate to="/dashboard/processes" replace /> },
+    { path: "/admin/processes", element: <Navigate to="/dashboard/engine" replace /> },
     { path: "/admin/printers", element: <Navigate to="/dashboard/machines" replace /> },
     { path: "/dashboard/printers", element: <Navigate to="/dashboard/machines" replace /> },
     { path: "/admin/infill", element: <Navigate to="/dashboard/infill" replace /> },

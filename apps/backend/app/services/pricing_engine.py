@@ -119,10 +119,13 @@ def calculate_price(payload: dict) -> dict:
     resolved_process = payload.get("resolvedProcess") or {}
     process_family = resolved_process.get("family") or "fdm"
     process_multiplier = float(resolved_process.get("multiplier") or 1.0)
+    process_id = resolved_process.get("id")
 
     if process_family != "fdm":
         from app.services.process_models import compute_process_costs
-        param_overrides = (payload.get("resolvedConfig") or {}).get("processParams", {}).get(process_family)
+        from app.services.config import process_params_for
+        resolved_config = payload.get("resolvedConfig") or {}
+        param_overrides = process_params_for(resolved_config, process_family, process_id) or None
         pc = compute_process_costs(process_family, geometry, quantity, material,
                                    params_override=param_overrides)
     else:

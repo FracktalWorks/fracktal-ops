@@ -79,7 +79,7 @@ interface AdminActions {
   deleteMachine: (id: string) => void;
   
   // Processes
-  addProcess: (process: ProcessOption) => void;
+  addProcess: (process: Omit<ProcessOption, 'id'>) => Promise<ProcessOption | null>;
   updateProcess: (id: string, updates: Partial<ProcessOption>) => void;
   deleteProcess: (id: string) => void;
   
@@ -340,18 +340,32 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
       // Processes
       addProcess: async (process) => {
+        // The server generates the real id — use its response row rather
+        // than a client-guessed one, or a freshly-added process would be
+        // un-editable/un-deletable (404) until the next full page refresh.
         try {
-          await adminApi.post(`${API_BASE_URL}/admin/processes/`, {
+          const res = await adminApi.post(`${API_BASE_URL}/admin/processes/`, {
             name: process.name,
             description: process.description,
             family: process.family,
             multiplier: process.baseMultiplier,
-            isActive: true,
+            isActive: process.isActive,
           });
+          const pr = res.data.process;
+          const created: ProcessOption = {
+            id: pr.id,
+            name: pr.name,
+            description: pr.description || undefined,
+            family: pr.family,
+            baseMultiplier: pr.multiplier,
+            isActive: pr.isActive,
+          };
+          set((state) => ({ processes: [...state.processes, created] }));
+          return created;
         } catch (err) {
           console.error("Failed to add process in backend:", err);
+          return null;
         }
-        set((state) => ({ processes: [...state.processes, process] }));
       },
       updateProcess: async (id, updates) => {
         try {
@@ -360,6 +374,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             description: updates.description,
             family: updates.family,
             multiplier: updates.baseMultiplier,
+            isActive: updates.isActive,
           });
         } catch (err) {
           console.error("Failed to update process in backend:", err);
@@ -443,6 +458,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               description: pr.description || undefined,
               family: pr.family || 'fdm',
               baseMultiplier: pr.multiplier || 1.0,
+              isActive: pr.isActive ?? true,
             }));
             set({ processes: mapped });
           }
