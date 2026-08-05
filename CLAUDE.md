@@ -17,6 +17,22 @@ package manager.
 | `apps/slicer-service` | FastAPI wrapper around vendored CuraEngine binary | `uv` | `uv run uvicorn main:app --port 8002` (needs `bin/` unpacked, see Dockerfile) | `uv run python -m unittest test_geometry.py` (geometry.py only — no CuraEngine-dependent tests yet) |
 | `apps/dfm` (submodule) | FastAPI, trimesh geometry checks | `uv` | `uv run uvicorn main:app --port 8006` (from inside `apps/dfm`) | `uv run python -m unittest test_dfm.py` (58 tests) |
 
+**Schema changes: use `prisma migrate`, never bare `db push`** (established
+2026-08-05, `ROADMAP.md` P0-1). `apps/backend/prisma/migrations/` now has
+real history, baselined as `0_init` against the live dev DB. Going
+forward: `uv run prisma migrate dev --name <description>` to make a
+change (generates + applies a migration file — commit it with the code
+change), `uv run prisma migrate deploy` to apply pending migrations
+elsewhere, `uv run prisma migrate status` to check for drift (a real
+check — don't trust a "should be in sync" claim without running this;
+see the H2 incident below, where an unverified "verified live" claim
+sat wrong in this file for hours). For a table/column **rename**
+specifically, `migrate dev` will still generate a drop+create just like
+`db push` used to — the safe order is still SQL first (`ALTER TABLE ...
+RENAME`) against the real DB, then `prisma migrate resolve --applied
+<name>` to mark a hand-written migration file as already-applied, never
+let `migrate dev` auto-generate and run a rename.
+
 **DFM engine moved to `FracktalWorks/DFM-Engine`** (separate GitHub repo,
 2026-07-29) — git-subtree-split out of the old `apps/dfm` with history
 preserved once it was confirmed to have zero direct code coupling with

@@ -320,10 +320,19 @@ to just start working through top-to-bottom — see the note at the end.
 
 ### Phase 0 — foundation (mostly cheap, compounding, currently skipped)
 
-- **P0-1 · Migration discipline** 🔒 · `BE+OPS` · 2d. Still on `prisma db
-  push` with zero migration history — today's H2 near-miss (a real DB
-  migration that was thought "verified live" for hours before anyone
-  actually checked) is the exact failure mode this closes.
+- [x] **P0-1 · Migration discipline — done 2026-08-05.** Deleted the
+  confirmed-dead `schema.postgres.prisma` (badly stale — still had
+  pre-H2 `Printer`/`printerCostPerHour`) and stray `dev.db` (unreferenced
+  SQLite file from weeks ago). Baselined the current live schema as
+  migration `0_init` (`prisma migrate diff --from-empty ... --script`,
+  then `prisma migrate resolve --applied 0_init` — a metadata-only marker
+  against the real DB, not a schema change, since every table already
+  existed). Verified: `prisma migrate status` reports "Database schema is
+  up to date." Updated `CLAUDE.md` and `PR-REVIEW-RUBRIC.md` with the new
+  discipline (`migrate dev` going forward, never bare `db push`; renames
+  still need the SQL-first-then-resolve-applied procedure H2 already
+  established, since `migrate dev` has the exact same rename-blindness
+  `db push` did). This is the direct fix for today's H2 near-miss.
 - **P0-3 · Money as integers** · `BE` · 2d. Every price field is still
   `Float`. Cheap now, expensive once `orders` has real volume.
 - **P0-4 · Error tracking & structured logs** · `OPS` · 2d. Zero Sentry
