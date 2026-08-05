@@ -62,7 +62,6 @@ class PaymentInfo(BaseModel):
 
 class CartItemPayload(BaseModel):
     """Mirrors the frontend CartItem shape."""
-    jobItemId: Optional[str] = None
     quantity: int
     unitPrice: float
     totalPrice: float
@@ -399,7 +398,6 @@ async def place_order(
                         "folderPath": item.folderPath,
                         "infillLabel": item.infillLabel,
                         "precisionLabel": item.precisionLabel,
-                        "jobItemId": item.jobItemId,
                     }
                     if item.infillOptionId:
                         infill_exists = await db.infilloption.find_unique(where={"id": item.infillOptionId})
@@ -620,7 +618,7 @@ async def get_order(order_id: str):
     try:
         order = await db.order.find_unique(
             where={"id": order_id},
-            include={"customer": True, "items": {"include": {"jobItem": {"include": {"file": True}}}}},
+            include={"customer": True, "items": True},
         )
         if not order:
             raise HTTPException(
