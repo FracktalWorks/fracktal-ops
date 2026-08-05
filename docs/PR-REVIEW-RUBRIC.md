@@ -27,10 +27,23 @@ review agent (`.github/workflows/claude-pr-review.yml`, local
    volume × material density (never PLA-normalized); DLP machine time is
    height-only; SLS/MJF support cost is exactly 0; vacuum-casting unit price
    amortizes the mold; material override → printer rate → default precedence.
-5. **Schema drift risk.** `schema.prisma` edits without: additive-only
-   changes (or an explicit, verified-empty data-loss note), a statement that
-   `uv run prisma db push` + client regen were run, and no divergence from
-   the live DB (check for tables/columns that exist only in one side).
+5. **Schema drift risk.** As of 2026-08-05 this repo has real migration
+   history (`apps/backend/prisma/migrations/`, baselined `0_init`) — a
+   `schema.prisma` edit **must** come with a matching migration file
+   generated via `uv run prisma migrate dev --name <description>`, not a
+   bare `uv run prisma db push`. Reject a PR that changes `schema.prisma`
+   without a new file under `prisma/migrations/`. For a rename (table or
+   column): `migrate dev` diffs by structure, not name, and *will*
+   generate a drop+create for a rename exactly like `db push` used to —
+   the safe order is still SQL first (`ALTER TABLE ... RENAME`) against
+   the real DB, then `prisma migrate resolve --applied <name>` to mark a
+   hand-written migration as already-applied, never let migrate generate
+   and auto-run a rename. Also flag: additive-only changes without an
+   explicit, verified-empty data-loss note, and no divergence between
+   `prisma/migrations/`'s latest state and the live DB (`uv run prisma
+   migrate status` should say "up to date" — a real check, not a
+   claim, per the H2 incident 2026-08-04 where "verified live" turned out
+   to mean nobody had actually checked).
 6. **Security regressions.** New unauthenticated route touching PII/pricing;
    secrets in code or committed `.env`; widening CORS; weakening the
    JWT-required startup check.
