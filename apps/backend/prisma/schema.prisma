@@ -9,14 +9,14 @@ datasource db {
 }
 
 model Material {
-  id                 String          @id @default(uuid()) @db.Uuid
-  name               String          @unique
+  id                 String            @id @default(uuid()) @db.Uuid
+  name               String            @unique
   description        String?
   pricePerGram       Float
   colors             String[]
-  isActive           Boolean         @default(true)
-  createdAt          DateTime        @default(now())
-  updatedAt          DateTime        @updatedAt
+  isActive           Boolean           @default(true)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
   density            Float?
   // Per-material pricing overrides for pricing_engine.calculate_price; null falls back to its global defaults.
   marginPercent      Float?
@@ -27,7 +27,7 @@ model Material {
   // is SLA/DLP, a filament is FDM, etc). Defaults to fdm since every
   // existing row today is a real FDM material; enforced going forward via
   // the admin CRUD schema, not just this DB default.
-  family             ProcessFamily   @default(fdm)
+  family             ProcessFamily     @default(fdm)
   quoteLineItems     QuoteLineItem[]
   dfmRules           DfmRule[]
   machineMaterials   MachineMaterial[]
@@ -36,20 +36,23 @@ model Material {
 }
 
 model Process {
-  id             String          @id @default(uuid()) @db.Uuid
-  name           String          @unique
-  description    String?
+  id                    String                 @id @default(uuid()) @db.Uuid
+  name                  String                 @unique
+  description           String?
   // The physics/cost model this process actually uses — set explicitly by
   // the admin, not inferred from name/description text. Replaces the old
   // keyword-matching (resolve_process_family()) that silently defaulted to
   // fdm pricing whenever an admin's wording didn't match a known keyword.
-  family         ProcessFamily
-  multiplier     Float           @default(1.0)
-  isActive       Boolean         @default(true)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  quoteLineItems QuoteLineItem[]
-  machines       Machine[]
+  family                ProcessFamily
+  multiplier            Float                  @default(1.0)
+  isActive              Boolean                @default(true)
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  quoteLineItems        QuoteLineItem[]
+  machines              Machine[]
+  processParameters     ProcessParameter[]
+  dfmRules              DfmRule[]
+  postProcessingCharges PostProcessingCharge[]
 
   @@map("processes")
 }
@@ -91,6 +94,13 @@ model ProcessParameter {
   // sla/dlp/sls/mjf/polyjet/vacuum_casting — fdm's parameters stay in code
   // (pricing_engine.py), not this table.
   processFamily ProcessFamily?
+  // Optional override scoped to one specific Process row, one level more
+  // specific than processFamily — lets two Process rows sharing a family
+  // (e.g. two SLA machines with different recoat speeds) diverge. Null =
+  // family-wide (existing behavior, unchanged). Added 2026-08-05, see
+  // "Make Process the real top-level entity" plan.
+  processId     String?        @db.Uuid
+  process       Process?       @relation(fields: [processId], references: [id])
   key           String // e.g. "recoat_s_per_layer"
   value         Float
   unit          String?
@@ -99,7 +109,14 @@ model ProcessParameter {
   description   String
   updatedAt     DateTime       @updatedAt
 
-  @@unique([processFamily, key])
+  // NOTE: same NULL-distinctness gap as DfmRule's @@unique below — Postgres
+  // doesn't dedupe across rows where processId is NULL, so this no longer
+  // fully prevents two family-wide (processId=NULL) rows for the same
+  // processFamily+key. Accepted for the same reason: config.py's resolver
+  // picks deterministically (most-recently-updated) rather than assuming
+  // exactly one row; the admin create endpoint guards against duplicates
+  // at the application layer.
+  @@unique([processFamily, processId, key])
   @@map("process_parameters")
 }
 
@@ -107,6 +124,11 @@ model DfmRule {
   id            String         @id @default(uuid()) @db.Uuid
   // null = applies to every process family (previously the "*" string).
   processFamily ProcessFamily?
+  // Optional override scoped to one specific Process row — see
+  // ProcessParameter.processId above for the same pattern/rationale.
+  // Null = family-wide (existing behavior, unchanged).
+  processId     String?        @db.Uuid
+  process       Process?       @relation(fields: [processId], references: [id])
   check         String // "thin_wall" | "manifold" | "overhang" | "support_burn" | "oversize"
   threshold     Float? // meaning depends on check (mm, %, ratio); null = boolean checks
   severity      String // "info" | "warning" | "critical"
@@ -129,7 +151,7 @@ model DfmRule {
   // resolver must pick deterministically (e.g. most-recently-updated) rather
   // than assume exactly one row, and the admin create endpoint should guard
   // against creating a duplicate at the application layer.
-  @@unique([processFamily, check, materialId])
+  @@unique([processFamily, processId, check, materialId])
   @@map("dfm_rules")
 }
 
@@ -138,6 +160,11 @@ model PostProcessingCharge {
   name          String // "Section joining", "Heavy support removal"
   // null = applies to every process family (previously the "*" string).
   processFamily ProcessFamily?
+  // Optional override scoped to one specific Process row — see
+  // ProcessParameter.processId above for the same pattern/rationale.
+  // Null = family-wide (existing behavior, unchanged).
+  processId     String?        @db.Uuid
+  process       Process?       @relation(fields: [processId], references: [id])
   trigger       String // "oversize_split" | "dfm_rule" | "manual"
   chargeType    String // "flat" | "per_seam" | "per_cm2" | "per_hour"
   amount        Float // INR per unit of chargeType
@@ -148,28 +175,28 @@ model PostProcessingCharge {
 }
 
 model Machine {
-  id             String          @id @default(uuid()) @db.Uuid
-  name           String
-  model          String
-  buildVolumeX   Float
-  buildVolumeY   Float
-  buildVolumeZ   Float
-  nozzleSizeMm   Float
-  costPerHour    Float
-  isAvailable    Boolean         @default(true)
+  id               String            @id @default(uuid()) @db.Uuid
+  name             String
+  model            String
+  buildVolumeX     Float
+  buildVolumeY     Float
+  buildVolumeZ     Float
+  nozzleSizeMm     Float
+  costPerHour      Float
+  isAvailable      Boolean           @default(true)
   // Which process this machine actually runs — one family per machine (a
   // physical machine is always one process type). Defaults to fdm since
   // every existing row today is a real FDM machine.
-  family         ProcessFamily   @default(fdm)
+  family           ProcessFamily     @default(fdm)
   // FK to the actual Process row this machine belongs to (H2 reconciliation,
   // 2026-08-03) — previously only the matching `family` enum value linked a
   // machine to a process, with no real relation; two Process rows could
   // share a family with no way to tell which one a given machine ran under.
-  processId      String          @db.Uuid
-  process        Process         @relation(fields: [processId], references: [id])
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  quoteLineItems QuoteLineItem[]
+  processId        String            @db.Uuid
+  process          Process           @relation(fields: [processId], references: [id])
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  quoteLineItems   QuoteLineItem[]
   machineMaterials MachineMaterial[]
 
   @@map("machines")
@@ -196,26 +223,26 @@ model MachineMaterial {
 }
 
 model InfillOption {
-  id          String    @id @default(uuid()) @db.Uuid
-  label       String    @unique
+  id          String   @id @default(uuid()) @db.Uuid
+  label       String   @unique
   description String?
   percent     Int
-  isActive    Boolean   @default(true)
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   @@map("infill_options")
 }
 
 model PrecisionOption {
-  id            String    @id @default(uuid()) @db.Uuid
-  label         String    @unique
+  id            String   @id @default(uuid()) @db.Uuid
+  label         String   @unique
   description   String?
   layerHeightMm Float
-  multiplier    Float     @default(1.0)
-  isActive      Boolean   @default(true)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  multiplier    Float    @default(1.0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   @@map("precision_options")
 }
@@ -298,7 +325,6 @@ model DfmShadowResult {
   @@map("dfm_shadow_results")
 }
 
-
 model Order {
   id                String          @id @default(uuid()) @db.Uuid
   orderNumber       String          @unique
@@ -329,8 +355,8 @@ model Order {
 }
 
 model OrderItem {
-  id                String   @id @default(uuid()) @db.Uuid
-  orderId           String   @db.Uuid
+  id                String  @id @default(uuid()) @db.Uuid
+  orderId           String  @db.Uuid
   quantity          Int
   unitPrice         Float
   totalPrice        Float
@@ -340,10 +366,10 @@ model OrderItem {
   color             String?
   processName       String?
   infillLabel       String?
-  infillOptionId    String?  @db.Uuid
+  infillOptionId    String? @db.Uuid
   precisionLabel    String?
-  precisionOptionId String?  @db.Uuid
-  order             Order    @relation(fields: [orderId], references: [id])
+  precisionOptionId String? @db.Uuid
+  order             Order   @relation(fields: [orderId], references: [id])
 
   // Actuals capture (Task D1)
   actualMachineTimeSeconds Int?
@@ -358,12 +384,12 @@ model OrderItem {
 }
 
 model QuoteLineItem {
-  id               String       @id @default(uuid()) @db.Uuid
-  customerId       String?      @db.Uuid
-  orderId          String?      @db.Uuid
-  materialId       String?      @db.Uuid
-  processId        String?      @db.Uuid
-  machineId        String?      @db.Uuid
+  id               String      @id @default(uuid()) @db.Uuid
+  customerId       String?     @db.Uuid
+  orderId          String?     @db.Uuid
+  materialId       String?     @db.Uuid
+  processId        String?     @db.Uuid
+  machineId        String?     @db.Uuid
   color            String?
   quantity         Int         @default(1)
   supportType      SupportType @default(none)
@@ -383,12 +409,12 @@ model QuoteLineItem {
   taxAmount        Float       @default(0)
   shippingPrice    Float       @default(150)
   internalNotes    String?
-  createdAt        DateTime     @default(now())
-  customer         Customer?    @relation(fields: [customerId], references: [id])
-  material         Material?    @relation(fields: [materialId], references: [id])
-  order            Order?       @relation(fields: [orderId], references: [id])
-  machine          Machine?     @relation(fields: [machineId], references: [id])
-  process          Process?     @relation(fields: [processId], references: [id])
+  createdAt        DateTime    @default(now())
+  customer         Customer?   @relation(fields: [customerId], references: [id])
+  material         Material?   @relation(fields: [materialId], references: [id])
+  order            Order?      @relation(fields: [orderId], references: [id])
+  machine          Machine?    @relation(fields: [machineId], references: [id])
+  process          Process?    @relation(fields: [processId], references: [id])
   // Lets a quote be raised against a Project (a "needs_help" lead) as well as
   // against an Order — the two are separate customer-facing entry points into
   // the same internal quoting flow.
