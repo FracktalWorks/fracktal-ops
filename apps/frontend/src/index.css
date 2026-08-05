@@ -448,7 +448,6 @@
 
   .step-reveal {
     animation: step-slide-in 0.4s cubic-bezier(0.22, 0.84, 0.29, 1.02) forwards;
-    overflow: hidden;
   }
 
   .step-completed {

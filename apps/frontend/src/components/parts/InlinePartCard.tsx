@@ -862,7 +862,7 @@ export function InlinePartCard({
                 <div className="space-y-1.5">
 
                   {/* ── Step 1: Process ── */}
-                  <div className={cn('rounded-lg border p-2.5 transition-all duration-300', activeSection === 'process' ? 'border-primary/50 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]' : 'border-border/70 bg-card/60')}>
+                  <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'process' ? 'border-primary/50 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]' : 'border-border/70 bg-card/60 hover:border-primary/50')}>
                     <div
                       className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                       onClick={() => setActiveSection(activeSection === 'process' ? '' : 'process')}
@@ -931,7 +931,7 @@ export function InlinePartCard({
 
                   {/* ── Step 2: Material ── */}
                   {isProcessSelected && processSteps.includes('material') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'material' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'material' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60 hover:border-primary/50')}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'material' ? '' : 'material')}
@@ -979,7 +979,7 @@ export function InlinePartCard({
 
                   {/* ── Step 3: Color ── */}
                   {isMaterialSelected && processSteps.includes('color') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'color' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'color' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60 hover:border-primary/50')}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'color' ? '' : 'color')}
@@ -1019,7 +1019,7 @@ export function InlinePartCard({
 
                   {/* ── Step 4: Resolution / Quality ── */}
                   {isColorSelected && processSteps.includes('resolution') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'resolution' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'resolution' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60 hover:border-primary/50')}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'resolution' ? '' : 'resolution')}
@@ -1060,7 +1060,7 @@ export function InlinePartCard({
 
                   {/* ── Step 5: Density / Infill ── */}
                   {isResolutionSelected && processSteps.includes('density') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'density' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'density' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60 hover:border-primary/50')}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'density' ? '' : 'density')}
@@ -1129,7 +1129,7 @@ export function InlinePartCard({
 
                   {/* ── Final Step: Quantity ── */}
                   {((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'quantity' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'quantity' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60 hover:border-primary/50')}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'quantity' ? '' : 'quantity')}

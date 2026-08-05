@@ -1369,7 +1369,7 @@ export default function CustomerHomePage() {
                   )}
                 </div>
 
-            <div className="pr-2 pb-6">
+            <div className="px-3 pb-6">
               <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
                 {jobItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((item) => {
                   const isSelected = item.id === selectedItemId;
