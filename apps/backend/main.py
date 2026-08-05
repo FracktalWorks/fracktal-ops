@@ -13,6 +13,7 @@ from app.api.routes import processes
 from app.api.routes import machines
 from app.api.routes import infill
 from app.api.routes import precision
+from app.api.routes.materials import public_router as materials_public_router
 from app.api.routes.infill import public_router as infill_public_router
 from app.api.routes.precision import public_router as precision_public_router
 from app.api.routes import projects
@@ -55,6 +56,7 @@ app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["pr
 app.include_router(machines.router,   prefix="/api/admin/machines",    tags=["machines"])
 app.include_router(infill.router,           prefix="/api/admin/infill",   tags=["infill"])
 app.include_router(precision.router,        prefix="/api/admin/precision", tags=["precision"])
+app.include_router(materials_public_router, prefix="/api/materials",       tags=["materials-public"])
 app.include_router(infill_public_router,    prefix="/api/infill",          tags=["infill-public"])
 app.include_router(precision_public_router, prefix="/api/precision",       tags=["precision-public"])
 app.include_router(projects.router,         prefix="/api/projects",        tags=["projects"])

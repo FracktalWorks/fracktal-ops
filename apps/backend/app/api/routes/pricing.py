@@ -176,6 +176,26 @@ async def calculate_price_endpoint(request: PriceRequest):
             "costPerHour": machine_match.costPerHour,
         }
 
+    # Resolve precision against the real DB PrecisionOption record (by UUID,
+    # label, or keyword) instead of pricing_engine.py's own hardcoded
+    # PRECISION_FACTORS fallback — an admin editing a precision's multiplier
+    # in Admin previously had zero effect on the actual quote.
+    resolved_precision = None
+    precision_ref = request.config.precisionId
+    if precision_ref:
+        precisions = await db.precisionoption.find_many(where={"isActive": True})
+        prec_match = next(
+            (p for p in precisions if p.id == precision_ref or p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
+            None,
+        )
+        if prec_match:
+            resolved_precision = {
+                "id": prec_match.id,
+                "label": prec_match.label,
+                "multiplier": prec_match.multiplier,
+                "layerHeightMm": prec_match.layerHeightMm,
+            }
+
     payload = request.model_dump()
     if resolved_material:
         payload["resolvedMaterial"] = resolved_material
@@ -183,6 +203,8 @@ async def calculate_price_endpoint(request: PriceRequest):
         payload["resolvedMachine"] = resolved_machine
     if resolved_process:
         payload["resolvedProcess"] = resolved_process
+    if resolved_precision:
+        payload["resolvedPrecision"] = resolved_precision
     # DB-configured engine settings + process params (cached; falls back to
     # the engine's code defaults if config is empty/unavailable).
     payload["resolvedConfig"] = await engine_config.get_config()
