@@ -9,6 +9,52 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-04 (same day, even later) — DFM auto-quote threshold lowered to 30, decided directly by Pavan
+
+While reviewing PR #76 ("Updated frontend," @aniketmukherjee-jpg), found
+it implements "auto-quote-with-charges" for DFM-failing parts (a flat
+₹500 surcharge, Confirm never disabled) — but the PR's own `TEAM-TASKS.md`
+edit in the same branch says this exact decision "stays idle... no action
+until \[it's\] made," a direct contradiction between the PR's code and its
+own docs. Flagged both to Pavan rather than guessing or merging either
+version. Also caught and corrected a real citation error of my own from
+earlier the same day: `TEAM-TASKS.md`'s E5.3 item cited `docs/PRICING-
+ENGINE-V2-PROPOSAL.md` §B10.1 as "the open question" for this — checked
+the actual document, §B10.1 is titled "Split-plan UX" and is about
+oversize-part charging, an unrelated question. There was never an
+actually-documented open question for the DFM-score gate anywhere in this
+repo; it was just shipping at a threshold (50) nobody had re-examined.
+
+**Pavan's direct answer**: no gate at all for DFM score ≥ 30 (normal
+auto-quote, no surcharge of any kind); below 30, hard block — Confirm
+stays disabled, customer is routed to "Get Help" to connect with a human.
+Explicitly **not** PR #76's auto-quote-with-charges approach. Lowered the
+threshold from 50 to 30 everywhere it's enforced or displayed:
+`projects.py`'s `DFM_LEAD_THRESHOLD` (server-side, sets a project's status
+to `needs_help`), `InlinePartCard.tsx`'s `isDfmFail` gate + its score-color
+tier, `CustomerHomePage.tsx`'s `DFM_FAIL_THRESHOLD` (the project-level
+gate from CRIT-6), `projectStore.ts`'s pass/warn/fail bucketing (aligned
+to the real gate rather than left on its own separate line, so "red"
+always means "actually blocked," not just "below average"), and
+`DfmCheckPage.tsx`'s `scoreColor`. Verified `tsc -b` clean afterward.
+
+Small, striking side-note: `ROADMAP.md`'s own P1-3 and P2-9 acceptance
+criteria (written 2026-07-30, before this conversation) both already used
+"a part with DFM 31" as their illustrative example of a clearly-failing
+score — i.e. the roadmap's own examples were already implicitly assuming
+something close to a 30-point threshold, weeks before this was formally
+decided today.
+
+**Still open, unrelated to this decision but found while investigating**:
+`POST /api/customers/confirm-order` still has zero DFM enforcement
+server-side — the real gate today is 100% client-side
+(`InlinePartCard.tsx` disabling Confirm), bypassable by calling that
+endpoint directly. Already tracked as a 🔒 launch blocker,
+`ROADMAP.md`'s P1-3 ("Server-side DFM gate") — not new, just confirmed
+still real.
+
+---
+
 ## 2026-08-04 (same day, later still) — H2's real DB migration finally applied; PR #74/#75 merged; 3D viewer + DFM-check fixes
 
 **The H2 "verified live" claim below was false — corrected here, not

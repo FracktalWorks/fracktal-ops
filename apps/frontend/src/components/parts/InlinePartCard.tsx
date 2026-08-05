@@ -189,13 +189,14 @@ export function InlinePartCard({
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
   const localDfm = dfm;
 
-  // DFM<50 lead-routing rule (see projects.py's DFM_LEAD_THRESHOLD): a part
+  // DFM<30 lead-routing rule (see projects.py's DFM_LEAD_THRESHOLD): a part
   // this weak isn't auto-quotable, so Confirm is disabled and Get Help is
-  // promoted instead. printability_score is 0.0-1.0 (legacy shape) — scaled
-  // to the same 0-100 int the internal Projects UI and server-side force
-  // rule use.
+  // promoted instead. No gate at all above 30 (per Pavan, 2026-08-04) — no
+  // surcharge/auto-quote-with-charges tier, just a hard block below 30.
+  // printability_score is 0.0-1.0 (legacy shape) — scaled to the same 0-100
+  // int the internal Projects UI and server-side force rule use.
   const dfmScore = localDfm?.printability_score != null ? Math.round(localDfm.printability_score * 100) : undefined;
-  const isDfmFail = dfmScore !== undefined && dfmScore < 50;
+  const isDfmFail = dfmScore !== undefined && dfmScore < 30;
 
   // ── Full DFM Report (apps/dfm's raw report, incl. cavity/build-volume) —
   // visible, optional, does NOT affect pricing/DfmRule actions. Deliberately
@@ -755,7 +756,7 @@ export function InlinePartCard({
                           <div className="flex items-center gap-2">
                             <span className={cn(
                               'font-mono font-bold text-xs mr-1',
-                              dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 50 ? 'text-amber-400' : 'text-red-400',
+                              dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 30 ? 'text-amber-400' : 'text-red-400',
                             )}>
                               {dfmV2Report.score}/100
                             </span>
@@ -1382,7 +1383,7 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* DFM<50 warning — Confirm is disabled, Get Help is the live CTA */}
+              {/* DFM<30 warning — Confirm is disabled, Get Help is the live CTA */}
               {isDfmFail && (
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
@@ -1398,7 +1399,7 @@ export function InlinePartCard({
                 <button
                   onClick={onPlaceOrder}
                   disabled={!calcResult || isDfmFail}
-                  title={isDfmFail ? `DFM score ${dfmScore}/100 is below the auto-quote threshold — use Get Help instead` : undefined}
+                  title={isDfmFail ? `DFM score ${dfmScore}/100 is below the 30-point auto-quote threshold — use Get Help instead` : undefined}
                   className={cn(
                     'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
                     calcResult && !isDfmFail
