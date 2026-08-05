@@ -112,7 +112,24 @@ async def calculate_price_endpoint(request: PriceRequest):
                 f"Unknown process '{process_ref}' — no active Process row matches this id or name.",
             )
         effective_family = proc_match.family
-        resolved_process = {"family": proc_match.family, "multiplier": proc_match.multiplier}
+        resolved_process = {"id": proc_match.id, "family": proc_match.family, "multiplier": proc_match.multiplier}
+    else:
+        # No processId supplied (the customer flow has no process picker —
+        # every real caller today defaults here). Previously this left
+        # resolved_process as None, meaning Process.multiplier was silently
+        # NEVER applied to a real customer quote — admins editing "Base
+        # Multiplier" saw no effect, since nothing populated it here.
+        # Resolve the default active Process for the assumed family (fdm)
+        # instead, same as an explicit selection would. Oldest-first is an
+        # arbitrary but stable tiebreak for today's real case (exactly one
+        # Process per family) — a real picker is backlog #21 (auto process/
+        # machine selection), not solved here.
+        default_proc = await db.process.find_first(
+            where={"isActive": True, "family": effective_family},
+            order={"createdAt": "asc"},
+        )
+        if default_proc is not None:
+            resolved_process = {"id": default_proc.id, "family": default_proc.family, "multiplier": default_proc.multiplier}
 
     # Try to find the material by exact name or ID
     # Since find_first doesn't support case-insensitive easily across all Prisma DBs,
