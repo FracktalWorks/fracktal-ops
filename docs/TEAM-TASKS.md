@@ -309,6 +309,124 @@ have never been true, and this file just proved both.
 
 ---
 
+## 🟠 UNASSIGNED — audited 2026-08-05, needs a staffing/sequencing call
+
+Every task below is real, tracked in `ROADMAP.md`, and **currently owned
+by nobody**. Built by walking every `ROADMAP.md` ticket (P0–P4) and every
+still-open `CLAUDE.md` backlog item and checking off what's actually
+assigned somewhere in this file — everything left is listed here, grouped
+by phase, in priority order within each phase. This is not a to-do list
+to just start working through top-to-bottom — see the note at the end.
+
+### Phase 0 — foundation (mostly cheap, compounding, currently skipped)
+
+- **P0-1 · Migration discipline** 🔒 · `BE+OPS` · 2d. Still on `prisma db
+  push` with zero migration history — today's H2 near-miss (a real DB
+  migration that was thought "verified live" for hours before anyone
+  actually checked) is the exact failure mode this closes.
+- **P0-3 · Money as integers** · `BE` · 2d. Every price field is still
+  `Float`. Cheap now, expensive once `orders` has real volume.
+- **P0-4 · Error tracking & structured logs** · `OPS` · 2d. Zero Sentry
+  anywhere across all 4 services — confirmed by grep, the only "sentry"
+  hits are inside the vendored Cura AppImage, unrelated.
+- **P0-6 (remaining half) · Delete dead code** · `FE+BE` · ~0.5d. `Job`/
+  `JobItem`/`CartItem` models and their dead frontend components
+  (`MainLayout`/`Sidebar`/`JobItemDrawer`/`PartConfigDrawer`/
+  `ConfigSelector`/`StickyCartSummary`) confirmed dead, deliberately left
+  alone per an earlier call — still sitting there.
+- **P0-7 · Adopt React Query** · `FE` · 3d. Installed, mounted, still
+  unused — confirmed today, zero `useQuery`/`useMutation` call sites.
+- **P0-2 · CI correctness gates** 🔒 — **this one got worse today, not
+  better.** The deploy workflows (test+type-check jobs) were removed per
+  explicit request; there is currently no automated test gate on this
+  repo at all, and this plan's GitHub tier can't enforce branch
+  protection either (E2.4). Worth a deliberate decision, not neglect —
+  see the note at the end.
+
+### Phase 1 — the actual launch gate 🔒 (the big one)
+
+**Nobody owns any of this.** Per `ROADMAP.md`'s own words, P1-1 is
+"highest priority" and blocks everything else in the phase — and it has
+no assignee, no started work, nothing.
+
+- **P1-1 · Server-authoritative quotes** 🔒⛔ · `BE` · 5d. Prices are
+  still computed and trusted from the browser — nothing persists a quote
+  server-side, so a crafted request can set its own total. This is the
+  single most important open item in the entire codebase right now.
+- **P1-4 · Payments & invoicing** 🔒 · `BE+FE` · 6d. Zero payment gateway
+  integration anywhere (grepped, confirmed). Nobody can actually pay
+  today. **Time-sensitive beyond the engineering**: Razorpay merchant KYC
+  is paperwork-bound, not effort-bound — `ROADMAP.md`'s own risk table
+  flags starting the application in week 1 regardless of when the code
+  gets built.
+- **P1-2 · Real sessions & authorization** 🔒 · `BE+FE` · 5d. Today's
+  mechanism is the `ids=` query-param stopgap from CRIT-2 — works, but
+  doesn't survive a cleared localStorage or work across devices.
+- **P1-7 · File storage hardening** 🔒 · `BE+OPS` · 2d. Still local-disk
+  fallback, ephemeral on Railway — an upload can vanish on redeploy.
+- **P1-5 · Notifications** 🔒 · `BE` · 4d. No transactional email at all
+  — no order confirmation, no lead alert, nothing.
+- **P1-3 · Server-side DFM gate** 🔒 · `BE+AM` · 3d. Flagged (not
+  assigned) in Aniket's section above: `confirm-order` has zero DFM
+  enforcement server-side, the gate we just tuned to 30 is 100%
+  client-side and bypassable by a direct API call.
+- **P1-6 · Quote lifecycle end-to-end** · `BE+FE` · 4d. Not 🔒 but real —
+  `QuoteLine.status` draft→sent→accepted/rejected has no wiring.
+- **P1-8 (remaining half) · Test coverage** · `FE+BE` · ~2d left. Naveen's
+  E4 covered the Vitest/RTL foundation; DB-backed route tests and a
+  Playwright E2E smoke run are still open.
+
+### Phase 2 — real gaps inside the phase the team IS working
+
+- **P2-1/2/3 · Estimator service (Tier 1 geometry engine)** 🔒 · `BE+AM`
+  · 16d combined. `apps/estimator` doesn't exist at all — confirmed,
+  `ls apps/` shows only backend/dfm/frontend/slicer-service. The whole
+  "slicer demoted to pluggable Tier 2" architecture in
+  `ESTIMATION-ENGINE.md` is still just a spec. This is the single
+  largest unstarted chunk of engineering in the codebase.
+- **P2-11 (dispatch half) · Auto machine selection** · `BE+FE` · CLAUDE.md
+  backlog #21. Reeban's C1 covers the bbox-fit *analyzer* (does a part
+  fit a given machine); the actual "pick the cheapest available machine
+  that fits" dispatch logic on top of it isn't explicitly scoped anywhere.
+- **P2-5 (leftover) · Drop the hardcoded upload-preview slice.**
+  `upload.py`'s preview call still sends fixed `20%`/`0.2mm` regardless
+  of the real part — low priority, doesn't affect the real price, but
+  genuinely nobody's picked it up.
+- **CLAUDE.md #22 (leftover) · `InlinePartCard.tsx`'s "Full DFM Report"
+  call never sends `materialKey`** — confirmed still true today (line
+  227, `analyzeDfm({ file: rawFile, autoOrient: true, ... })`, no
+  `materialKey`). Small, real, still on the global 2mm/45° default
+  regardless of the customer's selected material.
+- **P2-12 (remaining scope) · Admin pricing console.** What exists today
+  (Admin → Pricing Engine, the tabs you were just looking at) is a real
+  start, but the spec'd target — tabs generated dynamically from
+  `ProcessParameter` rows (so a 6th technology is a data migration, not a
+  frontend project), impact preview before saving, one-click audit
+  revert — isn't built. This is also the thing that prompted the "why
+  isn't Processes structurally under Pricing Engine" question — worth
+  reading together with that conversation.
+
+### Phase 3/4 — expected to be unowned, listed for completeness only
+
+Nothing here is urgent given P1/P2 aren't done — P3-0 (SLA/DLP/SLS/MJF/
+DMLS volume-based pricing, 13d), P3-8 (STEP/IGES ingestion — the actual
+fix for `RISKS-AND-GOTCHAS.md`'s "an inch STL quotes 16,387× wrong"),
+P3-1/2/4/5/9, P3-7. Sequencing already assumes these wait.
+
+### The actual question this raises
+
+All 4 current team members are already loaded with Phase 2 polish work.
+Phase 1 — the launch gate — has zero engineering hours assigned to it
+anywhere. That's a real, deliberate-looking gap now, not an oversight:
+someone needs to either (a) pull a person off current Phase 2 work onto
+P1-1 specifically, since it's called out as blocking everything else in
+that phase, (b) bring in more capacity, or (c) explicitly confirm the
+sequencing stays "finish Phase 2 accuracy work first" — which is a valid
+call, but should be a call, not a default. Flagging rather than
+unilaterally reassigning anyone's already-committed work.
+
+---
+
 ## 👤 Reeban (@ReebanAustrive)
 
 **Everything in this section is yours.** Order below is priority, not
