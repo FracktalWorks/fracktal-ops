@@ -18,7 +18,6 @@ from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
 from app.services.pricing_engine import calculate_price
-from app.services.pricing_engine import calculate_price
 from prisma.enums import ProcessFamily
 from prisma.types import (
     ProcessParameterWhereInput,
@@ -618,7 +617,6 @@ async def backtest_price(body: BacktestRequest):
         "isManifold": file_data.isManifold if (file_data and file_data.isManifold) else False
     }
 
-
     slicer = {
         "printTimeSeconds": matched_qli.printTimeSeconds or 0.0,
         "filamentGrams": matched_qli.filamentGrams or 0.0,
@@ -638,26 +636,13 @@ async def backtest_price(body: BacktestRequest):
         "materialId": material.id if material else None,
         "precisionId": order_item.precisionLabel or "standard",
         "quantity": order_item.quantity,
-        "machineId": machine.id if machine else None,
-        "machineId": machine.id if machine else None,
+        "printerId": machine.id if machine else None,
         "processId": process.id if process else None,
     }
-    resolved_material = {
-        "ratePerGram":        material.pricePerGram,
-        "density":            material.density,
-        "label":              material.name,
-        "marginPercent":      material.marginPercent,
-        "pricePerArea":       material.pricePerArea,
-        "startupCostBase":    material.startupCostBase,
-        "machineCostPerHour": material.machineCostPerHour,
-    } if material else {}
     
-    resolved_process = process.model_dump() if process else {}
-    
-    resolved_machine = {
-        "name":        machine.name,
-        "costPerHour": machine.costPerHour,
-    } if machine else {}
+    resolved_material = material.model_dump() if material else None
+    resolved_process = process.model_dump() if process else None
+    resolved_machine = machine.model_dump() if machine else None
 
     resolved_config = await engine_config.get_config()
 
