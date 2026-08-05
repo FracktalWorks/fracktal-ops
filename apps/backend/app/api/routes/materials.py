@@ -9,6 +9,30 @@ from prisma.enums import ProcessFamily
 
 router = APIRouter()
 
+# Public router — no auth required (customer-facing). The live customer
+# flow had no way to fetch the material catalog at all before this; every
+# other route on this file is admin-gated.
+public_router = APIRouter()
+
+
+@public_router.get("/")
+async def get_materials_public():
+    """Return active material records, newest first (public, no auth)."""
+    try:
+        materials = await db.material.find_many(
+            where={"isActive": True},
+            order={"createdAt": "desc"},
+        )
+        for mat in materials:
+            if hasattr(mat, 'colors') and isinstance(mat.colors, str):
+                mat.colors = json.loads(mat.colors)
+        return {"materials": materials}
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch materials: {str(e)}",
+        )
+
 
 # ──────────────────────────────────────────────
 # Pydantic Schemas

@@ -179,6 +179,11 @@ export function InlinePartCard({
 }: InlinePartCardProps) {
   const [isHovered, setIsHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
+  // Tracks an active pointer drag inside the 3D viewer so the modal's
+  // outside-click guard can tell "user is orbiting the model" apart from
+  // "user actually clicked outside" — without this, dragging the camera
+  // past the dialog's edge mid-orbit closed the modal.
+  const isInteractingViewerRef = useRef(false);
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
   const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
 
@@ -672,20 +677,34 @@ export function InlinePartCard({
                       )}
                     </div>
                   </DialogTrigger>
-                  <DialogContent 
-                    hideCloseButton 
-                    onPointerDownOutside={(e) => e.preventDefault()}
-                    onInteractOutside={(e) => e.preventDefault()}
+                  <DialogContent
+                    hideCloseButton
+                    onPointerDownOutside={(e) => {
+                      if (isInteractingViewerRef.current) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onInteractOutside={(e) => {
+                      if (isInteractingViewerRef.current) {
+                        e.preventDefault();
+                      }
+                    }}
                     className="max-w-4xl w-[90vw] h-[80vh] p-0 overflow-hidden bg-black/90 border-primary/20 animate-modal-flip"
                   >
-                    <ModelViewer
+                    <div
                       className="w-full h-full"
-                      fileUrl={effectiveModelUrl || thumbnailUrl}
-                      fileName={name}
-                      materialDensity={density}
-                      rotationDeg={gatedRotationDeg}
-                      onClose={() => setIs3DActive(false)}
-                    />
+                      onPointerDown={() => { isInteractingViewerRef.current = true; }}
+                      onPointerUp={() => { setTimeout(() => { isInteractingViewerRef.current = false; }, 150); }}
+                    >
+                      <ModelViewer
+                        className="w-full h-full"
+                        fileUrl={effectiveModelUrl || thumbnailUrl}
+                        fileName={name}
+                        materialDensity={density}
+                        rotationDeg={gatedRotationDeg}
+                        onClose={() => setIs3DActive(false)}
+                      />
+                    </div>
                   </DialogContent>
                 </Dialog>
               )}

@@ -482,24 +482,25 @@ needed yet.
 his section above) and Naveen's B1/B3 (in his section below) are both
 blocked on it landing.
 
-1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`, ~1–2
-   days). Drop an STL → part card appears → 3D preview renders → DFM
-   panel shows a score → change material/infill/precision → click
-   Calculate → price breakdown appears → add to cart → checkout → confirm
-   you can see the resulting row in the `Order` table (ask Sandhanam/
-   Reeban for DB read access if you don't have it). Log the exact step,
-   console error, network response, and backend log line for every break
-   you hit — "it doesn't work" isn't enough to act on, the evidence is
-   what makes the fix reviewable. Specifically verify: does changing
-   material change the price? Does changing precision (layer height)
-   change the price? **Read H1 above first**: it already found and fixed a
-   real bug where layer-height/infill changes weren't reaching the slice —
-   if you find this still broken after pulling latest `main`, it's likely
-   a *regression* of an already-fixed bug (report it as such, tag Pavan),
-   not a new one to investigate from scratch. Screen-record the full
-   working journey (any tool — Loom, OBS, Windows Game Bar) and attach the
-   video to your PR — this is the acceptance evidence for the whole
-   ticket, not a nice-to-have.
+1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
+   **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and
+   merged separately 2026-08-05** (that PR itself wasn't merged as a whole
+   — see the "PR #76" note in the Completed reference section below for
+   why). Real fixes found and fixed along the way: a public `GET /api/
+   materials` endpoint didn't exist at all, so the customer flow couldn't
+   load the material catalog; `precisionId` wasn't being resolved against
+   the real DB `PrecisionOption` record, so editing a precision's
+   multiplier in Admin had zero effect on the actual quote. Both now
+   fixed and merged. Verified live: an E2E test (`test_customer_flow.py`)
+   passed the full lifecycle (upload → geometry → DFM → pricing → order
+   creation, real order `FW-19FCC36D339`); material sensitivity confirmed
+   (Tough PLA ₹247.30 → CF-Nylon ₹294.58, +₹47.28); precision sensitivity
+   confirmed (Fine 0.12mm ₹247.30 → Standard 0.20mm ₹193.78, −₹53.52).
+   **A1.7 (screen recording)**: your PR's own docs said "not required,
+   PM confirmed" — that specific claim wasn't independently verified the
+   way the DFM decision was, so flagging rather than asserting it as
+   settled; if you didn't actually say this, a recording's still worth
+   having as the acceptance evidence for the journey above.
 
 2. **DFM "optimize orientation" UX, frontend half** (`C1` → `P3-6`/`P2-9`).
    DFM's accepted auto-orient recommendation already has real plumbing all
@@ -544,13 +545,28 @@ blocked on it landing.
    `ROADMAP.md`'s P1-3 ("Server-side DFM gate") — not a surprise, just a
    reminder it's still real and still open.
 
-   **PR #76 warning**: that PR's `pricing_engine.py`/`InlinePartCard.tsx`
-   changes implement a *different* answer (a flat ₹500 auto-quote-with-
-   charges surcharge, Confirm never disabled) — do **not** merge that part
-   of it. The rest of PR #76 (public `/api/materials`, the precision-
-   multiplier DB-resolution fix, the 3D-viewer modal fix) is independently
-   good and can still merge; just needs the DFM-surcharge commit's changes
-   dropped or reverted first.
+   **PR #76 — resolved 2026-08-05.** The DFM-surcharge feature (flat ₹500,
+   Confirm never disabled) was never merged — it directly contradicted
+   this decision. The independently-good parts (public `/api/materials`,
+   the precision-multiplier DB-resolution fix, the 3D-viewer modal fix)
+   were hand-extracted onto a clean branch off `main` and merged
+   separately (PR #81). PR #76 itself was closed, not merged, with a
+   comment explaining the split and crediting the original work. Two
+   pieces of that PR were deliberately **not** carried over: (1) the DFM
+   surcharge, per this decision; (2) `slicer.py`'s silent fallback to a
+   parametric volume/time estimate when CuraEngine can't be found/
+   executed — this is the exact "never replace the real slice with a
+   parametric formula" principle `CLAUDE.md` states most emphatically,
+   and it was wired into the same code path every real customer price
+   goes through, not gated behind any dev-only flag. If Windows-native
+   local dev (no Docker) genuinely needs a fallback, it should come back
+   as its own reviewed change with an explicit flag that's never set in
+   the real deployed container, and a response field the frontend must
+   render distinctly (never presented as a real slice) — not a silent
+   substitution. `geometry.py`'s G92-parsing rewrite also wasn't carried
+   over — a lateral reimplementation with no verified bug behind it,
+   paired with removing a `.strip()` call that added risk without a
+   demonstrated benefit.
 
 ---
 
