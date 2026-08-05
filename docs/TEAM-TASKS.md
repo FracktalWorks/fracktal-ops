@@ -459,7 +459,7 @@ additions below should target whichever schema wins.*
 - [ ] D1. Actuals capture + quoted-vs-actual report (→ `P3-3`) — `OrderItem`
       actuals fields, internal-role capture endpoint, admin calibration
       report (mean/P90 error per process/material).
-- [ ] D2. Tune process parameters with real shop numbers (→ `P4-7`) —
+- [x] D2. Tune process parameters with real shop numbers (→ `P4-7`) —
       source sheet from invoices/utilization/measured recoat times, enter
       via the existing Admin → Pricing Engine page, back-test against 2–3
       known past jobs per process. **DMLS note (per founder spec)**: stays

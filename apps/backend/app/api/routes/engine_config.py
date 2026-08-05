@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
+from app.services.pricing_engine import calculate_price
 from prisma.enums import ProcessFamily
 
 router = APIRouter(dependencies=[Depends(require_role(["admin"]))])
@@ -108,7 +109,7 @@ async def update_setting(key: str, body: ValueUpdate):
 async def list_process_parameters(processFamily: Optional[ProcessFamily] = None):
     where = {"processFamily": processFamily} if processFamily else None
     rows = await db.processparameter.find_many(
-        where=where, order=[{"processFamily": "asc"}, {"key": "asc"}])
+        where=where, order=[{"processFamily": "asc"}, {"key": "asc"}]) # type: ignore
     return {"parameters": rows}
 
 
@@ -128,7 +129,7 @@ async def update_process_parameter(param_id: str, body: ValueUpdate):
 @router.get("/dfm-rules")
 async def list_dfm_rules():
     rows = await db.dfmrule.find_many(
-        order=[{"processFamily": "asc"}, {"check": "asc"}],
+        order=[{"processFamily": "asc"}, {"check": "asc"}], # type: ignore
         include={"material": True},
     )
     return {"rules": rows}
@@ -138,7 +139,7 @@ async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], che
     """App-layer guard for the documented DB gap: the unique constraint
     can't stop two materialId=NULL rows for the same family+check (standard
     SQL treats NULLs as distinct), so enforce "at most one" here instead."""
-    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "check": check, "materialId": material_id})
+    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "check": check, "materialId": material_id}) # type: ignore
     existing = [r for r in existing if r.id != exclude_id]
     if existing:
         scope = f"material {material_id}" if material_id else "all materials (no material override)"
@@ -166,7 +167,7 @@ async def create_dfm_rule(body: DfmRuleCreate):
     await _assert_no_duplicate_rule(body.processFamily, body.check, body.materialId)
 
     created = await db.dfmrule.create(
-        data=body.model_dump(exclude_none=False),
+        data=body.model_dump(exclude_none=False), # type: ignore
         include={"material": True},
     )
     engine_config.invalidate()
@@ -225,3 +226,116 @@ async def update_charge(charge_id: str, body: ChargeUpdate):
     updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=typing.cast(typing.Any, data))
     engine_config.invalidate()
     return {"charge": updated}
+
+# ── Back-Test (Task D2) ──────────────────────────────────────────────────────
+
+class BacktestRequest(BaseModel):
+    orderItemId: str
+
+@router.post("/backtest")
+async def backtest_price(body: BacktestRequest):
+    order_item = await db.orderitem.find_unique(
+        where={"id": body.orderItemId},
+        include={
+            "jobItem": {
+                "include": {
+                    "file": True,
+                    "material": True,
+                    "precisionOption": True,
+                    "infillOption": True
+                }
+            },
+            "order": {
+                "include": {
+                    "quoteLineItems": {
+                        "include": {
+                            "process": True,
+                            "material": True
+                        }
+                    }
+                }
+            }
+        }
+    )
+    if not order_item or not order_item.jobItem or not order_item.jobItem.file:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "OrderItem, JobItem, or File not found")
+
+    file_data = order_item.jobItem.file
+    geometry = {
+        "volumeMm3": file_data.volumeMm3 or 0.0,
+        "surfaceAreaMm2": file_data.surfaceAreaMm2 or 0.0,
+        "boundingBox": [file_data.boundingBoxX or 0, file_data.boundingBoxY or 0, file_data.boundingBoxZ or 0],
+        "triangleCount": file_data.triangleCount or 0,
+        "isManifold": file_data.isManifold or False
+    }
+
+    # Match slicer data from QuoteLineItem
+    matched_qli = None
+    if order_item.order and order_item.order.quoteLineItems:
+        for qli in order_item.order.quoteLineItems:
+            qli_process = qli.process.name if qli.process else None
+            qli_material = qli.material.name if qli.material else None
+            if qli_process == order_item.processName and qli_material == order_item.materialName:
+                matched_qli = qli
+                break
+
+    slicer = {
+        "printTimeSeconds": matched_qli.printTimeSeconds if matched_qli else 0.0,
+        "filamentGrams": matched_qli.filamentGrams if matched_qli else 0.0,
+        "filamentMeters": 0.0,
+        "filamentVolumeMm3": (matched_qli.filamentGrams * 1000.0 / 1.24) if matched_qli and matched_qli.filamentGrams else 0.0, # naive fallback
+        "layers": matched_qli.layers if matched_qli else 0,
+        "supportVolumeMm3": matched_qli.supportVolumeMm3 if matched_qli else 0.0,
+        "infillVolumeMm3": matched_qli.infillVolumeMm3 if matched_qli else 0.0,
+        "shellVolumeMm3": matched_qli.shellVolumeMm3 if matched_qli else 0.0,
+    }
+
+    process = None
+    if matched_qli and matched_qli.process:
+        process = matched_qli.process
+
+    config = {
+        "materialId": order_item.jobItem.materialId,
+        "precisionId": order_item.jobItem.precisionOption.label if order_item.jobItem.precisionOption else "standard",
+        "quantity": order_item.quantity,
+        "printerId": matched_qli.printerId if matched_qli else None,
+        "processId": process.id if process else None,
+    }
+    
+    resolved_material = order_item.jobItem.material.model_dump() if order_item.jobItem.material else None
+    
+    resolved_process = None
+    if process:
+        resolved_process = process.model_dump()
+        
+    resolved_printer = None
+    if matched_qli and matched_qli.printerId:
+        p = await db.printer.find_unique(where={"id": matched_qli.printerId})
+        if p:
+            resolved_printer = p.model_dump()
+
+    resolved_config = await engine_config.get_config()
+
+    payload = {
+        "geometry": geometry,
+        "slicer": slicer,
+        "config": config,
+        "resolvedMaterial": resolved_material,
+        "resolvedPrinter": resolved_printer,
+        "resolvedProcess": resolved_process,
+        "resolvedConfig": resolved_config
+    }
+
+    try:
+        price_data = calculate_price(payload)
+        return {
+            "oldPrice": order_item.totalPrice,
+            "newPrice": price_data["total_price"],
+            "breakdown": price_data["break_down"],
+            "processBreakdown": price_data.get("processBreakdown")
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to backtest price: {str(e)}",
+        )
