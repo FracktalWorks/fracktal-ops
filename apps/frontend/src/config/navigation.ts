@@ -5,7 +5,6 @@ import {
   ClipboardList,
   Package,
   Database,
-  Layers,
   Gauge,
   Printer,
   Code2,
@@ -49,7 +48,6 @@ export const navSections: NavSection[] = [
     label: 'Configuration',
     items: [
       { icon: Database, label: 'Materials', path: '/dashboard/materials', allowedRoles: ['admin'] },
-      { icon: Layers, label: 'Processes', path: '/dashboard/processes', allowedRoles: ['admin'] },
       { icon: Gauge, label: 'Infill & Precision', path: '/dashboard/infill', allowedRoles: ['admin'] },
       { icon: Printer, label: 'Machines', path: '/dashboard/machines', allowedRoles: ['admin'] },
       { icon: Code2, label: 'Pricing Engine', path: '/dashboard/engine', allowedRoles: ['admin'] },
@@ -66,7 +64,6 @@ export const dashboardRouteLabels: Record<string, string> = {
   '/dashboard/quotes': 'All Quotes',
   '/dashboard/orders': 'Orders',
   '/dashboard/materials': 'Materials',
-  '/dashboard/processes': 'Processes',
   '/dashboard/infill': 'Infill & Precision',
   '/dashboard/machines': 'Machines',
   '/dashboard/engine': 'Pricing Engine',
