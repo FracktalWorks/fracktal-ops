@@ -152,7 +152,7 @@ export default function InternalQuoteBuilder() {
     }
   }, [orderId]);
 
-  // Parallel branch: build a quote against a Project (a DFM<50 lead) instead
+  // Parallel branch: build a quote against a Project (a DFM<30 lead) instead
   // of an Order — same shape, different source endpoint/fields.
   useEffect(() => {
     if (!currentInternalQuote) return;

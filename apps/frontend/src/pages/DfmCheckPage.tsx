@@ -15,7 +15,7 @@ const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> 
 
 function scoreColor(score: number): string {
   if (score >= 80) return 'text-success';
-  if (score >= 50) return 'text-amber-500';
+  if (score >= 30) return 'text-amber-500';
   return 'text-destructive';
 }
 

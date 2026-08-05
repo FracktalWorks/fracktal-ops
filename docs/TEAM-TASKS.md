@@ -514,13 +514,43 @@ blocked on it landing.
    recommended orientation auto-apply, or does the customer see a toggle
    to accept/decline it first?
 
-3. **DFM-failure gate/banner/hand-off UI** (`E5.3`). `dfmError`/
-   `analysisError` already reach the frontend — this is purely the UI
-   layer. **Get this product decision from Pavan first, don't guess**:
-   `docs/PRICING-ENGINE-V2-PROPOSAL.md` §B10.1 has the open question,
-   still unresolved by any of the founder's newer docs — for a DFM-failing
-   or oversize part, does the system auto-quote with extra charges, or
-   always route to a human consult? Build whichever he picks.
+3. **DFM-failure gate/banner/hand-off UI** (`E5.3`) — ✅ **decision made
+   2026-08-04, by Pavan directly.** (Correction: this used to cite
+   `docs/PRICING-ENGINE-V2-PROPOSAL.md` §B10.1 as the open question —
+   that citation was wrong, §B10.1 is actually about split-plan/oversize
+   UX, a separate question that's still genuinely open, see Reeban/Aniket's
+   C1 item above. The DFM-score gate below was never actually documented
+   as an open question anywhere; it was simply shipping at the wrong
+   threshold.) **The decision**: no gate at all for DFM score ≥ 30 (normal
+   auto-quote, no surcharge); below 30, hard block — Confirm stays
+   disabled, customer is routed to "Get Help." No auto-quote-with-charges
+   tier. Threshold lowered from the old 50 to 30 across every place it's
+   enforced or displayed: `projects.py`'s `DFM_LEAD_THRESHOLD`,
+   `InlinePartCard.tsx`'s `isDfmFail` + its score-color tier,
+   `CustomerHomePage.tsx`'s `DFM_FAIL_THRESHOLD`, `projectStore.ts`'s
+   pass/warn/fail bucketing (kept aligned to the real gate rather than its
+   own separate line, so "red" always means "actually blocked"), and
+   `DfmCheckPage.tsx`'s `scoreColor`. `dfmError`/`analysisError` already
+   reach the frontend from before — this was purely a threshold value +
+   copy fix, not new UI plumbing.
+
+   **Still open, unrelated to this decision, flagged while investigating**:
+   `POST /api/customers/confirm-order` still has zero DFM checks
+   server-side — `projects.py`'s `DFM_LEAD_THRESHOLD` only ever sets a
+   project's *status* to `needs_help`, it doesn't reject the order itself.
+   The gate is enforced entirely client-side (`InlinePartCard.tsx`
+   disabling Confirm), so it's bypassable by calling `confirm-order`
+   directly. This exact gap is already tracked as a 🔒 launch blocker —
+   `ROADMAP.md`'s P1-3 ("Server-side DFM gate") — not a surprise, just a
+   reminder it's still real and still open.
+
+   **PR #76 warning**: that PR's `pricing_engine.py`/`InlinePartCard.tsx`
+   changes implement a *different* answer (a flat ₹500 auto-quote-with-
+   charges surcharge, Confirm never disabled) — do **not** merge that part
+   of it. The rest of PR #76 (public `/api/materials`, the precision-
+   multiplier DB-resolution fix, the 3D-viewer modal fix) is independently
+   good and can still merge; just needs the DFM-surcharge commit's changes
+   dropped or reverted first.
 
 ---
 
