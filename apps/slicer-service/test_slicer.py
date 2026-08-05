@@ -40,7 +40,7 @@ class TestInfillLineDistance(unittest.TestCase):
              patch.object(slicer.os, 'close'), \
              patch.object(slicer.os.path, 'exists', return_value=False):
             slicer.slice_object('/tmp/fake.stl', {
-                'printerId': 'julia_basic',
+                'printerId': 'julia_200',
                 'layerHeight': 0.2,
                 'infillPercent': infill_percent,
             })
@@ -73,7 +73,7 @@ class TestInfillLineDistance(unittest.TestCase):
 
     def test_zero_infill_does_not_divide_by_zero(self):
         cmd = self._slice_with_infill(0)
-        self.assertEqual(self._setting(cmd, 'infill_line_distance'), '0')
+        self.assertEqual(float(self._setting(cmd, 'infill_line_distance')), 0.0)
 
     def test_infill_pattern_defaults_to_grid_when_no_definition_file(self):
         # os.path.exists is mocked to False for every path in this class's

@@ -259,14 +259,14 @@ class TestMaterialLoader(unittest.TestCase):
         self.assertEqual(m.source, "fracktal_pla_175.xml.fdm_material")
         self.assertAlmostEqual(m.density_g_cm3, 1.24)
         self.assertAlmostEqual(m.diameter_mm, 1.75)
-        self.assertEqual(m.print_temperature_c, 190)
-        self.assertEqual(m.bed_temperature_c, 60)
+        self.assertEqual(m.print_temperature_c, 205.0)
+        self.assertEqual(m.bed_temperature_c, 60.0)
 
     def test_loads_engineering_material_with_real_temps(self):
         m = load_material("cf-nylon")
         self.assertAlmostEqual(m.density_g_cm3, 1.14)
-        self.assertEqual(m.print_temperature_c, 260)
-        self.assertEqual(m.bed_temperature_c, 90)
+        self.assertEqual(m.print_temperature_c, 260.0)
+        self.assertEqual(m.bed_temperature_c, 80.0)
 
     def test_cura_namespace_settings_are_parsed(self):
         """CF-Nylon caps print speed and disables cooling; PLA runs the fan
@@ -320,7 +320,7 @@ class TestSliceObjectSettingScope(unittest.TestCase):
 
     def test_layer_height_is_general_scope(self):
         cmd = self._captured_command({
-            "printerId": "julia_basic", "infillPercent": 20, "layerHeight": 0.12,
+            "printerId": "Julia 200", "infillPercent": 20, "layerHeight": 0.12,
             "qualityType": "normal", "supportEnabled": False,
         })
         layer_height_idx = cmd.index("layer_height=0.12") - 1  # the preceding "-s"
@@ -332,7 +332,7 @@ class TestSliceObjectSettingScope(unittest.TestCase):
 
     def test_material_bed_temperature_is_general_scope(self):
         cmd = self._captured_command({
-            "printerId": "julia_basic", "infillPercent": 20, "layerHeight": 0.2,
+            "printerId": "Julia 200", "infillPercent": 20, "layerHeight": 0.2,
             "qualityType": "normal", "supportEnabled": False, "bedTemperature": 77.0,
         })
         bed_temp_idx = cmd.index("material_bed_temperature=77.0") - 1

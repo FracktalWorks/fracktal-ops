@@ -3,7 +3,10 @@ import math
 import subprocess
 import tempfile
 import os
+from typing import Any
 from fastapi import HTTPException
+
+from cura_command import SlicerJobConfig, build_cura_command
 
 logger = logging.getLogger("uvicorn")
 
@@ -113,19 +116,7 @@ def _rotate_stl(stl_path: str, rx_deg: float, ry_deg: float, rz_deg: float) -> s
 
 def _quality_profile_path(printer_id: str, quality_type: str) -> str | None:
     """
-    Returns the path to the global quality .inst.cfg for the given printer
-    and quality type (e.g. 'normal', 'fast', 'draft'), or None if not found.
-    These profiles define the key speed / layer settings that match the GUI.
-    """
-    dir_name = _PRINTER_QUALITY_DIR.get(printer_id, printer_id)
-    filename = f"{dir_name}_global_{quality_type}.inst.cfg"
-    path = f"/app/profiles/quality/{dir_name}/{filename}"
-    return path if os.path.exists(path) else None
-
-
-def slice_object(stl_path: str, config: dict) -> dict:
-    """
-    Slices an STL file using CuraEngine.
+    Slices an STL file using CuraEngine via deterministic CLI command generation.
     Returns the path to the generated G-code file and the raw engine log output.
     The caller is responsible for cleaning up the G-code file after use.
 
@@ -148,7 +139,7 @@ def slice_object(stl_path: str, config: dict) -> dict:
                        Composed as Rz*Ry*Rx — see _rotate_stl(). All zero
                        (the default) applies no rotation at all.
     """
-    fd, gcode_path = tempfile.mkstemp(suffix='.gcode')
+    fd, gcode_path = tempfile.mkstemp(suffix=".gcode")
     os.close(fd)
 
     printer_id   = config['printerId']
@@ -352,7 +343,6 @@ def slice_object(stl_path: str, config: dict) -> dict:
             os.remove(rotated_stl_path)
 
     if result.returncode != 0:
-        # Clean up on failure before raising
         if os.path.exists(gcode_path):
             os.remove(gcode_path)
         error_details = result.stderr if result.stderr.strip() else result.stdout
@@ -360,5 +350,6 @@ def slice_object(stl_path: str, config: dict) -> dict:
 
     return {
         "gcodePath": gcode_path,
-        "logOutput": result.stdout
+        "logOutput": result.stdout,
+        "command": generated.command_line,
     }
