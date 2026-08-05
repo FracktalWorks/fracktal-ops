@@ -521,3 +521,28 @@ enum ProjectStatus {
   quoted
   ordered
 }
+
+model SliceCache {
+  id                String   @id @default(uuid()) @db.Uuid
+  cacheKey          String   @unique // SHA256 of (fileHash + config params)
+  fileHash          String   // SHA256 of the raw STL file
+  configJson        Json     // The exact parameters used
+  
+  // Cached SlicerResult fields
+  printTimeSeconds  Float
+  filamentGrams     Float
+  filamentMeters    Float
+  filamentVolumeMm3 Float?
+  layers            Int
+  supportVolumeMm3  Float
+  infillVolumeMm3   Float
+  shellVolumeMm3    Float
+  wallTimeS         Float?
+  infillTimeS       Float?
+  supportTimeS      Float?
+  skirtTimeS        Float?
+  
+  createdAt         DateTime @default(now())
+
+  @@map("slice_cache")
+}

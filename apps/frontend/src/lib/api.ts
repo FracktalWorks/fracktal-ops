@@ -201,7 +201,7 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
     formData.append('rotationZDeg', String(params.rotationZDeg));
   }
 
-  const response = await slicerClient.post<SlicerAnalysisResult>('/analyze', formData);
+  const response = await apiClient.post<SlicerAnalysisResult>('/slicer/analyze', formData);
   return response.data;
 };
 

@@ -23,6 +23,7 @@ from app.api.routes import auth
 from app.api.routes import pricing
 from app.api.routes import engine_config
 from app.api.routes import dfm
+from app.api.routes import slicer
 
 logger = logging.getLogger("uvicorn")
 
@@ -66,6 +67,7 @@ app.include_router(auth.router,             prefix="/api/auth",            tags=
 app.include_router(pricing.router,          prefix="/api/pricing",         tags=["pricing"])
 app.include_router(engine_config.router,    prefix="/api/admin/engine",    tags=["engine-config"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
+app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
 
 def main():
     print("Hello from Backend")
