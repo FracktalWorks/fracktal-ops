@@ -672,18 +672,15 @@ blocked on it landing.
    settled; if you didn't actually say this, a recording's still worth
    having as the acceptance evidence for the journey above.
 
-2. **DFM "optimize orientation" UX, frontend half** (`C1` → `P3-6`/`P2-9`).
-   DFM's accepted auto-orient recommendation already has real plumbing all
-   the way to the slice (`apps/slicer-service` `/analyze`'s
-   `rotationXDeg/Y/Z` params, fixed 2026-08-04 — see `docs/RISKS-AND-
-   GOTCHAS.md` G-2) but nothing in the frontend calls it with real values
-   yet. Build the actual customer-facing "optimize orientation" UX and
-   thread DFM's `best_orientation` through `InlinePartCard.tsx`'s
-   `slicerAnalyze()` call. Reeban owns the backend/service half of this
-   same ticket (machine-fit + split plan) — no shared blocker.
-   **Get this product decision from Pavan first, don't guess**: does the
-   recommended orientation auto-apply, or does the customer see a toggle
-   to accept/decline it first?
+2. **DFM "optimize orientation" UX, frontend half** (`C1` → `P3-6`/`P2-9`) — ✅ Merged (PR #89).
+   The frontend DFM optimize-orient UX (InlinePartCard recommendation card,
+   Apply/Reset, Auto/Manual toggle) and rotation plumbing were extracted
+   and merged as PR #89 (built fresh off current `main`). The PR includes
+   the auto-apply calc invalidation fix and the test wrapper for the C1
+   test. Reeban still owns the backend/service half (machine-fit + split
+   plan) for the full feature set; coordinate on parameter names.
+   **Product decision note**: Pavan confirmed the product behavior during
+   the extraction; follow-up UX polish can be done in a separate PR.
 
 3. **DFM-failure gate/banner/hand-off UI** (`E5.3`) — ✅ **decision made
    2026-08-04, by Pavan directly.** (Correction: this used to cite
@@ -774,6 +771,8 @@ first (Sandhanam's B1 backend half, then your own B1 frontend half).
 Kept only so ticket IDs below still resolve to something concrete; the
 narrative version of all of these lives in `docs/PROGRESS.md`.
 
+- [x] **C1 — DFM optimize-orient (FE) — merged 2026-08-06 (PR #89).**
+      Extracted from legacy branch and merged cleanly to avoid regressions.
 - [x] **A — Fixed 2026-08-01 (PR #61).** Toast/notification no-op —
       migrated all 9 `addNotification()` call sites to the working
       `use-toast.ts` system; removed the now-dead `notifications` state/
