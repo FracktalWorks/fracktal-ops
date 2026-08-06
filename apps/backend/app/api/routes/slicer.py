@@ -103,15 +103,27 @@ async def analyze_slicer(
     if not geometry and not slicer_stats:
         # slicer-service returned something that isn't a real
         # AnalyzeResponse (empty/malformed body reaching this point despite
-        # a 200) — don't cache a poisoned zero-value row that every future
-        # identical request would silently replay forever.
+        # a 200). Two things must both be true here, not just one:
+        # don't cache a poisoned zero-value row that every future identical
+        # request would silently replay forever (already handled below by
+        # skipping the cache write) — AND don't hand this malformed body
+        # back to the caller as if it were a real 200. Every frontend
+        # consumer treats a 200 here as a guarantee that .geometry and
+        # .slicer both exist (InlinePartCard.tsx reads
+        # slicerResult.slicer.filamentGrams with no further guard) — a
+        # previous version of this fix returned the malformed body
+        # as-is, which stopped the cache poisoning but crashed the whole
+        # component instead (TypeError: Cannot read properties of
+        # undefined, reading 'filamentGrams'), found live 2026-08-06.
         logger.error(
             f"Slicer response for cache key {cache_key[:8]} had neither "
-            f"'geometry' nor 'slicer' — skipping cache write. Raw keys: "
-            f"{list(slicer_result.keys())!r}"
+            f"'geometry' nor 'slicer' — not caching, and not returning it "
+            f"as a fake success. Raw keys: {list(slicer_result.keys())!r}"
         )
-        slicer_result["cached"] = False
-        return slicer_result
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            "Slicer service returned an incomplete response (missing geometry/slicer data).",
+        )
 
     try:
         bounding_box = geometry.get("boundingBox") or [None, None, None]

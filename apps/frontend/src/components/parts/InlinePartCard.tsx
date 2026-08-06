@@ -472,7 +472,7 @@ export function InlinePartCard({
   const selectedMaterial = materials.find((m) => m.id === materialId);
   const density = selectedMaterial?.density ?? 1.24;
   const volumeCm3 = volumeMm3 ? volumeMm3 / 1000 : 0;
-  const mass = slicerResult?.slicer.filamentGrams ?? slicer?.filamentGrams ?? (volumeCm3 * density);
+  const mass = slicerResult?.slicer?.filamentGrams ?? slicer?.filamentGrams ?? (volumeCm3 * density);
 
   // The 3D viewer/thumbnail must show exactly what's actually being
   // priced — never DFM's passive recommendation ahead of it being
@@ -1313,7 +1313,17 @@ export function InlinePartCard({
                   )}
 
                   {/* Slicer estimates */}
-                  {slicerResult ? (
+                  {/* Gated on slicerResult.slicer specifically, not just
+                      slicerResult — every access below reads slicerResult.
+                      slicer.X with no further guard. The backend contract
+                      guarantees .slicer/.geometry both exist on any real
+                      200, but this is the cheap belt-and-suspenders fix
+                      for the exact crash a gap in that guarantee caused
+                      live 2026-08-06 (TypeError: Cannot read properties
+                      of undefined, reading 'filamentGrams') — one bad
+                      response should show the amber "Instant Estimate"
+                      fallback state below, not crash the whole card. */}
+                  {slicerResult?.slicer ? (
                     <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
