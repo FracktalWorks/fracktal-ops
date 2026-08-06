@@ -249,3 +249,20 @@ afterwards.
   which are committed) — a missing `DATABASE_URL` etc. will make `backend`
   fail to boot even though `uv run uvicorn` appears to start. Check job
   output with `Receive-Job -Name dev-<service>` for the actual error.
+- **`apps/backend` DB-backed routes (`/api/admin/*`, `/api/infill/`,
+  `/api/precision/`, ...) all 500 with a connection error on Windows**
+  (seen as `WinError 4551`-style failures, #91): `prisma-client-py`
+  downloads an unsigned query-engine binary to
+  `~/.cache/prisma-python/binaries/<version>/.../query-engine-windows.exe`
+  and spawns it as a subprocess on every DB connection — a locked-down
+  Windows machine (corporate WDAC/AppLocker policy) will silently block
+  that exe from running since it's unsigned and freshly written outside
+  `Program Files`. Not reproducible on every machine — it depends entirely
+  on that machine's local security policy, so "works for me" from a
+  teammate on the same code doesn't mean anything's wrong with the repo.
+  Fix is machine-side, not code-side: get the exact path above (or the
+  whole `binaries/` cache directory) allowlisted in whatever's blocking it
+  — ask IT for a WDAC/AppLocker exception if it's a managed machine. If
+  you can't get an exception, developing inside WSL2 sidesteps this
+  category of block entirely (Windows Application Control doesn't apply
+  inside the Linux subsystem).
