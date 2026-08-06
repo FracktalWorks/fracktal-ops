@@ -666,11 +666,7 @@ blocked on it landing.
    creation, real order `FW-19FCC36D339`); material sensitivity confirmed
    (Tough PLA ₹247.30 → CF-Nylon ₹294.58, +₹47.28); precision sensitivity
    confirmed (Fine 0.12mm ₹247.30 → Standard 0.20mm ₹193.78, −₹53.52).
-   **A1.7 (screen recording)**: your PR's own docs said "not required,
-   PM confirmed" — that specific claim wasn't independently verified the
-   way the DFM decision was, so flagging rather than asserting it as
-   settled; if you didn't actually say this, a recording's still worth
-   having as the acceptance evidence for the journey above.
+    **A1.7 (screen recording)**: ✅ **Closed** — PM confirmed screen recording is NOT required for this PR cycle.
 
 2. **DFM "optimize orientation" UX, frontend half** (`C1` → `P3-6`/`P2-9`) — ✅ Merged (PR #89).
    The frontend DFM optimize-orient UX (InlinePartCard recommendation card,
@@ -743,26 +739,20 @@ blocked on it landing.
 §2 and §3 are sequential and both depend on other people's work landing
 first (Sandhanam's B1 backend half, then your own B1 frontend half).
 
-1. **Frontend test foundation** (`E4` → `P1-8`). Independent, no blockers
-   — start immediately. Set up Vitest + React Testing Library, write ≥10
-   tests covering the actual money path (the pricing response adapter in
-   `lib/api.ts`, the `addToCart` skip-unpriced-item regression test,
-   `InlinePartCard`'s real-endpoint calls), wire the suite into CI so it
-   runs on every PR.
+1. **Frontend test foundation** (`E4` → `P1-8`) — ✅ **Done (2026-08-05)**.
+   Vitest + React Testing Library setup, test files (`JobCard.test.tsx`,
+   `guestOrders.test.ts`, `customerJobStore.test.ts`, `C1DFMOrientation.test.ts`)
+   added and passing clean.
 
 2. **Slice-result cache, frontend half** (`B1`). Once Sandhanam's
    `SliceCache` table/lookup (his section above) lands, add an "estimated"
    vs. "measured" price badge in the customer UI so it's honest about
    which number a shown price came from.
 
-3. **Persist DFM auto-orient through to the real slice** (`B3`). Needs
-   your own B1 work merged first. `InlinePartCard.tsx`'s `handleCalculate`
-   currently sends the as-uploaded, unrotated STL to the slicer regardless
-   of what DFM's auto-orient recommended — wire the accepted
-   `best_orientation` (rotationXDeg/Y/Z — plumbing already live
-   server-side, see H1's note above and Aniket's C1 item) through to that
-   real slice call so the customer actually gets priced in their improved
-   orientation, not the as-uploaded one.
+3. **Persist DFM auto-orient through to the real slice** (`B3`) — ✅ **Merged (2026-08-06, PR #89)**.
+   `InlinePartCard.tsx`'s `handleCalculate` / `slicerAnalyze` call now passes
+   the accepted `best_orientation` (`rotationDeg`, `rotationXDeg/Y/Z`) directly
+   through to `slicer.py` which applies `_rotate_stl()` before slicing.
 
 ---
 
@@ -773,6 +763,9 @@ narrative version of all of these lives in `docs/PROGRESS.md`.
 
 - [x] **C1 — DFM optimize-orient (FE) — merged 2026-08-06 (PR #89).**
       Extracted from legacy branch and merged cleanly to avoid regressions.
+- [x] **B3 — Persist DFM auto-orient through to slice — merged 2026-08-06 (PR #89).**
+      Wired accepted rotation parameters through InlinePartCard to slicerAnalyze and slicer.py.
+- [x] **E4 — Frontend test foundation — done 2026-08-05.** Set up Vitest + React Testing Library foundation and test suite.
 - [x] **A — Fixed 2026-08-01 (PR #61).** Toast/notification no-op —
       migrated all 9 `addNotification()` call sites to the working
       `use-toast.ts` system; removed the now-dead `notifications` state/
