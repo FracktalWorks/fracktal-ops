@@ -5,7 +5,7 @@ import {
   ArrowLeft, Package, IndianRupee,
   Loader2, AlertCircle
 } from "lucide-react";
-import { getAuthHeaders } from "@/lib/api";
+import { getAuthHeaders, sendQuote } from "@/lib/api";
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || "http://localhost:8001";
 
@@ -17,6 +17,8 @@ interface QuoteItem {
   taxAmount: number;
   shippingPrice: number;
   createdAt: string;
+  status: string;
+  statusUpdatedAt: string | null;
   material: { name: string } | null;
   process: { name: string } | null;
   machine: { name: string } | null;
@@ -44,6 +46,7 @@ export default function InternalQuoteDetail() {
   const [item, setItem] = useState<QuoteItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
   const fetchQuoteItem = async () => {
     if (!id) return;
@@ -66,6 +69,19 @@ export default function InternalQuoteDetail() {
   useEffect(() => {
     fetchQuoteItem();
   }, [id]);
+
+  const handleSend = async () => {
+    if (!item?.id) return;
+    try {
+      setSending(true);
+      await sendQuote(item.id);
+      await fetchQuoteItem(); // reload to get updated status
+    } catch (err: any) {
+      alert(`Failed to send quote: ${err.message || 'Unknown error'}`);
+    } finally {
+      setSending(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -104,13 +120,36 @@ export default function InternalQuoteDetail() {
               <FileText className="h-5 w-5 text-primary" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-foreground font-mono">
-                QI-{item.id.slice(0, 8).toUpperCase()}
-              </h1>
+              <div className="flex items-center gap-3">
+                <h1 className="text-2xl font-bold text-foreground font-mono">
+                  QI-{item.id.slice(0, 8).toUpperCase()}
+                </h1>
+                <span className={`px-2 py-1 text-xs font-semibold rounded-full ${
+                  item.status === 'draft' ? 'bg-gray-500/20 text-gray-400' :
+                  item.status === 'sent' ? 'bg-blue-500/20 text-blue-400' :
+                  item.status === 'accepted' ? 'bg-green-500/20 text-green-400' :
+                  'bg-red-500/20 text-red-400'
+                }`}>
+                  {item.status.toUpperCase()}
+                </span>
+              </div>
               <p className="text-sm text-muted-foreground">
                 Created { new Date(item.createdAt).toLocaleDateString() }
+                {item.statusUpdatedAt && ` • Status updated ${new Date(item.statusUpdatedAt).toLocaleDateString()}`}
               </p>
             </div>
+          </div>
+          <div>
+            {item.status === 'draft' && (
+              <button 
+                className="btn-primary flex items-center gap-2"
+                onClick={handleSend}
+                disabled={sending}
+              >
+                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                {sending ? "Sending..." : "Send to Customer"}
+              </button>
+            )}
           </div>
         </div>
       </div>

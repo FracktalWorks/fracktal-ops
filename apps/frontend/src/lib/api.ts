@@ -266,6 +266,24 @@ export const confirmOrder = async (payload: any): Promise<any> => {
   return response.data;
 };
 
+// ── Quote Status ──────────────────────────────────────────────────────────
+
+export const getQuote = async (quoteId: string): Promise<any> => {
+  const response = await apiClient.get(`/quotes/${quoteId}`);
+  return response.data;
+};
+
+export const sendQuote = async (quoteId: string): Promise<any> => {
+  const response = await apiClient.post(`/quotes/${quoteId}/send`);
+  return response.data;
+};
+
+export const updateQuoteStatus = async (quoteId: string, status: 'accepted' | 'rejected'): Promise<any> => {
+  const response = await apiClient.patch(`/quotes/${quoteId}/status`, { status });
+  return response.data;
+};
+
+
 // ── DFM Service ───────────────────────────────────────────────────────────
 
 export interface DFMOverhangResult {
