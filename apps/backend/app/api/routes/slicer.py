@@ -40,21 +40,35 @@ async def analyze_slicer(
     cached = await db.slicecache.find_unique(where={"cacheKey": cache_key})
     if cached:
         logger.info(f"Slice cache hit for key {cache_key[:8]}...")
-        # Reconstruct response to match slicer-service output
+        # Reconstruct the response in the SAME shape a cache miss returns
+        # (AnalyzeResponse{geometry, slicer} — apps/slicer-service/models.py)
+        # — a flat, ungeometried shape here previously broke every
+        # downstream consumer of a cache hit (they read analysis.geometry/
+        # analysis.slicer, which didn't exist on that shape at all).
         return {
             "cached": True,
-            "printTimeSeconds": cached.printTimeSeconds,
-            "filamentGrams": cached.filamentGrams,
-            "filamentMeters": cached.filamentMeters,
-            "filamentVolumeMm3": cached.filamentVolumeMm3,
-            "layers": cached.layers,
-            "supportVolumeMm3": cached.supportVolumeMm3,
-            "infillVolumeMm3": cached.infillVolumeMm3,
-            "shellVolumeMm3": cached.shellVolumeMm3,
-            "wallTimeS": cached.wallTimeS,
-            "infillTimeS": cached.infillTimeS,
-            "supportTimeS": cached.supportTimeS,
-            "skirtTimeS": cached.skirtTimeS,
+            "geometry": {
+                "volumeMm3": cached.volumeMm3,
+                "surfaceAreaMm2": cached.surfaceAreaMm2,
+                "boundingBox": [cached.boundingBoxX, cached.boundingBoxY, cached.boundingBoxZ],
+                "triangleCount": cached.triangleCount,
+                "isManifold": cached.isManifold,
+            },
+            "slicer": {
+                "printTimeSeconds": cached.printTimeSeconds,
+                "filamentGrams": cached.filamentGrams,
+                "filamentMeters": cached.filamentMeters,
+                "filamentVolumeMm3": cached.filamentVolumeMm3,
+                "massGrams": cached.filamentGrams,
+                "layers": cached.layers,
+                "supportVolumeMm3": cached.supportVolumeMm3,
+                "infillVolumeMm3": cached.infillVolumeMm3,
+                "shellVolumeMm3": cached.shellVolumeMm3,
+                "wallTimeS": cached.wallTimeS,
+                "infillTimeS": cached.infillTimeS,
+                "supportTimeS": cached.supportTimeS,
+                "skirtTimeS": cached.skirtTimeS,
+            },
         }
         
     # Cache miss: proxy to slicer-service
@@ -77,24 +91,53 @@ async def analyze_slicer(
         logger.exception("Failed to connect to slicer-service")
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Could not connect to slicer: {str(e)}")
         
-    # Save to cache
+    # Save to cache. slicer_result is the raw AnalyzeResponse from
+    # slicer-service — {"geometry": {...}, "slicer": {...}} — NOT a flat
+    # dict, so every field below must be read from the right sub-object.
+    # (Previously read slicer_result.get(key) directly, which always hit
+    # the per-call default since none of these keys exist at the top
+    # level — every cached row silently stored zeros regardless of the
+    # real slice result, until this fix.)
+    geometry = slicer_result.get("geometry") or {}
+    slicer_stats = slicer_result.get("slicer") or {}
+    if not geometry and not slicer_stats:
+        # slicer-service returned something that isn't a real
+        # AnalyzeResponse (empty/malformed body reaching this point despite
+        # a 200) — don't cache a poisoned zero-value row that every future
+        # identical request would silently replay forever.
+        logger.error(
+            f"Slicer response for cache key {cache_key[:8]} had neither "
+            f"'geometry' nor 'slicer' — skipping cache write. Raw keys: "
+            f"{list(slicer_result.keys())!r}"
+        )
+        slicer_result["cached"] = False
+        return slicer_result
+
     try:
+        bounding_box = geometry.get("boundingBox") or [None, None, None]
         cache_data: types.SliceCacheCreateInput = {
             "cacheKey": cache_key,
             "fileHash": file_hash,
             "configJson": Json(config_params),
-            "printTimeSeconds": slicer_result.get("printTimeSeconds", 0.0),
-            "filamentGrams": slicer_result.get("filamentGrams", 0.0),
-            "filamentMeters": slicer_result.get("filamentMeters", 0.0),
-            "filamentVolumeMm3": slicer_result.get("filamentVolumeMm3", 0.0),
-            "layers": slicer_result.get("layers", 0),
-            "supportVolumeMm3": slicer_result.get("supportVolumeMm3", 0.0),
-            "infillVolumeMm3": slicer_result.get("infillVolumeMm3", 0.0),
-            "shellVolumeMm3": slicer_result.get("shellVolumeMm3", 0.0),
-            "wallTimeS": slicer_result.get("wallTimeS", 0.0),
-            "infillTimeS": slicer_result.get("infillTimeS", 0.0),
-            "supportTimeS": slicer_result.get("supportTimeS", 0.0),
-            "skirtTimeS": slicer_result.get("skirtTimeS", 0.0),
+            "volumeMm3": geometry.get("volumeMm3"),
+            "surfaceAreaMm2": geometry.get("surfaceAreaMm2"),
+            "boundingBoxX": bounding_box[0] if len(bounding_box) > 0 else None,
+            "boundingBoxY": bounding_box[1] if len(bounding_box) > 1 else None,
+            "boundingBoxZ": bounding_box[2] if len(bounding_box) > 2 else None,
+            "triangleCount": geometry.get("triangleCount"),
+            "isManifold": geometry.get("isManifold"),
+            "printTimeSeconds": slicer_stats.get("printTimeSeconds", 0.0),
+            "filamentGrams": slicer_stats.get("filamentGrams", 0.0),
+            "filamentMeters": slicer_stats.get("filamentMeters", 0.0),
+            "filamentVolumeMm3": slicer_stats.get("filamentVolumeMm3", 0.0),
+            "layers": slicer_stats.get("layers", 0),
+            "supportVolumeMm3": slicer_stats.get("supportVolumeMm3", 0.0),
+            "infillVolumeMm3": slicer_stats.get("infillVolumeMm3", 0.0),
+            "shellVolumeMm3": slicer_stats.get("shellVolumeMm3", 0.0),
+            "wallTimeS": slicer_stats.get("wallTimeS", 0.0),
+            "infillTimeS": slicer_stats.get("infillTimeS", 0.0),
+            "supportTimeS": slicer_stats.get("supportTimeS", 0.0),
+            "skirtTimeS": slicer_stats.get("skirtTimeS", 0.0),
         }
         await db.slicecache.create(data=cache_data)
     except Exception as e:
