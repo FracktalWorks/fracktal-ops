@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye } from 'lucide-react';
+import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye, Zap } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import {
@@ -539,9 +539,8 @@ export function InlinePartCard({
       }
 
       // Real slice: sends the actual file at the selected config (material
-      // temps/density via materialKey, layer height, infill, support) to
-      // CuraEngine via slicer-service, so print time/mass reflect this
-      // specific part rather than a fixed placeholder.
+      // temps/density via materialKey, layer height, infill, support, and DFM
+      // auto-orient rotation angles) to CuraEngine via slicer-service.
       const analysis = await slicerAnalyze({
         file: fileToAnalyze,
         infillPercent,
@@ -549,6 +548,9 @@ export function InlinePartCard({
         qualityType: resolvedQualityType,
         supportEnabled: true,
         materialKey: selectedMaterial?.name,
+        rotationXDeg: gatedRotationDeg ? gatedRotationDeg[0] : undefined,
+        rotationYDeg: gatedRotationDeg ? gatedRotationDeg[1] : undefined,
+        rotationZDeg: gatedRotationDeg ? gatedRotationDeg[2] : undefined,
       });
 
       setSlicerResult(analysis);
@@ -1195,9 +1197,22 @@ export function InlinePartCard({
                   {/* Slicer estimates */}
                   {slicerResult ? (
                     <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
-                      <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
-                        <Sparkles className="h-4 w-4 text-primary" />
-                        Slicer Estimates
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
+                          <Sparkles className="h-4 w-4 text-primary" />
+                          Slicer Estimates
+                        </div>
+                        {slicerResult.cached ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
+                            <Zap className="h-3 w-3 text-emerald-400" />
+                            Cached Slice
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center gap-1">
+                            <Check className="h-3 w-3 text-blue-400" />
+                            Measured (Slice)
+                          </span>
+                        )}
                       </div>
                       <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-border/40">
                         <div className="flex items-center gap-2 text-muted-foreground">
@@ -1392,7 +1407,26 @@ export function InlinePartCard({
                       : 'bg-secondary/40'
                   )}
                 >
-                  <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
+                    {slicerResult ? (
+                      slicerResult.cached ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
+                          <Zap className="h-3 w-3" />
+                          Cached Slice
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center gap-1">
+                          <Check className="h-3 w-3" />
+                          Measured (Slice)
+                        </span>
+                      )
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                        Instant Estimate
+                      </span>
+                    )}
+                  </div>
                   <div className="flex items-end gap-3 mt-0.5">
                     <span className="font-mono text-[28px] leading-none font-semibold tracking-tight text-foreground">
                       ₹{animatedTotal.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
