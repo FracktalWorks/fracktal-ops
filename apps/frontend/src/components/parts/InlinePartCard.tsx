@@ -228,6 +228,7 @@ export function InlinePartCard({
   useEffect(() => {
     if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation) {
       setAppliedOrientation(recommendedOrientation);
+      setCalcResult(null); // Mark price for re-calculation/re-slicing
     }
   }, [recommendedOrientation, orientationMode]);
 

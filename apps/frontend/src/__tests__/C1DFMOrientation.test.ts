@@ -1,3 +1,4 @@
+import { describe, it } from 'vitest';
 import {
   DEFAULT_ORIENTATION_MODE,
   resolveRecommendedOrientation,
@@ -66,3 +67,11 @@ export function runC1OrientationTests() {
 
   console.log('✅ ALL C1 DFM ORIENTATION TESTS PASSED 100%!');
 }
+
+describe('C1 DFM Orientation (extracted test)', () => {
+  it('runs the C1 orientation assertions', () => {
+    runC1OrientationTests();
+  });
+});
+
+
