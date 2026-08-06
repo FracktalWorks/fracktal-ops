@@ -450,7 +450,7 @@ class TestResolvedConfigOverrides(unittest.TestCase):
         base = calculate_price(make_process_payload("sls"))
         tuned = make_process_payload("sls")
         tuned["resolvedConfig"] = {"settings": {}, "processParams": {
-            "sls": {"machine_cost_per_hour": 4000.0}}}
+            "sls": [{"key": "machine_cost_per_hour", "value": 4000.0, "processId": None}]}}
         result = calculate_price(tuned)
         self.assertGreater(result["break_down"]["machineTime_price"],
                            base["break_down"]["machineTime_price"] * 5)

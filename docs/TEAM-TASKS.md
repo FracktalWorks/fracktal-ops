@@ -438,14 +438,25 @@ no assignee, no started work, nothing.
   a separate, bigger gap, not fixed here — so this on-demand detailed
   report can now show a genuinely more accurate number than the quick
   score above it, not necessarily the same one. `tsc -b` clean.
-- **P2-12 (remaining scope) · Admin pricing console.** What exists today
-  (Admin → Pricing Engine, the tabs you were just looking at) is a real
-  start, but the spec'd target — tabs generated dynamically from
-  `ProcessParameter` rows (so a 6th technology is a data migration, not a
-  frontend project), impact preview before saving, one-click audit
-  revert — isn't built. This is also the thing that prompted the "why
-  isn't Processes structurally under Pricing Engine" question — worth
-  reading together with that conversation.
+- [x] **P2-12 (structural half) — fixed 2026-08-05, PR #88.** The "why
+  isn't Processes structurally under Pricing Engine" disconnect is
+  closed: `AdminEngine.tsx`'s tabs now come from the real `Process`
+  table (one tab per row, not a hardcoded 7-family array), each with an
+  inline-editable identity header and "+ Add Process" on the page;
+  `AdminProcesses.tsx` retired. Also fixed the actual bug this was
+  masking — `pricing.py` only populated `resolvedProcess` when a
+  `processId` was explicitly passed, and no real caller has a process
+  picker, so `Process.multiplier` never reached a real quote regardless
+  of what Admin showed. Schema gained a nullable `processId` FK on
+  `ProcessParameter`/`DfmRule`/`PostProcessingCharge` (additive
+  migration) so two processes sharing a family can diverge, with a new
+  precedence tier in `config.py` (process-specific > family-wide >
+  global). Verified live end-to-end (multiplier edit → real quote moved
+  by the exact expected factor; process-specific override confirmed to
+  win over family default) plus 62/62 backend tests. **Still open** (the
+  remaining, unstarted scope): impact preview before saving, one-click
+  audit revert, and per-process quality-profile generation — none of
+  that was in the structural-fix scope Pavan confirmed for this pass.
 
 ### Phase 3/4 — expected to be unowned, listed for completeness only
 

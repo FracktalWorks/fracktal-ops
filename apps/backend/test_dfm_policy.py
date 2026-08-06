@@ -9,7 +9,7 @@ Both are exercised as pure functions against synthetic config dicts — no DB.
 import unittest
 from unittest.mock import patch
 
-from app.services.config import dfm_rules_for
+from app.services.config import dfm_rules_for, process_params_for
 from app.services.dfm_policy import evaluate, _check_violated
 
 
@@ -70,6 +70,66 @@ class TestDfmRulesFor(unittest.TestCase):
         })
         resolved = {r["check"]: r for r in dfm_rules_for(config, "fdm")}
         self.assertEqual(resolved["overhang"]["threshold"], 50.0)
+
+    def test_process_specific_rule_overrides_family_rule(self):
+        """Two Process rows sharing a family (e.g. two SLA machines) must be
+        able to diverge — a processId-scoped row wins over the family-wide
+        default, same shape as the pre-existing material override."""
+        config = make_config({
+            "sla": [
+                {"check": "thin_wall", "threshold": 0.4, "action": "warn", "severity": "warning", "materialId": None, "processId": None, "updatedAt": 1},
+                {"check": "thin_wall", "threshold": 0.6, "action": "block", "severity": "critical", "materialId": None, "processId": "proc-sla-2", "updatedAt": 2},
+            ],
+        })
+        resolved = {r["check"]: r for r in dfm_rules_for(config, "sla", process_id="proc-sla-2")}
+        self.assertEqual(resolved["thin_wall"]["threshold"], 0.6)
+        self.assertEqual(resolved["thin_wall"]["action"], "block")
+
+    def test_process_without_specific_rule_falls_back_to_family(self):
+        config = make_config({
+            "sla": [
+                {"check": "thin_wall", "threshold": 0.4, "action": "warn", "severity": "warning", "materialId": None, "processId": None, "updatedAt": 1},
+                {"check": "thin_wall", "threshold": 0.6, "action": "block", "severity": "critical", "materialId": None, "processId": "proc-sla-2", "updatedAt": 2},
+            ],
+        })
+        # A different process (proc-sla-1) has no specific row -> family fallback.
+        resolved = {r["check"]: r for r in dfm_rules_for(config, "sla", process_id="proc-sla-1")}
+        self.assertEqual(resolved["thin_wall"]["threshold"], 0.4)
+
+    def test_process_and_material_specific_rule_is_most_specific(self):
+        config = make_config({
+            "sla": [
+                {"check": "thin_wall", "threshold": 0.4, "action": "warn", "severity": "warning", "materialId": None, "processId": None, "updatedAt": 1},
+                {"check": "thin_wall", "threshold": 0.5, "action": "warn", "severity": "warning", "materialId": "mat-resin", "processId": None, "updatedAt": 2},
+                {"check": "thin_wall", "threshold": 0.6, "action": "block", "severity": "critical", "materialId": None, "processId": "proc-sla-2", "updatedAt": 3},
+                {"check": "thin_wall", "threshold": 0.8, "action": "block", "severity": "critical", "materialId": "mat-resin", "processId": "proc-sla-2", "updatedAt": 4},
+            ],
+        })
+        resolved = {r["check"]: r for r in dfm_rules_for(config, "sla", material_id="mat-resin", process_id="proc-sla-2")}
+        self.assertEqual(resolved["thin_wall"]["threshold"], 0.8)
+
+
+class TestProcessParamsFor(unittest.TestCase):
+    def test_process_specific_param_overrides_family_default(self):
+        config = {"processParams": {"sla": [
+            {"key": "machine_cost_per_hour", "value": 2000.0, "processId": None, "updatedAt": 1},
+            {"key": "machine_cost_per_hour", "value": 4000.0, "processId": "proc-sla-2", "updatedAt": 2},
+        ]}}
+        self.assertEqual(process_params_for(config, "sla", process_id="proc-sla-2")["machine_cost_per_hour"], 4000.0)
+
+    def test_process_without_override_falls_back_to_family_default(self):
+        config = {"processParams": {"sla": [
+            {"key": "machine_cost_per_hour", "value": 2000.0, "processId": None, "updatedAt": 1},
+            {"key": "machine_cost_per_hour", "value": 4000.0, "processId": "proc-sla-2", "updatedAt": 2},
+        ]}}
+        self.assertEqual(process_params_for(config, "sla", process_id="proc-sla-1")["machine_cost_per_hour"], 2000.0)
+
+    def test_no_process_id_returns_family_default_only(self):
+        config = {"processParams": {"sla": [
+            {"key": "machine_cost_per_hour", "value": 2000.0, "processId": None, "updatedAt": 1},
+            {"key": "machine_cost_per_hour", "value": 4000.0, "processId": "proc-sla-2", "updatedAt": 2},
+        ]}}
+        self.assertEqual(process_params_for(config, "sla")["machine_cost_per_hour"], 2000.0)
 
 
 class TestCheckViolated(unittest.TestCase):

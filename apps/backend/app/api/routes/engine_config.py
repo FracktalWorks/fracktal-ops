@@ -32,6 +32,10 @@ class DfmRuleCreate(BaseModel):
     # sentinel — a real nullable enum makes an unrecognized family a 422
     # instead of a silently-accepted typo).
     processFamily: Optional[ProcessFamily] = None
+    # None = family-wide (or global, if processFamily is also None); set to
+    # scope this rule to one specific Process row instead of its whole
+    # family — see config.py::dfm_rules_for's process tier.
+    processId: Optional[str] = None
     check: str                          # "thin_wall" | "manifold" | "overhang" | "support_burn" | "oversize"
     threshold: Optional[float] = None
     severity: str                       # info | warning | critical
@@ -48,9 +52,50 @@ class DfmRuleUpdate(BaseModel):
     isActive: Optional[bool] = None
 
 
+class ProcessParameterCreate(BaseModel):
+    processFamily: Optional[ProcessFamily] = None
+    # None = family-wide default; set to scope this parameter to one
+    # specific Process row — see config.py::process_params_for.
+    processId: Optional[str] = None
+    key: str
+    value: float
+    unit: Optional[str] = None
+    minValue: Optional[float] = None
+    maxValue: Optional[float] = None
+    description: str
+
+
+class ChargeCreate(BaseModel):
+    name: str
+    processFamily: Optional[ProcessFamily] = None
+    processId: Optional[str] = None
+    trigger: str                        # "oversize_split" | "dfm_rule" | "manual"
+    chargeType: str                     # "flat" | "per_seam" | "per_cm2" | "per_hour"
+    amount: float
+    description: Optional[str] = None
+
+
 class ChargeUpdate(BaseModel):
     amount: Optional[float] = None
     isActive: Optional[bool] = None
+
+
+async def _resolve_process_family(process_id: Optional[str], given_family: Optional[ProcessFamily]) -> Optional[ProcessFamily]:
+    """A row scoped to a specific Process must live in that process's own
+    family bucket, or config.py's family-first lookup will never find it.
+    Auto-fills processFamily from the Process row when omitted; rejects a
+    mismatch rather than silently overriding what the admin typed."""
+    if not process_id:
+        return given_family
+    process = await db.process.find_unique(where={"id": process_id})
+    if not process:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown process '{process_id}'")
+    if given_family is not None and given_family != process.family:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"processFamily '{given_family}' does not match process '{process.name}''s own family '{process.family}'",
+        )
+    return process.family
 
 
 _VALID_ACTIONS = {"pass", "warn", "surcharge", "consult", "block"}
@@ -106,11 +151,45 @@ async def update_setting(key: str, body: ValueUpdate):
 # ── Process parameters ───────────────────────────────────────────────────────
 
 @router.get("/process-parameters")
-async def list_process_parameters(processFamily: Optional[ProcessFamily] = None):
-    where = {"processFamily": processFamily} if processFamily else None
+async def list_process_parameters(processFamily: Optional[ProcessFamily] = None, processId: Optional[str] = None):
+    where: dict = {}
+    if processFamily:
+        where["processFamily"] = processFamily
+    if processId:
+        where["processId"] = processId
     rows = await db.processparameter.find_many(
-        where=where, order=[{"processFamily": "asc"}, {"key": "asc"}]) # type: ignore
+        where=where or None, order=[{"processFamily": "asc"}, {"key": "asc"}])
     return {"parameters": rows}
+
+
+async def _assert_no_duplicate_parameter(process_family: Optional[ProcessFamily], process_id: Optional[str], key: str, exclude_id: Optional[str] = None):
+    """Same app-layer guard as _assert_no_duplicate_rule — the DB unique
+    constraint can't stop two processId=NULL rows for the same
+    family+key (NULLs are distinct in SQL), so enforce "at most one" here."""
+    existing = await db.processparameter.find_many(where={"processFamily": process_family, "processId": process_id, "key": key})
+    existing = [r for r in existing if r.id != exclude_id]
+    if existing:
+        scope = f"process {process_id}" if process_id else "the whole family (no process override)"
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"A parameter for {process_family}/{key}/{scope} already exists — edit it instead of creating a duplicate.",
+        )
+
+
+@router.post("/process-parameters", status_code=status.HTTP_201_CREATED)
+async def create_process_parameter(body: ProcessParameterCreate):
+    family = await _resolve_process_family(body.processId, body.processFamily)
+    _require_finite(body.value, body.key)
+    if body.minValue is not None:
+        _require_finite(body.minValue, f"{body.key}.minValue")
+    if body.maxValue is not None:
+        _require_finite(body.maxValue, f"{body.key}.maxValue")
+    await _assert_no_duplicate_parameter(family, body.processId, body.key)
+    data = body.model_dump(exclude_none=False)
+    data["processFamily"] = family
+    created = await db.processparameter.create(data=data)
+    engine_config.invalidate()
+    return {"parameter": created}
 
 
 @router.patch("/process-parameters/{param_id}")
@@ -127,25 +206,28 @@ async def update_process_parameter(param_id: str, body: ValueUpdate):
 # ── DFM rules ────────────────────────────────────────────────────────────────
 
 @router.get("/dfm-rules")
-async def list_dfm_rules():
+async def list_dfm_rules(processId: Optional[str] = None):
+    where = {"processId": processId} if processId else None
     rows = await db.dfmrule.find_many(
-        order=[{"processFamily": "asc"}, {"check": "asc"}], # type: ignore
+        where=where,
+        order=[{"processFamily": "asc"}, {"check": "asc"}],
         include={"material": True},
     )
     return {"rules": rows}
 
 
-async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], check: str, material_id: Optional[str], exclude_id: Optional[str] = None):
+async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], process_id: Optional[str], check: str, material_id: Optional[str], exclude_id: Optional[str] = None):
     """App-layer guard for the documented DB gap: the unique constraint
     can't stop two materialId=NULL rows for the same family+check (standard
     SQL treats NULLs as distinct), so enforce "at most one" here instead."""
-    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "check": check, "materialId": material_id}) # type: ignore
+    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "processId": process_id, "check": check, "materialId": material_id})
     existing = [r for r in existing if r.id != exclude_id]
     if existing:
         scope = f"material {material_id}" if material_id else "all materials (no material override)"
+        proc_scope = f"process {process_id}" if process_id else "the whole family"
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"A rule for {process_family}/{check}/{scope} already exists — edit it instead of creating a duplicate.",
+            f"A rule for {process_family}/{proc_scope}/{check}/{scope} already exists — edit it instead of creating a duplicate.",
         )
 
 
@@ -164,10 +246,13 @@ async def create_dfm_rule(body: DfmRuleCreate):
         if not material:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{body.materialId}'")
 
-    await _assert_no_duplicate_rule(body.processFamily, body.check, body.materialId)
+    family = await _resolve_process_family(body.processId, body.processFamily)
+    await _assert_no_duplicate_rule(family, body.processId, body.check, body.materialId)
 
+    data = body.model_dump(exclude_none=False)
+    data["processFamily"] = family
     created = await db.dfmrule.create(
-        data=body.model_dump(exclude_none=False), # type: ignore
+        data=data,
         include={"material": True},
     )
     engine_config.invalidate()
@@ -196,7 +281,7 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
             material = await db.material.find_unique(where={"id": data["materialId"]})
             if not material:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{data['materialId']}'")
-        await _assert_no_duplicate_rule(row.processFamily, row.check, data["materialId"], exclude_id=rule_id)
+        await _assert_no_duplicate_rule(row.processFamily, row.processId, row.check, data["materialId"], exclude_id=rule_id)
     updated = await db.dfmrule.update(where={"id": rule_id}, data=typing.cast(typing.Any, data), include={"material": True})
     engine_config.invalidate()
     return {"rule": updated}
@@ -205,9 +290,32 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
 # ── Post-processing charges ──────────────────────────────────────────────────
 
 @router.get("/charges")
-async def list_charges():
-    rows = await db.postprocessingcharge.find_many(order={"name": "asc"})
+async def list_charges(processId: Optional[str] = None):
+    where = {"processId": processId} if processId else None
+    rows = await db.postprocessingcharge.find_many(where=where, order={"name": "asc"})
     return {"charges": rows}
+
+
+_VALID_TRIGGERS = {"oversize_split", "dfm_rule", "manual"}
+_VALID_CHARGE_TYPES = {"flat", "per_seam", "per_cm2", "per_hour"}
+
+
+@router.post("/charges", status_code=status.HTTP_201_CREATED)
+async def create_charge(body: ChargeCreate):
+    if body.trigger not in _VALID_TRIGGERS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"trigger must be one of {sorted(_VALID_TRIGGERS)}")
+    if body.chargeType not in _VALID_CHARGE_TYPES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"chargeType must be one of {sorted(_VALID_CHARGE_TYPES)}")
+    _require_finite(body.amount, "amount")
+    if body.amount < 0:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "amount must be >= 0")
+
+    family = await _resolve_process_family(body.processId, body.processFamily)
+    data = body.model_dump(exclude_none=False)
+    data["processFamily"] = family
+    created = await db.postprocessingcharge.create(data=data)
+    engine_config.invalidate()
+    return {"charge": created}
 
 
 @router.patch("/charges/{charge_id}")

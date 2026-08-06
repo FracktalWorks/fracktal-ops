@@ -32,9 +32,16 @@ async def _load() -> dict:
 
     settings = {r.key: r.value for r in settings_rows}
 
-    process_params: dict[str, dict[str, float]] = {}
+    # Bucketed by processFamily, each entry keeping its own row (not just
+    # {key: value}) so a per-Process override (processId set) and the
+    # family-wide default (processId=NULL) can coexist for the same key —
+    # resolved down to a flat dict by process_params_for() below.
+    process_params: dict[str | None, list[dict]] = {}
     for r in param_rows:
-        process_params.setdefault(r.processFamily, {})[r.key] = r.value
+        process_params.setdefault(r.processFamily, []).append({
+            "key": r.key, "value": r.value, "processId": r.processId,
+            "updatedAt": r.updatedAt,
+        })
 
     dfm_rules: dict[str, list] = {}
     for r in rule_rows:
@@ -43,11 +50,13 @@ async def _load() -> dict:
             "severity": r.severity, "action": r.action,
             "surchargeId": r.surchargeId,
             "materialId": r.materialId,
+            "processId": r.processId,
             "updatedAt": r.updatedAt,
         })
 
     charges = [{
         "id": c.id, "name": c.name, "processFamily": c.processFamily,
+        "processId": c.processId,
         "trigger": c.trigger, "chargeType": c.chargeType, "amount": c.amount,
     } for c in charge_rows]
 
@@ -81,19 +90,24 @@ def invalidate() -> None:
     _cache["fetched_at"] = 0.0
 
 
-def dfm_rules_for(config: dict, family: str, material_id: str | None = None) -> list:
+def dfm_rules_for(
+    config: dict, family: str, material_id: str | None = None, process_id: str | None = None,
+) -> list:
     """
     Resolve the effective rule per check, precedence low-to-high:
-      "*" family, no material  →  this family, no material  →  this family,
-      this material.
+      "*" family, no material/process  →  this family, no material/process  →
+      this family+process (no material)  →  this family+material (no process)
+      →  this family+process+material (most specific).
     A later, more-specific row overrides an earlier one for the same check —
     same override-cascade shape as pricing_engine.py's material → process →
-    global fallback.
+    global fallback. The process tier added 2026-08-05 sits one level more
+    specific than family-wide, mirroring the pre-existing material tier —
+    see "Make Process the real top-level entity" plan.
 
-    Ties (e.g. two materialId=NULL rows for the same family+check — possible
-    per the DB constraint's documented NULL-uniqueness gap, see schema.prisma)
-    are broken by `updatedAt`, most recent wins, rather than left to
-    insertion-order chance.
+    Ties (e.g. two materialId=NULL/processId=NULL rows for the same
+    family+check — possible per the DB constraint's documented
+    NULL-uniqueness gap, see schema.prisma) are broken by `updatedAt`, most
+    recent wins, rather than left to insertion-order chance.
     """
     def _apply(rules: dict, rows: list):
         # Sort so that within an equal-specificity group, the most recently
@@ -102,10 +116,37 @@ def dfm_rules_for(config: dict, family: str, material_id: str | None = None) -> 
             rules[r["check"]] = r
 
     rules: dict[str, dict] = {}
+    family_rows = config.get("dfmRules", {}).get(family, [])
     # None-keyed bucket = rules with processFamily=NULL, i.e. applies to every
     # family (was previously a magic "*" string sentinel — see schema.prisma).
-    _apply(rules, [r for r in config.get("dfmRules", {}).get(None, []) if not r.get("materialId")])
-    _apply(rules, [r for r in config.get("dfmRules", {}).get(family, []) if not r.get("materialId")])
+    _apply(rules, [r for r in config.get("dfmRules", {}).get(None, []) if not r.get("materialId") and not r.get("processId")])
+    _apply(rules, [r for r in family_rows if not r.get("materialId") and not r.get("processId")])
+    if process_id:
+        _apply(rules, [r for r in family_rows if r.get("processId") == process_id and not r.get("materialId")])
     if material_id:
-        _apply(rules, [r for r in config.get("dfmRules", {}).get(family, []) if r.get("materialId") == material_id])
+        _apply(rules, [r for r in family_rows if r.get("materialId") == material_id and not r.get("processId")])
+    if process_id and material_id:
+        _apply(rules, [r for r in family_rows if r.get("processId") == process_id and r.get("materialId") == material_id])
     return list(rules.values())
+
+
+def process_params_for(config: dict, family: str, process_id: str | None = None) -> dict[str, float]:
+    """
+    Resolve effective ProcessParameter values per key, precedence low-to-high:
+      this family, no process (family-wide default)  →  this family, this
+      process (per-Process override).
+    Mirrors dfm_rules_for's override-cascade shape, one dimension simpler
+    (no material axis on ProcessParameter). Ties broken by `updatedAt`, most
+    recent wins — same NULL-uniqueness caveat as dfm_rules_for.
+    """
+    values: dict[str, float] = {}
+
+    def _apply(rows: list):
+        for r in sorted(rows, key=lambda r: r.get("updatedAt") or 0):
+            values[r["key"]] = r["value"]
+
+    family_rows = config.get("processParams", {}).get(family, [])
+    _apply([r for r in family_rows if not r.get("processId")])
+    if process_id:
+        _apply([r for r in family_rows if r.get("processId") == process_id])
+    return values

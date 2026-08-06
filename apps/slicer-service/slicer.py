@@ -162,9 +162,9 @@ def slice_object(stl_path: str, config: dict) -> dict:
     # CLI setting — see _rotate_stl()'s docstring for why that setting
     # turned out to be non-functional despite being the documented
     # mechanism. rotated_stl_path is cleaned up in the finally block below.
-    rotation_x = config.get('rotationXDeg') or 0.0
-    rotation_y = config.get('rotationYDeg') or 0.0
-    rotation_z = config.get('rotationZDeg') or 0.0
+    rotation_x = float(config.get('rotationXDeg') or config.get('rotationX') or 0.0)
+    rotation_y = float(config.get('rotationYDeg') or config.get('rotationY') or 0.0)
+    rotation_z = float(config.get('rotationZDeg') or config.get('rotationZ') or 0.0)
     rotated_stl_path = None
     if rotation_x or rotation_y or rotation_z:
         rotated_stl_path = _rotate_stl(stl_path, rotation_x, rotation_y, rotation_z)
