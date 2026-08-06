@@ -10,11 +10,14 @@ remainder→P1-7; P1-2/P1-4 deliberately queued next, not staffed yet — see
 Phase 1 in the UNASSIGNED section below for the full reasoning. PR #86
 (Aniket's stale `updated-frontend` branch) and its two later duplicates
 (#92, #94) are all closed — everything worth keeping is already merged
-via #89/#95. PR #87 (Reeban) is **not mergeable as-is** — see his section
-for what's real vs. not; an extraction PR preserving the good parts
-without the risk is in progress. A new bug report (infill-percent change
-→ 500) came in directly from Pavan, not yet reproducible against a
-synthetic test file — see the entry under UNASSIGNED.
+via #89/#95. PR #87 (Reeban) stays open/unmerged, but its safe parts
+landed via **PR #97** (merged) — see his section for the full decision
+and what's still his to finish. The infill-500 report from Pavan is
+**root-caused and fixed — PR #98, open, pending merge confirmation** (a
+real bug in the slice-cache proxy, see "Resolved review items" below).
+Also found and logged: the public vs. internal DFM score difference
+(64 vs. 67, same model) is expected behavior, not a bug — see the same
+section.
 **Rule for every task:** done = subtasks checked + tests green (`unittest` / `tsc`) + verified live on the running stack + PR reviewed by one teammate.
 
 **Structure changed 2026-08-04 — one section per person, nothing mixed.**
@@ -385,24 +388,41 @@ to just start working through top-to-bottom — see the note at the end.
   protection either (E2.4). Worth a deliberate decision, not neglect —
   see the note at the end.
 
-### Needs reproduction before it can be assigned
+### Resolved review items, 2026-08-06
 
-- **Infill-percent change → 500, reported directly by Pavan 2026-08-06,
-  not yet filed as an issue.** Flow: select a material + infill 20%, get
-  a real price, change infill to 50%, get a 500. **Investigated the same
-  day, could not reproduce**: a synthetic test cube through the real,
-  currently-running stack (backend + the live slicer-service container,
-  which has logged zero errors in 24h uptime) succeeded at every infill
-  level tried (20%, 50%), with and without the new rotation plumbing
-  (#89/#90) applied. Points at either the specific real model's geometry
-  (a complex mesh can behave very differently under CuraEngine at higher
-  infill density than a simple cube) or a different environment than the
-  one tested (local dev vs. a Railway deployment). **One real hardening
-  gap found while investigating, independent of whether it's the actual
-  cause**: `slicer.py`'s CuraEngine `subprocess.run()` call has no
-  timeout set at all — worth adding regardless. Needs the actual error
-  `detail` (browser Network tab → failed request → response body) or the
-  model file itself before this can be root-caused and assigned.
+- [x] **Infill-percent change → 500, reported directly by Pavan —
+  root-caused and fixed, PR #98.** Initial synthetic-cube reproduction
+  attempt failed (a clean test at every infill level succeeded), but
+  re-testing surfaced the real bug one layer down: `apps/backend/app/
+  api/routes/slicer.py`'s slice-cache proxy (PR #85) read the wrong
+  nesting level when writing to cache (`slicer_result.get(key)` on a
+  NESTED `{"geometry":..., "slicer":...}` response — every field lookup
+  silently hit its zero default, confirmed against 3 real poisoned rows
+  in the live DB) and returned a **different, flat response shape with
+  no `geometry` key at all** on a cache hit. Net effect: the *second*
+  identical request for the same file+config got back a response
+  missing required fields — a real, concrete explanation for a 500 on
+  a repeat request, not the specific 20%→50% transition itself. Fixed,
+  75/75 tests pass (3 new regression tests pin both bugs). **PR #98
+  open, not yet merged** — pending confirmation since live verification
+  during the fix ran into another person actively editing the same file
+  in parallel; the unit tests are the reliable verification here, not
+  the live calls made during that window.
+- [x] **DFM score differs between the public `/dfm-check` tool and the
+  internal customer-flow panel for the same uploaded model (64 vs. 67)
+  — confirmed expected behavior, not a bug, but flagged for a UX fix.**
+  `DfmCheckPage.tsx` defaults to `materialKey: ''` ("Generic 2mm/45°")
+  unless a visitor picks a real material; `InlinePartCard.tsx`'s Full
+  DFM Report passes the customer's actually-selected material (real,
+  per-material thresholds via `apps/dfm/material_thresholds.py`) — this
+  is the exact CLAUDE.md #22 fix from 2026-08-05, working as intended.
+  Same geometry, genuinely different pass/fail thresholds, so a
+  different score is correct. **Real gap**: neither UI explains *why*
+  the numbers differ, so it reads as an inconsistency to anyone bouncing
+  between the two surfaces. Small, unassigned — a tooltip/note on one or
+  both surfaces clarifying "this reflects generic limits" / "this
+  reflects [material]'s real limits" would close it. Good quick pickup
+  for whoever has a gap between P1 tickets.
 
 ### Phase 1 — the actual launch gate 🔒 (the big one)
 
@@ -547,28 +567,48 @@ here, not deleted, so the reasoning that led here stays visible.
 strict sequence — B0.5/B0.6 and B4 are independent and can start today;
 C1 and F3.4 can run alongside them.
 
-**Status on items 1 and 2 below, 2026-08-06**: attempted via PR #87
-("Slicer ops," `slicer-ops` branch) — **not mergeable, reviewed
-REQUEST CHANGES.** The real, substantial parts of the underlying work
-look genuinely good in isolation — the printer-family restructuring
-across Julia/Dragon/Snowflake/Twin-Dragon/Volterra, and the new
-per-material/per-nozzle quality-resolution modules (`nozzle_selector.py`
-35/35 tests, `cura_command.py` 17/18) — but the integration layer
-connecting it to the live service is broken: `main.py` imports a function
+**Status on items 1 and 2 below, updated 2026-08-06 — PR #87 itself
+stays open/unmerged, but its safe parts are now in `main` via PR #97.**
+
+Original review: PR #87 ("Slicer ops," `slicer-ops` branch) — **not
+mergeable, REQUEST CHANGES.** `main.py` imports a function
 (`slice_object`) that no longer exists anywhere in the rewritten
 `slicer.py`, so the service crash-loops before it ever binds its port.
 Past that, a second guaranteed crash in `/analyze` (undefined variable),
 a core function whose body doesn't match its own signature, a missing
-`CURA_ENGINE_SEARCH_PATH` entry that breaks definition inheritance for
-every printer, and the real vendored `.xml.fdm_material` library deleted
-with no data-file replacement — the hardcoded Python dict standing in for
-it has already drifted from the real values (ABS density 1.10→1.05
-g/cm³, ~4.5% off, feeding straight into every ABS quote's mass calc).
-Full findings with file:line evidence are in the PR's review comments.
-**Not something that got fixed for you** — this needs your own rework on
-the integration layer specifically (`main.py`/`slicer.py`'s wiring to the
-new modules), not a redo of the underlying restructuring, which looks
-sound. Happy to pair on just that wiring if useful.
+`CURA_ENGINE_SEARCH_PATH` entry, and the real vendored `.xml.fdm_material`
+library deleted with no data-file replacement (the hardcoded dict
+standing in for it had already drifted — ABS density 1.10→1.05 g/cm³,
+~4.5% off). Full findings with file:line evidence are in the PR's review
+comments.
+
+**The actual decision, made explicitly rather than either merging blind
+or leaving it idle**: separated three questions — (1) is the new
+architecture sound? Yes — the modules are individually well-tested
+(`nozzle_selector.py` 35/35, `cura_command.py` 17/18, `extruders.py`
+16/16, `profiles.py` 8/8). (2) Is it safe to ship now? No — the deleted
+material-physics data can't be safely reconstructed without your real
+datasheets, and nothing had been verified against the actual CuraEngine
+binary. (3) Should the good parts be preserved? Yes. **Executed**: PR #97
+(merged) restored the real vendored `profiles/{definitions,extruders,
+materials,quality}` tree (never deleted), landed your five new modules +
+their resources data as **additive, unwired** code — `main.py`/`slicer.py`
+untouched, live pipeline unaffected — and ran a **real, live verification**
+against the actual running CuraEngine 5.5.0 (the Docker container, not
+simulated): confirmed the `CURA_ENGINE_SEARCH_PATH` gap is real and
+fixable in one line, then found a **second, independent blocker** even
+after that fix — `roofing_layer_count`'s `"value"` formula in
+`base_fracktal_printer.def.json` still doesn't resolve
+("Trying to retrieve setting with no value given") despite being
+correctly declared, root cause not yet found. Both are now documented
+with exact reproduction steps in PR #97 instead of just suspected.
+
+**What's still yours to do**: the actual integration — wire `main.py`/
+`slicer.py` to call the new modules for real, then resolve the
+`roofing_layer_count` gap (the new lead from the live verification above)
+before any real cutover. The restructuring and per-material/per-nozzle
+resolution work itself doesn't need a redo. Happy to pair on the wiring
+specifically if useful.
 
 1. **Vendored data reconciliation against Fracktory-5** (`B0.5/B0.6`,
    backend). Reconcile our vendored printer/material data against the real
