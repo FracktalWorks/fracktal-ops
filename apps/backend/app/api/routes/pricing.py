@@ -8,10 +8,11 @@ from app.services.pricing_engine import calculate_price
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
-from app.api.routes.auth import get_current_user_optional
 from prisma.enums import ProcessFamily
 from prisma.types import QuoteLineItemCreateInput
 from typing import Optional, cast
+from app.api.routes.auth import get_current_user_optional
+
 
 router = APIRouter()
 
@@ -58,27 +59,25 @@ class JobConfig(BaseModel):
     quantity: int = Field(default=1, ge=1, le=1000, description="Number of copies")
     machineId: Optional[str] = Field(default=None, description="Machine ID or name — machine cost comes from its costPerHour")
     processId: Optional[str] = Field(default=None, description="Process ID, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting). Defaults to FDM.")
-    rotationXDeg: float = 0.0
-    rotationYDeg: float = 0.0
-    rotationZDeg: float = 0.0
-    supportEnabled: bool = False
+    rotationXDeg: float = Field(default=0.0, description="Rotation X in degrees")
+    rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
+    rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
+    supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
     color: Optional[str] = Field(default=None, description="Color name or hex code")
 
 
 class DfmMeasurements(BaseModel):
     overhang: float = 0.0
-    thin_wall: float = 999.0
+    thin_wall: float = 0.0
     manifold: bool = True
     support_burn: float = 0.0
     oversize: bool = False
-    trapped_volume: Optional[float] = None
-    powder_escape: Optional[float] = None
-    clearance: Optional[float] = None
 
 
 class PriceRequest(BaseModel):
     uploadedFileId: str
     config: JobConfig
+    dfmMeasurements: Optional[DfmMeasurements] = None
     dfmMeasurements: Optional[DfmMeasurements] = None
 
 
@@ -119,10 +118,8 @@ class PriceResponse(BaseModel):
     # break_down.* is unaffected since that shape is untouched.
     processBreakdown: Optional[dict] = None
     dfmVerdict: Optional[str] = None
-    dfmScore: Optional[int] = None
-    geometry: Optional[dict] = None
-    slicer: Optional[dict] = None
-    resolvedMachine: Optional[dict] = None
+    charges: Optional[list] = None
+    fitReport: Optional[list] = None
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -435,70 +432,31 @@ async def calculate_price_endpoint(
         payload["resolvedPrecision"] = resolved_precision
     # DB-configured engine settings + process params (cached; falls back to
     # the engine's code defaults if config is empty/unavailable).
-    payload["resolvedConfig"] = db_config
+    payload["resolvedConfig"] = await engine_config.get_config()
 
     # DFM Rules integration
     dfm_charges = []
     dfm_verdict = None
     dfm_violations = []
     
-    has_measurements = (request.dfmMeasurements is not None) or (dfm_result is not None)
-    if has_measurements:
-        manifold_val = True
-        overhang_val = 0.0
-        thin_wall_val = 999.0
-        support_burn_val = 0.0
-        oversize_val = False
-        trapped_volume_val = 0.0
-        powder_escape_val = 999.0
-        clearance_val = 999.0
-        
-        if request.dfmMeasurements:
-            manifold_val = request.dfmMeasurements.manifold
-            overhang_val = request.dfmMeasurements.overhang
-            thin_wall_val = request.dfmMeasurements.thin_wall
-            support_burn_val = request.dfmMeasurements.support_burn
-            oversize_val = request.dfmMeasurements.oversize
-            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
-                trapped_volume_val = request.dfmMeasurements.trapped_volume
-            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
-                powder_escape_val = request.dfmMeasurements.powder_escape
-            if getattr(request.dfmMeasurements, "clearance", None) is not None:
-                clearance_val = request.dfmMeasurements.clearance
-        
-        if dfm_result:
-            if "manifold" in dfm_result:
-                manifold_val = dfm_result["manifold"].get("is_manifold", True)
-            if "overhang" in dfm_result:
-                overhang_val = dfm_result["overhang"].get("overhang_percentage", 0.0)
-            if "thin_wall" in dfm_result:
-                thin_wall_val = dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0)
-            if "cavity" in dfm_result and dfm_result["cavity"]:
-                trapped_volume_val = dfm_result["cavity"].get("total_trapped_volume_mm3", 0.0)
-                openings = dfm_result["cavity"].get("narrow_openings") or []
-                if openings:
-                    powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
-            if "build_volume" in dfm_result and dfm_result["build_volume"]:
-                oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
-        
+    if request.dfmMeasurements:
         measurements_dict = {
-            "overhang": overhang_val,
-            "thin_wall": thin_wall_val,
-            "manifold": not manifold_val,
-            "support_burn": support_burn_val,
-            "oversize": oversize_val,
-            "trapped_volume": trapped_volume_val,
-            "powder_escape": powder_escape_val,
-            "clearance": clearance_val
+            "overhang": request.dfmMeasurements.overhang,
+            "thin_wall": request.dfmMeasurements.thin_wall,
+            "manifold": not request.dfmMeasurements.manifold, # True means it violates the rule (is not manifold)
+            "support_burn": request.dfmMeasurements.support_burn,
+            "oversize": request.dfmMeasurements.oversize
         }
+        process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
+        mat_id = match.id if match else None
         
-        policy_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
-        dfm_verdict = policy_result["verdict"]
-        dfm_violations = policy_result["violations"]
+        dfm_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
+        dfm_verdict = dfm_result["verdict"]
+        dfm_violations = dfm_result["violations"]
         
-        if policy_result.get("chargeIds"):
+        if dfm_result.get("chargeIds"):
             charges = await db.postprocessingcharge.find_many(
-                where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
+                where={"id": {"in": dfm_result["chargeIds"]}, "isActive": True}
             )
             dfm_charges = [c.model_dump() for c in charges]
             
