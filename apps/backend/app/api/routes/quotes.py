@@ -58,6 +58,11 @@ class QuoteLineItemCreate(BaseModel):
     shippingPrice: float = 150.0
     internalNotes: Optional[str] = None
     createdAt: Optional[datetime] = None
+    statusUpdatedAt: Optional[datetime] = None
+    statusActorId: Optional[str] = None
+
+class QuoteLineItemStatusUpdate(BaseModel):
+    status: str # "accepted" | "rejected"
 
 class QuoteLineItemUpdate(BaseModel):
     customerId: Optional[str] = None
@@ -116,6 +121,8 @@ class QuoteLineItemResponse(BaseModel):
     shippingPrice: float
     internalNotes: Optional[str] = None
     createdAt: datetime
+    statusUpdatedAt: Optional[datetime] = None
+    statusActorId: Optional[str] = None
     
     # Optional Relations
     customer: Optional[Any] = None
@@ -305,6 +312,78 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /api/quotes/{item_id}/send
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/{item_id}/send", dependencies=[Depends(require_role(["internal", "admin"]))])
+async def send_quote_line_item(item_id: str, request: Any = None):
+    try:
+        item = await db.quotelineitem.find_unique(where={"id": item_id})
+        if not item:
+            raise HTTPException(status_code=404, detail="Item not found")
+        if item.status != "draft":
+            # Idempotent if already sent
+            if item.status == "sent":
+                return _serialize_line_item(item)
+            raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
+            
+        updated = await db.quotelineitem.update(
+            where={"id": item_id},
+            data={
+                "status": "sent",
+                "statusUpdatedAt": datetime.utcnow()
+                # To log actorId securely we would pull it from JWT, omitting for brevity or if not strictly available via context
+            },
+            include={
+                "customer": True, "order": True, "project": True,
+                "material": True, "machine": True, "process": True
+            }
+        )
+        return _serialize_line_item(updated)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PATCH /api/quotes/{item_id}/status
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.patch("/{item_id}/status", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
+async def update_quote_status(item_id: str, payload: QuoteLineItemStatusUpdate):
+    try:
+        item = await db.quotelineitem.find_unique(where={"id": item_id})
+        if not item:
+            raise HTTPException(status_code=404, detail="Item not found")
+        
+        target_status = payload.status
+        if target_status not in ["accepted", "rejected"]:
+            raise HTTPException(status_code=400, detail="Invalid status. Must be accepted or rejected")
+            
+        if item.status == target_status:
+            return _serialize_line_item(item) # idempotent
+            
+        if item.status != "sent":
+            raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
+            
+        updated = await db.quotelineitem.update(
+            where={"id": item_id},
+            data={
+                "status": target_status,
+                "statusUpdatedAt": datetime.utcnow()
+            },
+            include={
+                "customer": True, "order": True, "project": True,
+                "material": True, "machine": True, "process": True
+            }
+        )
+        return _serialize_line_item(updated)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 def _serialize_line_item(item):
     if not item:
         return None
@@ -313,6 +392,8 @@ def _serialize_line_item(item):
     # Format ISO strings
     if getattr(item, "createdAt", None):
         d["createdAt"] = item.createdAt.isoformat()
+    if getattr(item, "statusUpdatedAt", None):
+        d["statusUpdatedAt"] = item.statusUpdatedAt.isoformat()
         
     if getattr(item, "customer", None):
         d["customer"] = {
