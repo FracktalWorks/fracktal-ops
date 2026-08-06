@@ -32,6 +32,7 @@ export interface PricingBreakdown {
 
 /** Shape returned by the slicer-service /analyze endpoint */
 export interface SlicerAnalysisResult {
+  cached?: boolean;
   geometry: {
     volumeMm3: number;
     surfaceAreaMm2: number;
