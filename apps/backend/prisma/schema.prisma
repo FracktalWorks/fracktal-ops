@@ -549,12 +549,31 @@ enum ProjectStatus {
 }
 
 model SliceCache {
-  id                String   @id @default(uuid()) @db.Uuid
-  cacheKey          String   @unique // SHA256 of (fileHash + config params)
-  fileHash          String   // SHA256 of the raw STL file
-  configJson        Json     // The exact parameters used
-  
-  // Cached SlicerResult fields
+  id         String @id @default(uuid()) @db.Uuid
+  cacheKey   String @unique // SHA256 of (fileHash + config params)
+  fileHash   String // SHA256 of the raw STL file
+  configJson Json // The exact parameters used
+
+  // Cached GeometryOutput fields (apps/slicer-service/models.py) — added
+  // 2026-08-06. Without these, a cache hit couldn't return a response
+  // shaped like the real /analyze contract (AnalyzeResponse{geometry,
+  // slicer}) at all — see the fix commit for the two real bugs this
+  // closes: the write path read slicer_result[key] instead of
+  // slicer_result["slicer"][key]/slicer_result["geometry"][key] (every
+  // cached row silently stored zeros regardless of the real slice
+  // result), and the read path returned a flat, differently-shaped
+  // response with no geometry key at all, which the frontend's own
+  // AnalyzeResponse parsing (`analysis.geometry`, `analysis.slicer`)
+  // could never have consumed correctly on a cache hit.
+  volumeMm3      Float?
+  surfaceAreaMm2 Float?
+  boundingBoxX   Float?
+  boundingBoxY   Float?
+  boundingBoxZ   Float?
+  triangleCount  Int?
+  isManifold     Boolean?
+
+  // Cached SlicerOutput fields
   printTimeSeconds  Float
   filamentGrams     Float
   filamentMeters    Float
@@ -567,8 +586,8 @@ model SliceCache {
   infillTimeS       Float?
   supportTimeS      Float?
   skirtTimeS        Float?
-  
-  createdAt         DateTime @default(now())
+
+  createdAt DateTime @default(now())
 
   @@map("slice_cache")
 }
