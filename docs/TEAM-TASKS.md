@@ -4,18 +4,17 @@
 
 **⚠️ Status change, 2026-08-06**: the B1→B3 slice-cache/DFM-orient chain
 that was blocking Sandhanam→Naveen is now fully shipped end to end (PR
-#85, #88, #89, #90 — see each person's section below for their half).
-**Aniket and Naveen have now fully cleared every task listed under their
-names** — both sections below are current-state-complete, not
-aspirational. Neither has been reassigned yet; see "The actual question
-this raises" in the UNASSIGNED section, which was already flagging P1's
-zero-ownership problem before this — now there are two free people and
-still nobody on it. PR #86 (Aniket's stale `updated-frontend` branch) is
-closed — everything worth keeping was re-extracted into #89. PR #87
-(Reeban) is **not mergeable as-is** — see his section for what's real vs.
-not. A new bug report (infill-percent change → 500) came in directly from
-Pavan, not yet reproducible against a synthetic test file — see the new
-entry under UNASSIGNED.
+#85, #88, #89, #90). **Phase 1 (the launch gate) has real owners for the
+first time** — Sandhanam: P1-1+P1-3; Aniket: P1-6; Naveen: P1-8
+remainder→P1-7; P1-2/P1-4 deliberately queued next, not staffed yet — see
+Phase 1 in the UNASSIGNED section below for the full reasoning. PR #86
+(Aniket's stale `updated-frontend` branch) and its two later duplicates
+(#92, #94) are all closed — everything worth keeping is already merged
+via #89/#95. PR #87 (Reeban) is **not mergeable as-is** — see his section
+for what's real vs. not; an extraction PR preserving the good parts
+without the risk is in progress. A new bug report (infill-percent change
+→ 500) came in directly from Pavan, not yet reproducible against a
+synthetic test file — see the entry under UNASSIGNED.
 **Rule for every task:** done = subtasks checked + tests green (`unittest` / `tsc`) + verified live on the running stack + PR reviewed by one teammate.
 
 **Structure changed 2026-08-04 — one section per person, nothing mixed.**
@@ -407,37 +406,67 @@ to just start working through top-to-bottom — see the note at the end.
 
 ### Phase 1 — the actual launch gate 🔒 (the big one)
 
-**Nobody owns any of this — and as of 2026-08-06 there are two fully free
-people (Aniket, Naveen) and still nobody on it.** Per `ROADMAP.md`'s own
-words, P1-1 is "highest priority" and blocks everything else in the
-phase — and it has no assignee, no started work, nothing.
+**Staffed 2026-08-06 — first assignment P1 has ever had.** Wave 1 below
+is active now; P1-2/P1-4 are deliberately queued, not parallel — only 3
+people are actually free right now (Reeban is mid-rework on PR #87), and
+P1-4 structurally needs P1-1 landed first anyway (a payment intent
+attaches to a real, trusted order total — see the payments doc inventory
+in `docs/PROGRESS.md`'s 2026-08-06 entry for the full spec pointers).
+Sandhanam's §4 (blocked on Pavan regardless) and §5 (not launch-blocking)
+are deprioritized to make room for his P1-1/P1-3 below — not dropped,
+just after.
 
-- **P1-1 · Server-authoritative quotes** 🔒⛔ · `BE` · 5d. Prices are
-  still computed and trusted from the browser — nothing persists a quote
-  server-side, so a crafted request can set its own total. This is the
-  single most important open item in the entire codebase right now.
-- **P1-4 · Payments & invoicing** 🔒 · `BE+FE` · 6d. Zero payment gateway
-  integration anywhere (grepped, confirmed). Nobody can actually pay
-  today. **Time-sensitive beyond the engineering**: Razorpay merchant KYC
-  is paperwork-bound, not effort-bound — `ROADMAP.md`'s own risk table
-  flags starting the application in week 1 regardless of when the code
-  gets built.
+**Wave 1 (active):**
+
+- **P1-1 · Server-authoritative quotes** 🔒⛔ · `BE` · 5d · **Sandhanam.**
+  Prices are still computed and trusted from the browser — nothing
+  persists a quote server-side, so a crafted request can set its own
+  total. The single most important open item in the codebase; given the
+  safety-critical stakes and that this is `confirm-order`'s core trust
+  boundary, assigned to the team's deepest backend track record
+  (slice-cache, `DfmRule` wiring, actuals capture, Railway ops) rather
+  than as a first backend project for someone newer to this codebase's
+  backend half.
+- **P1-3 · Server-side DFM gate** 🔒 · `BE+AM` · 3d · **Sandhanam, bundled
+  with P1-1 — same PR.** Same endpoint (`confirm-order`), same trust
+  boundary: `pricing.py`'s server-side check gets added right alongside
+  the DFM-score check rather than as two separate PRs touching the same
+  function. The gate we tuned to 30 is 100% client-side today and
+  bypassable by a direct API call.
+- **P1-6 · Quote lifecycle end-to-end** · `BE+FE` · 4d · **Aniket.** Not
+  🔒 but real — `QuoteLine.status` draft→sent→accepted/rejected has no
+  wiring. Matches the DFM-gate-UI/state-wiring shape of his already-done
+  work.
+- **P1-8 (remaining half) · Test coverage** · `FE+BE` · ~2d left ·
+  **Naveen, then P1-7 below once this closes.** DB-backed route tests and
+  a Playwright E2E smoke run are still open on top of his own E4
+  foundation.
+- **P1-7 · File storage hardening** 🔒 · `BE+OPS` · 2d · **Naveen, after
+  P1-8.** Still local-disk fallback, ephemeral on Railway — an upload can
+  vanish on redeploy. Small, self-contained — a reasonable first
+  backend-leaning ticket after finishing test coverage.
+
+**Wave 2 (queued, not staffed yet — pick up once Wave 1 clears):**
+
+- **P1-4 · Payments & invoicing** 🔒 · `BE+FE` · 6d. Design already
+  exists in real detail — `docs/contracts/orders.md` §5 (endpoint shapes,
+  webhook idempotency rule, a worked GST tax-breakdown JSON),
+  `docs/tracks/TRACK-A-PLATFORM.md` A1-7, `docs/RISKS-AND-GOTCHAS.md`
+  G-14 (GST place-of-supply compliance gap) and G-30 (KYC lead time) —
+  this is not a bare one-liner, someone just needs to build it. Needs
+  P1-1 landed first (a payment intent needs a real trusted order total to
+  attach to), plus Pavan/finance for a real HSN code table and an
+  accountant's sign-off on the tax design before it ships.
+  **🔴 Action for Pavan, independent of engineering timeline, this week**:
+  submit the Razorpay merchant KYC application now — per G-30, this is
+  paperwork-bound (days to weeks) and "no amount of engineering
+  accelerates it." Starting it now doesn't commit anyone to a code
+  timeline, it just stops the paperwork from being the long pole later.
 - **P1-2 · Real sessions & authorization** 🔒 · `BE+FE` · 5d. Today's
   mechanism is the `ids=` query-param stopgap from CRIT-2 — works, but
   doesn't survive a cleared localStorage or work across devices.
-- **P1-7 · File storage hardening** 🔒 · `BE+OPS` · 2d. Still local-disk
-  fallback, ephemeral on Railway — an upload can vanish on redeploy.
 - **P1-5 · Notifications** 🔒 · `BE` · 4d. No transactional email at all
   — no order confirmation, no lead alert, nothing.
-- **P1-3 · Server-side DFM gate** 🔒 · `BE+AM` · 3d. Flagged (not
-  assigned) in Aniket's section above: `confirm-order` has zero DFM
-  enforcement server-side, the gate we just tuned to 30 is 100%
-  client-side and bypassable by a direct API call.
-- **P1-6 · Quote lifecycle end-to-end** · `BE+FE` · 4d. Not 🔒 but real —
-  `QuoteLine.status` draft→sent→accepted/rejected has no wiring.
-- **P1-8 (remaining half) · Test coverage** · `FE+BE` · ~2d left. Naveen's
-  E4 covered the Vitest/RTL foundation; DB-backed route tests and a
-  Playwright E2E smoke run are still open.
 
 ### Phase 2 — real gaps inside the phase the team IS working
 
@@ -502,18 +531,13 @@ P3-1/2/4/5/9, P3-7. Sequencing already assumes these wait.
 
 ### The actual question this raises
 
-**This changed materially as of 2026-08-06**: it's no longer "all 4
-current team members are loaded" — Aniket and Naveen have both fully
-cleared their sections (see each person's header note above). The
-question from 2026-08-04 is now more pointed, not less: two people are
-sitting on completed work with nothing next assigned, while Phase 1 — the
-launch gate, "highest priority," blocks everything else in the phase —
-still has zero engineering hours anywhere. Someone needs to either
-(a) point Aniket and/or Naveen at P1-1 (or another P1 ticket) directly,
-(b) hand them something else specific if P1 isn't ready to start yet, or
-(c) explicitly confirm they should pick up Phase 2/3 polish work instead
-— which is a valid call, but should be a call, not silence. Flagging
-rather than unilaterally reassigning anyone.
+**Resolved 2026-08-06 — see "Phase 1" above for the actual assignment.**
+This section flagged, twice, that P1 had zero owners while people sat
+idle; as of today it has real owners for the first time (Sandhanam:
+P1-1+P1-3; Aniket: P1-6; Naveen: P1-8 remainder→P1-7), confirmed directly
+with Pavan rather than assigned unilaterally. P1-2/P1-4 are deliberately
+still queued, not staffed — see Phase 1's "Wave 2" note for why. Kept
+here, not deleted, so the reasoning that led here stays visible.
 
 ---
 
@@ -609,9 +633,18 @@ sound. Happy to pair on just that wiring if useful.
 
 ## 👤 Sandhanam (@SandhanamK)
 
-**Everything in this section is yours.** §1 is a 10-minute check-in, do it
-first. §2 needs Aniket's walkthrough (his section below) merged first —
-ping him before starting. Everything else here is independent.
+**New top priority as of 2026-08-06: P1-1 + P1-3** (see Phase 1 in
+UNASSIGNED above — server-authoritative pricing + the server-side DFM
+gate, bundled into one PR since both live in `confirm-order`). This is
+now your #1 item, ahead of everything below. §4 (blocked on Pavan
+regardless) and §5 (not launch-blocking) are deprioritized to make room
+— not dropped, just after P1-1/P1-3. §3 (DfmRule/charges wiring) is real
+and unblocked but is Phase 2 polish, not the launch gate — your call
+whether to fit it in alongside P1-1/P1-3 or after.
+
+**Everything below this is yours, in the order it was before.** §1 is a
+10-minute check-in, do it first. §2 is done (see below). Everything else
+here is independent.
 
 1. **Check in on the `backend` branch** (`E1.3`). Quick, ~10-minute
    conversation, not new engineering: ask the `backend` branch's author
@@ -718,10 +751,12 @@ needed yet.
 
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
-**Every task previously listed here is done as of 2026-08-06 — this
-section is now empty of open work.** Nothing new assigned yet; check with
-Pavan (see the P1-ownership gap flagged in UNASSIGNED) rather than
-self-assigning from the unassigned list.
+**New assignment as of 2026-08-06: P1-6 · Quote lifecycle end-to-end**
+(`BE+FE`, 4d — see Phase 1 in UNASSIGNED above). `QuoteLine.status`
+draft→sent→accepted/rejected has no real wiring today. Not 🔒 but real,
+and a reasonable next step given the DFM-gate UI/state work you already
+shipped. Every task previously listed in this section is done — nothing
+else queued behind this one yet.
 
 1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
    **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and
@@ -823,10 +858,13 @@ self-assigning from the unassigned list.
 
 ## 👤 Naveen (@Naveenthesparrow)
 
-**Every task previously listed here is done as of 2026-08-06 — this
-section is now empty of open work.** Nothing new assigned yet; check with
-Pavan (see the P1-ownership gap flagged in UNASSIGNED) rather than
-self-assigning from the unassigned list.
+**New assignment as of 2026-08-06, in order: P1-8's remaining ~2 days,
+then P1-7** (see Phase 1 in UNASSIGNED above). DB-backed route tests
++ a Playwright E2E smoke run close out P1-8 first (natural continuation
+of your own E4 foundation); then P1-7 (file storage hardening — still
+local-disk, ephemeral on Railway) as a small, self-contained first
+backend-leaning ticket. Every task previously listed in this section is
+done — nothing else queued behind these two yet.
 
 1. [x] **Frontend test foundation** (`E4` → `P1-8`). Done — Vitest + RTL
    set up, real tests covering the money path.
@@ -963,11 +1001,9 @@ narrative version of all of these lives in `docs/PROGRESS.md`.
 All 🚨 CRIT items are done. The Week 1–3 chain below (Aniket's walkthrough
 → Sandhanam's slice-cache backend → Naveen's slice-cache frontend →
 Naveen's DFM-orient-to-slice) **completed in full as of 2026-08-06** —
-PRs #85, #88, #89, #90. Aniket and Naveen have no open items below;
-Sandhanam and Reeban do (§3–7 and §1–4 of their sections respectively —
-Reeban's §1/§2 need real rework, not a restart, see his status note).
-Next scheduling call is Pavan's per "The actual question this raises"
-above, not a mechanical continuation of this table.
+PRs #85, #88, #89, #90 — and Phase 1 (the launch gate) is staffed for the
+first time the same day. This table now tracks that staffing, not the
+2026-08-01 kickoff anymore.
 
 | Week | Tasks |
 |---|---|
@@ -975,7 +1011,8 @@ above, not a mechanical continuation of this table.
 | 2 | Sandhanam: slice-cache backend half ✅ (PR #85) · Naveen: slice-cache frontend half ✅ (PR #90) |
 | 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
-| next | **Unscheduled**: P1 (launch gate, nobody assigned), Reeban's PR #87 rework, Sandhanam's §3–7, the infill-500 repro (needs info from Pavan) |
+| **now (Wave 1)** | **Sandhanam: P1-1+P1-3 (server-authoritative pricing + server-side DFM gate, bundled)** · **Aniket: P1-6 (quote lifecycle)** · **Naveen: P1-8 remainder → P1-7 (file storage)** · Reeban: PR #87 rework (integration layer specifically) |
+| **next (Wave 2, queued)** | P1-4 (payments — needs P1-1 landed first; Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 once P1-1/P1-3 clear · the infill-500 repro (needs info from Pavan) |
 
 ## Dependency map
 
@@ -986,5 +1023,11 @@ Reeban (vendored-data reconciliation, quality profiles) ──► attempted (PR 
 Naveen (test foundation) ──► done, independent
 Sandhanam (actuals capture, done) ──► independent (schema was additive)
 H1/H2 (Pavan) ──► both done 2026-08-04
-Aniket, Naveen ──► both fully free as of 2026-08-06, nothing next assigned
+
+── Phase 1, staffed 2026-08-06 ──
+Sandhanam ──► P1-1 (server-authoritative pricing) + P1-3 (server-side DFM gate), same PR, same endpoint
+Aniket    ──► P1-6 (quote lifecycle)
+Naveen    ──► P1-8 (remaining ~2d) ──► P1-7 (file storage)
+P1-1 (Sandhanam) ──► P1-4 (payments, Wave 2 — needs a real trusted order total to attach a payment intent to)
+Pavan     ──► Razorpay KYC application, independent action, starts now regardless of P1-4's code timeline
 ```
