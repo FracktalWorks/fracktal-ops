@@ -751,7 +751,7 @@ export function InlinePartCard({
 
       setCalcResult(pricing);
       hasCalculatedOnceRef.current = true;
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm, analysis.geometry, pricing.quoteLineId);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
