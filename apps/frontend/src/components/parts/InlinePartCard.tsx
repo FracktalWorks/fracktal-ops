@@ -194,6 +194,15 @@ export function InlinePartCard({
   const [calcError, setCalcError] = useState<string | null>(null);
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
+  // True once a real calculation has succeeded at least once — gates
+  // orientation-triggered auto-recalculation (below) so it never fires
+  // before the customer has finished the wizard (Calculate is disabled
+  // until then, so calling handleCalculate before this would either
+  // no-op against incomplete config or throw). Deliberately a ref, not
+  // state derived from calcResult: applying/reverting an orientation
+  // nulls calcResult immediately for UI feedback, and a ref survives
+  // that without racing the same render.
+  const hasCalculatedOnceRef = useRef(false);
   const localDfm = dfm;
 
   // DFM<30 lead-routing rule (see projects.py's DFM_LEAD_THRESHOLD): a part
@@ -231,6 +240,23 @@ export function InlinePartCard({
       setCalcResult(null); // Mark price for re-calculation/re-slicing
     }
   }, [recommendedOrientation, orientationMode]);
+
+  // Previously, applying/reverting an orientation only invalidated the
+  // stale price (setCalcResult(null)) and left the customer to notice
+  // the button had relabeled itself "Recalculate" and click it — so
+  // "Applied ✓" appeared to mean "reflected in your price" when nothing
+  // had actually been re-sliced yet. Auto-recalculates instead, but only
+  // once the customer has already gotten a real price at least once
+  // (hasCalculatedOnceRef) — before that, Calculate is still disabled
+  // pending wizard completion, and calling it here would misfire against
+  // an incomplete config. Runs for both directions: applying a new
+  // orientation and reverting back to as-uploaded both need a fresh slice.
+  useEffect(() => {
+    if (hasCalculatedOnceRef.current && !isCalculating) {
+      handleCalculate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedOrientation]);
 
   const handleApplyOrientation = (orient?: [number, number, number]) => {
     const target = orient ?? recommendedOrientation;
@@ -608,6 +634,7 @@ export function InlinePartCard({
       });
 
       setCalcResult(pricing);
+      hasCalculatedOnceRef.current = true;
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm, analysis.geometry);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
