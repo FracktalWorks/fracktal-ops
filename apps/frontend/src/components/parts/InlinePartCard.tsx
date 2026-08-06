@@ -194,6 +194,15 @@ export function InlinePartCard({
   const [calcError, setCalcError] = useState<string | null>(null);
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
+  // True once a real calculation has succeeded at least once — gates
+  // orientation-triggered auto-recalculation (below) so it never fires
+  // before the customer has finished the wizard (Calculate is disabled
+  // until then, so calling handleCalculate before this would either
+  // no-op against incomplete config or throw). Deliberately a ref, not
+  // state derived from calcResult: applying/reverting an orientation
+  // nulls calcResult immediately for UI feedback, and a ref survives
+  // that without racing the same render.
+  const hasCalculatedOnceRef = useRef(false);
   const localDfm = dfm;
 
   // DFM<30 lead-routing rule (see projects.py's DFM_LEAD_THRESHOLD): a part
@@ -231,6 +240,23 @@ export function InlinePartCard({
       setCalcResult(null); // Mark price for re-calculation/re-slicing
     }
   }, [recommendedOrientation, orientationMode]);
+
+  // Previously, applying/reverting an orientation only invalidated the
+  // stale price (setCalcResult(null)) and left the customer to notice
+  // the button had relabeled itself "Recalculate" and click it — so
+  // "Applied ✓" appeared to mean "reflected in your price" when nothing
+  // had actually been re-sliced yet. Auto-recalculates instead, but only
+  // once the customer has already gotten a real price at least once
+  // (hasCalculatedOnceRef) — before that, Calculate is still disabled
+  // pending wizard completion, and calling it here would misfire against
+  // an incomplete config. Runs for both directions: applying a new
+  // orientation and reverting back to as-uploaded both need a fresh slice.
+  useEffect(() => {
+    if (hasCalculatedOnceRef.current && !isCalculating) {
+      handleCalculate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedOrientation]);
 
   const handleApplyOrientation = (orient?: [number, number, number]) => {
     const target = orient ?? recommendedOrientation;
@@ -448,27 +474,18 @@ export function InlinePartCard({
   const volumeCm3 = volumeMm3 ? volumeMm3 / 1000 : 0;
   const mass = slicerResult?.slicer.filamentGrams ?? slicer?.filamentGrams ?? (volumeCm3 * density);
 
-  // Only rotate the thumbnail/3D-viewer when auto-orient is a genuine
-  // overhang improvement (improvement_percent > 0) -- the engine can
-  // legitimately trade worse overhang% for eliminating a real tip-over
-  // risk, but visually rotating into a higher-overhang pose with no
-  // explanation reads as broken to a user watching that one number.
-  const hasImprovingRotation = !!(
-    bestOrientSource &&
-    bestOrientSource.improvement_percent > 0 &&
-    (bestOrientSource.best_orientation.rotation_x_deg !== 0 ||
-      bestOrientSource.best_orientation.rotation_y_deg !== 0 ||
-      bestOrientSource.best_orientation.rotation_z_deg !== 0)
-  );
-  const gatedRotationDeg: [number, number, number] | undefined = appliedOrientation
-    ? appliedOrientation
-    : hasImprovingRotation
-    ? [
-        bestOrientSource!.best_orientation.rotation_x_deg,
-        bestOrientSource!.best_orientation.rotation_y_deg,
-        bestOrientSource!.best_orientation.rotation_z_deg,
-      ]
-    : undefined;
+  // The 3D viewer/thumbnail must show exactly what's actually being
+  // priced — never DFM's passive recommendation ahead of it being
+  // applied. That split used to exist (a "gatedRotationDeg" that showed
+  // the recommended rotation, badged "OPTIMIZED", the instant DFM found
+  // one — regardless of whether the customer had applied it, or even
+  // whether auto/manual mode was active) and was the actual bug behind
+  // "the orientation recommendation doesn't make sense": the model
+  // visibly rotated and badged as optimized while the real slice/price
+  // still reflected the as-uploaded orientation, until appliedOrientation
+  // separately caught up. One truth now — the viewer renders
+  // appliedOrientation directly, same value the real slice call uses.
+  const viewerRotationDeg = appliedOrientation ?? undefined;
 
   // ── Calculate handler ─────────────────────────────────────────
   // Real pipeline: fetch/upload the file → real CuraEngine slice at the
@@ -580,11 +597,10 @@ export function InlinePartCard({
         qualityType: resolvedQualityType,
         supportEnabled: true,
         materialKey: selectedMaterial?.name,
-        // NOT gatedRotationDeg — that also includes DFM's passive
-        // recommendation (hasImprovingRotation) even when the user hasn't
-        // explicitly applied it in manual mode. Only appliedOrientation
-        // reflects real user consent; gatedRotationDeg is display-only
-        // (ModelThumbnail/ModelViewer previews below).
+        // Same appliedOrientation the viewer renders (viewerRotationDeg,
+        // below) — one source of truth for "what orientation is this
+        // part actually in," never a passive recommendation the customer
+        // hasn't consented to yet.
         rotationDeg: appliedOrientation ?? undefined,
         rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
         rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
@@ -608,6 +624,7 @@ export function InlinePartCard({
       });
 
       setCalcResult(pricing);
+      hasCalculatedOnceRef.current = true;
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm, analysis.geometry);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
@@ -716,9 +733,9 @@ export function InlinePartCard({
                       <ModelThumbnail
                         modelUrl={thumbnailUrl}
                         className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden pointer-events-none"
-                        rotationDeg={gatedRotationDeg}
+                        rotationDeg={viewerRotationDeg}
                       />
-                      {hasImprovingRotation && (
+                      {appliedOrientation && (
                         <div className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full text-[9px] font-bold tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 backdrop-blur-md shadow-sm pointer-events-none flex items-center gap-1 z-20">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 animate-pulse"></span>
                           OPTIMIZED
@@ -750,7 +767,7 @@ export function InlinePartCard({
                         fileUrl={effectiveModelUrl || thumbnailUrl}
                         fileName={name}
                         materialDensity={density}
-                        rotationDeg={gatedRotationDeg}
+                        rotationDeg={viewerRotationDeg}
                         onClose={() => setIs3DActive(false)}
                       />
                     </div>
