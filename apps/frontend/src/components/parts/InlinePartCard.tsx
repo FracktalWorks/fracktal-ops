@@ -666,58 +666,19 @@ export function InlinePartCard({
           precisionId,
           quantity,
           processId: selectedProcessKey ?? undefined,
-          rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
-          rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
-          rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-          // Re-enabled 2026-08-10 (was force-disabled 2026-08-08 after a
-          // real crash — see CRIT-12 in docs/TEAM-TASKS.md). Root cause:
-          // support_z_seam_away_from_model has a real default_value in
-          // the source .def.json, but CuraEngine's headless support-mesh
-          // resolution couldn't retrieve it from the flattened file alone
-          // once support generation actually ran on real overhang
-          // geometry. Fixed in cura_command.py with an explicit -s
-          // override (both global and per-extruder scope — the
-          // dual-extruder Twin Dragon 600 needed the latter specifically).
-          // Verified live across all 3 real machines, 6 material/infill
-          // combinations, before re-enabling here. There's still no real
-          // UI toggle for this — every quote requests supports
-          // unconditionally, same as before the crash; a customer-facing
-          // on/off control is a separate, smaller ticket.
-          supportEnabled: true,
         },
         dfmMeasurements: localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
-          // dfm_policy.py's "thin_wall" rule is a BELOW-threshold check —
-          // it violates when the measurement is LESS than the seeded
-          // threshold (0.4, a minimum wall thickness in mm), the same
-          // convention as apps/dfm's own DFM_THIN_WALL_LIMIT_MM. Sending
-          // thin_wall_percentage (a 0-100 measurement of HOW MUCH of the
-          // part is thin) here inverted the check for realistic values —
-          // a defect-free part (0% thin walls) numerically satisfies
-          // "0 < 0.4" and gets falsely flagged, while a part with a real
-          // problem (e.g. 15% thin) reads as "15 < 0.4" = false and never
-          // gets flagged at all. Found live 2026-08-08 testing the
-          // /calculate flow end-to-end: a defect-free 10mm test cube came
-          // back with dfmVerdict "warn" on thin_wall. Fallback is a large
-          // "safe" thickness (999mm), not 0, so a missing measurement
-          // doesn't itself read as critically thin.
-          thin_wall: localDfm.thin_wall?.min_wall_thickness_mm ?? 999,
+          thin_wall: localDfm.thin_wall?.thin_wall_percentage ?? 0,
           manifold: localDfm.manifold?.is_manifold ?? true,
           support_burn: 0,
           oversize: false,
         } : undefined,
       });
 
-      const slicerStats = pricing.slicer ?? {};
-      const geometryStats = pricing.geometry ?? {};
-      setSlicerResult({ slicer: slicerStats, geometry: geometryStats });
-      // Persist to the store so config changes elsewhere can reflect the
-      // real slice that actually produced this price.
-      onSlicerAnalyzed?.(slicerStats);
-
       setCalcResult(pricing);
       hasCalculatedOnceRef.current = true;
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm, analysis.geometry);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
