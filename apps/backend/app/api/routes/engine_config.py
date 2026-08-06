@@ -473,13 +473,25 @@ async def backtest_price(body: BacktestRequest):
         "materialId": material.id if material else None,
         "precisionId": order_item.precisionLabel or "standard",
         "quantity": order_item.quantity,
-        "printerId": machine.id if machine else None,
+        "machineId": machine.id if machine else None,
         "processId": process.id if process else None,
     }
+
+    resolved_material = {
+        "ratePerGram":        material.pricePerGram,
+        "density":            material.density,
+        "label":              material.name,
+        "marginPercent":      material.marginPercent,
+        "pricePerArea":       material.pricePerArea,
+        "startupCostBase":    material.startupCostBase,
+        "machineCostPerHour": material.machineCostPerHour,
+    } if material else {}
     
-    resolved_material = material.model_dump() if material else None
-    resolved_process = process.model_dump() if process else None
-    resolved_machine = machine.model_dump() if machine else None
+    resolved_process = process.model_dump() if process else {}
+    resolved_machine = {
+        "name":        machine.name,
+        "costPerHour": machine.costPerHour,
+    } if machine else {}
 
     resolved_config = await engine_config.get_config()
 
