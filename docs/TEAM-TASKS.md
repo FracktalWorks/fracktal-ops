@@ -791,12 +791,11 @@ needed yet.
 
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
-**New assignment as of 2026-08-06: P1-6 · Quote lifecycle end-to-end**
+**✅ P1-6 · Quote lifecycle end-to-end**
 (`BE+FE`, 4d — see Phase 1 in UNASSIGNED above). `QuoteLine.status`
-draft→sent→accepted/rejected has no real wiring today. Not 🔒 but real,
-and a reasonable next step given the DFM-gate UI/state work you already
-shipped. Every task previously listed in this section is done — nothing
-else queued behind this one yet.
+draft→sent→accepted/rejected has been fully wired and completed.
+*Note: P1-6 completed and ready for merge via branches feat/P1-6-quote-schema-api (PR A) and feat/P1-6-quote-frontend (PR B). @SandhanamK and @PavanSiddapuram: server-side gate integration can now proceed against persisted status.*
+Every task previously listed in this section is done — nothing else queued behind this one yet.
 
 1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
    **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and
@@ -1051,7 +1050,7 @@ first time the same day. This table now tracks that staffing, not the
 | 2 | Sandhanam: slice-cache backend half ✅ (PR #85) · Naveen: slice-cache frontend half ✅ (PR #90) |
 | 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
-| **now (Wave 1)** | **Sandhanam: P1-1+P1-3 (server-authoritative pricing + server-side DFM gate, bundled)** · **Aniket: P1-6 (quote lifecycle)** · **Naveen: P1-8 remainder → P1-7 (file storage)** · Reeban: PR #87 rework (integration layer specifically) |
+| **now (Wave 1)** | **Sandhanam: P1-1+P1-3 (server-authoritative pricing + server-side DFM gate, bundled)** · **✅ Aniket: P1-6 (quote lifecycle) - PR A & B ready** · **Naveen: P1-8 remainder → P1-7 (file storage)** · Reeban: PR #87 rework (integration layer specifically) |
 | **next (Wave 2, queued)** | P1-4 (payments — needs P1-1 landed first; Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 once P1-1/P1-3 clear · the infill-500 repro (needs info from Pavan) |
 
 ## Dependency map
@@ -1066,7 +1065,7 @@ H1/H2 (Pavan) ──► both done 2026-08-04
 
 ── Phase 1, staffed 2026-08-06 ──
 Sandhanam ──► P1-1 (server-authoritative pricing) + P1-3 (server-side DFM gate), same PR, same endpoint
-Aniket    ──► P1-6 (quote lifecycle)
+Aniket    ──► P1-6 (quote lifecycle) ✅ done (PR A & PR B ready)
 Naveen    ──► P1-8 (remaining ~2d) ──► P1-7 (file storage)
 P1-1 (Sandhanam) ──► P1-4 (payments, Wave 2 — needs a real trusted order total to attach a payment intent to)
 Pavan     ──► Razorpay KYC application, independent action, starts now regardless of P1-4's code timeline
