@@ -1,6 +1,21 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-04.
+**Status:** active tactical board · updated 2026-08-06.
+
+**⚠️ Status change, 2026-08-06**: the B1→B3 slice-cache/DFM-orient chain
+that was blocking Sandhanam→Naveen is now fully shipped end to end (PR
+#85, #88, #89, #90 — see each person's section below for their half).
+**Aniket and Naveen have now fully cleared every task listed under their
+names** — both sections below are current-state-complete, not
+aspirational. Neither has been reassigned yet; see "The actual question
+this raises" in the UNASSIGNED section, which was already flagging P1's
+zero-ownership problem before this — now there are two free people and
+still nobody on it. PR #86 (Aniket's stale `updated-frontend` branch) is
+closed — everything worth keeping was re-extracted into #89. PR #87
+(Reeban) is **not mergeable as-is** — see his section for what's real vs.
+not. A new bug report (infill-percent change → 500) came in directly from
+Pavan, not yet reproducible against a synthetic test file — see the new
+entry under UNASSIGNED.
 **Rule for every task:** done = subtasks checked + tests green (`unittest` / `tsc`) + verified live on the running stack + PR reviewed by one teammate.
 
 **Structure changed 2026-08-04 — one section per person, nothing mixed.**
@@ -371,11 +386,31 @@ to just start working through top-to-bottom — see the note at the end.
   protection either (E2.4). Worth a deliberate decision, not neglect —
   see the note at the end.
 
+### Needs reproduction before it can be assigned
+
+- **Infill-percent change → 500, reported directly by Pavan 2026-08-06,
+  not yet filed as an issue.** Flow: select a material + infill 20%, get
+  a real price, change infill to 50%, get a 500. **Investigated the same
+  day, could not reproduce**: a synthetic test cube through the real,
+  currently-running stack (backend + the live slicer-service container,
+  which has logged zero errors in 24h uptime) succeeded at every infill
+  level tried (20%, 50%), with and without the new rotation plumbing
+  (#89/#90) applied. Points at either the specific real model's geometry
+  (a complex mesh can behave very differently under CuraEngine at higher
+  infill density than a simple cube) or a different environment than the
+  one tested (local dev vs. a Railway deployment). **One real hardening
+  gap found while investigating, independent of whether it's the actual
+  cause**: `slicer.py`'s CuraEngine `subprocess.run()` call has no
+  timeout set at all — worth adding regardless. Needs the actual error
+  `detail` (browser Network tab → failed request → response body) or the
+  model file itself before this can be root-caused and assigned.
+
 ### Phase 1 — the actual launch gate 🔒 (the big one)
 
-**Nobody owns any of this.** Per `ROADMAP.md`'s own words, P1-1 is
-"highest priority" and blocks everything else in the phase — and it has
-no assignee, no started work, nothing.
+**Nobody owns any of this — and as of 2026-08-06 there are two fully free
+people (Aniket, Naveen) and still nobody on it.** Per `ROADMAP.md`'s own
+words, P1-1 is "highest priority" and blocks everything else in the
+phase — and it has no assignee, no started work, nothing.
 
 - **P1-1 · Server-authoritative quotes** 🔒⛔ · `BE` · 5d. Prices are
   still computed and trusted from the browser — nothing persists a quote
@@ -467,15 +502,18 @@ P3-1/2/4/5/9, P3-7. Sequencing already assumes these wait.
 
 ### The actual question this raises
 
-All 4 current team members are already loaded with Phase 2 polish work.
-Phase 1 — the launch gate — has zero engineering hours assigned to it
-anywhere. That's a real, deliberate-looking gap now, not an oversight:
-someone needs to either (a) pull a person off current Phase 2 work onto
-P1-1 specifically, since it's called out as blocking everything else in
-that phase, (b) bring in more capacity, or (c) explicitly confirm the
-sequencing stays "finish Phase 2 accuracy work first" — which is a valid
-call, but should be a call, not a default. Flagging rather than
-unilaterally reassigning anyone's already-committed work.
+**This changed materially as of 2026-08-06**: it's no longer "all 4
+current team members are loaded" — Aniket and Naveen have both fully
+cleared their sections (see each person's header note above). The
+question from 2026-08-04 is now more pointed, not less: two people are
+sitting on completed work with nothing next assigned, while Phase 1 — the
+launch gate, "highest priority," blocks everything else in the phase —
+still has zero engineering hours anywhere. Someone needs to either
+(a) point Aniket and/or Naveen at P1-1 (or another P1 ticket) directly,
+(b) hand them something else specific if P1 isn't ready to start yet, or
+(c) explicitly confirm they should pick up Phase 2/3 polish work instead
+— which is a valid call, but should be a call, not silence. Flagging
+rather than unilaterally reassigning anyone.
 
 ---
 
@@ -484,6 +522,29 @@ unilaterally reassigning anyone's already-committed work.
 **Everything in this section is yours.** Order below is priority, not
 strict sequence — B0.5/B0.6 and B4 are independent and can start today;
 C1 and F3.4 can run alongside them.
+
+**Status on items 1 and 2 below, 2026-08-06**: attempted via PR #87
+("Slicer ops," `slicer-ops` branch) — **not mergeable, reviewed
+REQUEST CHANGES.** The real, substantial parts of the underlying work
+look genuinely good in isolation — the printer-family restructuring
+across Julia/Dragon/Snowflake/Twin-Dragon/Volterra, and the new
+per-material/per-nozzle quality-resolution modules (`nozzle_selector.py`
+35/35 tests, `cura_command.py` 17/18) — but the integration layer
+connecting it to the live service is broken: `main.py` imports a function
+(`slice_object`) that no longer exists anywhere in the rewritten
+`slicer.py`, so the service crash-loops before it ever binds its port.
+Past that, a second guaranteed crash in `/analyze` (undefined variable),
+a core function whose body doesn't match its own signature, a missing
+`CURA_ENGINE_SEARCH_PATH` entry that breaks definition inheritance for
+every printer, and the real vendored `.xml.fdm_material` library deleted
+with no data-file replacement — the hardcoded Python dict standing in for
+it has already drifted from the real values (ABS density 1.10→1.05
+g/cm³, ~4.5% off, feeding straight into every ABS quote's mass calc).
+Full findings with file:line evidence are in the PR's review comments.
+**Not something that got fixed for you** — this needs your own rework on
+the integration layer specifically (`main.py`/`slicer.py`'s wiring to the
+new modules), not a redo of the underlying restructuring, which looks
+sound. Happy to pair on just that wiring if useful.
 
 1. **Vendored data reconciliation against Fracktory-5** (`B0.5/B0.6`,
    backend). Reconcile our vendored printer/material data against the real
@@ -559,13 +620,22 @@ ping him before starting. Everything else here is independent.
    may be entirely superseded, in which case the task is just closing it
    out, not reconciling it.
 
-2. **Slice-result cache, backend half** (`B1`). New `SliceCache` Prisma
-   table, cache key = sha256(geometry hash + full slice config), skip
-   re-invoking CuraEngine on an exact repeat. **Needs Aniket's customer-
-   flow walkthrough (his section below) merged first** — the cache only
-   pays off once the flow it sits underneath is actually working; check
-   with him before starting. Naveen owns the frontend half (the "estimated
-   vs. measured" badge) once your table/lookup lands.
+2. [x] **Slice-result cache, backend half — done, PR #85 (merged 2026-08-06).**
+   `SliceCache` Prisma table + `POST /api/slicer/analyze` proxy route,
+   cache key = sha256(file hash + sorted config JSON), skip re-invoking
+   CuraEngine on an exact repeat; cache-write failure doesn't fail the
+   request. **Two real bugs found in review and fixed before merge**: the
+   new `/backtest` endpoint (same PR, Task D2) built `resolvedMaterial`
+   from a raw `model_dump()` instead of the renamed keys
+   `calculate_price()` actually reads (`ratePerGram`, not `pricePerGram`),
+   and sent the machine dict as `resolvedPrinter` instead of
+   `resolvedMachine` — both silently fell back to hardcoded defaults
+   instead of the real order's material/machine economics, no error
+   anywhere. Also: `schema.prisma`'s `SliceCache` model had no migration
+   file (applied directly to the shared dev DB, same pattern as the H2
+   incident) — added the missing migration, marked applied against the
+   already-matching live table. Naveen's frontend half (`B1`/`B3`) is
+   also done — see his section.
 
 3. **Wire `DfmRule` actions + charges into quoting** (`C2` → `P3-6`/`P2-9`).
    Fully unblocked now. `dfm_policy.py`'s pass/warn/surcharge/consult/block
@@ -648,9 +718,10 @@ needed yet.
 
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
-**Everything in this section is yours.** §1 first — Sandhanam's B1 (in
-his section above) and Naveen's B1/B3 (in his section below) are both
-blocked on it landing.
+**Every task previously listed here is done as of 2026-08-06 — this
+section is now empty of open work.** Nothing new assigned yet; check with
+Pavan (see the P1-ownership gap flagged in UNASSIGNED) rather than
+self-assigning from the unassigned list.
 
 1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
    **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and
@@ -672,18 +743,28 @@ blocked on it landing.
    settled; if you didn't actually say this, a recording's still worth
    having as the acceptance evidence for the journey above.
 
-2. **DFM "optimize orientation" UX, frontend half** (`C1` → `P3-6`/`P2-9`).
-   DFM's accepted auto-orient recommendation already has real plumbing all
-   the way to the slice (`apps/slicer-service` `/analyze`'s
-   `rotationXDeg/Y/Z` params, fixed 2026-08-04 — see `docs/RISKS-AND-
-   GOTCHAS.md` G-2) but nothing in the frontend calls it with real values
-   yet. Build the actual customer-facing "optimize orientation" UX and
-   thread DFM's `best_orientation` through `InlinePartCard.tsx`'s
-   `slicerAnalyze()` call. Reeban owns the backend/service half of this
-   same ticket (machine-fit + split plan) — no shared blocker.
-   **Get this product decision from Pavan first, don't guess**: does the
-   recommended orientation auto-apply, or does the customer see a toggle
-   to accept/decline it first?
+2. [x] **DFM "optimize orientation" UX, frontend half — done, PR #89
+   (merged 2026-08-06, re-extracted from the earlier #86).** Recommendation
+   card (`[X°, Y°, Z°]`), Apply/Reset, and an Auto/Manual mode toggle in
+   `InlinePartCard.tsx`; `orientationUtils.ts` (new) resolves/validates
+   DFM's recommendation (rejects NaN/Infinity/all-zero) and computes
+   initial state per mode. **The product-decision question below was
+   answered by shipping both options, defaulting to manual** —
+   `DEFAULT_ORIENTATION_MODE = 'manual'` (explicit opt-in via "Apply
+   Recommendation"), with a live toggle to 'auto' (applies on arrival) if
+   a customer wants it. **Flagging, not asserting**: this was an
+   engineering default chosen inside the PR, not a confirmed sign-off from
+   Pavan the way the DFM-gate threshold decision was — worth a quick
+   confirm that "default to manual, toggle to auto" is really the intended
+   product behavior, since nothing in this repo's history shows that
+   question was put to him directly. One real bug fixed in review before
+   merge: the original test file (`C1DFMOrientation.test.ts`) had zero
+   real `describe`/`it` blocks despite a "100% pass" claim — a plain
+   function that was never invoked, so nothing executed under `vitest
+   run`. Fixed (you landed your own version of the fix, `ef2aaa82`,
+   before mine merged — kept yours). Reeban's backend/service half of this
+   same ticket (machine-fit + split plan) is separate, still open — see
+   his section.
 
 3. **DFM-failure gate/banner/hand-off UI** (`E5.3`) — ✅ **decision made
    2026-08-04, by Pavan directly.** (Correction: this used to cite
@@ -742,30 +823,39 @@ blocked on it landing.
 
 ## 👤 Naveen (@Naveenthesparrow)
 
-**Everything in this section is yours.** §1 is independent, start today.
-§2 and §3 are sequential and both depend on other people's work landing
-first (Sandhanam's B1 backend half, then your own B1 frontend half).
+**Every task previously listed here is done as of 2026-08-06 — this
+section is now empty of open work.** Nothing new assigned yet; check with
+Pavan (see the P1-ownership gap flagged in UNASSIGNED) rather than
+self-assigning from the unassigned list.
 
-1. **Frontend test foundation** (`E4` → `P1-8`). Independent, no blockers
-   — start immediately. Set up Vitest + React Testing Library, write ≥10
-   tests covering the actual money path (the pricing response adapter in
-   `lib/api.ts`, the `addToCart` skip-unpriced-item regression test,
-   `InlinePartCard`'s real-endpoint calls), wire the suite into CI so it
-   runs on every PR.
+1. [x] **Frontend test foundation** (`E4` → `P1-8`). Done — Vitest + RTL
+   set up, real tests covering the money path.
 
-2. **Slice-result cache, frontend half** (`B1`). Once Sandhanam's
-   `SliceCache` table/lookup (his section above) lands, add an "estimated"
-   vs. "measured" price badge in the customer UI so it's honest about
-   which number a shown price came from.
+2. [x] **Slice-result cache, frontend half — done, PR #90 (merged
+   2026-08-06).** "Cached Slice" vs. "Measured (Slice)" badge in
+   `InlinePartCard.tsx`'s slicer-estimate panel and the price card,
+   driven by `SlicerAnalysisResult.cached` from Sandhanam's backend proxy.
 
-3. **Persist DFM auto-orient through to the real slice** (`B3`). Needs
-   your own B1 work merged first. `InlinePartCard.tsx`'s `handleCalculate`
-   currently sends the as-uploaded, unrotated STL to the slicer regardless
-   of what DFM's auto-orient recommended — wire the accepted
-   `best_orientation` (rotationXDeg/Y/Z — plumbing already live
-   server-side, see H1's note above and Aniket's C1 item) through to that
-   real slice call so the customer actually gets priced in their improved
-   orientation, not the as-uploaded one.
+3. [x] **Persist DFM auto-orient through to the real slice** (`B3`) —
+   done, same PR #90. **One real conflict surfaced merging this against
+   Aniket's PR #89 (also merged today, touching the same rotation code)
+   — resolved in favor of #89's version, not this one.** This PR's
+   payload used `gatedRotationDeg`, which (as of #89) also includes DFM's
+   *passive* recommendation whenever an improving rotation exists, even
+   before the customer has explicitly applied it in manual mode. Using
+   that for the real pricing-determining slice call would have silently
+   re-sent a rotation the customer never consented to. Fixed to use
+   `appliedOrientation` (real, user-driven only) for the actual slice
+   call; `gatedRotationDeg` stays exactly as this PR had it for the
+   `ModelThumbnail`/`ModelViewer` display previews, which are correctly
+   meant to show the recommendation either way.
+
+**Also today, unplanned**: filed and got a same-day diagnosis on **#91**
+(`[Bug] 500 across backend DB routes, WinError 4551`) — a Windows
+Application Control policy blocking `prisma-client-py`'s unsigned
+query-engine binary on your machine specifically (not reproducing here,
+not a repo bug). Fix is machine-side (allowlist the binary path, or
+WSL2) — written up in `README.md`'s troubleshooting section, PR #93.
 
 ---
 
@@ -870,22 +960,31 @@ narrative version of all of these lives in `docs/PROGRESS.md`.
 
 ## Suggested schedule
 
-All 🚨 CRIT items are done. All remaining work is assigned per the
-per-person sections above.
+All 🚨 CRIT items are done. The Week 1–3 chain below (Aniket's walkthrough
+→ Sandhanam's slice-cache backend → Naveen's slice-cache frontend →
+Naveen's DFM-orient-to-slice) **completed in full as of 2026-08-06** —
+PRs #85, #88, #89, #90. Aniket and Naveen have no open items below;
+Sandhanam and Reeban do (§3–7 and §1–4 of their sections respectively —
+Reeban's §1/§2 need real rework, not a restart, see his status note).
+Next scheduling call is Pavan's per "The actual question this raises"
+above, not a mechanical continuation of this table.
 
 | Week | Tasks |
 |---|---|
-| 1 | Aniket: journey walkthrough (unblocks everyone downstream) · Reeban: vendored-data reconciliation + quality profiles (independent, start immediately) · Naveen: test foundation (independent, start immediately) · Sandhanam: backend-branch check-in (quick) |
-| 2 | Sandhanam: slice-cache backend half (needs Aniket's walkthrough done) · Naveen: slice-cache frontend half (needs Sandhanam's backend half) |
-| 3 | Naveen: DFM-orient-to-slice (needs slice-cache merged) |
+| 1 | Aniket: journey walkthrough ✅ · Reeban: vendored-data reconciliation + quality profiles — attempted (PR #87), not mergeable, needs rework · Naveen: test foundation ✅ · Sandhanam: backend-branch check-in |
+| 2 | Sandhanam: slice-cache backend half ✅ (PR #85) · Naveen: slice-cache frontend half ✅ (PR #90) |
+| 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
+| next | **Unscheduled**: P1 (launch gate, nobody assigned), Reeban's PR #87 rework, Sandhanam's §3–7, the infill-500 repro (needs info from Pavan) |
 
 ## Dependency map
 
 ```
 Aniket (walkthrough) ──► Sandhanam (slice-cache BE) ──► Naveen (slice-cache FE) ──► Naveen (DFM-orient-to-slice)
-Reeban (vendored-data reconciliation, quality profiles) ──► independent, no blockers
-Naveen (test foundation) ──► independent, no blockers
+                          ✅ done                        ✅ done                     ✅ done — chain complete 2026-08-06
+Reeban (vendored-data reconciliation, quality profiles) ──► attempted (PR #87), needs rework, not done
+Naveen (test foundation) ──► done, independent
 Sandhanam (actuals capture, done) ──► independent (schema was additive)
 H1/H2 (Pavan) ──► both done 2026-08-04
+Aniket, Naveen ──► both fully free as of 2026-08-06, nothing next assigned
 ```
