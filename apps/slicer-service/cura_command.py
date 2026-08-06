@@ -1,0 +1,233 @@
+"""
+CuraEngine CLI Final Command Generator
+=======================================
+Generates deterministic, verified CuraEngine CLI commands for single-extruder (Base),
+IDEX (Independent Dual), and Dual (Shared Gantry) 3D printer architectures.
+Integrates:
+- Machine Definition Resolution (Task 1)
+- Extruder Setup & Super Config Mapping (Task 2)
+- Nozzle Variant Auto-Selection & FDM Mechanics (Task 4 Part 1)
+- Fracktal Material & Quality Config Resolution (Task 3)
+- High-Precision Infill Line Distance Calculation (H1 Bug Fix)
+- Strict Global vs Extruder CLI Scoping Order (Skill Rules)
+"""
+
+import os
+import shlex
+from dataclasses import dataclass, field
+from typing import Optional, Dict, Any, List
+
+from extruders import (
+    ExtruderType,
+    ResolvedExtruderSetup,
+    resolve_extruder_setup,
+    normalize_printer_model,
+    MODEL_REGISTRY,
+)
+from nozzle_selector import (
+    select_nozzle,
+    layer_height_for_quality,
+    QUALITY_TO_LAYER_HEIGHT,
+)
+from material_quality import (
+    ResolvedMaterialQuality,
+    resolve_fracktal_material_quality,
+    resolve_fracktal_material,
+)
+
+
+def calculate_infill_line_distance(infill_percent: float, nozzle_size_mm: float) -> float:
+    """
+    Computes exact infill_line_distance for CuraEngine.
+    Formula: round((nozzle_size * 100) / infill_percent * 2, 3) for grid pattern.
+    """
+    if infill_percent <= 0:
+        return 0.0
+    return round((nozzle_size_mm * 100.0) / infill_percent * 2.0, 3)
+
+
+@dataclass
+class SlicerJobConfig:
+    """Input configuration for a single slicing job."""
+
+    stl_path: str
+    gcode_path: str
+    printer_id: str
+    material_key: str = "fracktal_pla_175"
+    quality_tier: str = "normal"
+    layer_height_mm: Optional[float] = None
+    initial_layer_height_mm: Optional[float] = None
+    nozzle_size_mm: Optional[float] = None
+    infill_percent: float = 20.0
+    infill_pattern: str = "grid"
+    support_enabled: bool = False
+    support_angle: Optional[float] = None
+    speed_print: Optional[float] = None
+    bed_temperature: Optional[float] = None
+    print_temperature: Optional[float] = None
+    material_overrides: dict[str, Any] = field(default_factory=dict)
+    explicit_overrides: dict[str, Any] = field(default_factory=dict)
+    cura_engine_bin: str = os.environ.get("CURA_ENGINE_BIN", "/app/bin/CuraEngine")
+
+
+@dataclass
+class GeneratedCuraCommand:
+    """Structured representation of the generated CuraEngine CLI command."""
+
+    args: List[str]
+    command_line: str
+    printer_model: str
+    machine_definition_path: str
+    extruder_setup: ResolvedExtruderSetup
+    material_quality: ResolvedMaterialQuality
+    resolved_nozzle_mm: float
+    resolved_layer_height_mm: float
+    resolved_initial_layer_height_mm: float
+    infill_line_distance: float
+
+
+def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
+    """
+    Builds the complete, deterministic CLI command for CuraEngine adhering to strict
+    scoping and flag ordering rules.
+    """
+    # 1. Validate Input Paths
+    if not config.stl_path:
+        raise ValueError("stl_path must be provided")
+    if not config.gcode_path:
+        raise ValueError("gcode_path must be provided")
+
+    # 2. Resolve Extruder Setup & Nozzle Auto-Selection
+    setup = resolve_extruder_setup(
+        printer_id=config.printer_id,
+        quality_tier=config.quality_tier,
+        layer_height_mm=config.layer_height_mm,
+        nozzle_size_mm=config.nozzle_size_mm,
+    )
+
+    primary_extruder = setup.extruders[0]
+    resolved_nozzle = primary_extruder.nozzle_size_mm
+
+    # 3. Resolve Layer Heights
+    nozzle_sel = select_nozzle(
+        quality_tier=config.quality_tier,
+        layer_height_mm=config.layer_height_mm,
+    )
+    resolved_layer_h = (
+        round(float(config.layer_height_mm), 3)
+        if config.layer_height_mm is not None
+        else nozzle_sel.layer_height_mm
+    )
+    resolved_initial_layer_h = (
+        round(float(config.initial_layer_height_mm), 3)
+        if config.initial_layer_height_mm is not None
+        else nozzle_sel.initial_layer_height_mm
+    )
+
+    # 4. Resolve Fracktal Material & Quality Profile
+    mat_quality = resolve_fracktal_material_quality(
+        material_key=config.material_key,
+        quality_tier=config.quality_tier,
+        nozzle_size_mm=resolved_nozzle,
+    )
+
+    # 5. Effective Temperatures
+    effective_bed_temp = (
+        float(config.bed_temperature)
+        if config.bed_temperature is not None
+        else mat_quality.bed_temperature
+    )
+    effective_print_temp = (
+        float(config.print_temperature)
+        if config.print_temperature is not None
+        else mat_quality.print_temperature
+    )
+
+    # 6. Calculate High-Precision Infill Distance
+    infill_distance = calculate_infill_line_distance(
+        infill_percent=float(config.infill_percent),
+        nozzle_size_mm=resolved_nozzle,
+    )
+
+    # 7. Assemble Command Tokens with Strict Scoping
+    cmd: List[str] = [
+        config.cura_engine_bin,
+        "slice",
+        "-v",
+        "-p",
+    ]
+
+    # --- Machine Definition ---
+    cmd += ["-j", setup.machine_definition_path]
+
+    # --- CRITICAL SCOPING RULE: Global settings MUST precede any -e flags ---
+    cmd += [
+        "-s", f"layer_height={resolved_layer_h}",
+        "-s", f"layer_height_0={resolved_initial_layer_h}",
+        "-s", f"material_bed_temperature={effective_bed_temp}",
+    ]
+
+    # --- Extruder Trains Scope ---
+    for extruder in setup.extruders:
+        pos_flag = f"-e{extruder.position}"
+        cmd += [
+            pos_flag, "-j", extruder.definition_path,
+            pos_flag, "-s", f"machine_nozzle_size={extruder.nozzle_size_mm}",
+            pos_flag, "-s", f"line_width={extruder.nozzle_size_mm}",
+            pos_flag, "-s", f"material_print_temperature={effective_print_temp}",
+        ]
+
+    # --- Global Quality Profile Values ---
+    for k, v in mat_quality.global_settings.items():
+        if k not in ("layer_height", "layer_height_0", "material_bed_temperature"):
+            cmd += ["-s", f"{k}={v}"]
+
+    # --- Material-Specific Quality Profile Values ---
+    for k, v in mat_quality.material_quality_settings.items():
+        cmd += ["-s", f"{k}={v}"]
+
+    # --- Infill Settings (H1 Pass-Through) ---
+    cmd += [
+        "-s", f"infill_sparse_density={config.infill_percent}",
+        "-s", f"infill_pattern={config.infill_pattern}",
+        "-s", f"infill_line_distance={infill_distance}",
+    ]
+
+    # --- Support Settings ---
+    if config.support_enabled:
+        cmd += ["-s", "support_enable=True"]
+        if config.support_angle is not None:
+            cmd += ["-s", f"support_angle={config.support_angle}"]
+
+    # --- Speed Override ---
+    if config.speed_print is not None:
+        cmd += ["-s", f"speed_print={config.speed_print}"]
+
+    # --- Material Extra Overrides ---
+    for k, v in config.material_overrides.items():
+        cmd += ["-s", f"{k}={v}"]
+
+    # --- Explicit Caller Overrides ---
+    for k, v in config.explicit_overrides.items():
+        cmd += ["-s", f"{k}={v}"]
+
+    # --- Input Model & Output G-code ---
+    cmd += [
+        "-l", config.stl_path,
+        "-o", config.gcode_path,
+    ]
+
+    command_line_str = shlex.join(cmd)
+
+    return GeneratedCuraCommand(
+        args=cmd,
+        command_line=command_line_str,
+        printer_model=setup.printer_model,
+        machine_definition_path=setup.machine_definition_path,
+        extruder_setup=setup,
+        material_quality=mat_quality,
+        resolved_nozzle_mm=resolved_nozzle,
+        resolved_layer_height_mm=resolved_layer_h,
+        resolved_initial_layer_height_mm=resolved_initial_layer_h,
+        infill_line_distance=infill_distance,
+    )
