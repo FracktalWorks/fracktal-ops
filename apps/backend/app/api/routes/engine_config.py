@@ -403,39 +403,11 @@ async def backtest_price(body: BacktestRequest):
         "isManifold": file_data.isManifold if (file_data and file_data.isManifold) else False
     }
 
-    if not matched_qli:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Could not match OrderItem to a QuoteLineItem for slicer data")
-
-    # Try to find UploadedFile to get geometry
-    file_data = None
-    if order_item.folderPath:
-        file_data = await db.uploadedfile.find_first(
-            where={"fileUrl": order_item.folderPath}
-        )
-
-    geometry = {
-        "volumeMm3": file_data.volumeMm3 if (file_data and file_data.volumeMm3) else 0.0,
-        "surfaceAreaMm2": file_data.surfaceAreaMm2 if (file_data and file_data.surfaceAreaMm2) else 0.0,
-        "boundingBox": [
-            file_data.boundingBoxX if (file_data and file_data.boundingBoxX) else 0, 
-            file_data.boundingBoxY if (file_data and file_data.boundingBoxY) else 0, 
-            file_data.boundingBoxZ if (file_data and file_data.boundingBoxZ) else 0
-        ],
-        "triangleCount": file_data.triangleCount if (file_data and file_data.triangleCount) else 0,
-        "isManifold": file_data.isManifold if (file_data and file_data.isManifold) else False
-    }
 
     slicer = {
         "printTimeSeconds": matched_qli.printTimeSeconds or 0.0,
         "filamentGrams": matched_qli.filamentGrams or 0.0,
-        "printTimeSeconds": matched_qli.printTimeSeconds or 0.0,
-        "filamentGrams": matched_qli.filamentGrams or 0.0,
         "filamentMeters": 0.0,
-        "filamentVolumeMm3": (matched_qli.filamentGrams * 1000.0 / 1.24) if matched_qli.filamentGrams else 0.0, # naive fallback
-        "layers": matched_qli.layers or 0,
-        "supportVolumeMm3": matched_qli.supportVolumeMm3 or 0.0,
-        "infillVolumeMm3": matched_qli.infillVolumeMm3 or 0.0,
-        "shellVolumeMm3": matched_qli.shellVolumeMm3 or 0.0,
         "filamentVolumeMm3": (matched_qli.filamentGrams * 1000.0 / 1.24) if matched_qli.filamentGrams else 0.0, # naive fallback
         "layers": matched_qli.layers or 0,
         "supportVolumeMm3": matched_qli.supportVolumeMm3 or 0.0,
@@ -451,13 +423,25 @@ async def backtest_price(body: BacktestRequest):
         "materialId": material.id if material else None,
         "precisionId": order_item.precisionLabel or "standard",
         "quantity": order_item.quantity,
-        "printerId": machine.id if machine else None,
+        "machineId": machine.id if machine else None,
         "processId": process.id if process else None,
     }
+
+    resolved_material = {
+        "ratePerGram":        material.pricePerGram,
+        "density":            material.density,
+        "label":              material.name,
+        "marginPercent":      material.marginPercent,
+        "pricePerArea":       material.pricePerArea,
+        "startupCostBase":    material.startupCostBase,
+        "machineCostPerHour": material.machineCostPerHour,
+    } if material else {}
     
-    resolved_material = material.model_dump() if material else None
-    resolved_process = process.model_dump() if process else None
-    resolved_machine = machine.model_dump() if machine else None
+    resolved_process = process.model_dump() if process else {}
+    resolved_machine = {
+        "name":        machine.name,
+        "costPerHour": machine.costPerHour,
+    } if machine else {}
 
     resolved_config = await engine_config.get_config()
 
