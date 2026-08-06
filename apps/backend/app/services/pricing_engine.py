@@ -173,7 +173,39 @@ def calculate_price(payload: dict) -> dict:
         surface_area_cost = surface_area_mm2 * price_per_area
         startup_cost      = (startup_cost_base * precision_mul) / quantity
         post_processing_cost = (surface_area_cost + startup_cost) * POST_PROCESSING_COST_FACTOR
+    # ── DFM Surcharges ─────────────────────────────────────────────────────
+    dfm_charges = payload.get("dfmCharges", [])
+    dfm_surcharge_total = 0.0
+    
+    for charge in dfm_charges:
+        c_type = charge.get("chargeType")
+        amt = float(charge.get("amount", 0.0))
+        
+        if c_type == "flat":
+            dfm_surcharge_total += amt
+        elif c_type == "per_cm2":
+            dfm_surcharge_total += amt * (geometry.get("surfaceAreaMm2", 0.0) / 100.0)
+        elif c_type == "per_seam":
+            # Estimate seams for oversized models: max part dim / max machine dim
+            bbox = geometry.get("boundingBox", [0.0, 0.0, 0.0])
+            max_dim = max(bbox) if bbox else 0.0
+            
+            machine_max = 0.0
+            if machine:
+                machine_max = max(
+                    float(machine.get("buildVolumeX", 0)),
+                    float(machine.get("buildVolumeY", 0)),
+                    float(machine.get("buildVolumeZ", 0))
+                )
+            if machine_max <= 0:
+                machine_max = 250.0  # Fallback
+                
+            seams = max(1, int(max_dim / machine_max))
+            dfm_surcharge_total += amt * seams
+        elif c_type == "per_hour":
+            dfm_surcharge_total += amt  # Fallback to 1 hour if not specified
 
+    post_processing_cost += dfm_surcharge_total
     # ── Subtotal (cost price) ──────────────────────────────────────────────
     # The admin-configured Process.multiplier scales the whole cost base —
     # a shop-level knob for a process running hotter/cooler than its model.
@@ -223,4 +255,7 @@ def calculate_price(payload: dict) -> dict:
         "calculatedPrice": round(calculated_unit, 2),
         "minimumApplied":  minimum_applied,
         "processBreakdown": process_breakdown,
+        "dfmVerdict":      payload.get("dfmVerdict"),
+        "fitReport":       payload.get("fitReport"),
+        "charges":         payload.get("dfmCharges"),
     }

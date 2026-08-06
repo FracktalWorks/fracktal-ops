@@ -624,6 +624,13 @@ export function InlinePartCard({
           quantity,
           processId: selectedProcessKey ?? undefined,
         },
+        dfmMeasurements: localDfm ? {
+          overhang: localDfm.overhang?.overhang_percentage ?? 0,
+          thin_wall: localDfm.thin_wall?.thin_wall_percentage ?? 0,
+          manifold: localDfm.manifold?.is_manifold ?? true,
+          support_burn: 0,
+          oversize: false,
+        } : undefined,
       });
 
       setCalcResult(pricing);

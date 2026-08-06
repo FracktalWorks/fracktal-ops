@@ -362,16 +362,12 @@ async def backtest_price(body: BacktestRequest):
                             "process": True,
                             "material": True,
                             "machine": True
-                            "material": True,
-                            "machine": True
                         }
                     }
                 }
             }
         }
     )
-    if not order_item:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "OrderItem not found")
     if not order_item:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "OrderItem not found")
 
@@ -381,7 +377,6 @@ async def backtest_price(body: BacktestRequest):
         for qli in order_item.order.quoteLineItems:
             qli_process = qli.process.name if qli.process else None
             qli_material = qli.material.name if qli.material else None
-            if (qli.folderPath == order_item.folderPath) or (qli_process == order_item.processName and qli_material == order_item.materialName):
             if (qli.folderPath == order_item.folderPath) or (qli_process == order_item.processName and qli_material == order_item.materialName):
                 matched_qli = qli
                 break
@@ -451,13 +446,8 @@ async def backtest_price(body: BacktestRequest):
     process = matched_qli.process
     material = matched_qli.material
     machine = matched_qli.machine
-    process = matched_qli.process
-    material = matched_qli.material
-    machine = matched_qli.machine
 
     config = {
-        "materialId": material.id if material else None,
-        "precisionId": order_item.precisionLabel or "standard",
         "materialId": material.id if material else None,
         "precisionId": order_item.precisionLabel or "standard",
         "quantity": order_item.quantity,
@@ -467,7 +457,7 @@ async def backtest_price(body: BacktestRequest):
     
     resolved_material = material.model_dump() if material else None
     resolved_process = process.model_dump() if process else None
-    resolved_printer = machine.model_dump() if machine else None
+    resolved_machine = machine.model_dump() if machine else None
 
     resolved_config = await engine_config.get_config()
 

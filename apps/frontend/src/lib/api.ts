@@ -239,6 +239,13 @@ export interface CalculateConfig {
 export interface CalculateRequest {
   uploadedFileId: string;
   config: CalculateConfig;
+  dfmMeasurements?: {
+    overhang: number;
+    thin_wall: number;
+    manifold: boolean;
+    support_burn: number;
+    oversize: boolean;
+  };
 }
 
 /**
@@ -264,6 +271,8 @@ export const calculatePrice = async (request: CalculateRequest): Promise<any> =>
     calculatedPrice: d.calculatedPrice,
     minimumApplied: d.minimumApplied,
     charges: d.charges,
+    dfmVerdict: d.dfmVerdict,
+    fitReport: d.fitReport,
     totalCharges: d.totalCharges,
   };
 };
