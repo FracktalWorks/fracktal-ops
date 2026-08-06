@@ -1,8 +1,10 @@
 import { useRef, useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye } from 'lucide-react';
+import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye, RotateCw } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 import { ModelViewer } from '@/components/quote/ModelViewer';
+import { DEFAULT_ORIENTATION_MODE, resolveRecommendedOrientation } from '@/lib/orientationUtils';
+export { DEFAULT_ORIENTATION_MODE };
 import {
   AlertDialog,
   AlertDialogAction,
@@ -213,6 +215,35 @@ export function InlinePartCard({
   const [dfmV2Report, setDfmV2Report] = useState<DFMReport | null>(null);
   const [dfmV2Error, setDfmV2Error] = useState<string | null>(null);
 
+  // ── C1 DFM Orientation UX State ──────────────────────────────────────────
+  const [orientationMode, setOrientationMode] = useState<'auto' | 'manual'>(DEFAULT_ORIENTATION_MODE);
+  const [appliedOrientation, setAppliedOrientation] = useState<[number, number, number] | null>(null);
+
+  const bestOrientSource = dfmV2Report?.auto_orient ?? localDfm?.auto_orient;
+  const recommendedOrientation: [number, number, number] | null = useMemo(() => {
+    return resolveRecommendedOrientation(bestOrientSource);
+  }, [bestOrientSource]);
+
+  // Mode A (auto-apply) effect
+  useEffect(() => {
+    if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation) {
+      setAppliedOrientation(recommendedOrientation);
+      setCalcResult(null); // Mark price for re-calculation/re-slicing
+    }
+  }, [recommendedOrientation, orientationMode]);
+
+  const handleApplyOrientation = (orient?: [number, number, number]) => {
+    const target = orient ?? recommendedOrientation;
+    if (!target) return;
+    setAppliedOrientation(target);
+    setCalcResult(null); // Mark price for re-calculation/re-slicing
+  };
+
+  const handleRevertOrientation = () => {
+    setAppliedOrientation(null);
+    setCalcResult(null); // Mark price for re-calculation/re-slicing
+  };
+
   const runFullDfmReport = async () => {
     if (!rawFile) return;
     setDfmV2Requested(true);
@@ -422,7 +453,6 @@ export function InlinePartCard({
   // legitimately trade worse overhang% for eliminating a real tip-over
   // risk, but visually rotating into a higher-overhang pose with no
   // explanation reads as broken to a user watching that one number.
-  const bestOrientSource = dfmV2Report?.auto_orient ?? localDfm?.auto_orient;
   const hasImprovingRotation = !!(
     bestOrientSource &&
     bestOrientSource.improvement_percent > 0 &&
@@ -430,7 +460,9 @@ export function InlinePartCard({
       bestOrientSource.best_orientation.rotation_y_deg !== 0 ||
       bestOrientSource.best_orientation.rotation_z_deg !== 0)
   );
-  const gatedRotationDeg: [number, number, number] | undefined = hasImprovingRotation
+  const gatedRotationDeg: [number, number, number] | undefined = appliedOrientation
+    ? appliedOrientation
+    : hasImprovingRotation
     ? [
         bestOrientSource!.best_orientation.rotation_x_deg,
         bestOrientSource!.best_orientation.rotation_y_deg,
@@ -549,6 +581,10 @@ export function InlinePartCard({
         qualityType: resolvedQualityType,
         supportEnabled: true,
         materialKey: selectedMaterial?.name,
+        rotationDeg: appliedOrientation ?? undefined,
+        rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
+        rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
+        rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
       });
 
       setSlicerResult(analysis);
@@ -749,6 +785,69 @@ export function InlinePartCard({
             {/* Configuration Panel (shown when step === 'done') */}
             {step === 'done' && isReady && (
               <div className="p-3 space-y-2">
+
+                {/* DFM Orientation Recommendation Card (C1) */}
+                {recommendedOrientation && (
+                  <div className="rounded-lg bg-primary/5 border border-primary/20 p-3 text-xs space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2 text-primary font-medium">
+                        <RotateCw className="h-4 w-4" />
+                        <span>DFM Orientation Recommendation</span>
+                      </div>
+                      <div className="flex items-center gap-1 bg-background/50 rounded p-0.5 border border-border/50 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setOrientationMode('auto')}
+                          className={cn(
+                            "px-2 py-0.5 rounded font-medium transition-colors",
+                            orientationMode === 'auto' ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          Auto
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOrientationMode('manual')}
+                          className={cn(
+                            "px-2 py-0.5 rounded font-medium transition-colors",
+                            orientationMode === 'manual' ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          Manual
+                        </button>
+                      </div>
+                    </div>
+                    
+                    <p className="text-muted-foreground text-[11px]">
+                      Recommended orientation: <code className="bg-background px-1 py-0.5 rounded text-foreground font-mono text-[10px]" data-testid="dfm-recommended-orientation-coords">[{recommendedOrientation.join('°, ')}°]</code>
+                    </p>
+
+                    <div className="flex items-center gap-2 pt-1">
+                      {appliedOrientation ? (
+                        <>
+                          <span className="text-emerald-400 font-medium text-[11px] flex items-center gap-1">
+                            <Check className="h-3 w-3" /> Applied [{appliedOrientation.join('°, ')}°]
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleRevertOrientation}
+                            className="ml-auto px-2 py-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 rounded text-[11px] font-medium transition-colors"
+                          >
+                            Reset
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleApplyOrientation()}
+                          className="px-2.5 py-1 bg-primary text-primary-foreground hover:bg-primary/90 rounded text-[11px] font-medium transition-colors ml-auto flex items-center gap-1"
+                        >
+                          <RotateCw className="h-3 w-3" /> Apply Recommendation
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
 
 
