@@ -26,7 +26,7 @@ WORKDIR /app
 # ── CuraEngine binary ────────────────────────────────────────────────────────
 # Unpack CuraEngine 5.9 + bundled libs from bin-test/squashfs-root.
 # Places the executable at /app/bin/CuraEngine
-COPY bin-test/squashfs-root/CuraEngine /app/bin/CuraEngine
+COPY bin-test/squashfs-root/CuraEngine /app/bin/CuraEngineBash
 COPY bin-test/squashfs-root/*.so* /app/bin/
 RUN patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine
 
