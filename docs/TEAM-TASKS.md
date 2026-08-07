@@ -1,6 +1,29 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-07 (morning pass — full open-PR review).
+**Status:** active tactical board · updated 2026-08-07 (midday — merges landed).
+
+**✅ Merged, 2026-08-07 midday**: merge permission unblocked — **#102,
+#103, #104 (critical auth fix), #105, #107 (P1-8 tests), and #113 all
+landed on `main`.** #113 is new: rescued the one safe, verifiable piece
+of Reeban's #106/#108 (see below) — copies the new quality/nozzle
+modules + their `resources/` data into the actually-built Docker image,
+purely additive, verified live (built the image, ran a real slice,
+confirmed the existing path is byte-for-byte unchanged). **#106 and #108
+are both closed** (Reeban closed them himself after the reviews below) —
+detailed explanations are on each PR as comments, not just here. **A
+third attempt, #112 (same `slier-ops` branch as #108, one commit added),
+got REQUEST CHANGES too** — same three root problems, plus the new
+commit breaks the Dockerfile build outright (copies the binary to
+`/app/bin/CuraEngineBash` but `patchelf` still targets the old
+`/app/bin/CuraEngine` path, which no longer exists). See Reeban's section
+for the full, still-open blocker: wiring the new modules into the live
+`/analyze` path needs a printer-catalog decision from Pavan first
+(B0.5/B0.6), not another bug-fix pass.
+
+Still open, unchanged from the morning review: **#101/#111 (Aniket),
+#109 (Naveen), #110 (Sandhanam)** — all REQUEST CHANGES, see below.
+
+---
 
 **⚠️ Status change, 2026-08-07 (morning)**: all 7 PRs open overnight/this
 morning were reviewed against their tasks, code quality, and
@@ -780,6 +803,43 @@ same pattern as #92/#94 a couple of days ago. The underlying intent is
 exactly right and exactly what's needed next; it's the branch state that
 needs a redo, not the approach.
 
+**Update, 2026-08-07 midday — closed both, a third attempt (#112) also
+needs changes, and the actual blocker has a name now.** You closed #106
+and #108 yourself. A third PR, #112, reopened the same `slier-ops` branch
+with one new commit — but it didn't fix the three root issues above, and
+introduced a new build break on top (`COPY .../CuraEngine
+/app/bin/CuraEngineBash` — but `patchelf` right below it still targets
+the old `/app/bin/CuraEngine` path, which no longer exists, so the image
+can't build). Also REQUEST CHANGES.
+
+**More importantly — found the real reason this wiring keeps being hard,
+and it's not a bug**: `profiles.py`'s `resolve_printer_profile()`
+currently only resolves **one hardcoded default definition per printer
+*family*** (`FAMILY_DEFAULTS["Julia"] → "julia_200.def.json"`), not per
+real `Machine`/variant — and `validate_printer_id()`'s normalization map
+only accepts bare family names ("julia", "dragon", "snowflake", ...),
+not variant IDs like `"julia_basic"` or `"julia_extended"`. Wiring this
+into the live `/analyze` path today — even with all three bugs fixed —
+would silently collapse every distinctly-priced machine down to
+whichever file happens to be each family's hardcoded default (real
+per-variant files DO exist under `resources/profiles/Julia/Definition/`
+— `julia_extended.def.json`, `julia_plus.def.json`, etc. — the function
+just has no way to select one). This is your own B0.5/B0.6 question,
+now confirmed as the actual blocker rather than a nice-to-have: which
+Fracktory-5 printer maps to which of our variant names, and does
+`resolve_printer_profile()` need a variant-selection mode before any
+real cutover. **Needs Pavan's call before the next wiring attempt** —
+not a reason to stop, just the right order: resolve the catalog question
+first, then wire, rather than wiring against defaults that don't match
+what a customer or internal quote-builder actually selected.
+
+**Rescued and merged separately, so the next attempt has less to fight**:
+**#113** (merged) copies `resources/` and your five new modules into the
+actual built Docker image — additive only, zero change to `main.py` or
+the live search path, verified live end-to-end. Your next branch can
+build straight off current `main` and the new modules will already be
+inside the container to test against, without a manual `docker cp` step.
+
 Original review: PR #87 ("Slicer ops," `slicer-ops` branch) — **not
 mergeable, REQUEST CHANGES.** `main.py` imports a function
 (`slice_object`) that no longer exists anywhere in the rewritten
@@ -1335,7 +1395,7 @@ first time the same day. This table now tracks that staffing, not the
 | 2 | Sandhanam: slice-cache backend half ✅ (PR #85) · Naveen: slice-cache frontend half ✅ (PR #90) |
 | 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
-| **now (Wave 1)** | **Sandhanam: P1-1+P1-3** — PR #110 open, REQUEST CHANGES (5 issues, see his section) · **Aniket: P1-6** — PR #111 open, REQUEST CHANGES (2 issues, see his section) · **Naveen: P1-8 ✅ approved (PR #107)** → **P1-7** PR #109 open, REQUEST CHANGES (1 issue) · **Reeban**: started the real integration (right instinct), two branches (#106/#108) both need a clean rebuild — see his section |
+| **now (Wave 1)** | **Sandhanam: P1-1+P1-3** — PR #110 open, REQUEST CHANGES (5 issues, see his section) · **Aniket: P1-6** — PR #111 open, REQUEST CHANGES (2 issues, see his section) · **Naveen: P1-8 ✅ merged (PR #107)** → **P1-7** PR #109 open, REQUEST CHANGES (1 issue) · **Reeban**: real integration work rescued into merged **PR #113**; the actual wiring is blocked on a printer-catalog decision from Pavan (B0.5/B0.6), not a bug — see his section |
 | **next (Wave 2, queued)** | P1-4 (payments — needs P1-1 landed first; Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 once P1-1/P1-3 clear · CRIT-8/9/10/11 (unauthenticated/unscoped order endpoints, found 2026-08-06, still open) |
 
 ## Dependency map
@@ -1348,12 +1408,17 @@ Naveen (test foundation) ──► done, independent
 Sandhanam (actuals capture, done) ──► independent (schema was additive)
 H1/H2 (Pavan) ──► both done 2026-08-04
 
-── Phase 1, staffed 2026-08-06, all four in review as of 2026-08-07 ──
+── Phase 1, staffed 2026-08-06, reviewed 2026-08-07, first merges landed midday ──
 Sandhanam ──► P1-1+P1-3, PR #110 open, REQUEST CHANGES (migration file, DFM threshold, CRIT-8/9, stray files)
 Aniket    ──► P1-6, PR #111 open, REQUEST CHANGES (ownership-check ID mismatch, pytest still uninstalled)
-Naveen    ──► P1-8 ✅ approved (PR #107, ready to merge) ──► P1-7, PR #109 open, REQUEST CHANGES (silent fallback)
-Reeban    ──► slicer integration, PR #106/#108 both REQUEST CHANGES (bin-test dup, deleted live profiles, undefined-var crash) — recommend one clean branch
+Naveen    ──► P1-8 ✅ MERGED (PR #107) ──► P1-7, PR #109 open, REQUEST CHANGES (silent fallback)
+Reeban    ──► slicer integration: #106/#108 closed (bin-test dup, deleted live profiles, undefined-var crash),
+              #112 (same branch) also REQUEST CHANGES, safe part rescued as #113 (✅ MERGED)
+          ──► real wiring blocked on Pavan: which Fracktory-5 printer variant maps to which of our machine
+              names (B0.5/B0.6) — resolve_printer_profile() only knows family-level defaults today, not
+              per-Machine variants, so wiring it in before this is answered would misprice real quotes
 P1-1 (Sandhanam) ──► P1-4 (payments, Wave 2 — needs a real trusted order total to attach a payment intent to)
 Pavan     ──► Razorpay KYC application, independent action, starts now regardless of P1-4's code timeline
+Pavan     ──► B0.5/B0.6 printer-catalog decision — now the actual blocker on Reeban's next PR, not optional polish
 Pavan     ──► merge permission — nothing above can land until merging is unblocked or done directly by Pavan
 ```
