@@ -29,10 +29,27 @@ ENV LD_LIBRARY_PATH="/app/bin:/app/bin/usr/lib:/app/bin/usr/lib/x86_64-linux-gnu
 ENV CURA_ENGINE_SEARCH_PATH="/app/profiles/definitions:/app/profiles/extruders"
 
 COPY profiles/ /app/profiles/
+
+# Additive: the new quality/nozzle-resolution modules + their resources data
+# (PR #97, 2026-08-06) — copied into the image so they can actually be
+# tested against a real deployed-shape container. Nothing below reads
+# these yet: main.py/slicer.py are unchanged, and CURA_ENGINE_SEARCH_PATH
+# above still points only at the live /app/profiles tree. Do not remove
+# `COPY profiles/ /app/profiles/` above or repoint CURA_ENGINE_SEARCH_PATH
+# until main.py is actually wired to the new modules for real — see
+# docs/TEAM-TASKS.md's Reeban section for why that wiring is still
+# blocked (profiles.py's resolve_printer_profile() currently only
+# resolves one hardcoded default definition per printer *family*, not
+# per real Machine/variant — wiring it in today would silently collapse
+# distinct, differently-priced machines like Julia Basic vs. Julia
+# Extended to the same default).
+COPY resources/ /app/resources/
+
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen   
+RUN uv sync --frozen
 
 COPY main.py models.py slicer.py geometry.py materials.py ./
+COPY profiles.py nozzle_selector.py extruders.py material_quality.py cura_command.py ./
 
 EXPOSE 8002
 
