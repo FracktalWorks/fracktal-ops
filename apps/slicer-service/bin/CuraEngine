@@ -1,4 +1,0 @@
-#!/bin/bash
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$DIR/squashfs-root"
-exec /lib64/ld-linux-x86-64.so.2 --library-path "$ROOT:$ROOT/usr/lib:$ROOT/usr/lib/x86_64-linux-gnu:$ROOT/lib:$ROOT/lib/x86_64-linux-gnu" "$ROOT/CuraEngine" "$@"

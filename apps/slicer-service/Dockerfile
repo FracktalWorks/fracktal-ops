@@ -10,20 +10,27 @@ RUN apt-get update && apt-get install -y \
     ca-certificates \
     libgomp1 \
     patchelf \
+    wget \
     && rm -rf /var/lib/apt/lists/*
+
+
+
+# Download the specific Cura version directly during the build
+RUN mkdir -p /app/bin && \
+    wget -O /app/bin/UltiMaker-Cura-5.9.0-linux-X64.AppImage https://github.com/Ultimaker/Cura/releases/download/5.9.0/UltiMaker-Cura-5.9.0-linux-X64.AppImage
+# Make it executable
+RUN chmod +x /app/bin/UltiMaker-Cura-5.9.0-linux-X64.AppImage
 
 WORKDIR /app
 
 # ── CuraEngine binary ────────────────────────────────────────────────────────
-# Unpack CuraEngine + bundled libs from cura-env tarball.
+# Unpack CuraEngine 5.9 + bundled libs from bin-test/squashfs-root.
 # Places the executable at /app/bin/CuraEngine
-ADD bin/cura-env.tar.gz /app/bin/
-COPY bin/squashfs-root/*.so* /app/bin/
+COPY bin-test/squashfs-root/CuraEngine /app/bin/CuraEngine
+COPY bin-test/squashfs-root/*.so* /app/bin/
 RUN patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine
 
-# Dynamic linker: all locations where .so files were extracted
 ENV LD_LIBRARY_PATH="/app/bin:/app/bin/usr/lib:/app/bin/usr/lib/x86_64-linux-gnu:/app/bin/lib:/app/bin/lib/x86_64-linux-gnu"
-
 # ── Python dependencies ──────────────────────────────────────────────────────
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen
@@ -59,12 +66,15 @@ COPY extruders.py ./
 # Task 3: Fracktal material engine & CuraEngine CLI command generation
 COPY material_quality.py cura_command.py slicer.py ./
 
+# Inheritance resolver: flattens .def.json chains for headless CuraEngine
+COPY def_json_resolver.py ./
+
 # ── Runtime configuration ────────────────────────────────────────────────────
 # Tell cura_command.py where the CuraEngine binary lives
 ENV CURA_ENGINE_BIN="/app/bin/CuraEngine"
 
 # CuraEngine search paths for printer definitions, extruder definitions, and base configs
-ENV CURA_ENGINE_SEARCH_PATH="/app/resources/profiles/Extruders:/app/resources/process/FDM:/app/resources/profiles/Julia/Definition:/app/resources/profiles/Dragon/Definition:/app/resources/profiles/Twin-Dragon/Definition:/app/resources/profiles/Snowflake/Definition:/app/resources/profiles/Volterra/Definition"
+ENV CURA_ENGINE_SEARCH_PATH="/app/resources/profiles/Extruders:/app/resources/process/FDM:/app/resources/base-configs/Definitions:/app/resources/profiles/Julia/Definition:/app/resources/profiles/Dragon/Definition:/app/resources/profiles/Twin-Dragon/Definition:/app/resources/profiles/Snowflake/Definition:/app/resources/profiles/Volterra/Definition"
 
 EXPOSE 8002
 

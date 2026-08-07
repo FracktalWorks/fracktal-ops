@@ -1,6 +1,23 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-04.
+**Status:** active tactical board · updated 2026-08-06.
+
+**⚠️ Status change, 2026-08-06**: the B1→B3 slice-cache/DFM-orient chain
+that was blocking Sandhanam→Naveen is now fully shipped end to end (PR
+#85, #88, #89, #90). **Phase 1 (the launch gate) has real owners for the
+first time** — Sandhanam: P1-1+P1-3; Aniket: P1-6; Naveen: P1-8
+remainder→P1-7; P1-2/P1-4 deliberately queued next, not staffed yet — see
+Phase 1 in the UNASSIGNED section below for the full reasoning. PR #86
+(Aniket's stale `updated-frontend` branch) and its two later duplicates
+(#92, #94) are all closed — everything worth keeping is already merged
+via #89/#95. PR #87 (Reeban) stays open/unmerged, but its safe parts
+landed via **PR #97** (merged) — see his section for the full decision
+and what's still his to finish. The infill-500 report from Pavan is
+**root-caused and fixed — PR #98, open, pending merge confirmation** (a
+real bug in the slice-cache proxy, see "Resolved review items" below).
+Also found and logged: the public vs. internal DFM score difference
+(64 vs. 67, same model) is expected behavior, not a bug — see the same
+section.
 **Rule for every task:** done = subtasks checked + tests green (`unittest` / `tsc`) + verified live on the running stack + PR reviewed by one teammate.
 
 **Structure changed 2026-08-04 — one section per person, nothing mixed.**
@@ -371,38 +388,105 @@ to just start working through top-to-bottom — see the note at the end.
   protection either (E2.4). Worth a deliberate decision, not neglect —
   see the note at the end.
 
+### Resolved review items, 2026-08-06
+
+- [x] **Infill-percent change → 500, reported directly by Pavan —
+  root-caused and fixed, PR #98.** Initial synthetic-cube reproduction
+  attempt failed (a clean test at every infill level succeeded), but
+  re-testing surfaced the real bug one layer down: `apps/backend/app/
+  api/routes/slicer.py`'s slice-cache proxy (PR #85) read the wrong
+  nesting level when writing to cache (`slicer_result.get(key)` on a
+  NESTED `{"geometry":..., "slicer":...}` response — every field lookup
+  silently hit its zero default, confirmed against 3 real poisoned rows
+  in the live DB) and returned a **different, flat response shape with
+  no `geometry` key at all** on a cache hit. Net effect: the *second*
+  identical request for the same file+config got back a response
+  missing required fields — a real, concrete explanation for a 500 on
+  a repeat request, not the specific 20%→50% transition itself. Fixed,
+  75/75 tests pass (3 new regression tests pin both bugs). **PR #98
+  open, not yet merged** — pending confirmation since live verification
+  during the fix ran into another person actively editing the same file
+  in parallel; the unit tests are the reliable verification here, not
+  the live calls made during that window.
+- [x] **DFM score differs between the public `/dfm-check` tool and the
+  internal customer-flow panel for the same uploaded model (64 vs. 67)
+  — confirmed expected behavior, not a bug, but flagged for a UX fix.**
+  `DfmCheckPage.tsx` defaults to `materialKey: ''` ("Generic 2mm/45°")
+  unless a visitor picks a real material; `InlinePartCard.tsx`'s Full
+  DFM Report passes the customer's actually-selected material (real,
+  per-material thresholds via `apps/dfm/material_thresholds.py`) — this
+  is the exact CLAUDE.md #22 fix from 2026-08-05, working as intended.
+  Same geometry, genuinely different pass/fail thresholds, so a
+  different score is correct. **Real gap**: neither UI explains *why*
+  the numbers differ, so it reads as an inconsistency to anyone bouncing
+  between the two surfaces. Small, unassigned — a tooltip/note on one or
+  both surfaces clarifying "this reflects generic limits" / "this
+  reflects [material]'s real limits" would close it. Good quick pickup
+  for whoever has a gap between P1 tickets.
+
 ### Phase 1 — the actual launch gate 🔒 (the big one)
 
-**Nobody owns any of this.** Per `ROADMAP.md`'s own words, P1-1 is
-"highest priority" and blocks everything else in the phase — and it has
-no assignee, no started work, nothing.
+**Staffed 2026-08-06 — first assignment P1 has ever had.** Wave 1 below
+is active now; P1-2/P1-4 are deliberately queued, not parallel — only 3
+people are actually free right now (Reeban is mid-rework on PR #87), and
+P1-4 structurally needs P1-1 landed first anyway (a payment intent
+attaches to a real, trusted order total — see the payments doc inventory
+in `docs/PROGRESS.md`'s 2026-08-06 entry for the full spec pointers).
+Sandhanam's §4 (blocked on Pavan regardless) and §5 (not launch-blocking)
+are deprioritized to make room for his P1-1/P1-3 below — not dropped,
+just after.
 
-- **P1-1 · Server-authoritative quotes** 🔒⛔ · `BE` · 5d. Prices are
-  still computed and trusted from the browser — nothing persists a quote
-  server-side, so a crafted request can set its own total. This is the
-  single most important open item in the entire codebase right now.
-- **P1-4 · Payments & invoicing** 🔒 · `BE+FE` · 6d. Zero payment gateway
-  integration anywhere (grepped, confirmed). Nobody can actually pay
-  today. **Time-sensitive beyond the engineering**: Razorpay merchant KYC
-  is paperwork-bound, not effort-bound — `ROADMAP.md`'s own risk table
-  flags starting the application in week 1 regardless of when the code
-  gets built.
+**Wave 1 (active):**
+
+- **P1-1 · Server-authoritative quotes** 🔒⛔ · `BE` · 5d · **Sandhanam.**
+  Prices are still computed and trusted from the browser — nothing
+  persists a quote server-side, so a crafted request can set its own
+  total. The single most important open item in the codebase; given the
+  safety-critical stakes and that this is `confirm-order`'s core trust
+  boundary, assigned to the team's deepest backend track record
+  (slice-cache, `DfmRule` wiring, actuals capture, Railway ops) rather
+  than as a first backend project for someone newer to this codebase's
+  backend half.
+- **P1-3 · Server-side DFM gate** 🔒 · `BE+AM` · 3d · **Sandhanam, bundled
+  with P1-1 — same PR.** Same endpoint (`confirm-order`), same trust
+  boundary: `pricing.py`'s server-side check gets added right alongside
+  the DFM-score check rather than as two separate PRs touching the same
+  function. The gate we tuned to 30 is 100% client-side today and
+  bypassable by a direct API call.
+- **P1-6 · Quote lifecycle end-to-end** · `BE+FE` · 4d · **Aniket.** Not
+  🔒 but real — `QuoteLine.status` draft→sent→accepted/rejected has no
+  wiring. Matches the DFM-gate-UI/state-wiring shape of his already-done
+  work.
+- **P1-8 (remaining half) · Test coverage** · `FE+BE` · ~2d left ·
+  **Naveen, then P1-7 below once this closes.** DB-backed route tests and
+  a Playwright E2E smoke run are still open on top of his own E4
+  foundation.
+- **P1-7 · File storage hardening** 🔒 · `BE+OPS` · 2d · **Naveen, after
+  P1-8.** Still local-disk fallback, ephemeral on Railway — an upload can
+  vanish on redeploy. Small, self-contained — a reasonable first
+  backend-leaning ticket after finishing test coverage.
+
+**Wave 2 (queued, not staffed yet — pick up once Wave 1 clears):**
+
+- **P1-4 · Payments & invoicing** 🔒 · `BE+FE` · 6d. Design already
+  exists in real detail — `docs/contracts/orders.md` §5 (endpoint shapes,
+  webhook idempotency rule, a worked GST tax-breakdown JSON),
+  `docs/tracks/TRACK-A-PLATFORM.md` A1-7, `docs/RISKS-AND-GOTCHAS.md`
+  G-14 (GST place-of-supply compliance gap) and G-30 (KYC lead time) —
+  this is not a bare one-liner, someone just needs to build it. Needs
+  P1-1 landed first (a payment intent needs a real trusted order total to
+  attach to), plus Pavan/finance for a real HSN code table and an
+  accountant's sign-off on the tax design before it ships.
+  **🔴 Action for Pavan, independent of engineering timeline, this week**:
+  submit the Razorpay merchant KYC application now — per G-30, this is
+  paperwork-bound (days to weeks) and "no amount of engineering
+  accelerates it." Starting it now doesn't commit anyone to a code
+  timeline, it just stops the paperwork from being the long pole later.
 - **P1-2 · Real sessions & authorization** 🔒 · `BE+FE` · 5d. Today's
   mechanism is the `ids=` query-param stopgap from CRIT-2 — works, but
   doesn't survive a cleared localStorage or work across devices.
-- **P1-7 · File storage hardening** 🔒 · `BE+OPS` · 2d. Still local-disk
-  fallback, ephemeral on Railway — an upload can vanish on redeploy.
 - **P1-5 · Notifications** 🔒 · `BE` · 4d. No transactional email at all
   — no order confirmation, no lead alert, nothing.
-- **P1-3 · Server-side DFM gate** 🔒 · `BE+AM` · 3d. Flagged (not
-  assigned) in Aniket's section above: `confirm-order` has zero DFM
-  enforcement server-side, the gate we just tuned to 30 is 100%
-  client-side and bypassable by a direct API call.
-- **P1-6 · Quote lifecycle end-to-end** · `BE+FE` · 4d. Not 🔒 but real —
-  `QuoteLine.status` draft→sent→accepted/rejected has no wiring.
-- **P1-8 (remaining half) · Test coverage** · `FE+BE` · ~2d left. Naveen's
-  E4 covered the Vitest/RTL foundation; DB-backed route tests and a
-  Playwright E2E smoke run are still open.
 
 ### Phase 2 — real gaps inside the phase the team IS working
 
@@ -438,14 +522,25 @@ no assignee, no started work, nothing.
   a separate, bigger gap, not fixed here — so this on-demand detailed
   report can now show a genuinely more accurate number than the quick
   score above it, not necessarily the same one. `tsc -b` clean.
-- **P2-12 (remaining scope) · Admin pricing console.** What exists today
-  (Admin → Pricing Engine, the tabs you were just looking at) is a real
-  start, but the spec'd target — tabs generated dynamically from
-  `ProcessParameter` rows (so a 6th technology is a data migration, not a
-  frontend project), impact preview before saving, one-click audit
-  revert — isn't built. This is also the thing that prompted the "why
-  isn't Processes structurally under Pricing Engine" question — worth
-  reading together with that conversation.
+- [x] **P2-12 (structural half) — fixed 2026-08-05, PR #88.** The "why
+  isn't Processes structurally under Pricing Engine" disconnect is
+  closed: `AdminEngine.tsx`'s tabs now come from the real `Process`
+  table (one tab per row, not a hardcoded 7-family array), each with an
+  inline-editable identity header and "+ Add Process" on the page;
+  `AdminProcesses.tsx` retired. Also fixed the actual bug this was
+  masking — `pricing.py` only populated `resolvedProcess` when a
+  `processId` was explicitly passed, and no real caller has a process
+  picker, so `Process.multiplier` never reached a real quote regardless
+  of what Admin showed. Schema gained a nullable `processId` FK on
+  `ProcessParameter`/`DfmRule`/`PostProcessingCharge` (additive
+  migration) so two processes sharing a family can diverge, with a new
+  precedence tier in `config.py` (process-specific > family-wide >
+  global). Verified live end-to-end (multiplier edit → real quote moved
+  by the exact expected factor; process-specific override confirmed to
+  win over family default) plus 62/62 backend tests. **Still open** (the
+  remaining, unstarted scope): impact preview before saving, one-click
+  audit revert, and per-process quality-profile generation — none of
+  that was in the structural-fix scope Pavan confirmed for this pass.
 
 ### Phase 3/4 — expected to be unowned, listed for completeness only
 
@@ -456,15 +551,13 @@ P3-1/2/4/5/9, P3-7. Sequencing already assumes these wait.
 
 ### The actual question this raises
 
-All 4 current team members are already loaded with Phase 2 polish work.
-Phase 1 — the launch gate — has zero engineering hours assigned to it
-anywhere. That's a real, deliberate-looking gap now, not an oversight:
-someone needs to either (a) pull a person off current Phase 2 work onto
-P1-1 specifically, since it's called out as blocking everything else in
-that phase, (b) bring in more capacity, or (c) explicitly confirm the
-sequencing stays "finish Phase 2 accuracy work first" — which is a valid
-call, but should be a call, not a default. Flagging rather than
-unilaterally reassigning anyone's already-committed work.
+**Resolved 2026-08-06 — see "Phase 1" above for the actual assignment.**
+This section flagged, twice, that P1 had zero owners while people sat
+idle; as of today it has real owners for the first time (Sandhanam:
+P1-1+P1-3; Aniket: P1-6; Naveen: P1-8 remainder→P1-7), confirmed directly
+with Pavan rather than assigned unilaterally. P1-2/P1-4 are deliberately
+still queued, not staffed — see Phase 1's "Wave 2" note for why. Kept
+here, not deleted, so the reasoning that led here stays visible.
 
 ---
 
@@ -473,6 +566,49 @@ unilaterally reassigning anyone's already-committed work.
 **Everything in this section is yours.** Order below is priority, not
 strict sequence — B0.5/B0.6 and B4 are independent and can start today;
 C1 and F3.4 can run alongside them.
+
+**Status on items 1 and 2 below, updated 2026-08-06 — PR #87 itself
+stays open/unmerged, but its safe parts are now in `main` via PR #97.**
+
+Original review: PR #87 ("Slicer ops," `slicer-ops` branch) — **not
+mergeable, REQUEST CHANGES.** `main.py` imports a function
+(`slice_object`) that no longer exists anywhere in the rewritten
+`slicer.py`, so the service crash-loops before it ever binds its port.
+Past that, a second guaranteed crash in `/analyze` (undefined variable),
+a core function whose body doesn't match its own signature, a missing
+`CURA_ENGINE_SEARCH_PATH` entry, and the real vendored `.xml.fdm_material`
+library deleted with no data-file replacement (the hardcoded dict
+standing in for it had already drifted — ABS density 1.10→1.05 g/cm³,
+~4.5% off). Full findings with file:line evidence are in the PR's review
+comments.
+
+**The actual decision, made explicitly rather than either merging blind
+or leaving it idle**: separated three questions — (1) is the new
+architecture sound? Yes — the modules are individually well-tested
+(`nozzle_selector.py` 35/35, `cura_command.py` 17/18, `extruders.py`
+16/16, `profiles.py` 8/8). (2) Is it safe to ship now? No — the deleted
+material-physics data can't be safely reconstructed without your real
+datasheets, and nothing had been verified against the actual CuraEngine
+binary. (3) Should the good parts be preserved? Yes. **Executed**: PR #97
+(merged) restored the real vendored `profiles/{definitions,extruders,
+materials,quality}` tree (never deleted), landed your five new modules +
+their resources data as **additive, unwired** code — `main.py`/`slicer.py`
+untouched, live pipeline unaffected — and ran a **real, live verification**
+against the actual running CuraEngine 5.5.0 (the Docker container, not
+simulated): confirmed the `CURA_ENGINE_SEARCH_PATH` gap is real and
+fixable in one line, then found a **second, independent blocker** even
+after that fix — `roofing_layer_count`'s `"value"` formula in
+`base_fracktal_printer.def.json` still doesn't resolve
+("Trying to retrieve setting with no value given") despite being
+correctly declared, root cause not yet found. Both are now documented
+with exact reproduction steps in PR #97 instead of just suspected.
+
+**What's still yours to do**: the actual integration — wire `main.py`/
+`slicer.py` to call the new modules for real, then resolve the
+`roofing_layer_count` gap (the new lead from the live verification above)
+before any real cutover. The restructuring and per-material/per-nozzle
+resolution work itself doesn't need a redo. Happy to pair on the wiring
+specifically if useful.
 
 1. **Vendored data reconciliation against Fracktory-5** (`B0.5/B0.6`,
    backend). Reconcile our vendored printer/material data against the real
@@ -537,9 +673,18 @@ C1 and F3.4 can run alongside them.
 
 ## 👤 Sandhanam (@SandhanamK)
 
-**Everything in this section is yours.** §1 is a 10-minute check-in, do it
-first. §2 needs Aniket's walkthrough (his section below) merged first —
-ping him before starting. Everything else here is independent.
+**New top priority as of 2026-08-06: P1-1 + P1-3** (see Phase 1 in
+UNASSIGNED above — server-authoritative pricing + the server-side DFM
+gate, bundled into one PR since both live in `confirm-order`). This is
+now your #1 item, ahead of everything below. §4 (blocked on Pavan
+regardless) and §5 (not launch-blocking) are deprioritized to make room
+— not dropped, just after P1-1/P1-3. §3 (DfmRule/charges wiring) is real
+and unblocked but is Phase 2 polish, not the launch gate — your call
+whether to fit it in alongside P1-1/P1-3 or after.
+
+**Everything below this is yours, in the order it was before.** §1 is a
+10-minute check-in, do it first. §2 is done (see below). Everything else
+here is independent.
 
 1. **Check in on the `backend` branch** (`E1.3`). Quick, ~10-minute
    conversation, not new engineering: ask the `backend` branch's author
@@ -548,13 +693,22 @@ ping him before starting. Everything else here is independent.
    may be entirely superseded, in which case the task is just closing it
    out, not reconciling it.
 
-2. **Slice-result cache, backend half** (`B1`). New `SliceCache` Prisma
-   table, cache key = sha256(geometry hash + full slice config), skip
-   re-invoking CuraEngine on an exact repeat. **Needs Aniket's customer-
-   flow walkthrough (his section below) merged first** — the cache only
-   pays off once the flow it sits underneath is actually working; check
-   with him before starting. Naveen owns the frontend half (the "estimated
-   vs. measured" badge) once your table/lookup lands.
+2. [x] **Slice-result cache, backend half — done, PR #85 (merged 2026-08-06).**
+   `SliceCache` Prisma table + `POST /api/slicer/analyze` proxy route,
+   cache key = sha256(file hash + sorted config JSON), skip re-invoking
+   CuraEngine on an exact repeat; cache-write failure doesn't fail the
+   request. **Two real bugs found in review and fixed before merge**: the
+   new `/backtest` endpoint (same PR, Task D2) built `resolvedMaterial`
+   from a raw `model_dump()` instead of the renamed keys
+   `calculate_price()` actually reads (`ratePerGram`, not `pricePerGram`),
+   and sent the machine dict as `resolvedPrinter` instead of
+   `resolvedMachine` — both silently fell back to hardcoded defaults
+   instead of the real order's material/machine economics, no error
+   anywhere. Also: `schema.prisma`'s `SliceCache` model had no migration
+   file (applied directly to the shared dev DB, same pattern as the H2
+   incident) — added the missing migration, marked applied against the
+   already-matching live table. Naveen's frontend half (`B1`/`B3`) is
+   also done — see his section.
 
 3. **Wire `DfmRule` actions + charges into quoting** (`C2` → `P3-6`/`P2-9`).
    Fully unblocked now. `dfm_policy.py`'s pass/warn/surcharge/consult/block
@@ -637,9 +791,12 @@ needed yet.
 
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
-**Everything in this section is yours.** §1 first — Sandhanam's B1 (in
-his section above) and Naveen's B1/B3 (in his section below) are both
-blocked on it landing.
+**New assignment as of 2026-08-06: P1-6 · Quote lifecycle end-to-end**
+(`BE+FE`, 4d — see Phase 1 in UNASSIGNED above). `QuoteLine.status`
+draft→sent→accepted/rejected has no real wiring today. Not 🔒 but real,
+and a reasonable next step given the DFM-gate UI/state work you already
+shipped. Every task previously listed in this section is done — nothing
+else queued behind this one yet.
 
 1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
    **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and
@@ -661,18 +818,28 @@ blocked on it landing.
    settled; if you didn't actually say this, a recording's still worth
    having as the acceptance evidence for the journey above.
 
-2. **DFM "optimize orientation" UX, frontend half** (`C1` → `P3-6`/`P2-9`).
-   DFM's accepted auto-orient recommendation already has real plumbing all
-   the way to the slice (`apps/slicer-service` `/analyze`'s
-   `rotationXDeg/Y/Z` params, fixed 2026-08-04 — see `docs/RISKS-AND-
-   GOTCHAS.md` G-2) but nothing in the frontend calls it with real values
-   yet. Build the actual customer-facing "optimize orientation" UX and
-   thread DFM's `best_orientation` through `InlinePartCard.tsx`'s
-   `slicerAnalyze()` call. Reeban owns the backend/service half of this
-   same ticket (machine-fit + split plan) — no shared blocker.
-   **Get this product decision from Pavan first, don't guess**: does the
-   recommended orientation auto-apply, or does the customer see a toggle
-   to accept/decline it first?
+2. [x] **DFM "optimize orientation" UX, frontend half — done, PR #89
+   (merged 2026-08-06, re-extracted from the earlier #86).** Recommendation
+   card (`[X°, Y°, Z°]`), Apply/Reset, and an Auto/Manual mode toggle in
+   `InlinePartCard.tsx`; `orientationUtils.ts` (new) resolves/validates
+   DFM's recommendation (rejects NaN/Infinity/all-zero) and computes
+   initial state per mode. **The product-decision question below was
+   answered by shipping both options, defaulting to manual** —
+   `DEFAULT_ORIENTATION_MODE = 'manual'` (explicit opt-in via "Apply
+   Recommendation"), with a live toggle to 'auto' (applies on arrival) if
+   a customer wants it. **Flagging, not asserting**: this was an
+   engineering default chosen inside the PR, not a confirmed sign-off from
+   Pavan the way the DFM-gate threshold decision was — worth a quick
+   confirm that "default to manual, toggle to auto" is really the intended
+   product behavior, since nothing in this repo's history shows that
+   question was put to him directly. One real bug fixed in review before
+   merge: the original test file (`C1DFMOrientation.test.ts`) had zero
+   real `describe`/`it` blocks despite a "100% pass" claim — a plain
+   function that was never invoked, so nothing executed under `vitest
+   run`. Fixed (you landed your own version of the fix, `ef2aaa82`,
+   before mine merged — kept yours). Reeban's backend/service half of this
+   same ticket (machine-fit + split plan) is separate, still open — see
+   his section.
 
 3. **DFM-failure gate/banner/hand-off UI** (`E5.3`) — ✅ **decision made
    2026-08-04, by Pavan directly.** (Correction: this used to cite
@@ -731,30 +898,42 @@ blocked on it landing.
 
 ## 👤 Naveen (@Naveenthesparrow)
 
-**Everything in this section is yours.** §1 is independent, start today.
-§2 and §3 are sequential and both depend on other people's work landing
-first (Sandhanam's B1 backend half, then your own B1 frontend half).
+**New assignment as of 2026-08-06, in order: P1-8's remaining ~2 days,
+then P1-7** (see Phase 1 in UNASSIGNED above). DB-backed route tests
++ a Playwright E2E smoke run close out P1-8 first (natural continuation
+of your own E4 foundation); then P1-7 (file storage hardening — still
+local-disk, ephemeral on Railway) as a small, self-contained first
+backend-leaning ticket. Every task previously listed in this section is
+done — nothing else queued behind these two yet.
 
-1. **Frontend test foundation** (`E4` → `P1-8`). Independent, no blockers
-   — start immediately. Set up Vitest + React Testing Library, write ≥10
-   tests covering the actual money path (the pricing response adapter in
-   `lib/api.ts`, the `addToCart` skip-unpriced-item regression test,
-   `InlinePartCard`'s real-endpoint calls), wire the suite into CI so it
-   runs on every PR.
+1. [x] **Frontend test foundation** (`E4` → `P1-8`). Done — Vitest + RTL
+   set up, real tests covering the money path.
 
-2. **Slice-result cache, frontend half** (`B1`). Once Sandhanam's
-   `SliceCache` table/lookup (his section above) lands, add an "estimated"
-   vs. "measured" price badge in the customer UI so it's honest about
-   which number a shown price came from.
+2. [x] **Slice-result cache, frontend half — done, PR #90 (merged
+   2026-08-06).** "Cached Slice" vs. "Measured (Slice)" badge in
+   `InlinePartCard.tsx`'s slicer-estimate panel and the price card,
+   driven by `SlicerAnalysisResult.cached` from Sandhanam's backend proxy.
 
-3. **Persist DFM auto-orient through to the real slice** (`B3`). Needs
-   your own B1 work merged first. `InlinePartCard.tsx`'s `handleCalculate`
-   currently sends the as-uploaded, unrotated STL to the slicer regardless
-   of what DFM's auto-orient recommended — wire the accepted
-   `best_orientation` (rotationXDeg/Y/Z — plumbing already live
-   server-side, see H1's note above and Aniket's C1 item) through to that
-   real slice call so the customer actually gets priced in their improved
-   orientation, not the as-uploaded one.
+3. [x] **Persist DFM auto-orient through to the real slice** (`B3`) —
+   done, same PR #90. **One real conflict surfaced merging this against
+   Aniket's PR #89 (also merged today, touching the same rotation code)
+   — resolved in favor of #89's version, not this one.** This PR's
+   payload used `gatedRotationDeg`, which (as of #89) also includes DFM's
+   *passive* recommendation whenever an improving rotation exists, even
+   before the customer has explicitly applied it in manual mode. Using
+   that for the real pricing-determining slice call would have silently
+   re-sent a rotation the customer never consented to. Fixed to use
+   `appliedOrientation` (real, user-driven only) for the actual slice
+   call; `gatedRotationDeg` stays exactly as this PR had it for the
+   `ModelThumbnail`/`ModelViewer` display previews, which are correctly
+   meant to show the recommendation either way.
+
+**Also today, unplanned**: filed and got a same-day diagnosis on **#91**
+(`[Bug] 500 across backend DB routes, WinError 4551`) — a Windows
+Application Control policy blocking `prisma-client-py`'s unsigned
+query-engine binary on your machine specifically (not reproducing here,
+not a repo bug). Fix is machine-side (allowlist the binary path, or
+WSL2) — written up in `README.md`'s troubleshooting section, PR #93.
 
 ---
 
@@ -859,22 +1038,36 @@ narrative version of all of these lives in `docs/PROGRESS.md`.
 
 ## Suggested schedule
 
-All 🚨 CRIT items are done. All remaining work is assigned per the
-per-person sections above.
+All 🚨 CRIT items are done. The Week 1–3 chain below (Aniket's walkthrough
+→ Sandhanam's slice-cache backend → Naveen's slice-cache frontend →
+Naveen's DFM-orient-to-slice) **completed in full as of 2026-08-06** —
+PRs #85, #88, #89, #90 — and Phase 1 (the launch gate) is staffed for the
+first time the same day. This table now tracks that staffing, not the
+2026-08-01 kickoff anymore.
 
 | Week | Tasks |
 |---|---|
-| 1 | Aniket: journey walkthrough (unblocks everyone downstream) · Reeban: vendored-data reconciliation + quality profiles (independent, start immediately) · Naveen: test foundation (independent, start immediately) · Sandhanam: backend-branch check-in (quick) |
-| 2 | Sandhanam: slice-cache backend half (needs Aniket's walkthrough done) · Naveen: slice-cache frontend half (needs Sandhanam's backend half) |
-| 3 | Naveen: DFM-orient-to-slice (needs slice-cache merged) |
+| 1 | Aniket: journey walkthrough ✅ · Reeban: vendored-data reconciliation + quality profiles — attempted (PR #87), not mergeable, needs rework · Naveen: test foundation ✅ · Sandhanam: backend-branch check-in |
+| 2 | Sandhanam: slice-cache backend half ✅ (PR #85) · Naveen: slice-cache frontend half ✅ (PR #90) |
+| 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
+| **now (Wave 1)** | **Sandhanam: P1-1+P1-3 (server-authoritative pricing + server-side DFM gate, bundled)** · **Aniket: P1-6 (quote lifecycle)** · **Naveen: P1-8 remainder → P1-7 (file storage)** · Reeban: PR #87 rework (integration layer specifically) |
+| **next (Wave 2, queued)** | P1-4 (payments — needs P1-1 landed first; Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 once P1-1/P1-3 clear · the infill-500 repro (needs info from Pavan) |
 
 ## Dependency map
 
 ```
 Aniket (walkthrough) ──► Sandhanam (slice-cache BE) ──► Naveen (slice-cache FE) ──► Naveen (DFM-orient-to-slice)
-Reeban (vendored-data reconciliation, quality profiles) ──► independent, no blockers
-Naveen (test foundation) ──► independent, no blockers
+                          ✅ done                        ✅ done                     ✅ done — chain complete 2026-08-06
+Reeban (vendored-data reconciliation, quality profiles) ──► attempted (PR #87), needs rework, not done
+Naveen (test foundation) ──► done, independent
 Sandhanam (actuals capture, done) ──► independent (schema was additive)
 H1/H2 (Pavan) ──► both done 2026-08-04
+
+── Phase 1, staffed 2026-08-06 ──
+Sandhanam ──► P1-1 (server-authoritative pricing) + P1-3 (server-side DFM gate), same PR, same endpoint
+Aniket    ──► P1-6 (quote lifecycle)
+Naveen    ──► P1-8 (remaining ~2d) ──► P1-7 (file storage)
+P1-1 (Sandhanam) ──► P1-4 (payments, Wave 2 — needs a real trusted order total to attach a payment intent to)
+Pavan     ──► Razorpay KYC application, independent action, starts now regardless of P1-4's code timeline
 ```

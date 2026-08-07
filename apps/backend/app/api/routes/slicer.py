@@ -1,0 +1,148 @@
+import os
+import hashlib
+import json
+import logging
+from typing import Optional, Tuple
+import httpx
+from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File
+from app.api.core.db import db
+from prisma.models import SliceCache
+from prisma import Json, types
+
+router = APIRouter()
+logger = logging.getLogger("uvicorn")
+
+@router.post("/analyze")
+async def analyze_slicer(
+    request: Request,
+    file: UploadFile = File(...)
+):
+    """
+    Proxy to slicer-service /analyze with caching.
+    """
+    form_data = await request.form()
+    
+    file_bytes = await file.read()
+    file_hash = hashlib.sha256(file_bytes).hexdigest()
+    
+    # Extract config params, ignoring the file itself
+    config_params = {}
+    for key, value in form_data.items():
+        if key != "file":
+            config_params[key] = value
+            
+    # Deterministic JSON string
+    config_json_str = json.dumps(config_params, sort_keys=True)
+    cache_key_raw = file_hash + "|" + config_json_str
+    cache_key = hashlib.sha256(cache_key_raw.encode("utf-8")).hexdigest()
+    
+    # Check cache
+    cached = await db.slicecache.find_unique(where={"cacheKey": cache_key})
+    if cached:
+        logger.info(f"Slice cache hit for key {cache_key[:8]}...")
+        # Reconstruct the response in the SAME shape a cache miss returns
+        # (AnalyzeResponse{geometry, slicer} — apps/slicer-service/models.py)
+        # — a flat, ungeometried shape here previously broke every
+        # downstream consumer of a cache hit (they read analysis.geometry/
+        # analysis.slicer, which didn't exist on that shape at all).
+        return {
+            "cached": True,
+            "geometry": {
+                "volumeMm3": cached.volumeMm3,
+                "surfaceAreaMm2": cached.surfaceAreaMm2,
+                "boundingBox": [cached.boundingBoxX, cached.boundingBoxY, cached.boundingBoxZ],
+                "triangleCount": cached.triangleCount,
+                "isManifold": cached.isManifold,
+            },
+            "slicer": {
+                "printTimeSeconds": cached.printTimeSeconds,
+                "filamentGrams": cached.filamentGrams,
+                "filamentMeters": cached.filamentMeters,
+                "filamentVolumeMm3": cached.filamentVolumeMm3,
+                "massGrams": cached.filamentGrams,
+                "layers": cached.layers,
+                "supportVolumeMm3": cached.supportVolumeMm3,
+                "infillVolumeMm3": cached.infillVolumeMm3,
+                "shellVolumeMm3": cached.shellVolumeMm3,
+                "wallTimeS": cached.wallTimeS,
+                "infillTimeS": cached.infillTimeS,
+                "supportTimeS": cached.supportTimeS,
+                "skirtTimeS": cached.skirtTimeS,
+            },
+        }
+        
+    # Cache miss: proxy to slicer-service
+    logger.info(f"Slice cache miss for key {cache_key[:8]}... Forwarding to slicer-service")
+    slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
+    analyze_url = f"{slicer_url}/analyze"
+    
+    try:
+        async with httpx.AsyncClient(timeout=300.0) as client:
+            files_data = {"file": (file.filename, file_bytes, file.content_type)}
+            data = config_params
+            
+            resp = await client.post(analyze_url, files=files_data, data=data)
+            if resp.status_code != 200:
+                logger.error(f"Slicer service error: {resp.status_code} {resp.text}")
+                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service failed: {resp.text}")
+                
+            slicer_result = resp.json()
+    except Exception as e:
+        logger.exception("Failed to connect to slicer-service")
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Could not connect to slicer: {str(e)}")
+        
+    # Save to cache. slicer_result is the raw AnalyzeResponse from
+    # slicer-service — {"geometry": {...}, "slicer": {...}} — NOT a flat
+    # dict, so every field below must be read from the right sub-object.
+    # (Previously read slicer_result.get(key) directly, which always hit
+    # the per-call default since none of these keys exist at the top
+    # level — every cached row silently stored zeros regardless of the
+    # real slice result, until this fix.)
+    geometry = slicer_result.get("geometry") or {}
+    slicer_stats = slicer_result.get("slicer") or {}
+    if not geometry and not slicer_stats:
+        # slicer-service returned something that isn't a real
+        # AnalyzeResponse (empty/malformed body reaching this point despite
+        # a 200) — don't cache a poisoned zero-value row that every future
+        # identical request would silently replay forever.
+        logger.error(
+            f"Slicer response for cache key {cache_key[:8]} had neither "
+            f"'geometry' nor 'slicer' — skipping cache write. Raw keys: "
+            f"{list(slicer_result.keys())!r}"
+        )
+        slicer_result["cached"] = False
+        return slicer_result
+
+    try:
+        bounding_box = geometry.get("boundingBox") or [None, None, None]
+        cache_data: types.SliceCacheCreateInput = {
+            "cacheKey": cache_key,
+            "fileHash": file_hash,
+            "configJson": Json(config_params),
+            "volumeMm3": geometry.get("volumeMm3"),
+            "surfaceAreaMm2": geometry.get("surfaceAreaMm2"),
+            "boundingBoxX": bounding_box[0] if len(bounding_box) > 0 else None,
+            "boundingBoxY": bounding_box[1] if len(bounding_box) > 1 else None,
+            "boundingBoxZ": bounding_box[2] if len(bounding_box) > 2 else None,
+            "triangleCount": geometry.get("triangleCount"),
+            "isManifold": geometry.get("isManifold"),
+            "printTimeSeconds": slicer_stats.get("printTimeSeconds", 0.0),
+            "filamentGrams": slicer_stats.get("filamentGrams", 0.0),
+            "filamentMeters": slicer_stats.get("filamentMeters", 0.0),
+            "filamentVolumeMm3": slicer_stats.get("filamentVolumeMm3", 0.0),
+            "layers": slicer_stats.get("layers", 0),
+            "supportVolumeMm3": slicer_stats.get("supportVolumeMm3", 0.0),
+            "infillVolumeMm3": slicer_stats.get("infillVolumeMm3", 0.0),
+            "shellVolumeMm3": slicer_stats.get("shellVolumeMm3", 0.0),
+            "wallTimeS": slicer_stats.get("wallTimeS", 0.0),
+            "infillTimeS": slicer_stats.get("infillTimeS", 0.0),
+            "supportTimeS": slicer_stats.get("supportTimeS", 0.0),
+            "skirtTimeS": slicer_stats.get("skirtTimeS", 0.0),
+        }
+        await db.slicecache.create(data=cache_data)
+    except Exception as e:
+        # Don't fail the request if cache save fails
+        logger.error(f"Failed to save slice result to cache: {e}")
+        
+    slicer_result["cached"] = False
+    return slicer_result

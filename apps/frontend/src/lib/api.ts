@@ -154,6 +154,8 @@ export interface AnalyzeParams {
    *  selected (internal flow); omit for the customer flow, which has no
    *  machine-selection UI yet (see backlog #21, auto printer selection). */
   nozzleSizeMm?: number;
+  /** Pre-slice rotation in degrees tuple [x, y, z] */
+  rotationDeg?: [number, number, number];
   /** Pre-slice rotation in degrees (e.g. DFM's accepted auto-orient recommendation) */
   rotationXDeg?: number;
   rotationYDeg?: number;
@@ -191,17 +193,24 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
   if (params.nozzleSizeMm !== undefined) {
     formData.append('nozzleSizeMm', String(params.nozzleSizeMm));
   }
-  if (params.rotationXDeg !== undefined) {
-    formData.append('rotationXDeg', String(params.rotationXDeg));
+  const rx = params.rotationDeg ? params.rotationDeg[0] : params.rotationXDeg;
+  const ry = params.rotationDeg ? params.rotationDeg[1] : params.rotationYDeg;
+  const rz = params.rotationDeg ? params.rotationDeg[2] : params.rotationZDeg;
+
+  if (rx !== undefined) {
+    formData.append('rotationX', String(rx));
+    formData.append('rotationXDeg', String(rx));
   }
-  if (params.rotationYDeg !== undefined) {
-    formData.append('rotationYDeg', String(params.rotationYDeg));
+  if (ry !== undefined) {
+    formData.append('rotationY', String(ry));
+    formData.append('rotationYDeg', String(ry));
   }
-  if (params.rotationZDeg !== undefined) {
-    formData.append('rotationZDeg', String(params.rotationZDeg));
+  if (rz !== undefined) {
+    formData.append('rotationZ', String(rz));
+    formData.append('rotationZDeg', String(rz));
   }
 
-  const response = await slicerClient.post<SlicerAnalysisResult>('/analyze', formData);
+  const response = await apiClient.post<SlicerAnalysisResult>('/slicer/analyze', formData);
   return response.data;
 };
 

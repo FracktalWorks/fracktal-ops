@@ -10,6 +10,7 @@ __pycache__/
 
 # Binaries — never commit these
 # bin/ (Removed so we can deploy to Railway)
+bin-test/
 
 # Cura source (large, cloned separately)
 cura-engine-src/

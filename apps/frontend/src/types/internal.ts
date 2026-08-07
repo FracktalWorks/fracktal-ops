@@ -171,6 +171,7 @@ export interface ProcessOption {
   /** The physics/cost model this process uses, e.g. "fdm" | "sla" | "sls" — see apps/frontend/src/config/processFamilies.ts */
   family: string;
   baseMultiplier: number;
+  isActive: boolean;
 }
 
 // Raw order line-item shape as returned by the backend's

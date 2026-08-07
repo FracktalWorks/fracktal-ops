@@ -278,3 +278,12 @@ apps/slicer-service/bin/CuraEngine slice -p \
 ```
 
 **Result:** Exit code 0, valid gcode generated (61 KB).
+
+
+Tomorrow --> Fixing plan 
+4. The Crash Mechanism in C++
+When CuraEngine parsed julia_200.def.json, it attempted to load "inherits": "base_fracktal_printer".
+Because /app/resources/base-configs/Definitions was not in CURA_ENGINE_SEARCH_PATH, CuraEngine could not find base_fracktal_printer.def.json.
+CuraEngine left the parent setting container uninstantiated.
+When the slicing engine proceeded to evaluate required printer settings (e.g. machine_center_is_zero, gcode_flavor, mesh bounds), it called methods on an uninitialized/null parent structure.
+This resulted in an unhandled C++ ABI violation: pure virtual method called and heap corruption malloc(): unsorted double linked list corrupted.

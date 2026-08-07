@@ -63,6 +63,13 @@ async def analyze_file(
     raw_mat_key = materialKey or "fracktal_pla_175"
     fracktal_mat = resolve_fracktal_material(raw_mat_key)
 
+    # Load per-material setting overrides (speed, cooling, etc.) from XML if available
+    legacy_mat = load_material(fracktal_mat.slug)
+    mat_extra_settings = legacy_mat.extra_settings if legacy_mat else {}
+
+    effective_nozzle = nozzleSizeMm if (nozzleSizeMm and nozzleSizeMm > 0) else None
+    effective_density = materialDensity if (materialDensity and materialDensity > 0) else fracktal_mat.density_g_cm3
+
     fd, temp_path = tempfile.mkstemp(suffix=".stl")
     try:
         size = 0
@@ -83,10 +90,10 @@ async def analyze_file(
             "layerHeight": layerHeight,
             "qualityType": qualityType,
             "supportEnabled": supportEnabled,
-            "printTemperature": material.print_temperature_c,
-            "bedTemperature": material.bed_temperature_c,
-            "materialSettings": material.extra_settings,
-            "nozzleSizeMm": nozzleSizeMm,
+            "printTemperature": fracktal_mat.default_print_temperature,
+            "bedTemperature": fracktal_mat.default_bed_temperature,
+            "materialSettings": mat_extra_settings,
+            "nozzleSizeMm": effective_nozzle,
             "rotationXDeg": rotationXDeg,
             "rotationYDeg": rotationYDeg,
             "rotationZDeg": rotationZDeg,
@@ -101,7 +108,7 @@ async def analyze_file(
             slicer_data = parse_print_statistics(
                 slice_result["logOutput"],
                 gcode_path,
-                material_density_g_cm3=fracktal_mat.density_g_cm3,
+                material_density_g_cm3=effective_density,
                 filament_diameter_mm=1.75,
             )
         finally:
