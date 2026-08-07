@@ -1,27 +1,30 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-07 (midday — merges landed).
+**Status:** active tactical board · updated 2026-08-07 (afternoon — P1-7 merged, re-checked who's actually responded).
 
-**✅ Merged, 2026-08-07 midday**: merge permission unblocked — **#102,
-#103, #104 (critical auth fix), #105, #107 (P1-8 tests), and #113 all
-landed on `main`.** #113 is new: rescued the one safe, verifiable piece
-of Reeban's #106/#108 (see below) — copies the new quality/nozzle
-modules + their `resources/` data into the actually-built Docker image,
-purely additive, verified live (built the image, ran a real slice,
-confirmed the existing path is byte-for-byte unchanged). **#106 and #108
-are both closed** (Reeban closed them himself after the reviews below) —
-detailed explanations are on each PR as comments, not just here. **A
-third attempt, #112 (same `slier-ops` branch as #108, one commit added),
-got REQUEST CHANGES too** — same three root problems, plus the new
-commit breaks the Dockerfile build outright (copies the binary to
-`/app/bin/CuraEngineBash` but `patchelf` still targets the old
-`/app/bin/CuraEngine` path, which no longer exists). See Reeban's section
-for the full, still-open blocker: wiring the new modules into the live
-`/analyze` path needs a printer-catalog decision from Pavan first
-(B0.5/B0.6), not another bug-fix pass.
+**✅ Merged, 2026-08-07**: **#102, #103, #104 (critical auth fix), #105,
+#107 (P1-8 tests), #113** (midday), and **#109 (P1-7 storage, afternoon)**
+— all on `main`. #113 rescued the one safe piece of Reeban's #106/#108
+(new quality/nozzle modules + `resources/` actually copied into the
+built Docker image, additive, verified live). #106/#108 closed by Reeban;
+a third attempt on the same branch (#112) also got REQUEST CHANGES — see
+Reeban's section for the real, still-open blocker (a printer-catalog
+decision needed from Pavan, not another bug pass).
 
-Still open, unchanged from the morning review: **#101/#111 (Aniket),
-#109 (Naveen), #110 (Sandhanam)** — all REQUEST CHANGES, see below.
+**#109's fix, checked and merged same-day** — genuinely responsive:
+three follow-up commits closed the silent-fallback issue exactly as
+asked (`store_file()` now fails loudly instead of quietly degrading to
+ephemeral disk), added a test that pins the fixed behavior, and untracked
+the stray `test-results/` artifact. Re-verified live in a fresh worktree
+before merging: 5/5 new tests pass, 80/80 across the full backend suite.
+
+**#101/#111 (Aniket) and #110 (Sandhanam) have had zero new commits
+since their reviews** — checked commit timestamps against review
+timestamps directly, not just PR "last updated": #110's newest commit
+predates its review by 46 minutes, #111's newest commit is the same one
+already reviewed. Nothing to re-check yet; still waiting on the IDOR
+ID-type fix (#111) and the migration file/DFM-threshold/CRIT-8-9/stray-files
+fixes (#110).
 
 ---
 
@@ -1219,36 +1222,23 @@ pytest.
 
 ## 👤 Naveen (@Naveenthesparrow)
 
-**P1-8 — ✅ done, PR #107 approved 2026-08-07, verified live** (9/9 new
-`test_routes_integration.py` tests pass against the real app, `tsc -b`
-clean, 19/19 existing frontend tests still green, Playwright E2E smoke
-suite added). Ready to merge as soon as merging is unblocked — nothing
-further needed from you here.
+**P1-8 — ✅ merged (PR #107).** 9/9 new `test_routes_integration.py`
+tests, `tsc -b` clean, 19/19 existing frontend tests green, Playwright
+E2E smoke suite added. Nothing further needed.
 
-**P1-7 — PR #109 open, got a REQUEST CHANGES review 2026-08-07.** The
-`StorageService` abstraction and test coverage are both genuinely good
-(path-traversal check correctly preserved, 4 real tests including a
-mocked Supabase round-trip). One real issue: `store_file()` catches a
-Supabase upload exception and silently falls through to local disk,
-returning success either way —
-```python
-if supabase_client:
-    try:
-        supabase_client.storage.from_(...).upload(...)
-        return True, None
-    except Exception as e:
-        logger.warning(f"...Falling back to local disk.")
-# falls through, still returns (True, None) on local success
-```
-Previously, a Supabase failure surfaced as a clear 500. Now it silently
-degrades to ephemeral local storage — which is *exactly* the P1-7 bug
-("uploads vanish on Railway redeploy"), just quieter, and with no Sentry
-yet (P0-4, still open) to catch the warning log it leaves behind. Suggest
-re-raising on a Supabase failure instead of falling through (matches the
-old, honest behavior), or making local-fallback-after-cloud-failure an
-explicit opt-in rather than the default. Also: `apps/frontend/test-results/
-.last-run.json` looks like an accidentally-committed Playwright artifact —
-worth adding to `.gitignore` and removing.
+**P1-7 — ✅ merged (PR #109), afternoon 2026-08-07.** First pass had one
+real issue: `store_file()` caught a Supabase upload exception and
+silently fell through to local (ephemeral) disk, returning success
+either way — which would have quietly reintroduced the exact "uploads
+vanish on Railway redeploy" bug this ticket exists to close. **You fixed
+it same-day**, exactly as flagged: `store_file()` now returns
+`(False, error)` on a Supabase failure instead of degrading silently,
+with a new test (`test_supabase_upload_failure_fails_loudly`) pinning
+the behavior, plus `apps/frontend/test-results/.last-run.json` untracked
+and `test-results/` added to `.gitignore`. Re-verified live in a fresh
+worktree before merging: 5/5 new tests, 80/80 across the full backend
+suite. Both P1-8 and P1-7 are done — nothing else queued behind these
+right now.
 
 1. [x] **Frontend test foundation** (`E4` → `P1-8`). Done — Vitest + RTL
    set up, real tests covering the money path.
@@ -1395,7 +1385,7 @@ first time the same day. This table now tracks that staffing, not the
 | 2 | Sandhanam: slice-cache backend half ✅ (PR #85) · Naveen: slice-cache frontend half ✅ (PR #90) |
 | 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
-| **now (Wave 1)** | **Sandhanam: P1-1+P1-3** — PR #110 open, REQUEST CHANGES (5 issues, see his section) · **Aniket: P1-6** — PR #111 open, REQUEST CHANGES (2 issues, see his section) · **Naveen: P1-8 ✅ merged (PR #107)** → **P1-7** PR #109 open, REQUEST CHANGES (1 issue) · **Reeban**: real integration work rescued into merged **PR #113**; the actual wiring is blocked on a printer-catalog decision from Pavan (B0.5/B0.6), not a bug — see his section |
+| **now (Wave 1)** | **Sandhanam: P1-1+P1-3** — PR #110 open, REQUEST CHANGES (5 issues, see his section) · **Aniket: P1-6** — PR #111 open, REQUEST CHANGES (2 issues, see his section) · **Naveen: P1-8 ✅ merged (PR #107) and P1-7 ✅ merged (PR #109)** — both done · **Reeban**: real integration work rescued into merged **PR #113**; the actual wiring is blocked on a printer-catalog decision from Pavan (B0.5/B0.6), not a bug — see his section |
 | **next (Wave 2, queued)** | P1-4 (payments — needs P1-1 landed first; Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 once P1-1/P1-3 clear · CRIT-8/9/10/11 (unauthenticated/unscoped order endpoints, found 2026-08-06, still open) |
 
 ## Dependency map
@@ -1411,7 +1401,7 @@ H1/H2 (Pavan) ──► both done 2026-08-04
 ── Phase 1, staffed 2026-08-06, reviewed 2026-08-07, first merges landed midday ──
 Sandhanam ──► P1-1+P1-3, PR #110 open, REQUEST CHANGES (migration file, DFM threshold, CRIT-8/9, stray files)
 Aniket    ──► P1-6, PR #111 open, REQUEST CHANGES (ownership-check ID mismatch, pytest still uninstalled)
-Naveen    ──► P1-8 ✅ MERGED (PR #107) ──► P1-7, PR #109 open, REQUEST CHANGES (silent fallback)
+Naveen    ──► P1-8 ✅ MERGED (PR #107) ──► P1-7 ✅ MERGED (PR #109) — both done, nothing queued
 Reeban    ──► slicer integration: #106/#108 closed (bin-test dup, deleted live profiles, undefined-var crash),
               #112 (same branch) also REQUEST CHANGES, safe part rescued as #113 (✅ MERGED)
           ──► real wiring blocked on Pavan: which Fracktory-5 printer variant maps to which of our machine
