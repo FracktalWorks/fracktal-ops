@@ -166,7 +166,7 @@ async def confirm_order(
             if quote.dfmScore is not None:
                 from app.services.config import get_config
                 config = await get_config()
-                dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 50.0))
+                dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
                 
                 if quote.dfmScore < dfm_threshold:
                     if item.ignoreDfm:
@@ -363,13 +363,9 @@ async def place_order(
         if not customer:
             raise HTTPException(status_code=500, detail="Failed to create or update customer")
 
-        # ── 2. Compute totals ─────────────────────────────────────────────────
-        existing_order = None
+        # ── 3. Compute totals ─────────────────────────────────────────────────
         validated_quotes = []
-        if body.orderId:
-            existing_order = await db.order.find_unique(where={"id": body.orderId})
-            if not existing_order:
-                raise HTTPException(status_code=404, detail="Order not found")
+        if existing_order:
             subtotal = existing_order.subtotal
         else:
             subtotal = 0.0
@@ -390,7 +386,7 @@ async def place_order(
                     if quote.dfmScore is not None:
                         from app.services.config import get_config
                         config = await get_config()
-                        dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 50.0))
+                        dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
                         
                         if quote.dfmScore < dfm_threshold:
                             if item.ignoreDfm:
