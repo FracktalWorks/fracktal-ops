@@ -12,7 +12,7 @@
         "has_materials": true,
         "has_variants": false,
         "has_machine_quality": false,
-        "preferred_material": "fracktal_pla_175",
+        "preferred_material": "generic_pla",
         "preferred_quality_type": "normal",
         "machine_extruder_trains": { "0": "fdmextruder" },
         "has_textured_buildplate": false,
@@ -241,26 +241,6 @@
                 {
                     "label": "Has Build Volume Temperature Stabilization",
                     "description": "Whether the machine is able to stabilize the build volume temperature.",
-                    "default_value": false,
-                    "type": "bool",
-                    "settable_per_mesh": false,
-                    "settable_per_extruder": false,
-                    "settable_per_meshgroup": false
-                },
-                "machine_ring_heater":
-                {
-                    "label": "Has Ring Heater",
-                    "description": "Whether the machine has a ring heater for localized heating around the print area. Uses M143 to set power (0-255) and M144 to turn off.",
-                    "default_value": false,
-                    "type": "bool",
-                    "settable_per_mesh": false,
-                    "settable_per_extruder": false,
-                    "settable_per_meshgroup": false
-                },
-                "machine_barrel_heater":
-                {
-                    "label": "Has Barrel Heater",
-                    "description": "Whether the machine has a barrel heater for pre-melting pellets in a pellet extruder. Uses M104/M109 with H0/H1 heater index parameters.",
                     "default_value": false,
                     "type": "bool",
                     "settable_per_mesh": false,
@@ -2638,79 +2618,6 @@
                     "settable_per_extruder": false,
                     "settable_per_meshgroup": false
                 },
-                "ring_heater_enable":
-                {
-                    "label": "Enable Ring Heater",
-                    "description": "Enables the ring heater during printing. The ring heater provides additional localized heating around the print area for improved layer adhesion with high-temperature materials.",
-                    "type": "bool",
-                    "default_value": false,
-                    "resolve": "any(extruderValues('ring_heater_enable'))",
-                    "enabled": "machine_ring_heater",
-                    "settable_per_mesh": false,
-                    "settable_per_extruder": true
-                },
-                "ring_heater_power":
-                {
-                    "label": "Ring Heater Power",
-                    "description": "The power level of the ring heater as a percentage. This controls the intensity of the localized heating. The value is converted to 0-255 scale for the M143 command.",
-                    "unit": "%",
-                    "type": "float",
-                    "default_value": 0,
-                    "value": "0 if not ring_heater_enable else 50",
-                    "resolve": "max(extruderValues('ring_heater_power'))",
-                    "minimum_value": "0",
-                    "maximum_value": "100",
-                    "enabled": "machine_ring_heater and ring_heater_enable",
-                    "settable_per_mesh": false,
-                    "settable_per_extruder": true
-                },
-                "default_material_barrel_temperature":
-                {
-                    "label": "Default Barrel Temperature",
-                    "description": "The default temperature of the pellet extruder barrel heater. This should be the \"base\" barrel temperature of a material. All other barrel temperatures should use offsets based on this value.",
-                    "unit": "\u00b0C",
-                    "type": "float",
-                    "default_value": 0,
-                    "minimum_value": "-273.15",
-                    "minimum_value_warning": "0",
-                    "maximum_value_warning": "400",
-                    "maximum_value": "480",
-                    "enabled": false,
-                    "settable_per_extruder": true,
-                    "settable_per_mesh": false
-                },
-                "material_barrel_temperature":
-                {
-                    "label": "Barrel Temperature",
-                    "description": "The temperature of the pellet extruder barrel heater. This secondary heater pre-melts pellets before they reach the nozzle. Should be above the glass transition temperature of the material.",
-                    "unit": "\u00b0C",
-                    "type": "float",
-                    "default_value": 0,
-                    "value": "default_material_barrel_temperature",
-                    "minimum_value": "-273.15",
-                    "minimum_value_warning": "0",
-                    "maximum_value_warning": "400",
-                    "maximum_value": "480",
-                    "enabled": "machine_barrel_heater",
-                    "settable_per_mesh": false,
-                    "settable_per_extruder": true
-                },
-                "material_barrel_temperature_layer_0":
-                {
-                    "label": "Barrel Temperature Initial Layer",
-                    "description": "The temperature of the pellet extruder barrel heater during the first layer.",
-                    "unit": "\u00b0C",
-                    "type": "float",
-                    "default_value": 0,
-                    "value": "material_barrel_temperature",
-                    "minimum_value": "-273.15",
-                    "minimum_value_warning": "0",
-                    "maximum_value_warning": "400",
-                    "maximum_value": "480",
-                    "enabled": "machine_barrel_heater",
-                    "settable_per_mesh": false,
-                    "settable_per_extruder": true
-                },
                 "material_adhesion_tendency":
                 {
                     "label": "Adhesion Tendency",
@@ -2950,18 +2857,6 @@
                     "type": "float",
                     "default_value": 0.940860215,
                     "enabled": false
-                },
-                "max_volumetric_flow_rate":
-                {
-                    "label": "Maximum Volumetric Flow Rate",
-                    "description": "The maximum volumetric flow rate the hotend can handle reliably, in cubic millimeters per second. This depends on the nozzle size, hotend design, and material. The print speed will be limited to not exceed this flow rate.",
-                    "unit": "mm\u00b3/s",
-                    "type": "float",
-                    "default_value": 0,
-                    "minimum_value": "0",
-                    "maximum_value_warning": "300",
-                    "settable_per_mesh": false,
-                    "settable_per_extruder": true
                 },
                 "material_flow":
                 {
@@ -3337,30 +3232,6 @@
             "type": "category",
             "children":
             {
-                "machine_visual_print_speed":
-                {
-                    "default_value": 40,
-                    "description": "The speed at which printing will result in best visual quality by the machine.",
-                    "label": "Visual Machine Print Speed",
-                    "maximum_value": "math.sqrt(machine_max_feedrate_x ** 2 + machine_max_feedrate_y ** 2)",
-                    "maximum_value_warning": "150",
-                    "minimum_value": "0.1",
-                    "settable_per_mesh": true,
-                    "type": "float",
-                    "unit": "mm/s"
-                },
-                "machine_max_print_speed":
-                {
-                    "default_value": 80,
-                    "description": "highest possible speed printing machine can achieve.",
-                    "label": "Maximum Machine Print Speed",
-                    "maximum_value": "math.sqrt(machine_max_feedrate_x ** 2 + machine_max_feedrate_y ** 2)",
-                    "maximum_value_warning": "200",
-                    "minimum_value": "0.1",
-                    "settable_per_mesh": true,
-                    "type": "float",
-                    "unit": "mm/s"
-                },
                 "speed_print":
                 {
                     "label": "Print Speed",
@@ -4882,18 +4753,6 @@
             "description": "Support",
             "children":
             {
-                "strengthen_tree_support":
-                {
-                    "default_value": false,
-                    "description": "Increase strength of tree support because it breaks easily.",
-                    "enabled": "support_enable and support_structure == 'tree'",
-                    "label": "Strengthen Tree Support",
-                    "limit_to_extruder": "support_infill_extruder_nr",
-                    "settable_per_extruder": true,
-                    "settable_per_mesh": false,
-                    "type": "bool",
-                    "value": false
-                },
                 "support_enable":
                 {
                     "label": "Generate Support",

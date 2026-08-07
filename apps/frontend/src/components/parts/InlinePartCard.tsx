@@ -294,7 +294,7 @@ export function InlinePartCard({
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
         const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;
-        
+
         if (report.auto_orient.improvement_percent > 5 || hasMeaningfulRotation) {
           report.checks.push({
             name: 'Auto Orientation',
@@ -309,7 +309,7 @@ export function InlinePartCard({
           });
         }
       }
-      
+
       setDfmV2Report(report);
     } catch (err: any) {
       setDfmV2Error(err?.response?.data?.detail || 'Full DFM report failed — try again.');
@@ -666,7 +666,7 @@ export function InlinePartCard({
         >
           {/* Header with thumbnail */}
           <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
-{/* Bulk Selection Checkbox (absolute top-left) */}
+            {/* Bulk Selection Checkbox (absolute top-left) */}
             {onSelectForBulk && (
               <div className="absolute top-3 left-3 z-10">
                 <input
@@ -838,7 +838,7 @@ export function InlinePartCard({
                         </button>
                       </div>
                     </div>
-                    
+
                     <p className="text-muted-foreground text-[11px]">
                       Recommended orientation: <code className="bg-background px-1 py-0.5 rounded text-foreground font-mono text-[10px]" data-testid="dfm-recommended-orientation-coords">[{recommendedOrientation.join('°, ')}°]</code>
                     </p>
@@ -884,7 +884,7 @@ export function InlinePartCard({
                       <p className="text-red-400">{dfmV2Error}</p>
                     ) : dfmV2Report ? (
                       <div className="space-y-2">
-                        <div 
+                        <div
                           className="flex items-center justify-between cursor-pointer p-2 -mx-2 rounded-md hover:bg-white/5 transition-colors select-none"
                           onClick={() => setIsDfmReportExpanded(!isDfmReportExpanded)}
                         >
@@ -914,76 +914,76 @@ export function InlinePartCard({
                         {isDfmReportExpanded && (
                           <div className="space-y-1 border-t border-white/5 pt-2">
                             {dfmV2Report.checks.map((c) => {
-                            const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
-                            return (
-                              <div key={c.name} className="flex flex-col text-muted-foreground">
-                                <div
-                                  className={cn(
-                                    "flex items-center justify-between",
-                                    c.verdict !== 'pass' && "cursor-pointer hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
-                                  )}
-                                  onClick={() => {
-                                    if (c.verdict !== 'pass') {
-                                      setCollapsedChecks(prev => ({ ...prev, [c.name]: !collapsedChecks[c.name] }));
-                                    }
-                                  }}
-                                >
-                                  <span className="flex items-center gap-1.5">
-                                    {c.name}
-                                    {c.verdict !== 'pass' && (
-                                      <ChevronDown
-                                        className={cn(
-                                          "h-3 w-3 transition-transform duration-200",
-                                          isExpanded ? "rotate-180" : ""
-                                        )}
-                                      />
+                              const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
+                              return (
+                                <div key={c.name} className="flex flex-col text-muted-foreground">
+                                  <div
+                                    className={cn(
+                                      "flex items-center justify-between",
+                                      c.verdict !== 'pass' && "cursor-pointer hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
                                     )}
-                                  </span>
-                                  <span className={cn(
-                                    c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
-                                  )}>
-                                    {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
-                                  </span>
-                                </div>
-                                {isExpanded && (
-                                  <div className={cn(
-                                    "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
-                                    c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
-                                  )}>
-                                    {c.detail}
-                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
-                                      <div className="mt-2 grid grid-cols-2 gap-2">
-                                        <div className="flex flex-col gap-1 items-center">
-                                          <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
-                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
-                                            <ModelThumbnail
-                                              modelUrl={thumbnailUrl}
-                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
-                                            />
-                                          </div>
-                                        </div>
-                                        <div className="flex flex-col gap-1 items-center">
-                                          <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
-                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
-                                            <ModelThumbnail
-                                              modelUrl={thumbnailUrl}
-                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
-                                              rotationDeg={[
-                                                dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
-                                                dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
-                                                dfmV2Report.auto_orient.best_orientation.rotation_z_deg
-                                              ]}
-                                            />
-                                          </div>
-                                        </div>
-                                      </div>
-                                    )}
+                                    onClick={() => {
+                                      if (c.verdict !== 'pass') {
+                                        setCollapsedChecks(prev => ({ ...prev, [c.name]: !collapsedChecks[c.name] }));
+                                      }
+                                    }}
+                                  >
+                                    <span className="flex items-center gap-1.5">
+                                      {c.name}
+                                      {c.verdict !== 'pass' && (
+                                        <ChevronDown
+                                          className={cn(
+                                            "h-3 w-3 transition-transform duration-200",
+                                            isExpanded ? "rotate-180" : ""
+                                          )}
+                                        />
+                                      )}
+                                    </span>
+                                    <span className={cn(
+                                      c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
+                                    )}>
+                                      {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
+                                    </span>
                                   </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
+                                  {isExpanded && (
+                                    <div className={cn(
+                                      "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
+                                      c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
+                                    )}>
+                                      {c.detail}
+                                      {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
+                                        <div className="mt-2 grid grid-cols-2 gap-2">
+                                          <div className="flex flex-col gap-1 items-center">
+                                            <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
+                                            <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
+                                              <ModelThumbnail
+                                                modelUrl={thumbnailUrl}
+                                                className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                              />
+                                            </div>
+                                          </div>
+                                          <div className="flex flex-col gap-1 items-center">
+                                            <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
+                                            <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
+                                              <ModelThumbnail
+                                                modelUrl={thumbnailUrl}
+                                                className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                                rotationDeg={[
+                                                  dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
+                                                  dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
+                                                  dfmV2Report.auto_orient.best_orientation.rotation_z_deg
+                                                ]}
+                                              />
+                                            </div>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
                     ) : null}
@@ -1444,52 +1444,52 @@ export function InlinePartCard({
                     </>
                   )}
 
-              {/* Price breakdown mini-panel */}
-              {calcResult && (
-                <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
-                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
-                  <div className="flex justify-between text-muted-foreground">
-                    <span>Base Material</span>
-                    <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
-                  </div>
-                  {calcResult.support_cost > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>Support Penalty</span>
-                      <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
-                    </div>
-                  )}
-                  {calcResult.machineTime_price > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>Printing Cost</span>
-                      <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
-                    </div>
-                  )}
-                  {calcResult.post_processing_cost > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>Finishing & Setup</span>
-                      <span className="font-mono text-foreground">₹{calcResult.post_processing_cost.toFixed(2)}</span>
-                    </div>
-                  )}
-                  {calcResult.margin_price > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>Margin ({calcResult.marginPercent.toFixed(0)}%)</span>
-                      <span className="font-mono text-foreground">₹{calcResult.margin_price.toFixed(2)}</span>
-                    </div>
-                  )}
-                  {calcResult.charges?.map((charge, i) => (
-                    <div key={i} className="flex justify-between text-muted-foreground">
-                      <div className="flex flex-col">
-                        <span>{charge.label}</span>
-                        {charge.description && <span className="text-[10px] text-muted-foreground/70">{charge.description}</span>}
+                  {/* Price breakdown mini-panel */}
+                  {calcResult && (
+                    <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>Base Material</span>
+                        <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
                       </div>
-                      <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
+                      {calcResult.support_cost > 0 && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Support Penalty</span>
+                          <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {calcResult.machineTime_price > 0 && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Printing Cost</span>
+                          <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {calcResult.post_processing_cost > 0 && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Finishing & Setup</span>
+                          <span className="font-mono text-foreground">₹{calcResult.post_processing_cost.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {calcResult.margin_price > 0 && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Margin ({calcResult.marginPercent.toFixed(0)}%)</span>
+                          <span className="font-mono text-foreground">₹{calcResult.margin_price.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {calcResult.charges?.map((charge, i) => (
+                        <div key={i} className="flex justify-between text-muted-foreground">
+                          <div className="flex flex-col">
+                            <span>{charge.label}</span>
+                            {charge.description && <span className="text-[10px] text-muted-foreground/70">{charge.description}</span>}
+                          </div>
+                          <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
+                        </div>
+                      ))}
+                      <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
+                        <span>Unit Price</span>
+                        <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
+                      </div>
                     </div>
-                  ))}
-                  <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
-                    <span>Unit Price</span>
-                    <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
-                  </div>
-                </div>
                   )}
                 </div>
               </div>
