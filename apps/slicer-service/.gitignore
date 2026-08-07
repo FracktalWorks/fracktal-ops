@@ -8,9 +8,12 @@ __pycache__/
 # Environment
 .env
 
-# Binaries — never commit these
-# bin/ (Removed so we can deploy to Railway)
+# Binaries & Extracted AppImages — never commit these
 bin-test/
+bin/squashfs-root/
+*.AppImage
+*.tar.gz
+squashfs-root/
 
 # Cura source (large, cloned separately)
 cura-engine-src/

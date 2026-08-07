@@ -15,20 +15,21 @@ RUN apt-get update && apt-get install -y \
 
 
 
-# Download the specific Cura version directly during the build
-RUN mkdir -p /app/bin && \
-    wget -O /app/bin/UltiMaker-Cura-5.9.0-linux-X64.AppImage https://github.com/Ultimaker/Cura/releases/download/5.9.0/UltiMaker-Cura-5.9.0-linux-X64.AppImage
-# Make it executable
-RUN chmod +x /app/bin/UltiMaker-Cura-5.9.0-linux-X64.AppImage
-
 WORKDIR /app
 
 # ── CuraEngine binary ────────────────────────────────────────────────────────
-# Unpack CuraEngine 5.9 + bundled libs from bin-test/squashfs-root.
-# Places the executable at /app/bin/CuraEngine
-COPY bin-test/squashfs-root/CuraEngine /app/bin/CuraEngineBash
-COPY bin-test/squashfs-root/*.so* /app/bin/
-RUN patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine
+# Download Ultimaker Cura 5.9 AppImage and extract the native CuraEngine binary + bundled libs
+RUN mkdir -p /app/bin/usr /app/bin/lib && \
+    wget -q -O /tmp/UltiMaker-Cura.AppImage https://github.com/Ultimaker/Cura/releases/download/5.9.0/UltiMaker-Cura-5.9.0-linux-X64.AppImage && \
+    chmod +x /tmp/UltiMaker-Cura.AppImage && \
+    cd /tmp && \
+    /tmp/UltiMaker-Cura.AppImage --appimage-extract >/dev/null 2>&1 && \
+    cp /tmp/squashfs-root/CuraEngine /app/bin/CuraEngine && \
+    (cp -a /tmp/squashfs-root/usr/lib* /app/bin/usr/ 2>/dev/null || true) && \
+    (cp -a /tmp/squashfs-root/lib* /app/bin/lib/ 2>/dev/null || true) && \
+    (cp -a /tmp/squashfs-root/*.so* /app/bin/ 2>/dev/null || true) && \
+    patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine && \
+    rm -rf /tmp/UltiMaker-Cura.AppImage /tmp/squashfs-root
 
 ENV LD_LIBRARY_PATH="/app/bin:/app/bin/usr/lib:/app/bin/usr/lib/x86_64-linux-gnu:/app/bin/lib:/app/bin/lib/x86_64-linux-gnu"
 # ── Python dependencies ──────────────────────────────────────────────────────
