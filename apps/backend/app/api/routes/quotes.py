@@ -10,7 +10,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db
-from app.api.routes.auth import require_role
+from app.api.routes.auth import require_role, get_current_user
 
 router = APIRouter()
 
@@ -317,7 +317,11 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.post("/{item_id}/send", dependencies=[Depends(require_role(["internal", "admin"]))])
-async def send_quote_line_item(item_id: str, request: Any = None):
+async def send_quote_line_item(
+    item_id: str,
+    request: Any = None,
+    current_user: dict = Depends(get_current_user)
+):
     try:
         item = await db.quotelineitem.find_unique(where={"id": item_id})
         if not item:
@@ -332,8 +336,8 @@ async def send_quote_line_item(item_id: str, request: Any = None):
             where={"id": item_id},
             data={
                 "status": "sent",
-                "statusUpdatedAt": datetime.utcnow()
-                # To log actorId securely we would pull it from JWT, omitting for brevity or if not strictly available via context
+                "statusUpdatedAt": datetime.utcnow(),
+                "statusActorId": current_user.get("sub")
             },
             include={
                 "customer": True, "order": True, "project": True,
@@ -351,11 +355,28 @@ async def send_quote_line_item(item_id: str, request: Any = None):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.patch("/{item_id}/status", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
-async def update_quote_status(item_id: str, payload: QuoteLineItemStatusUpdate):
+async def update_quote_status(
+    item_id: str,
+    payload: QuoteLineItemStatusUpdate,
+    current_user: dict = Depends(get_current_user)
+):
     try:
-        item = await db.quotelineitem.find_unique(where={"id": item_id})
+        item = await db.quotelineitem.find_unique(
+            where={"id": item_id},
+            include={
+                "project": True
+            }
+        )
         if not item:
             raise HTTPException(status_code=404, detail="Item not found")
+            
+        # Ownership check for customers
+        if current_user.get("role") == "customer":
+            owner_id = getattr(item, "customerId", None)
+            if owner_id is None:
+                owner_id = getattr(getattr(item, "project", None), "customerId", None)
+            if str(owner_id) != str(current_user.get("sub")):
+                raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
         
         target_status = payload.status
         if target_status not in ["accepted", "rejected"]:
@@ -371,7 +392,8 @@ async def update_quote_status(item_id: str, payload: QuoteLineItemStatusUpdate):
             where={"id": item_id},
             data={
                 "status": target_status,
-                "statusUpdatedAt": datetime.utcnow()
+                "statusUpdatedAt": datetime.utcnow(),
+                "statusActorId": current_user.get("sub")
             },
             include={
                 "customer": True, "order": True, "project": True,
