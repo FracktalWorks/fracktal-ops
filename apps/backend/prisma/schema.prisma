@@ -28,6 +28,17 @@ model Material {
   // existing row today is a real FDM material; enforced going forward via
   // the admin CRUD schema, not just this DB default.
   family             ProcessFamily     @default(fdm)
+  // Links this DB row to the real slicer-service material identity
+  // (apps/slicer-service/profiles/materials/*.xml.fdm_material key, e.g.
+  // "cf-nylon") — nothing connected these before. Null means the slicer
+  // still falls back to its own PLA default for this material.
+  slicerMaterialKey  String?
+  // Real print temperature, admin-curated (not read live from the vendored
+  // XML — the two are allowed to be a rough match, not byte-identical;
+  // this only drives the machine-selection compatibility filter below, not
+  // the actual slice, which still gets its precise per-material profile
+  // from slicer-service's own XML at slice time).
+  printTemperatureC  Float?
   quoteLineItems     QuoteLineItem[]
   dfmRules           DfmRule[]
   machineMaterials   MachineMaterial[]
@@ -194,6 +205,20 @@ model Machine {
   // share a family with no way to tell which one a given machine ran under.
   processId        String            @db.Uuid
   process          Process           @relation(fields: [processId], references: [id])
+  // Links this DB row to a real apps/slicer-service printer definition id
+  // (e.g. "julia_250") — closes the gap where a Machine row and a real
+  // .def.json have never been connected. Null means this row isn't yet
+  // tied to a real, slicer-resolvable machine.
+  slicerPrinterId  String?
+  // Vendored quality profile directory name (e.g. "base_fracktal_printer")
+  // — same fact already present in the .def.json's own metadata
+  // (quality_definition), duplicated here so admin/pricing don't need to
+  // parse def.json files to know it.
+  qualityDirName   String?
+  heatedChamber    Boolean           @default(false)
+  // Nullable — no value means no special temperature ceiling beyond
+  // whatever the material/quality profile itself enforces.
+  maxNozzleTempC   Float?
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
   quoteLineItems   QuoteLineItem[]
