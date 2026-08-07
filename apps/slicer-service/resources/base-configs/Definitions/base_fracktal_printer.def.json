@@ -177,7 +177,7 @@
         "retraction_min_travel": { "value": "machine_nozzle_size * 5" },
         "retraction_prime_speed": { "value": "retraction_speed * 0.75" },
         "retraction_speed": { "value": "60" },
-        "roofing_layer_count": { "value": "1" },
+        "roofing_layer_count": { "value": "1", "default_value": 0 },
         "seam_overhang_angle": { "value": 40 },
         "skin_edge_support_thickness": { "value": "4 * layer_height if infill_sparse_density < 30 else 0" },
         "skin_material_flow_layer_0": { "value": "material_flow_layer_0 - 5" },
