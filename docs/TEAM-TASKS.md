@@ -1,6 +1,94 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-07 (afternoon — P1-7 merged, re-checked who's actually responded).
+**Status:** active tactical board · updated 2026-08-07 (evening — DB reset incident + recovery, machine catalog, materialKey fix).
+
+## 🚨 Incident, 2026-08-07 — shared dev database fully reset
+
+**What happened**: at 09:56:54 UTC, `prisma migrate dev` hit a migration-
+history mismatch it couldn't reconcile and reset the entire shared dev
+database (project `zdnyqtsxmxregmbciire`) — every table, for the whole
+team. Confirmed via `_prisma_migrations` timestamps (all 5 pre-existing
+migrations "finished" within a 7-second window, the signature of a
+drop-and-replay reset, not organic day-by-day application) and every
+table showing `n_tup_ins: 0` since.
+
+**Who/why**: traced via git, not guesswork. The commit that triggered it
+(`f5ac0605`, PR #110, "fix-all the isuue on pr") pushed 7 minutes after
+the reset, under Sandhanam's GitHub push auth but with `git config
+user.name`/`user.email` never set on whatever machine ran it (`Author:
+Your Name <your.email@example.com>` — every commit in that fix series,
+not just one). Consistent story: a fresh environment fixing the "no
+migration file" review comment on PR #110, whose local migration history
+had nothing in common with the shared DB's real state — close to the
+worst-case setup for `migrate dev`'s reset-on-drift behavior.
+
+**What was actually lost vs. recoverable** (checked before assuming
+anything, not guessed):
+- `EngineSetting`/`ProcessParameter` (all pricing formula knobs, **all 6
+  process families including SLA/SLS/MJF/DLP/PolyJet/VacuumCasting**) —
+  **zero real loss**. These are checked-in Python constants
+  (`seed_config.py`, `process_models.py`'s `PROCESS_PARAMS`) that just
+  needed re-running.
+- `materials`/`machines`/`processes` (the real catalog) — genuinely
+  lost, no seed script existed for these before today. Rebuilt via the
+  new `seed_catalog.py` (see below) — physics/specs are real, pricing is
+  an explicit flagged placeholder pending Pavan/finance.
+- `users`/`orders`/`customers`/`projects` — almost certainly test data;
+  `ROADMAP.md`'s launch gate is still in progress, nothing indicates a
+  real paying customer ever went through this environment.
+
+**Recovery, this session**:
+1. `seed_config.py` re-run — 69 rows restored (14 EngineSetting, 48
+   ProcessParameter across all 6 families, 5 DfmRule, 2
+   PostProcessingCharge).
+2. New `apps/backend/seed_catalog.py` (companion script, same idempotent
+   philosophy): 13 real materials with density/print-temp physics parsed
+   directly from our own vendored `.xml.fdm_material` files, the FDM
+   `Process` row, 3 real `Machine` rows (see below), `PrecisionOption`
+   multipliers pulled from the restored `EngineSetting` values (not
+   invented), standard `InfillOption` tiers. `Material.pricePerGram`/
+   `Machine.costPerHour` are explicit placeholders (₹3.5/g, ₹100/hr,
+   matching `seed_config.py`'s own existing fallback constants) — run
+   `seed_catalog.py --check-placeholders` any time to list every row
+   still needing a real number.
+3. **Action for Pavan/finance**: real per-material rates and per-machine
+   shop costs. Nothing in this repo (code, docs, or Fracktory-5) has ever
+   had these numbers — they only ever lived in the now-reset DB, entered
+   by hand. Floor-team sign-off on the placeholder list is the right next
+   step, not a guess from me.
+4. **Process fix worth the whole team knowing about**: this is the
+   second time (see H2 in the CRITICAL section below for the first) that
+   treating one shared Supabase instance as if it were each engineer's
+   own local dev DB has caused real damage. Worth a real per-developer DB
+   isolation story, or at minimum a guard that refuses `migrate dev`
+   against a URL matching the team's known shared host.
+
+## ✅ Also shipped this session (2026-08-07 evening)
+
+- **PR #118 (merged)**: real 3-tier machine catalog (Julia 250, Volterra
+  300 ALF, Twin Dragon 600 — real specs pulled live from
+  `FracktalWorks/Fracktory-5` @ `Fracktory-5.9`, corrects Twin Dragon
+  600's build volume to 700×600×400) + `machine_selection.py`, a new
+  build-volume/material-temperature-aware auto-selection module wired
+  into `pricing.py`'s `/calculate` whenever `machineId` isn't supplied
+  (the real customer-flow case today — no machine picker exists).
+  Additive only: doesn't touch the real slice-time `printerId`, which
+  stays blocked on Reeban's B0.5/B0.6 reconciliation (see his section).
+  13/13 new tests, 93/93 full suite, verified live against the real
+  restored DB (small PLA → Julia 250, CF-Nylon → Volterra 300 ALF,
+  oversized part → Twin Dragon 600, impossible size → explicit no-match).
+- **PR #119 (merged)**: found while checking whether the customer
+  material dropdown actually reaches the real slice — it mostly did, but
+  `InlinePartCard.tsx`'s two materialKey-sending calls sent the
+  material's **display name**, not its real slicer key. Silently
+  resolved to PLA physics for any material whose name didn't already
+  match its key — concretely broken for 3 of the 13 just-reseeded
+  materials ("Carbon Fiber"→cf-nylon, "TPU 85A"/"TPU 95A"→tpu85a/tpu95a).
+  Root cause: `Material.slicerMaterialKey` was never threaded through
+  `adminStore.ts`'s materials fetch, which maps the API response to a
+  fixed field allowlist. Fixed the whole chain.
+
+---
 
 **✅ Merged, 2026-08-07**: **#102, #103, #104 (critical auth fix), #105,
 #107 (P1-8 tests), #113** (midday), and **#109 (P1-7 storage, afternoon)**
