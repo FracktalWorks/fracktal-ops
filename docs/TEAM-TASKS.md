@@ -791,7 +791,7 @@ needed yet.
 
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
-**New assignment as of 2026-08-06: P1-6 · Quote lifecycle end-to-end**
+**In progress — fixes pending (ownership IDOR): P1-6 · Quote lifecycle end-to-end**
 (`BE+FE`, 4d — see Phase 1 in UNASSIGNED above). `QuoteLine.status`
 draft→sent→accepted/rejected has no real wiring today. Not 🔒 but real,
 and a reasonable next step given the DFM-gate UI/state work you already
