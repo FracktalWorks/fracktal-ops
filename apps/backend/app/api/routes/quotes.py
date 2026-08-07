@@ -31,7 +31,7 @@ async def _assert_quote_owner(item, current_user):
     """
     jwt_sub = None
     try:
-        jwt_sub = str(current_user.get("sub")) if current_user else None
+        jwt_sub = str(current_user.get("id") or current_user.get("sub")) if current_user else None
     except Exception:
         jwt_sub = None
 
@@ -366,7 +366,7 @@ async def send_quote_line_item(
                 return _serialize_line_item(item)
             raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
             
-        actor_id = current_user.get("sub") if current_user else None
+        actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         updated = await db.quotelineitem.update(
             where={"id": item_id},
             data={
@@ -414,7 +414,7 @@ async def update_quote_status(
         if item.status != "sent":
             raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
             
-        actor_id = current_user.get("sub") if current_user else None
+        actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         update_data = {
             "status": target_status,
             "statusActorId": actor_id,
