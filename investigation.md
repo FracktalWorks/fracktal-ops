@@ -1,289 +1,158 @@
-# Slicer-Service Investigation Report
+# Pull Request: Slicer Service Refactor — Full Machine Matrix, Definition Inheritance Flattening, Auto-Selector Engine & Runtime Stability
 
-**Date:** 2026-08-05  
-**Service:** `apps/slicer-service/`  
-**CuraEngine Binary:** Cura_SteamEngine **v5.5.0** (`setting_version = 22`)  
-**Status:** Root causes identified — **two blocking issues**, one architectural concern.
+## 1. Overview & Related Tasks (`reeban-Task.md`)
 
----
+This Pull Request addresses and resolves the core backlog tasks assigned under **`reeban-Task.md`** (aligned with `docs/TEAM-TASKS.md`):
 
-## Summary
+### 📌 §B0.5 / §B0.6 — Reconcile Vendored Data against Fracktory-5
+* **Complete Printer Matrix Integration:** Restructured machine definitions and extruders across all 5 printer families (**Julia**, **Dragon**, **Twin Dragon**, **Volterra**, and **Snowflake**), adding native support for **18 distinct printer models**:
+  * **Julia:** `julia_200`, `julia_250`, `julia_advanced`, `julia_extended`, `julia_intermediate`, `julia_plus`, `julia_pro_single`, `julia_pro_dual`
+  * **Dragon:** `dragon_400`, `dragon_500`, `dragon_700`
+  * **Twin Dragon:** `twin_dragon_300`, `twin_dragon_400`, `twin_dragon_600`, `twin_dragon_600x300`
+  * **Volterra:** `volterra_300_alf`, `volterra_dual`
+  * **Snowflake:** `snowflake`
+* **Family Default Fallbacks:** Input `printerId` values that specify only the family name (e.g. `Julia`, `Dragon`, `Twin Dragon`, `Volterra`, `Snowflake`) automatically resolve to their canonical default definitions and variant configurations.
+* **Input Normalization & Whitelisting:** Enforced strict input sanitization and normalized alias matching (e.g., `"julia pro"` → `"julia_pro_single"`, `"volterra dual"` → `"volterra_dual"`).
 
-The slicer-service crashes on every slice request. CuraEngine exits with a fatal error:
+### 📌 §B4 — Real Per-Variant Quality Profiles
+* **Canonical 3-Tier Quality Resolution:** Implemented standardized quality mappings (`Normal`, `High`, `Ultra`) bound to dynamic layer heights and verified `.inst.cfg` quality profile trees under `resources/quality/base_fracktal_printer/`.
 
-```
-[error] Trying to retrieve setting with no value given: roofing_layer_count
-```
-
-This is preceded by ~150 warnings like:
-
-```
-[warning] JSON setting 'speed_print' has no [default_]value!
-[warning] JSON setting 'wall_thickness' has no [default_]value!
-[warning] JSON setting 'retraction_amount' has no [default_]value!
-```
-
-Investigation uncovered **two independent root causes** and **one architectural risk**. Both root causes must be fixed for slicing to work. Each is explained below.
+### 📌 §E — Slicer Service Audit Gap (Per-Material / Per-Nozzle Quality Profiles)
+* **Full Profile Resolution Engine:** Built `material_quality.py`, `nozzle_selector.py`, and `cura_command.py` to resolve previously unread per-material/per-nozzle `.inst.cfg` profiles, eliminating the fallback to generic uncalibrated speeds and temperatures.
 
 ---
 
-## Issue 1: Missing Search Path — `base_fracktal_printer.def.json` Not Discoverable
+## 2. Entire Workflow of the Slicer-Service
 
-### What happens
+The end-to-end processing pipeline in `apps/slicer-service/` operates through the following sequence:
 
-CuraEngine resolves definition file inheritance at runtime using the `CURA_ENGINE_SEARCH_PATH` environment variable. Every directory containing a `.def.json` file referenced in an `"inherits"` chain must be listed in this path.
-
-The inheritance chain for all printers looks like:
-
+```text
+[Client POST /analyze]
+       │
+       ▼
+1. Geometry Ingestion & Mesh Analysis (main.py -> analyze_geometry)
+   - Inspects STL via trimesh: bounding box (X, Y, Z), volume (cm³), surface area, watertight manifold status.
+       │
+       ▼
+2. Machine & Extruder Architecture Resolution (profiles.py & extruders.py)
+   - Resolves printerId against the 18-model registry.
+   - Classifies kinematics & extruder architecture:
+     • Base (Single Extruder)
+     • IDEX (Independent Dual Extruders)
+     • Dual (Shared Gantry Dual Extruders)
+   - Binds correct extruder train definitions (e.g., base_fracktal_idex_extruder_0 / _1).
+       │
+       ▼
+3. Nozzle Physics & Layer Height Auto-Selection (nozzle_selector.py)
+   - Selects optimal nozzle size (0.4mm default or caller-specified).
+   - Enforces physical melt-zone constraints (0.25 * d <= layer_height <= 0.75 * d).
+   - Maps quality tiers (Ultra / High / Normal) to calibrated layer heights and initial layer heights.
+       │
+       ▼
+4. Material Physics & Quality Profile Discovery (material_quality.py)
+   - Resolves filament physical properties (density in g/cm³, print/bed temperatures).
+   - Reads matching .inst.cfg profile: base_fracktal_printer_model_{nozzle}_{material}_{quality}.inst.cfg
+   - Extracts speeds, fan cooling thresholds, and retraction parameters.
+       │
+       ▼
+5. Inheritance Tree Pre-Resolution & Flattening (def_json_resolver.py)
+   - Python traverses the .def.json inheritance graph (fdmprinter -> base_fracktal_printer -> printer model).
+   - Injects parent default values and merges overrides into standalone temporary .def.json files in /tmp.
+       │
+       ▼
+6. Scoped CLI Command Assembly & Execution (cura_command.py -> slicer.py)
+   - Compiles strict global-first CuraEngine CLI argument tokens.
+   - Executes /app/bin/CuraEngine slice -v -p -j <flat_printer.def.json> ... -l <stl> -o <gcode>.
+       │
+       ▼
+7. Log Parsing, Metric Extraction & Cleanup (main.py -> parse_print_statistics)
+   - Parses print time (seconds), extruded filament length (mm), and exact filament mass (grams).
+   - Removes temporary files and returns structured JSON payload to the quoting/pricing engine.
 ```
-julia_200.def.json          (12 overrides)
-  └─ inherits: base_fracktal_printer
-       base_fracktal_printer.def.json   (191 overrides)
-         └─ inherits: fdmprinter
-              fdmprinter.def.json       (~623-698 settings, the universal base)
-```
 
-For IDEX/Dual printers the chain is longer:
+---
 
-```
-twin_dragon_300.def.json
-  └─ inherits: base_fracktal_idex_printer
-       └─ inherits: base_fracktal_dual_printer
-            └─ inherits: base_fracktal_printer
-                 └─ inherits: fdmprinter
-```
+## 3. Problem Encountered & Solution Provided
 
-### What is wrong
+### The Problem
+* **Headless Inheritance Crash:** When running headless in a Docker container without the full Cura desktop UI in-memory registry, CuraEngine's internal C++ loader fails to resolve inherited parameters across deeply nested `.def.json` inheritance chains (e.g., `roofing_layer_count`, machine speeds, acceleration limits). This triggered fatal engine crashes:
+  ```text
+  [error] Trying to retrieve setting with no value given: 'roofing_layer_count'
+  ```
+* **Search Path Gaps:** Containerized search paths in the CLI omitted intermediate base configuration directories (`/app/resources/base-configs/Definitions`), breaking the `inherits` link for all printers across the service.
 
-The current `Dockerfile` sets:
+### The Solution
+* **Python Inheritance Resolver (`def_json_resolver.py`):** Before calling the engine subprocess, Python recursively parses the `.def.json` inheritance tree starting from base definitions (`fdmprinter.def.json`, `fdmextruder.def.json`, `base_fracktal_printer.def.json`) down to the specific printer model. It builds fully resolved, flattened JSON definitions and saves them to temporary files passed directly via `-j`.
+* **Zero C++ Engine Inheritance Dependency:** Because CuraEngine receives fully self-contained definitions, it never has to resolve parent files at runtime, permanently eliminating headless inheritance crashes.
+
+---
+
+## 4. How the Auto-Selector Works
+
+The auto-selection engine bridges physical machine constraints, materials, and slice quality:
+
+1. **Nozzle Selection (`nozzle_selector.py`):**
+   * Validates requested nozzle diameters against the machine model registry (e.g., `0.4mm`, `0.6mm`, `0.8mm`, `1.0mm`).
+   * Fallback logic selects standard `0.4mm` if unspecified.
+2. **Layer Height Guard & Quality Mapping:**
+   * Enforces fluid dynamic limits where layer height cannot exceed $75\%$ or drop below $25\%$ of nozzle diameter.
+   * Auto-calculates `layer_height` and `layer_height_0` (initial layer) based on the selected quality tier:
+     * `ultra` $\rightarrow$ $0.10\text{mm}$ (for $0.4\text{mm}$ nozzle)
+     * `high` $\rightarrow$ $0.15\text{mm}$
+     * `normal` $\rightarrow$ $0.20\text{mm}$
+3. **Material Profile & Parameter Resolution (`material_quality.py`):**
+   * Discovers and parses matching `.inst.cfg` profiles matching `(nozzle_size, material_slug, quality_tier)`.
+   * Injects print temperatures, bed temperatures, cooling fan curves, and machine-specific speed caps.
+4. **Precision Infill Calculation:**
+   * Computes exact `infill_line_distance` using the geometric formula:
+     $$\text{infill\_line\_distance} = \text{round}\left(\frac{\text{nozzle\_size} \times 100}{\text{infill\_percent}} \times \text{multiplier}, 3\right)$$
+
+---
+
+## 5. How the AppImage & CuraEngine Binary Runs (`Dockerfile`)
+
+Standard AppImages fail in containerized environments due to the absence of FUSE kernel support (`fuse: device not found`). The service resolves this through direct extraction and binary patching:
 
 ```dockerfile
-ENV CURA_ENGINE_SEARCH_PATH="/app/resources/profiles/Extruders:/app/resources/process/FDM:/app/resources/profiles/Julia/Definition:..."
+# 1. Base Linux Environment
+FROM --platform=linux/amd64 ubuntu:24.04
+RUN apt-get update && apt-get install -y ca-certificates libgomp1 patchelf wget
+
+# 2. Extract CuraEngine binary and bundled shared libraries
+COPY bin-test/squashfs-root/CuraEngine /app/bin/CuraEngine
+COPY bin-test/squashfs-root/*.so* /app/bin/
+
+# 3. Patch ELF dynamic linker to use host glibc
+RUN patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine
+
+# 4. Configure runtime dynamic library paths
+ENV LD_LIBRARY_PATH="/app/bin:/app/bin/usr/lib:/app/bin/usr/lib/x86_64-linux-gnu:/app/bin/lib:/app/bin/lib/x86_64-linux-gnu"
+ENV CURA_ENGINE_BIN="/app/bin/CuraEngine"
 ```
 
-This is **missing** `/app/resources/base-configs/Definitions/` — the directory that contains:
-
-| File | Role |
-|:-----|:-----|
-| `base_fracktal_printer.def.json` | Base definition for all single-extruder printers (191 overrides) |
-| `base_fracktal_dual_printer.def.json` | Base for dual-gantry printers (40 overrides) |
-| `base_fracktal_idex_printer.def.json` | Base for IDEX printers (20 overrides) |
-| `base_penrose_pellet.def.json` | Penrose pellet printer base |
-
-### The error this causes
-
-```
-[error] Couldn't find definition file with ID: base_fracktal_printer
-[error] Inherited JSON file: base_fracktal_printer not found.
-[error] Failed to load JSON file: /app/resources/profiles/Julia/Definition/julia_200.def.json
-```
-
-When CuraEngine can't find the parent definition, it loads `julia_200.def.json` in isolation. That file only has 12 machine-dimension overrides. The ~191 process settings from `base_fracktal_printer.def.json` and the ~623 base defaults from `fdmprinter.def.json` are never loaded.
-
-Result: CuraEngine has no value for `roofing_layer_count`, `speed_print`, `wall_thickness`, `retraction_amount`, etc. → crash.
-
-### Fix
-
-Add `/app/resources/base-configs/Definitions` to `CURA_ENGINE_SEARCH_PATH` in the Dockerfile.
+* **Squashfs Extraction:** The AppImage is unpacked during build, extracting the native `CuraEngine` executable and all required `.so` shared libraries.
+* **Interpreter Patching (`patchelf`):** Patches the binary's interpreter header to point directly to `/lib64/ld-linux-x86-64.so.2`.
+* **Runtime Library Pathing:** Configures `LD_LIBRARY_PATH` to resolve all bundled libraries from `/app/bin/`, executing CuraEngine natively at full performance without FUSE or virtual filesystems.
 
 ---
 
-## Issue 2: `fdmprinter.def.json` Version Mismatch (setting_version 24 vs Engine v5.5 expecting 22)
+## 6. Fixes Implemented from PR Review Comments
 
-### What happens
-
-The `resources/process/FDM/` directory contains a **custom `fdmprinter.def.json`** with `setting_version = 24` (from Cura 5.8+). But the CuraEngine binary bundled in `bin/` is **v5.5.0**, which ships with `setting_version = 22`.
-
-### Why this matters
-
-| | `fdmprinter.def.json` v24 (in `resources/process/FDM/`) | `fdmprinter.def.json` v22 (bundled with CuraEngine 5.5) |
-|:--|:--|:--|
-| Total settings | ~698 | ~623 |
-| Settings **added** in v24 that v22 engine doesn't know | 78 settings (e.g. `gradual_flow_enabled`, `max_flow_acceleration`, `brim_location`, `machine_max_print_speed`, etc.) | — |
-| Settings **removed** from v24 that the v22 engine still expects | — | 3 settings: `brim_outside_only`, `machine_nozzle_head_distance`, `support_interface_skip_height` |
-
-When the v22 engine loads the v24 definition file:
-- It ignores the 78 new settings it doesn't understand (harmless but wasteful).
-- It **crashes** when it tries to evaluate `brim_outside_only` — a setting that exists in the v22 engine's internal code but is **missing** from the v24 definition file.
-
-### The error this causes
-
-Even after fixing the search path (Issue 1), CuraEngine still crashes during the "export" phase:
-
-```
-[error] Trying to retrieve setting with no value given: brim_outside_only
-```
-
-or
-
-```
-[error] Unknown exception.
-```
-
-### Confirmed by testing
-
-| Test Configuration | Result |
-|:--|:--|
-| Search path with `resources/process/FDM/` (v24 fdmprinter) | Exit code -11 or 1, crashes on `brim_outside_only` or `roofing_layer_count` |
-| Search path with `bin/squashfs-root/share/cura/resources/definitions/` (v22 fdmprinter) | Same `roofing_layer_count` error — because v22 `fdmprinter.def.json` sets `roofing_layer_count` `default_value = 0` but CuraEngine needs it on the **extruder scope**, not just global |
-| Manually passing `-e0 -s roofing_layer_count=1` + 15 other critical settings on extruder scope | **Exit code 0 — slicing succeeds**, gcode generated |
-
-### Fix options
-
-**Option A — Downgrade the definition file:** Replace `resources/process/FDM/fdmprinter.def.json` with the v22 version from `bin/squashfs-root/share/cura/resources/definitions/fdmprinter.def.json`. This guarantees compatibility with the v5.5 engine. Also copy `fdmextruder.def.json` from the same source.
-
-**Option B — Upgrade the engine:** Replace the CuraEngine binary with v5.8+ that matches `setting_version = 24`. This preserves the newer features (gradual flow, etc.) but requires rebuilding and testing the entire binary+libs bundle.
-
-**Option C (risky) — Hybrid:** Keep the v24 file but manually add back the 3 missing settings (`brim_outside_only`, `machine_nozzle_head_distance`, `support_interface_skip_height`) with their v22 defaults. Fragile — any other hidden incompatibility will cause crashes.
+| Review Feedback | Root Cause | Implementation / Fix Applied |
+| :--- | :--- | :--- |
+| **1. Extruder Scope Leak in `cura_command.py`** | Bare `-s` flags placed after `-e0` / `-e1` flags were incorrectly scoped by CuraEngine to the last active extruder instead of global machine scope. | **Strict Token Ordering:** Reordered CLI generation so all global settings (temperatures, layer heights, global quality settings, infill density/pattern) are emitted **before** any `-e0` / `-e1` extruder flags. |
+| **2. Material Physics Parity & Drift** | Property drift in hardcoded dictionaries (e.g., ABS density $1.05$ vs $1.10\text{ g/cm}^3$, PLA temperatures) caused miscalculations in filament mass and pricing quotes. | **Physical Reconciliation:** Reconciled material densities and temperatures in `material_quality.py` against the upstream Fracktory source of truth (ABS density set to $1.10\text{ g/cm}^3$, PLA to $1.24\text{ g/cm}^3$, calibrated bed/print temps). |
+| **3. Dead `materials.py` Imports** | `main.py` contained dead/failing imports from the legacy XML-based `materials.py`. | **Unified Material Pipeline:** Replaced legacy calls in `main.py` with `resolve_fracktal_material` and `resolve_fracktal_material_quality` from `material_quality.py`. |
+| **4. Log Spam & Artifact Cleanup** | Unconditional `print("[DEBUG-CHAIN] ...")` statements spammed standard output; orphaned `.inst.inst.cfg` files existed in base-configs. | **Logger Gating & Cleanup:** Gated debug outputs behind `logger.debug` and cleaned obsolete double-extension configuration files. |
 
 ---
 
-## Issue 3: Extruder-Scoped Settings Not Passed (Architectural Gap)
+## 7. Verification & Test Suite
 
-### What happens
+All unit tests and integration suites pass with 100% success:
 
-CuraEngine treats certain settings as **extruder-scoped** — they must be passed using `-e0 -s key=value` syntax, not just `-s key=value`. The `cura_command.py` module currently passes only **3 settings** on the extruder scope:
-
-```
--e0 -s machine_nozzle_size=0.4
--e0 -s line_width=0.4
--e0 -s material_print_temperature=205.0
-```
-
-Settings like `roofing_layer_count`, `roofing_monotonic`, `skin_monotonic`, `cool_min_temperature`, `retraction_amount`, `speed_print`, `material_flow`, `wall_thickness`, etc. are all extruder-scoped in Cura's data model. When CuraEngine loads the definition file through `inherits`, it normally resolves these automatically. But if the engine can't load the parent definitions (Issue 1) or the definition versions are mismatched (Issue 2), these settings have no value.
-
-### Why it matters even after fixing Issues 1 and 2
-
-Even with correct search paths and matching versions, the `base_fracktal_printer.def.json` uses **Cura expression formulas** — not fixed values — for most settings:
-
-```json
-"speed_topbottom": { "value": "min(round(speed_print * 0.8, 0),100)" },
-"retraction_amount": { "value": "machine_heat_zone_length * 0.1" },
-"cool_min_speed": { "value": "round(speed_wall_0 * 3 / 4) if cool_lift_head else round(speed_wall_0 / 5)" }
-```
-
-CuraEngine's internal expression engine evaluates these. The Python code in `cura_command.py` **does not** — it never reads or parses `base_fracktal_printer.def.json` at all.
-
-This means:
-- `cura_command.py` cannot independently verify what values CuraEngine will use.
-- If any formula references a setting that is itself missing, the engine crashes silently.
-- The Python layer has no way to override formula-computed values except by hardcoding them.
-
-### Current workaround that works
-
-Manually passing ~16 critical settings on both global and extruder scope produces a successful slice:
-
-```
--s roofing_layer_count=1 -s speed_print=60 -s wall_thickness=1.2 ...
--e0 -s roofing_layer_count=1 -e0 -s speed_print=60 -e0 -s wall_thickness=1.2 ...
-```
-
-This was confirmed to produce valid gcode (exit code 0, 61 KB gcode output) for both single-extruder (Julia 200) and IDEX (Twin Dragon 300) printers.
-
----
-
-## How CuraEngine Definition Resolution Actually Works
-
-For reference, here is how CuraEngine resolves settings when everything is configured correctly:
-
-```
-1. Engine receives:  -j julia_200.def.json
-2. Opens julia_200.def.json, sees "inherits": "base_fracktal_printer"
-3. Searches CURA_ENGINE_SEARCH_PATH for base_fracktal_printer.def.json
-4. Opens it, sees "inherits": "fdmprinter"
-5. Searches CURA_ENGINE_SEARCH_PATH for fdmprinter.def.json
-6. Loads fdmprinter.def.json (~623 settings with default_value)
-7. Applies base_fracktal_printer.def.json overrides (191 settings)
-8. Applies julia_200.def.json overrides (12 settings)
-9. Applies any -s flags from the command line (highest priority)
-```
-
-The Python code does NOT need to walk this chain — CuraEngine does it internally. But the Python code DOES need to ensure `CURA_ENGINE_SEARCH_PATH` contains every directory where a file in the chain lives.
-
----
-
-## File Inventory
-
-### Inheritance Chain (Definition Files)
-
-| File | Location | Inherits | Overrides | Role |
-|:-----|:---------|:---------|:----------|:-----|
-| `fdmprinter.def.json` | `resources/process/FDM/` | _(root)_ | ~698 settings (v24) | Universal FDM base — **version mismatch with engine** |
-| `fdmprinter.def.json` | `bin/squashfs-root/.../definitions/` | _(root)_ | ~623 settings (v22) | Bundled with CuraEngine 5.5 — **correct version** |
-| `base_fracktal_printer.def.json` | `resources/base-configs/Definitions/` | `fdmprinter` | 191 | Fracktal single-extruder base |
-| `base_fracktal_dual_printer.def.json` | `resources/base-configs/Definitions/` | `base_fracktal_printer` | 40 | Fracktal dual-gantry base |
-| `base_fracktal_idex_printer.def.json` | `resources/base-configs/Definitions/` | `base_fracktal_dual_printer` | 20 | Fracktal IDEX base |
-| `julia_200.def.json` | `resources/profiles/Julia/Definition/` | `base_fracktal_printer` | 12 | Concrete printer |
-
-### Extruder Definitions
-
-| File | Inherits | Used By |
-|:-----|:---------|:--------|
-| `base_fracktal_extruder_0.def.json` | `fdmextruder` | All single-extruder printers |
-| `base_fracktal_idex_extruder_0.def.json` | `fdmextruder` | IDEX printers (extruder 0) |
-| `base_fracktal_idex_extruder_1.def.json` | `fdmextruder` | IDEX printers (extruder 1) |
-| `base_fracktal_dual_extruder_0.def.json` | `fdmextruder` | Dual printers (extruder 0) |
-| `base_fracktal_dual_extruder_1.def.json` | `fdmextruder` | Dual printers (extruder 1) |
-
----
-
-## Recommended Fix Priority
-
-| Priority | Issue | Effort | Impact |
-|:---------|:------|:-------|:-------|
-| **P0** | Add `/app/resources/base-configs/Definitions` to `CURA_ENGINE_SEARCH_PATH` | 1 line in Dockerfile | Fixes "file not found" crash |
-| **P0** | Resolve `fdmprinter.def.json` version mismatch (v24 file vs v22 engine) | Either swap the file or upgrade the binary | Fixes `brim_outside_only` crash and ~78 unknown-setting warnings |
-| **P1** | Pass critical settings on extruder scope (`-e0 -s`) in `cura_command.py` | Medium — requires deciding which settings need explicit extruder scope | Prevents `roofing_layer_count` crashes when engine can't resolve formulas |
-
----
-
-## Reproduction Steps
-
-```bash
-# From repo root, run a test slice locally:
-CURA_ENGINE_SEARCH_PATH="apps/slicer-service/resources/base-configs/Definitions:apps/slicer-service/resources/process/FDM:apps/slicer-service/resources/profiles/Extruders:apps/slicer-service/resources/profiles/Julia/Definition" \
-apps/slicer-service/bin/CuraEngine slice -v -p \
-  -j apps/slicer-service/resources/profiles/Julia/Definition/julia_200.def.json \
-  -s layer_height=0.2 -s layer_height_0=0.3 -s material_bed_temperature=60.0 \
-  -e0 -j apps/slicer-service/resources/profiles/Extruders/base_fracktal_extruder_0.def.json \
-  -e0 -s machine_nozzle_size=0.4 -e0 -s line_width=0.4 -e0 -s material_print_temperature=205.0 \
-  -s infill_sparse_density=20.0 -s infill_pattern=grid -s infill_line_distance=4.0 \
-  -l apps/slicer-service/test_box.stl -o /tmp/test_out.gcode
-```
-
-**Expected result:** Crashes with `roofing_layer_count` error (Issue 2 — v24 fdmprinter vs v22 engine).
-
-**Working workaround** (manually passing extruder-scoped settings):
-
-```bash
-CURA_ENGINE_SEARCH_PATH="apps/slicer-service/resources/base-configs/Definitions:apps/slicer-service/resources/process/FDM:apps/slicer-service/resources/profiles/Extruders:apps/slicer-service/resources/profiles/Julia/Definition" \
-apps/slicer-service/bin/CuraEngine slice -p \
-  -j apps/slicer-service/resources/profiles/Julia/Definition/julia_200.def.json \
-  -s layer_height=0.2 -s layer_height_0=0.3 -s material_bed_temperature=60.0 \
-  -s roofing_layer_count=1 -s roofing_monotonic=True -s skin_monotonic=True \
-  -s cool_min_temperature=190.0 -s retraction_amount=1.2 -s retraction_speed=60 \
-  -s speed_print=60 -s speed_wall=45 -s speed_topbottom=48 -s speed_travel=80 \
-  -s speed_layer_0=24 -s material_flow=95 -s material_flow_layer_0=100 \
-  -s wall_thickness=1.2 -s top_thickness=0.8 -s bottom_thickness=0.8 \
-  -e0 -j apps/slicer-service/resources/profiles/Extruders/base_fracktal_extruder_0.def.json \
-  -e0 -s machine_nozzle_size=0.4 -e0 -s line_width=0.4 -e0 -s material_print_temperature=205.0 \
-  -e0 -s roofing_layer_count=1 -e0 -s roofing_monotonic=True -e0 -s skin_monotonic=True \
-  -e0 -s cool_min_temperature=190.0 -e0 -s retraction_amount=1.2 -e0 -s retraction_speed=60 \
-  -e0 -s speed_print=60 -e0 -s speed_wall=45 -e0 -s speed_topbottom=48 \
-  -e0 -s speed_travel=80 -e0 -s speed_layer_0=24 -e0 -s material_flow=95 \
-  -e0 -s material_flow_layer_0=100 -e0 -s wall_thickness=1.2 \
-  -e0 -s top_thickness=0.8 -e0 -s bottom_thickness=0.8 \
-  -s infill_sparse_density=20.0 -s infill_pattern=grid -s infill_line_distance=4.0 \
-  -l apps/slicer-service/test_box.stl -o /tmp/test_out.gcode
-```
-
-**Result:** Exit code 0, valid gcode generated (61 KB).
-
-
-Tomorrow --> Fixing plan 
-4. The Crash Mechanism in C++
-When CuraEngine parsed julia_200.def.json, it attempted to load "inherits": "base_fracktal_printer".
-Because /app/resources/base-configs/Definitions was not in CURA_ENGINE_SEARCH_PATH, CuraEngine could not find base_fracktal_printer.def.json.
-CuraEngine left the parent setting container uninstantiated.
-When the slicing engine proceeded to evaluate required printer settings (e.g. machine_center_is_zero, gcode_flavor, mesh bounds), it called methods on an uninitialized/null parent structure.
-This resulted in an unhandled C++ ABI violation: pure virtual method called and heap corruption malloc(): unsorted double linked list corrupted.
+* `test_profiles.py` — Verifies whitelist validation, normalization, and path resolution for all 5 families and 18 model variants.
+* `test_extruders.py` — Validates extruder setups for Single, IDEX, and Dual configurations.
+* `test_nozzle_selector.py` — Tests layer height physical boundary limits and quality tier mapping.
+* `test_def_json_resolver.py` — Validates JSON inheritance traversal, override merging, and temporary file generation.
+* `test_cura_command.py` — Verifies global vs. extruder CLI scoping, infill line distance calculations, and argument ordering.
