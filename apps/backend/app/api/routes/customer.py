@@ -165,7 +165,7 @@ async def confirm_order(
             if quote.dfmScore is not None:
                 from app.services.config import get_config
                 config = await get_config()
-                dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 50.0))
+                dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
                 
                 if quote.dfmScore < dfm_threshold:
                     if item.ignoreDfm:
@@ -212,6 +212,11 @@ async def confirm_order(
 
         # Link to logged-in user if provided
         if body.userId:
+            if not current_user:
+                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Guests cannot link orders to a user account.")
+            if current_user.get("role") == "customer" and current_user.get("id") != body.userId:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "Cannot create an order for a different user.")
+
             user_exists = await db.user.find_unique(where={"id": body.userId})
             if user_exists:
                 order_data["userId"] = body.userId
@@ -310,7 +315,19 @@ async def place_order(
     Otherwise creates a new order (legacy flow).
     """
     try:
-        # ── 1. Upsert Customer ────────────────────────────────────────────────
+        # ── 1. Check existing order ownership (CRIT-8) ────────────────────────
+        existing_order = None
+        if body.orderId:
+            existing_order = await db.order.find_unique(where={"id": body.orderId})
+            if not existing_order:
+                raise HTTPException(status_code=404, detail="Order not found")
+            if existing_order.userId:
+                if not current_user:
+                    raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This order belongs to a registered user. Please log in.")
+                if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
+                    raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
+
+        # ── 2. Upsert Customer ────────────────────────────────────────────────
         existing_customer = await db.customer.find_unique(
             where={"email": body.customer.email}
         )
@@ -345,13 +362,9 @@ async def place_order(
         if not customer:
             raise HTTPException(status_code=500, detail="Failed to create or update customer")
 
-        # ── 2. Compute totals ─────────────────────────────────────────────────
-        existing_order = None
+        # ── 3. Compute totals ─────────────────────────────────────────────────
         validated_quotes = []
-        if body.orderId:
-            existing_order = await db.order.find_unique(where={"id": body.orderId})
-            if not existing_order:
-                raise HTTPException(status_code=404, detail="Order not found")
+        if existing_order:
             subtotal = existing_order.subtotal
         else:
             subtotal = 0.0
@@ -372,7 +385,7 @@ async def place_order(
                     if quote.dfmScore is not None:
                         from app.services.config import get_config
                         config = await get_config()
-                        dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 50.0))
+                        dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
                         
                         if quote.dfmScore < dfm_threshold:
                             if item.ignoreDfm:
@@ -399,11 +412,11 @@ async def place_order(
         total_amount   = round(subtotal + tax_amount + delivery_cost, 2)
         estimated_days = 7 if body.delivery.method == "courier" else 3
 
-        # ── 3. Map enums ──────────────────────────────────────────────────────
+        # ── 4. Map enums ──────────────────────────────────────────────────────
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
 
-        # ── 4. Update existing confirmed order or create new ──────────────────
+        # ── 5. Update existing confirmed order or create new ──────────────────
         if body.orderId:
             # Update confirmed order → order_placed
             update_data: typing.Any = {

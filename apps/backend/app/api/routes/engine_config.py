@@ -345,6 +345,57 @@ async def update_charge(charge_id: str, body: ChargeUpdate):
     engine_config.invalidate()
     return {"charge": updated}
 
+# ── Machine Material Overrides ───────────────────────────────────────────────
+
+class MachineMaterialCreate(BaseModel):
+    machineId: str
+    materialId: str
+    costPerHourOverride: Optional[float] = None
+
+class MachineMaterialUpdate(BaseModel):
+    costPerHourOverride: Optional[float] = None
+    isActive: Optional[bool] = None
+
+@router.get("/machine-materials")
+async def list_machine_materials():
+    rows = await db.machinematerial.find_many(
+        include={"machine": True, "material": True}
+    )
+    return {"machineMaterials": [r.model_dump() for r in rows]}
+
+@router.post("/machine-materials", status_code=status.HTTP_201_CREATED)
+async def create_machine_material(body: MachineMaterialCreate):
+    existing = await db.machinematerial.find_first(where={"machineId": body.machineId, "materialId": body.materialId})
+    if existing:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Mapping already exists for this machine and material.")
+    data = body.model_dump(exclude_none=True)
+    created = await db.machinematerial.create(data=cast(Any, data), include={"machine": True, "material": True})
+    engine_config.invalidate()
+    return {"machineMaterial": created.model_dump()}
+
+@router.patch("/machine-materials/{id}")
+async def update_machine_material(id: str, body: MachineMaterialUpdate):
+    row = await db.machinematerial.find_unique(where={"id": id})
+    if not row:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
+    data = body.model_dump(exclude_unset=True)
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
+    updated = await db.machinematerial.update(where={"id": id}, data=cast(Any, data), include={"machine": True, "material": True})
+    if not updated:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found during update")
+    engine_config.invalidate()
+    return {"machineMaterial": updated.model_dump()}
+
+@router.delete("/machine-materials/{id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_machine_material(id: str):
+    row = await db.machinematerial.find_unique(where={"id": id})
+    if not row:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
+    await db.machinematerial.delete(where={"id": id})
+    engine_config.invalidate()
+    return None
+
 # ── Back-Test (Task D2) ──────────────────────────────────────────────────────
 
 class BacktestRequest(BaseModel):

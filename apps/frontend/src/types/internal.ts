@@ -161,6 +161,16 @@ export interface MachineOption {
   isAvailable: boolean;
 }
 
+export interface MachineMaterial {
+  id: string;
+  machineId: string;
+  materialId: string;
+  costPerHourOverride: number | null;
+  isActive: boolean;
+  machine?: { id: string; name: string };
+  material?: { id: string; name: string };
+}
+
 // Process option (internal only)
 export interface ProcessOption {
   id: string;
