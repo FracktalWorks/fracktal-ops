@@ -271,7 +271,6 @@ export const calculatePrice = async (request: CalculateRequest): Promise<any> =>
     calculatedPrice: d.calculatedPrice,
     minimumApplied: d.minimumApplied,
     charges: d.charges,
-    dfmVerdict: d.dfmVerdict,
     fitReport: d.fitReport,
     totalCharges: d.totalCharges,
   };
