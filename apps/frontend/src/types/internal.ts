@@ -33,10 +33,8 @@ export interface InternalJobItemConfig {
 
 // Internal pricing with overrides
 export interface InternalPricing {
-  /** Flat margin amount used by newer internal UI; margin_price kept for the pricing-engine shape */
-  margin?: number;
+  quoteLineId?: string;
   calculatedPrice: number;
-  overridePrice?: number;
   finalPrice: number;
   breakdown: {
     material_cost: number;

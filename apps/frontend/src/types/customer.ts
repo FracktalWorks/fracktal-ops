@@ -86,6 +86,7 @@ export interface MockPricing {
     finishingCost: number;
   };
   estimatedDays: number;
+  quoteLineId?: string;
 }
 
 // Job item

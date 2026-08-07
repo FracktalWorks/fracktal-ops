@@ -82,15 +82,9 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
     return null;
   }
 
+  const uploadedFileId = file.url || file.name;
   const result = await calculatePrice({
-    geometry: {
-      volumeMm3: file.volumeMm3,
-      surfaceAreaMm2: file.surfaceAreaMm2,
-      boundingBox: file.boundingBox,
-      triangleCount: file.triangleCount,
-      isManifold: file.isManifold,
-    },
-    slicer: file.slicer,
+    uploadedFileId,
     config: {
       materialId: config.materialId,
       infillPercent: config.infillPercent,
@@ -112,6 +106,7 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
       finishingCost: Math.round(result.support_cost + result.post_processing_cost),
     },
     estimatedDays: Math.ceil(volumeCm3 / 50) + 2,
+    quoteLineId: result.quoteLineId,
   };
 };
 

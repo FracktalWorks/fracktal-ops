@@ -58,8 +58,8 @@ def calculate_price(payload: dict) -> dict:
     -------
     dict   Pricing result with breakdown.
     """
-    geometry = payload["geometry"]
-    slicer   = payload["slicer"]
+    geometry = payload.get("geometry") or {}
+    slicer   = payload.get("slicer") or {}
     config   = payload["config"]
 
     # ── Engine settings: DB-configured values injected by the route (like

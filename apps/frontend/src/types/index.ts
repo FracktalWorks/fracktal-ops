@@ -8,6 +8,9 @@
 // types/internal.ts, scoped to the portal that actually uses them.
 
 export interface PricingBreakdown {
+  quoteLineId?: string;
+  dfmVerdict?: string;
+  dfmScore?: number;
   material_cost: number;
   machineTime_price: number;
   support_cost: number;

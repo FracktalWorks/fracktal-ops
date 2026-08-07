@@ -554,11 +554,13 @@ export function InlinePartCard({
     // We do this before slicing so folderPath is always a persistent URL
     const currentFileUrl = thumbnailUrl || '';
     const alreadyUploaded = currentFileUrl && !currentFileUrl.startsWith('blob:');
+    let finalFileUrl = currentFileUrl;
     if (!alreadyUploaded && fileToAnalyze) {
       try {
         const uploadRes = await uploadFiles([fileToAnalyze]);
         const persistentUrl = uploadRes.files?.[0]?.url;
         if (persistentUrl) {
+          finalFileUrl = persistentUrl;
           // Persist to config.fileUrl and file.url in the store
           onConfigChange({ fileUrl: persistentUrl } as any);
           onFileUploaded?.(persistentUrl);
@@ -611,9 +613,10 @@ export function InlinePartCard({
       // Persist to the store so config changes can reprice without re-slicing
       onSlicerAnalyzed?.(analysis.slicer);
 
+      // Calculate price using the backend persistent uploaded file.
+      const uploadedFileId = finalFileUrl || name;
       const pricing = await calculatePrice({
-        geometry: analysis.geometry,
-        slicer: analysis.slicer,
+        uploadedFileId,
         config: {
           materialId,
           infillPercent,
@@ -1313,16 +1316,6 @@ export function InlinePartCard({
                   )}
 
                   {/* Slicer estimates */}
-                  {/* Gated on slicerResult.slicer specifically, not just
-                      slicerResult — every access below reads slicerResult.
-                      slicer.X with no further guard. The backend contract
-                      guarantees .slicer/.geometry both exist on any real
-                      200, but this is the cheap belt-and-suspenders fix
-                      for the exact crash a gap in that guarantee caused
-                      live 2026-08-06 (TypeError: Cannot read properties
-                      of undefined, reading 'filamentGrams') — one bad
-                      response should show the amber "Instant Estimate"
-                      fallback state below, not crash the whole card. */}
                   {slicerResult?.slicer ? (
                     <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
                       <div className="flex items-center justify-between">
