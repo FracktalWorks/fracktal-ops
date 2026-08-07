@@ -11,6 +11,8 @@ from app.api.core.supabase import supabase
 from app.api.core.db import db
 from app.services.dfm_engine import analyze_with_dfm_engine
 
+from app.services.storage_service import storage_service
+
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
@@ -82,24 +84,11 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     unique_filename = f"{uuid.uuid4()}{ext}"
     content_type = file.content_type or "application/octet-stream"
 
-    try:
-        if supabase:
-            supabase.storage.from_("models").upload(
-                path=unique_filename,
-                file=content,
-                file_options={"content-type": content_type}
-            )
-        else:
-            # Local storage fallback — lets uploads work without Supabase
-            # credentials configured (e.g. a fresh local dev setup).
-            os.makedirs("uploads", exist_ok=True)
-            local_path = os.path.join("uploads", unique_filename)
-            with open(local_path, "wb") as f:
-                f.write(content)
-    except Exception as e:
+    success, err_msg = storage_service.store_file(unique_filename, content, content_type)
+    if not success:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to store file {file.filename}: {str(e)}"
+            detail=f"Failed to store file {file.filename}: {err_msg}"
         )
 
     proxy_url = str(request.url_for("get_file", filename=unique_filename))
@@ -185,49 +174,17 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 
 @router.get("/{filename:path}")
 async def get_file(filename: str):
-    """Fetch a file from Supabase storage, or the local fallback path if
-    Supabase isn't configured."""
-    if not supabase:
-        uploads_dir = Path("uploads").resolve()
-        local_path = (uploads_dir / filename).resolve()
-        if uploads_dir not in local_path.parents and local_path != uploads_dir:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid filename."
-            )
-        if not local_path.exists():
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="File not found locally."
-            )
-        from fastapi.responses import FileResponse
-        return FileResponse(local_path)
+    """Fetch a file using StorageService (Supabase storage or local disk fallback)."""
+    content, err_msg, status_code = storage_service.get_file_content(filename)
+    if err_msg:
+        raise HTTPException(status_code=status_code, detail=err_msg)
 
-    try:
-        # Download directly using the Supabase client to bypass public url / CORS issues
-        res = supabase.storage.from_("models").download(filename)
-        if not res:
-            raise HTTPException(status_code=404, detail="File not found in storage")
+    from fastapi.responses import StreamingResponse
+    import io
 
-        from fastapi.responses import StreamingResponse
-        import io
+    return StreamingResponse(
+        io.BytesIO(content),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
 
-        return StreamingResponse(io.BytesIO(res), media_type="application/octet-stream", headers={"Content-Disposition": f"attachment; filename={filename}"})
-    except HTTPException:
-        raise
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-
-        # Check if it's a Supabase Storage API error indicating file not found
-        error_msg = str(e)
-        if "StorageApiError" in type(e).__name__ or "not_found" in error_msg or "not found" in error_msg.lower():
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="File not found in storage"
-            )
-
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch file: {type(e).__name__} - {str(e)}"
-        )
