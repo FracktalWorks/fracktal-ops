@@ -843,6 +843,37 @@ the live search path, verified live end-to-end. Your next branch can
 build straight off current `main` and the new modules will already be
 inside the container to test against, without a manual `docker cp` step.
 
+**Update, 2026-08-07 afternoon — #112 (same branch, two more commits):
+real, substantial progress, still not mergeable, but close.**
+- ✅ **Bin-test duplication — fully fixed.** Downloads/extracts the
+  CuraEngine AppImage during the Docker build instead of vendoring it in
+  git — better than just deleting `bin-test/`, actually removes the
+  whole failure class. `.gitignore` updated to match.
+- ✅ **Undefined `material` crash — fully fixed.**
+- ✅ **New, genuinely good: `def_json_resolver.py`** — a proper
+  general-purpose fix for the exact bug class `roofing_layer_count`
+  exposed (my fix in #103 was a narrow one-field patch; this flattens
+  the whole inheritance chain in Python, which is the more correct fix
+  for CuraEngine's headless-loader setting-drop behavior). Worth keeping
+  regardless of what happens with the rest of this PR.
+- ❌ **`profiles/{definitions,extruders,materials,quality}` is still
+  deleted**, and `main.py`'s `printerId` default is now fully wired to
+  `resolve_printer_profile()` (changed from `"julia_basic"` to
+  `"Julia"`) — no longer just unwired risk, this is now live behavior if
+  merged. **Tested directly against the built image**: a request with no
+  `printerId` (matches real customer traffic) resolves fine to
+  `julia_200.def.json`; a request with `printerId=julia_basic` (**the
+  current live default, used everywhere in this codebase today**)
+  returns a raw **500** (`ValueError: Invalid Printer_id`, uncaught).
+  This is no longer a theoretical risk — it's a reproduced break. Also:
+  that `ValueError` should be caught and turned into a 400, not leak as
+  a 500, independent of the bigger question.
+
+Genuinely close — the remaining blocker is still the B0.5/B0.6
+printer-catalog decision (or, short of that, a compatibility path in
+`main.py` for the machine IDs actually in use today, like
+`julia_basic`), not more bug-fixing.
+
 Original review: PR #87 ("Slicer ops," `slicer-ops` branch) — **not
 mergeable, REQUEST CHANGES.** `main.py` imports a function
 (`slice_object`) that no longer exists anywhere in the rewritten
