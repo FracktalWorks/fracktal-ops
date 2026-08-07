@@ -1,7 +1,7 @@
 """
 StorageService Unit Tests
 ==========================
-Tests local disk fallback, Supabase storage calls, path traversal security,
+Tests local disk fallback, Supabase storage calls, loud failure mode, path traversal security,
 and error handling in app/services/storage_service.py.
 """
 
@@ -76,6 +76,25 @@ class TestStorageService(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(read_content, content)
             mock_bucket.download.assert_called_once_with(filename)
+
+    def test_supabase_upload_failure_fails_loudly(self):
+        """When Supabase is configured but upload throws, store_file must fail loudly (False, error)
+        rather than silently writing to ephemeral local disk."""
+        mock_supabase = MagicMock()
+        mock_bucket = MagicMock()
+        mock_supabase.storage.from_.return_value = mock_bucket
+        mock_bucket.upload.side_effect = Exception("Bucket quota exceeded or credential expired")
+
+        filename = "failed_cloud_model.stl"
+        content = b"bytes"
+
+        with patch.object(self.storage, "_get_supabase_client", return_value=mock_supabase):
+            success, err_msg = self.storage.store_file(filename, content, "model/stl")
+            self.assertFalse(success, "Must not return success when cloud upload fails")
+            self.assertIn("Supabase storage upload failed", err_msg)
+            # Ensure local disk fallback file was NOT created
+            local_file = Path(self.temp_dir) / filename
+            self.assertFalse(local_file.exists(), "Must not write to ephemeral local disk on cloud failure")
 
 
 if __name__ == "__main__":

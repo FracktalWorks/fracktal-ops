@@ -10,7 +10,7 @@ logger = logging.getLogger("uvicorn")
 class StorageService:
     """
     Unified File Storage Provider Abstraction.
-    Supports Supabase Storage, S3-compatible cloud storage, and Local Disk Storage fallback.
+    Supports Supabase Storage with Local Disk Storage fallback (for local dev).
     """
 
     def __init__(self, upload_dir: str = "uploads", bucket_name: str = "models"):
@@ -27,10 +27,12 @@ class StorageService:
 
     def store_file(self, filename: str, content: bytes, content_type: str) -> Tuple[bool, Optional[str]]:
         """
-        Store a file bytes payload using the best available storage backend:
-        1. Supabase Storage (if SUPABASE_URL and SUPABASE_KEY are set)
-        2. Local Disk Storage fallback (for local dev / offline mode)
-        Returns (success: bool, error_message: Optional[str])
+        Store a file bytes payload using the active storage backend:
+        1. Supabase Storage (when SUPABASE_URL and SUPABASE_KEY are configured).
+        2. Local Disk Storage fallback (when no cloud credentials are set, e.g. local dev).
+
+        If Supabase Storage is configured but upload fails, returns (False, error) to fail loudly
+        rather than silently writing to ephemeral local disk.
         """
         supabase_client = self._get_supabase_client()
         if supabase_client:
@@ -43,9 +45,10 @@ class StorageService:
                 logger.info(f"Successfully uploaded {filename} to Supabase storage bucket '{self.bucket_name}'")
                 return True, None
             except Exception as e:
-                logger.warning(f"Supabase storage upload failed for {filename}: {e}. Falling back to local disk.")
+                logger.error(f"Supabase storage upload failed for {filename}: {e}")
+                return False, f"Supabase storage upload failed: {str(e)}"
 
-        # Local storage fallback
+        # Local storage fallback (used only when no cloud client is configured)
         try:
             local_path = (self.upload_dir / filename).resolve()
             if self.upload_dir not in local_path.parents and local_path != self.upload_dir:

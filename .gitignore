@@ -23,6 +23,10 @@ lerna-debug.log*
 .env.local
 .env.*.local
 
+# Test outputs
+test-results/
+playwright-report/
+
 # Python
 __pycache__/
 *.py[cod]
