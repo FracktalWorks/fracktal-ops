@@ -76,7 +76,7 @@ export interface InlinePartCardProps {
   // Configuration
   materialId: string;
   materialName: string;
-  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number }>;
+  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number; slicerMaterialKey?: string }>;
   color: string;
   colors: string[];
   infillPercent: number;
@@ -290,7 +290,10 @@ export function InlinePartCard({
       // absent, so passing materialKey and omitting thinWallLimit/
       // overhangThreshold here is what actually turns the resolution on —
       // passing both would just make materialKey a no-op.
-      const report = await analyzeDfm({ file: rawFile, autoOrient: true, materialKey: selectedMaterial?.name });
+      // Real slicer key, not the display name — same fix as the slice call
+      // below; apps/dfm's material_thresholds.py normalizes the same way
+      // and expects "cf-nylon", not "Carbon Fiber".
+      const report = await analyzeDfm({ file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name });
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
         const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;
@@ -596,7 +599,13 @@ export function InlinePartCard({
         layerHeight: resolvedLayerHeight,
         qualityType: resolvedQualityType,
         supportEnabled: true,
-        materialKey: selectedMaterial?.name,
+        // The real apps/slicer-service key ("cf-nylon", "tpu85a"), not the
+        // display name — materials.py's normalize_key() only lowercases/
+        // hyphenates, it has no idea "Carbon Fiber" means "cf-nylon".
+        // Sending `.name` here silently fell back to PLA physics for every
+        // material whose display name doesn't already match its real key —
+        // found live 2026-08-07 auditing the freshly-reseeded catalog.
+        materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
         // Same appliedOrientation the viewer renders (viewerRotationDeg,
         // below) — one source of truth for "what orientation is this
         // part actually in," never a passive recommendation the customer
