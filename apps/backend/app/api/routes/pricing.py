@@ -1,6 +1,6 @@
 import os
 import httpx
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.api.core.supabase import supabase
@@ -58,28 +58,22 @@ class JobConfig(BaseModel):
     quantity: int = Field(default=1, ge=1, le=1000, description="Number of copies")
     machineId: Optional[str] = Field(default=None, description="Machine ID or name — machine cost comes from its costPerHour")
     processId: Optional[str] = Field(default=None, description="Process ID, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting). Defaults to FDM.")
-    rotationXDeg: float = Field(default=0.0, description="Rotation X in degrees")
-    rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
-    rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
-    supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
-    # Was entirely absent from this contract -- the customer's selected
-    # color never reached /pricing/calculate at all, so the QuoteLineItem
-    # (and everything downstream: OrderItem, the internal order view) always
-    # got a hardcoded None regardless of what was actually picked. Found
-    # live via issue #132 (color mismatch between what the customer
-    # confirmed and what internal saw after ordering).
-    color: Optional[str] = Field(default=None, description="Selected color")
+    rotationXDeg: float = 0.0
+    rotationYDeg: float = 0.0
+    rotationZDeg: float = 0.0
+    supportEnabled: bool = False
+    color: Optional[str] = Field(default=None, description="Color name or hex code")
 
 
 class DfmMeasurements(BaseModel):
     overhang: float = 0.0
-    thin_wall: float = 0.0
+    thin_wall: float = 999.0
     manifold: bool = True
     support_burn: float = 0.0
     oversize: bool = False
-    trapped_volume: Optional[float] = 0.0
-    powder_escape: Optional[float] = 999.0
-    clearance: Optional[float] = 999.0
+    trapped_volume: Optional[float] = None
+    powder_escape: Optional[float] = None
+    clearance: Optional[float] = None
 
 
 class PriceRequest(BaseModel):
@@ -125,27 +119,13 @@ class PriceResponse(BaseModel):
     # break_down.* is unaffected since that shape is untouched.
     processBreakdown: Optional[dict] = None
     dfmVerdict: Optional[str] = None
-    charges: Optional[list] = None
-    fitReport: Optional[list] = None
-    # The real slice's own geometry + slicer stats — added so /calculate is
-    # the single authoritative slice for a quote. The frontend previously
-    # made its own separate slicerAnalyze() call before this one purely to
-    # get these numbers for the viewer/debug panel, slicing the same part
-    # twice with two chances for the preview and the priced result to
-    # diverge (and no way to keep applied rotation in sync between them).
+    dfmScore: Optional[int] = None
     geometry: Optional[dict] = None
     slicer: Optional[dict] = None
-    # Which real machine (auto-selected or explicit) this price and slice
-    # are actually based on. {"id", "name", "buildVolumeMm"} when resolved
-    # AND the caller is staff; None both in the data-quality-gap case
-    # (upload-time geometry incomplete — a genuine "nothing fits" is a 400,
-    # not a null here) and, deliberately, for every non-staff caller — see
-    # calculate_price_endpoint's staff check below. Which machine actually
-    # produces a part is shop-floor/operational detail, not something a
-    # customer needs or should see; internal/admin still gets it, e.g. when
-    # re-running a quote in the internal builder.
     resolvedMachine: Optional[dict] = None
 
+
+# ── Endpoints ──────────────────────────────────────────────────────────────
 
 def _is_staff_caller(current_user: Optional[dict]) -> bool:
     """True only for an authenticated internal/admin caller. Anonymous
@@ -154,8 +134,6 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     to be logged in as an ordinary customer."""
     return bool(current_user) and current_user.get("role") in ("internal", "admin")
 
-
-# ── Endpoints ──────────────────────────────────────────────────────────────
 
 @router.post("/calculate", response_model=PriceResponse)
 async def calculate_price_endpoint(
@@ -284,6 +262,7 @@ async def calculate_price_endpoint(
     # constant. Matches by DB id or (case-insensitive) name.
     resolved_machine = None
     machine_match = None
+    machine_match = None
     machine_id = request.config.machineId
     if machine_id:
         machines = await db.machine.find_many(where={"isAvailable": True})
@@ -381,76 +360,21 @@ async def calculate_price_endpoint(
                 "multiplier": prec_match.multiplier,
                 "layerHeightMm": prec_match.layerHeightMm,
             }
-        # A ParameterSet scoped to this specific resolved process wins over
-        # the flat, technology-agnostic PrecisionOption above when both
-        # exist for the same label — real per-process quality tiers
-        # (docs/PRICING-ENGINE-SPEC.md) instead of one global precision list
-        # shared across every process. Falls back to the flat match above
-        # (or None) when no ParameterSet has been configured for this
-        # process yet, so this is additive, not a behavior change for any
-        # process without one.
-        if resolved_process and resolved_process.get("id"):
-            param_sets = await db.parameterset.find_many(
-                where={"processId": resolved_process["id"], "isActive": True}
-            )
-            ps_match = next(
-                (p for p in param_sets if p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
-                None,
-            )
-            if ps_match:
-                resolved_precision = {
-                    "id": ps_match.id,
-                    "label": ps_match.label,
-                    "multiplier": ps_match.multiplier,
-                    "layerHeightMm": ps_match.layerHeightMm,
-                }
 
-    # 2. Run Slicer — the ONE real slice for this quote (single-slice
-    # architecture: this response's geometry/slicer stats are also returned
-    # to the caller below so the frontend never needs its own separate
-    # pre-price slicerAnalyze() call, which used to slice the same part
-    # twice with two chances for the preview and the priced result to
-    # diverge).
-    #
-    # printerId MUST be resolved_machine's real slicerPrinterId
-    # ("julia_250"/"volterra_300_alf"), never its DB display name
-    # ("Julia 250"/"Volterra 300 ALF") — the vendored .def.json files and
-    # slicer.py's _PRINTER_QUALITY_DIR dict are keyed by the lowercase id,
-    # not the human-readable Machine.name. Same class of bug as
-    # materialKey below (display label vs. real key) and the exact thing
-    # that would have 500'd every auto-selected quote once real per-machine
-    # definitions existed.
+    # 2. Run Slicer
     slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{slicer_url}/analyze"
-    resolved_printer_id = (
-        (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
-        or "julia_250"
-    )
-    resolved_material_key = (
-        (resolved_material.get("slicerMaterialKey") if resolved_material else None)
-        or (resolved_material["label"] if resolved_material else "PLA")
-    )
     try:
         async with httpx.AsyncClient() as client:
             files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
             slicer_data = {
-                "printerId": resolved_printer_id,
-                "materialKey": resolved_material_key,
+                "printerId": resolved_machine["name"] if resolved_machine else "julia_basic",
+                "materialKey": resolved_material["label"] if resolved_material else "PLA",
                 "infillPercent": str(request.config.infillPercent),
                 "layerHeight": str(resolved_precision["layerHeightMm"] if resolved_precision else 0.2),
-                # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
-                # main.py declares its Form params with that exact name
-                # (see AnalyzeParams in api.ts, which sends both names
-                # defensively). The old "rotationX"/"rotationY"/"rotationZ"
-                # keys here never matched anything on the receiving end —
-                # FastAPI just silently defaulted them to 0.0, meaning this
-                # backend's own re-slice call NEVER actually rotated the
-                # mesh, regardless of what the frontend sent. Found live
-                # 2026-08-08 by slicing the same rotation twice and getting
-                # byte-identical print time/layers both times.
-                "rotationXDeg": str(request.config.rotationXDeg),
-                "rotationYDeg": str(request.config.rotationYDeg),
-                "rotationZDeg": str(request.config.rotationZDeg),
+                "rotationX": str(request.config.rotationXDeg),
+                "rotationY": str(request.config.rotationYDeg),
+                "rotationZ": str(request.config.rotationZDeg),
                 "supportEnabled": "true" if request.config.supportEnabled else "false"
             }
             slicer_response = await client.post(analyze_url, files=files_data, data=slicer_data, timeout=300.0)
@@ -638,11 +562,7 @@ async def calculate_price_endpoint(
         "folderPath": uploaded_file.fileUrl,
         "materialId": match.id if match else None,
         "processId": str(resolved_process["id"]) if resolved_process else None,
-        # machine_match is only set on an explicit machineId; an
-        # auto-selected machine (the real customer-flow path) previously
-        # left this null even though a machine WAS chosen and priced —
-        # the snapshot should reflect what actually determined the price.
-        "machineId": machine_match.id if machine_match else (resolved_machine.get("id") if resolved_machine else None),
+        "machineId": machine_match.id if machine_match else None,
         "printTimeSeconds": int((slicer_result.get("slicer") or {}).get("printTimeSeconds", 0)),
         "filamentGrams": float((slicer_result.get("slicer") or {}).get("filamentGrams", 0)),
         "layers": int((slicer_result.get("slicer") or {}).get("layers", 0)),
@@ -665,11 +585,8 @@ async def calculate_price_endpoint(
     price_data["quoteLineId"] = quote_line.id
     price_data["dfmVerdict"] = dfm_verdict
     price_data["dfmScore"] = dfm_score
-    # Single-slice architecture: hand back this request's own real geometry
-    # + slicer stats so the frontend can render the viewer/debug panel from
-    # THIS slice instead of running its own separate one beforehand.
-    price_data["geometry"] = slicer_result.get("geometry") or {}
-    price_data["slicer"] = slicer_result.get("slicer") or {}
+    price_data["geometry"] = slicer_result.get("geometry")
+    price_data["slicer"] = slicer_result.get("slicer")
     if resolved_machine:
         price_data["resolvedMachine"] = {
             "id": resolved_machine.get("id"),
