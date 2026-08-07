@@ -6,7 +6,13 @@ from app.api.core.db import db
 from datetime import datetime
 
 # Setup internal user token helper
-from app.api.routes.auth import _generate_mock_jwt
+import jwt
+from datetime import timedelta
+from app.api.routes.auth import SECRET_KEY, ALGORITHM
+
+def make_test_jwt(user_id: str, role: str = "customer"):
+    payload = {"sub": str(user_id), "role": role, "exp": datetime.utcnow() + timedelta(hours=1)}
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
 
 @pytest.mark.asyncio
 async def test_quote_status_transitions():
@@ -28,8 +34,7 @@ async def test_quote_status_transitions():
     quote_id = quote.id
 
     # Make a token for "internal" role
-    # The actual implementation of authorization uses `_generate_mock_jwt` in tests.
-    token = _generate_mock_jwt(role="internal")
+    token = make_test_jwt(user_id="test-internal-user", role="internal")
     headers = {"Authorization": f"Bearer {token}"}
 
     # If `_generate_mock_jwt` is not available, we could patch `require_role`.
