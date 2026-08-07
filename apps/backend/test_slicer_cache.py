@@ -20,6 +20,8 @@ UploadFile objects, matching the shape of what FastAPI would supply.
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import HTTPException
+
 from app.api.routes.slicer import analyze_slicer
 
 
@@ -108,11 +110,17 @@ class TestCacheMissWritesRealValues(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(written["boundingBoxX"], 20.0)
             self.assertEqual(written["isManifold"], True)
 
-    async def test_malformed_slicer_response_is_not_cached(self):
+    async def test_malformed_slicer_response_is_neither_cached_nor_returned_as_success(self):
         """A 200 with neither 'geometry' nor 'slicer' keys (the shape that
         produced the poisoned zero-value rows found live 2026-08-06) must
-        skip the cache write entirely rather than persist zeros that would
-        replay forever on every identical future request."""
+        do two things, not just one: skip the cache write (so it doesn't
+        replay forever), AND raise instead of handing the malformed body
+        back as if it were a real success. An earlier version of this fix
+        only did the first half — returning the malformed body let it
+        reach InlinePartCard.tsx, which reads slicerResult.slicer.X with
+        no further guard, and crashed the whole component (TypeError:
+        Cannot read properties of undefined, reading 'filamentGrams'),
+        found live the same day."""
         request = make_mock_request({"infillPercent": "20"})
         file = make_mock_file()
 
@@ -131,10 +139,11 @@ class TestCacheMissWritesRealValues(unittest.IsolatedAsyncioTestCase):
             mock_db.slicecache.find_unique = AsyncMock(return_value=None)
             mock_db.slicecache.create = AsyncMock()
 
-            result = await analyze_slicer(request=request, file=file)
+            with self.assertRaises(HTTPException) as ctx:
+                await analyze_slicer(request=request, file=file)
 
+            self.assertEqual(ctx.exception.status_code, 502)
             mock_db.slicecache.create.assert_not_awaited()
-            self.assertFalse(result["cached"])
 
 
 class TestCacheHitReturnsRealShape(unittest.IsolatedAsyncioTestCase):

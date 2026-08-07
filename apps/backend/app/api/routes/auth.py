@@ -251,7 +251,7 @@ async def login(body: LoginRequest):
 # POST /internal/register — Internal user registration
 # ──────────────────────────────────────────────
 
-@router.post("/internal/register", status_code=status.HTTP_201_CREATED)
+@router.post("/internal/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
 async def internal_register(body: InternalRegisterRequest):
     if body.password != body.confirm_password:
         raise HTTPException(
@@ -350,7 +350,7 @@ async def internal_login(body: LoginRequest):
 # (Same fields as internal: name, email, phone, password)
 # ──────────────────────────────────────────────
 
-@router.post("/admin/register", status_code=status.HTTP_201_CREATED)
+@router.post("/admin/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
 async def admin_register(body: InternalRegisterRequest):
     if body.password != body.confirm_password:
         raise HTTPException(
