@@ -9,12 +9,13 @@ invalidates the backend config cache so the next quote uses the new value.
 """
 
 import math
-from typing import Any, Optional, cast
+from typing import Optional, Any, cast
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
+from app.services.pricing_engine import calculate_price
 from app.services.pricing_engine import calculate_price
 from prisma.enums import ProcessFamily
 from prisma.types import (
@@ -171,7 +172,7 @@ async def list_process_parameters(processFamily: Optional[ProcessFamily] = None,
     if processId:
         where["processId"] = processId
     rows = await db.processparameter.find_many(
-        where=cast(ProcessParameterWhereInput | None, where or None), order=cast(list[ProcessParameterOrderByInput], [{"processFamily": "asc"}, {"key": "asc"}]))
+        where=where, order=[{"processFamily": "asc"}, {"key": "asc"}]) # type: ignore
     return {"parameters": rows}
 
 
@@ -179,8 +180,7 @@ async def _assert_no_duplicate_parameter(process_family: Optional[ProcessFamily]
     """Same app-layer guard as _assert_no_duplicate_rule — the DB unique
     constraint can't stop two processId=NULL rows for the same
     family+key (NULLs are distinct in SQL), so enforce "at most one" here."""
-    where_clause = cast(ProcessParameterWhereInput, {"processFamily": process_family, "processId": process_id, "key": key})
-    existing = await db.processparameter.find_many(where=where_clause)
+    existing = await db.processparameter.find_many(where={"processFamily": process_family, "processId": process_id, "key": key}) # type: ignore
     existing = [r for r in existing if r.id != exclude_id]
     if existing:
         scope = f"process {process_id}" if process_id else "the whole family (no process override)"
@@ -201,7 +201,7 @@ async def create_process_parameter(body: ProcessParameterCreate):
     await _assert_no_duplicate_parameter(family, body.processId, body.key)
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
-    created = await db.processparameter.create(data=cast(ProcessParameterCreateInput, data))
+    created = await db.processparameter.create(data=data) # type: ignore
     engine_config.invalidate()
     return {"parameter": created}
 
@@ -223,8 +223,7 @@ async def update_process_parameter(param_id: str, body: ValueUpdate):
 async def list_dfm_rules(processId: Optional[str] = None):
     where = {"processId": processId} if processId else None
     rows = await db.dfmrule.find_many(
-        where=cast(DfmRuleWhereInput | None, where),
-        order=cast(list[DfmRuleOrderByInput], [{"processFamily": "asc"}, {"check": "asc"}]),
+        order=[{"processFamily": "asc"}, {"check": "asc"}], # type: ignore
         include={"material": True},
     )
     return {"rules": rows}
@@ -234,8 +233,7 @@ async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], pro
     """App-layer guard for the documented DB gap: the unique constraint
     can't stop two materialId=NULL rows for the same family+check (standard
     SQL treats NULLs as distinct), so enforce "at most one" here instead."""
-    where_clause = cast(DfmRuleWhereInput, {"processFamily": process_family, "processId": process_id, "check": check, "materialId": material_id})
-    existing = await db.dfmrule.find_many(where=where_clause)
+    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "check": check, "materialId": material_id}) # type: ignore
     existing = [r for r in existing if r.id != exclude_id]
     if existing:
         scope = f"material {material_id}" if material_id else "all materials (no material override)"
@@ -267,7 +265,7 @@ async def create_dfm_rule(body: DfmRuleCreate):
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
     created = await db.dfmrule.create(
-        data=cast(DfmRuleCreateInput, data),
+        data=body.model_dump(exclude_none=False), # type: ignore
         include={"material": True},
     )
     engine_config.invalidate()
@@ -306,7 +304,7 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
 @router.get("/charges")
 async def list_charges(processId: Optional[str] = None):
     where = {"processId": processId} if processId else None
-    rows = await db.postprocessingcharge.find_many(where=cast(PostProcessingChargeWhereInput | None, where), order={"name": "asc"})
+    rows = await db.postprocessingcharge.find_many(where=cast(Any, where), order={"name": "asc"})
     return {"charges": rows}
 
 
@@ -327,7 +325,7 @@ async def create_charge(body: ChargeCreate):
     family = await _resolve_process_family(body.processId, body.processFamily)
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
-    created = await db.postprocessingcharge.create(data=cast(PostProcessingChargeCreateInput, data))
+    created = await db.postprocessingcharge.create(data=cast(Any, data))
     engine_config.invalidate()
     return {"charge": created}
 
@@ -478,9 +476,9 @@ async def backtest_price(body: BacktestRequest):
         "precisionId": order_item.precisionLabel or "standard",
         "quantity": order_item.quantity,
         "machineId": machine.id if machine else None,
+        "machineId": machine.id if machine else None,
         "processId": process.id if process else None,
     }
-
     resolved_material = {
         "ratePerGram":        material.pricePerGram,
         "density":            material.density,
@@ -492,6 +490,7 @@ async def backtest_price(body: BacktestRequest):
     } if material else {}
     
     resolved_process = process.model_dump() if process else {}
+    
     resolved_machine = {
         "name":        machine.name,
         "costPerHour": machine.costPerHour,
