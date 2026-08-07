@@ -124,10 +124,7 @@ export default function InternalLoginPage() {
 
           <div className="mt-6 text-center space-y-2">
             <p className="text-sm text-muted-foreground">
-              Don't have an account?{' '}
-              <Link to="/internal/register" className="font-medium text-primary hover:text-primary/80 transition-colors">
-                Register here
-              </Link>
+              Don't have an account? Ask an existing admin to create one for you.
             </p>
             <p className="text-xs text-muted-foreground/60">
               <Link to="/login" className="hover:text-muted-foreground transition-colors">

@@ -12,9 +12,9 @@ package manager.
 
 | App | Stack | Package manager | Run | Test |
 |---|---|---|---|---|
-| `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | no test suite; `npx tsc -b` for type-check (NOT `tsc --noEmit` — tsconfig.json has files:[] + references, so --noEmit checks NOTHING and always exits 0) |
-| `apps/backend` | FastAPI, Prisma (async) → Postgres, JWT auth | `uv` | `uv run uvicorn main:app --reload --port 8001` | `uv run python -m unittest test_pricing_engine.py` (pricing_engine only — no DB-backed route tests yet) |
-| `apps/slicer-service` | FastAPI wrapper around vendored CuraEngine binary | `uv` | `uv run uvicorn main:app --port 8002` (needs `bin/` unpacked, see Dockerfile) | `uv run python -m unittest test_geometry.py` (geometry.py only — no CuraEngine-dependent tests yet) |
+| `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | `npm test` (Vitest unit tests) · `npm run test:e2e` (Playwright E2E smoke tests) · `npx tsc -b` (type-check) |
+| `apps/backend` | FastAPI, Prisma (async) → Postgres, JWT auth | `uv` | `uv run uvicorn main:app --reload --port 8001` | `uv run python -m unittest test_routes_integration.py test_pricing_engine.py test_dfm_policy.py test_dfm_adapter.py test_slicer_cache.py` (84 tests) |
+| `apps/slicer-service` | FastAPI wrapper around vendored CuraEngine binary | `uv` | `uv run uvicorn main:app --port 8002` (needs `bin/` unpacked, see Dockerfile) | `uv run python -m unittest test_geometry.py` |
 | `apps/dfm` (submodule) | FastAPI, trimesh geometry checks | `uv` | `uv run uvicorn main:app --port 8006` (from inside `apps/dfm`) | `uv run python -m unittest test_dfm.py` (58 tests) |
 
 **Schema changes: use `prisma migrate`, never bare `db push`** (established
