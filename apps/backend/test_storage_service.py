@@ -53,7 +53,8 @@ class TestStorageService(unittest.TestCase):
             content = b"malicious-payload"
             success, err_msg = self.storage.store_file(filename, content, "application/octet-stream")
             self.assertFalse(success)
-            self.assertIn("Security error", err_msg)
+            self.assertIsNotNone(err_msg)
+            self.assertIn("Security error", err_msg or "")
 
     def test_supabase_storage_upload_and_download(self):
         mock_supabase = MagicMock()
@@ -92,7 +93,8 @@ class TestStorageService(unittest.TestCase):
              patch("app.services.storage_service.logger") as mock_logger:
             success, err_msg = self.storage.store_file(filename, content, "model/stl")
             self.assertFalse(success, "Must not return success when cloud upload fails")
-            self.assertIn("Supabase storage upload failed", err_msg)
+            self.assertIsNotNone(err_msg)
+            self.assertIn("Supabase storage upload failed", err_msg or "")
             # Ensure local disk fallback file was NOT created
             local_file = Path(self.temp_dir) / filename
             self.assertFalse(local_file.exists(), "Must not write to ephemeral local disk on cloud failure")
