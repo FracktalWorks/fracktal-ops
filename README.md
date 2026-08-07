@@ -133,6 +133,18 @@ Full run/test commands (including how to typecheck the frontend correctly —
 **Verify the whole stack end-to-end:** `docs/SMOKE-TEST.md` (2-minute manual
 checklist) and `scripts/smoke.py` (API-level, ~20 checks).
 
+### Testing
+
+| Service | Test Command | Description |
+|---|---|---|
+| `apps/frontend` | `npm test` | Runs Vitest unit & component test suite (19 tests) |
+| `apps/frontend` | `npm run test:e2e` | Runs Playwright E2E headless browser smoke suite |
+| `apps/frontend` | `npx tsc -b` | Runs TypeScript compiler type check |
+| `apps/backend` | `uv run python -m unittest test_routes_integration.py` | Runs FastAPI DB-backed route integration tests |
+| `apps/backend` | `uv run python -m unittest test_pricing_engine.py` | Runs pricing engine unit tests |
+| `apps/dfm` | `uv run python -m unittest test_dfm.py` | Runs DFM 10-check geometry engine tests (58 tests) |
+| `apps/slicer-service` | `uv run python -m unittest test_geometry.py` | Runs slicer geometry & G-code parsing tests |
+
 ### Working with the DFM submodule
 
 `apps/dfm` is empty on a fresh clone until `git submodule update --init
