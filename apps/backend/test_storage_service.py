@@ -88,13 +88,15 @@ class TestStorageService(unittest.TestCase):
         filename = "failed_cloud_model.stl"
         content = b"bytes"
 
-        with patch.object(self.storage, "_get_supabase_client", return_value=mock_supabase):
+        with patch.object(self.storage, "_get_supabase_client", return_value=mock_supabase), \
+             patch("app.services.storage_service.logger") as mock_logger:
             success, err_msg = self.storage.store_file(filename, content, "model/stl")
             self.assertFalse(success, "Must not return success when cloud upload fails")
             self.assertIn("Supabase storage upload failed", err_msg)
             # Ensure local disk fallback file was NOT created
             local_file = Path(self.temp_dir) / filename
             self.assertFalse(local_file.exists(), "Must not write to ephemeral local disk on cloud failure")
+            mock_logger.error.assert_called_once()
 
 
 if __name__ == "__main__":
