@@ -10,7 +10,8 @@ import uuid
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db
-from app.api.routes.auth import require_role
+from app.api.routes.auth import require_role, get_current_user
+import typing
 
 router = APIRouter()
 
@@ -20,6 +21,39 @@ def is_valid_uuid(val: str) -> bool:
         return True
     except ValueError:
         return False
+
+# Ownership helper — raise 403 unless current_user (JWT sub) owns this quote via Customer.userId or Project.userId
+async def _assert_quote_owner(item, current_user):
+    """
+    item: the QuoteLineItem row returned from db
+    current_user: dict-like, expects current_user.get("sub") -> User.id and current_user.get("role")
+    Raises HTTPException(403) if the caller is not the owner.
+    """
+    jwt_sub = None
+    try:
+        jwt_sub = str(current_user.get("sub")) if current_user else None
+    except Exception:
+        jwt_sub = None
+
+    if not jwt_sub:
+        raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+
+    # If QuoteLineItem references a Customer, check Customer.userId
+    if getattr(item, "customerId", None):
+        customer = await db.customer.find_unique(where={"id": item.customerId})
+        if customer and customer.userId and str(customer.userId) == jwt_sub:
+            return
+        raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+
+    # If QuoteLineItem references a Project, check Project.userId
+    if getattr(item, "projectId", None):
+        project = await db.project.find_unique(where={"id": item.projectId})
+        if project and project.userId and str(project.userId) == jwt_sub:
+            return
+        raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+
+    # No owner mapping → deny
+    raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
 # ──────────────────────────────────────────────
 # Pydantic Schemas
@@ -317,7 +351,11 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.post("/{item_id}/send", dependencies=[Depends(require_role(["internal", "admin"]))])
-async def send_quote_line_item(item_id: str, request: Any = None):
+async def send_quote_line_item(
+    item_id: str,
+    request: Any = None,
+    current_user: dict = Depends(get_current_user)
+):
     try:
         item = await db.quotelineitem.find_unique(where={"id": item_id})
         if not item:
@@ -328,12 +366,13 @@ async def send_quote_line_item(item_id: str, request: Any = None):
                 return _serialize_line_item(item)
             raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
             
+        actor_id = current_user.get("sub") if current_user else None
         updated = await db.quotelineitem.update(
             where={"id": item_id},
             data={
                 "status": "sent",
-                "statusUpdatedAt": datetime.utcnow()
-                # To log actorId securely we would pull it from JWT, omitting for brevity or if not strictly available via context
+                "statusUpdatedAt": datetime.utcnow(),
+                "statusActorId": actor_id
             },
             include={
                 "customer": True, "order": True, "project": True,
@@ -351,12 +390,20 @@ async def send_quote_line_item(item_id: str, request: Any = None):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.patch("/{item_id}/status", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
-async def update_quote_status(item_id: str, payload: QuoteLineItemStatusUpdate):
+async def update_quote_status(
+    item_id: str, 
+    payload: QuoteLineItemStatusUpdate,
+    current_user: dict = Depends(get_current_user)
+):
     try:
         item = await db.quotelineitem.find_unique(where={"id": item_id})
         if not item:
             raise HTTPException(status_code=404, detail="Item not found")
         
+        user_role = current_user.get("role") if current_user else None
+        if user_role == "customer":
+            await _assert_quote_owner(item, current_user)
+            
         target_status = payload.status
         if target_status not in ["accepted", "rejected"]:
             raise HTTPException(status_code=400, detail="Invalid status. Must be accepted or rejected")
@@ -367,12 +414,16 @@ async def update_quote_status(item_id: str, payload: QuoteLineItemStatusUpdate):
         if item.status != "sent":
             raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
             
+        actor_id = current_user.get("sub") if current_user else None
+        update_data = {
+            "status": target_status,
+            "statusActorId": actor_id,
+            "statusUpdatedAt": datetime.utcnow()
+        }
+            
         updated = await db.quotelineitem.update(
             where={"id": item_id},
-            data={
-                "status": target_status,
-                "statusUpdatedAt": datetime.utcnow()
-            },
+            data=typing.cast(typing.Any, update_data),
             include={
                 "customer": True, "order": True, "project": True,
                 "material": True, "machine": True, "process": True
