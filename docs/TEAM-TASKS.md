@@ -1,23 +1,52 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-06.
+**Status:** active tactical board · updated 2026-08-06 (afternoon pass).
 
-**⚠️ Status change, 2026-08-06**: the B1→B3 slice-cache/DFM-orient chain
-that was blocking Sandhanam→Naveen is now fully shipped end to end (PR
-#85, #88, #89, #90). **Phase 1 (the launch gate) has real owners for the
-first time** — Sandhanam: P1-1+P1-3; Aniket: P1-6; Naveen: P1-8
-remainder→P1-7; P1-2/P1-4 deliberately queued next, not staffed yet — see
-Phase 1 in the UNASSIGNED section below for the full reasoning. PR #86
-(Aniket's stale `updated-frontend` branch) and its two later duplicates
-(#92, #94) are all closed — everything worth keeping is already merged
-via #89/#95. PR #87 (Reeban) stays open/unmerged, but its safe parts
-landed via **PR #97** (merged) — see his section for the full decision
-and what's still his to finish. The infill-500 report from Pavan is
-**root-caused and fixed — PR #98, open, pending merge confirmation** (a
-real bug in the slice-cache proxy, see "Resolved review items" below).
-Also found and logged: the public vs. internal DFM score difference
-(64 vs. 67, same model) is expected behavior, not a bug — see the same
-section.
+**⚠️ Status change, 2026-08-06 (afternoon)**: local `main` was found 102
+commits stale (never fast-forwarded since 2026-07-28) — fixed, no
+content was lost (0 unique local commits). PR #98 (slice-cache fix) is
+**now merged**. PR #100 (orientation viewer fix) is **merged**. **PR #87
+is now closed** — Reeban closed it himself today after #97 landed the
+safe parts; nothing left open on that PR. A follow-on crash from PR #98's
+own fix (malformed slicer response reaching the frontend unguarded) was
+found live via a browser stack trace, fixed, and opened as **PR #102**
+(open, ready for review). The `roofing_layer_count` CuraEngine crash PR
+#97 had found but left unresolved — the actual blocker on Reeban's
+integration work — was root-caused, fixed, and verified live against the
+real binary: **PR #103** (open, ready for review). **PR #101** (Aniket,
+P1-6 frontend+backend) is open but got a **REQUEST CHANGES** review: an
+IDOR on the new `PATCH /status` endpoint (any customer role can
+accept/reject anyone's quote, no ownership check), a guaranteed `tsc -b`
+break (unimported `Mail` icon), and a new backend test that can't even
+import (`pytest` isn't a declared dependency, `_generate_mock_jwt`
+doesn't exist anywhere) — not safe to merge as-is despite this PR's own
+edit marking P1-6 "done." See Aniket's section for detail.
+
+**🚨 Also found today**: unauthenticated admin self-registration
+(CRIT-7, **fixed**, PR #104) and four more unauthenticated/unscoped
+order endpoints (CRIT-8 through CRIT-11, **not yet fixed** — see the top
+of the CRITICAL section below for detail and why they weren't patched
+same-day). Separately, a docs-vs-code architecture audit found
+`docs/contracts/dfm.md` §4 and `RISKS-AND-GOTCHAS.md` G-2 both still
+describe "DFM's recommended orientation never reaches the slicer" as an
+open defect — it's now substantially closed (PRs #89/#90/#100,
+2026-08-03 through today); those docs need a status update, not more
+engineering. `docs/WORK-PLAN.md`'s "Track A owns schema.prisma
+exclusively" rule is also confirmed stale — 5+ different authors have
+committed to it — confirming this doc (not the track structure) is what
+actually drives work.
+
+**⚠️ Status change, 2026-08-06 (morning, superseded above where noted)**:
+the B1→B3 slice-cache/DFM-orient chain that was blocking Sandhanam→Naveen
+shipped end to end (PR #85, #88, #89, #90). **Phase 1 (the launch gate)
+has real owners for the first time** — Sandhanam: P1-1+P1-3; Aniket:
+P1-6; Naveen: P1-8 remainder→P1-7; P1-2/P1-4 deliberately queued next,
+not staffed yet — see Phase 1 in the UNASSIGNED section below for the
+full reasoning. PR #86 (Aniket's stale `updated-frontend` branch) and its
+two later duplicates (#92, #94) are all closed — everything worth keeping
+is already merged via #89/#95. Also found and logged: the public vs.
+internal DFM score difference (64 vs. 67, same model) is expected
+behavior, not a bug — see "Resolved review items" below.
 **Rule for every task:** done = subtasks checked + tests green (`unittest` / `tsc`) + verified live on the running stack + PR reviewed by one teammate.
 
 **Structure changed 2026-08-04 — one section per person, nothing mixed.**
@@ -164,6 +193,65 @@ and the full customer/internal app flow:
       was purely decorative — a customer with one low-scoring part among
       several calculated ones could place the whole order anyway. Same
       threshold check now applied at the project level.
+
+Found 2026-08-06 (afternoon) by an end-to-end flow/loophole review — not
+previously tracked anywhere in this doc or CLAUDE.md:
+
+- [x] **CRIT-7 (BE).** ✅ Fixed 2026-08-06, PR #104. `POST
+      /api/auth/admin/register` and `POST /api/auth/internal/register`
+      had **zero auth** — no invite code, no check the caller already had
+      a privileged role. Anyone who POSTed a name/email/phone/password
+      got a valid `role:"admin"` JWT back immediately, linked straight
+      off the public `/admin/login` and `/internal/login` pages. Verified
+      live (then cleaned up) against the real shared Supabase dev DB — an
+      unauthenticated request created a working admin account. Fixed:
+      both routes now require an existing admin's JWT
+      (`require_role(["admin"])`), same pattern as CRIT-1/2. Register
+      links removed from both login pages.
+      **⚠️ Not yet re-verified against a live 403** — the local dev
+      server used to confirm the exploit didn't pick up the fix live
+      (needs a restart), so re-check this actually blocks the request
+      once deployed, don't merge on faith alone given the severity.
+
+**🚨 Found 2026-08-06, NOT yet fixed — needs a priority call, flagged
+rather than patched unilaterally since some of these touch the same
+guest-checkout trust boundary CRIT-2/CRIT-4 deliberately preserved
+(breaking that would be its own regression):**
+
+- [ ] **CRIT-8 (BE).** `POST /api/customers/checkout`
+      (`customer.py:307-353`) — when `body.orderId` is supplied, the
+      route fetches the existing order and reassigns its `customerId` to
+      whoever's email is in the request body, with **no check that the
+      caller owns that order**. Anyone who learns/guesses another
+      customer's `orderId` can hijack it — reassign it to themselves,
+      flip its status, control delivery/payment fields — while the
+      original customer's line items ride along.
+- [ ] **CRIT-9 (BE).** `POST /api/customers/confirm-order`
+      (`customer.py:137-190`) — no auth dependency at all, yet accepts a
+      client-supplied `body.userId` and links the new order to that
+      user's account if it exists. Anyone who obtains a victim's `userId`
+      (leaks easily — `GET /me`, referral links, support tickets) can
+      inject arbitrary confirmed orders into that victim's order history.
+- [ ] **CRIT-10 (BE).** `DELETE
+      /api/customers/orders/{order_id}/items/{item_id}`
+      (`customer.py:644-703`) — no auth, no ownership check. Anyone who
+      knows an orderId+itemId (both guessable off the next item) can
+      delete line items from any order.
+- [ ] **CRIT-11 (BE).** `GET /api/customers/orders/{order_id}`
+      (`customer.py:615-637`) — no auth, no ownership check, returns full
+      customer PII (name/email/phone) plus order contents to anyone with
+      a valid order UUID. Inconsistent with its own neighbor,
+      `list_orders` (`/orders/all`), which does correctly scope by
+      role/ownership per CRIT-2's 2026-08-01 fix — this one was missed.
+
+Fixing CRIT-9/10/11 cleanly likely means adding real ownership checks
+(compare against `get_current_user_optional` + the `ids=` guest-session
+param CRIT-2 already established), not just slapping `require_role` on
+— a guest-checkout-safe version of each needs a moment's thought, not a
+copy-paste of CRIT-7's fix. Recommend Sandhanam or whoever's free
+triages these against P1-1/P1-3 (they're the same trust-boundary family,
+`confirm-order` in particular is literally the same endpoint P1-3 is
+already scoped to touch).
 
 ---
 
@@ -404,10 +492,28 @@ to just start working through top-to-bottom — see the note at the end.
   missing required fields — a real, concrete explanation for a 500 on
   a repeat request, not the specific 20%→50% transition itself. Fixed,
   75/75 tests pass (3 new regression tests pin both bugs). **PR #98
-  open, not yet merged** — pending confirmation since live verification
-  during the fix ran into another person actively editing the same file
-  in parallel; the unit tests are the reliable verification here, not
-  the live calls made during that window.
+  merged.** A second-order bug from this same fix — the malformed-response
+  guard forwarded a broken body to the caller as a fake 200 instead of
+  erroring, which crashed the customer quote card
+  (`InlinePartCard.tsx` reading `slicerResult.slicer.X` unguarded) —
+  found live via a pasted browser stack trace, fixed (backend now 502s,
+  frontend hardened), open as **PR #102**.
+- [x] **`roofing_layer_count` CuraEngine crash — the blocker PR #97's own
+  live verification found but left unresolved, now fixed.**
+  `base_fracktal_printer.def.json` (and its dual/idex/pellet dependents)
+  crashed CuraEngine mid-slice (`Trying to retrieve setting with no value
+  given: roofing_layer_count`, then `pure virtual method called`).
+  Root cause: the override supplies only `{"value": "1"}`, no
+  `default_value`, and this setting is `settable_per_mesh` — CuraEngine's
+  per-mesh settings resolution can't fall back. Fixed by adding the
+  missing `default_value: 0`; reproduced the crash and the fix live
+  against the real CuraEngine 5.5.0 binary. A repo-wide scan found 78
+  other overrides in the same file with the identical risky shape
+  (value-only, no default_value, on a settable_per_mesh setting) — only
+  this one was empirically confirmed to actually crash, so the other 77
+  are flagged, not touched, pending individual verification. Open as
+  **PR #103** — this was the actual blocker on Reeban's real
+  `main.py`/`slicer.py` integration, now clear.
 - [x] **DFM score differs between the public `/dfm-check` tool and the
   internal customer-flow panel for the same uploaded model (64 vs. 67)
   — confirmed expected behavior, not a bug, but flagged for a UX fix.**
@@ -567,8 +673,18 @@ here, not deleted, so the reasoning that led here stays visible.
 strict sequence — B0.5/B0.6 and B4 are independent and can start today;
 C1 and F3.4 can run alongside them.
 
-**Status on items 1 and 2 below, updated 2026-08-06 — PR #87 itself
-stays open/unmerged, but its safe parts are now in `main` via PR #97.**
+**Status on items 1 and 2 below, updated 2026-08-06 (afternoon) — PR #87
+is closed** (you closed it yourself today, 12:32, after #97 landed the
+safe parts — nothing left open on it). **The `roofing_layer_count`
+blocker below is now fixed (PR #103)** — root cause was a missing
+`default_value` on the override (it's `settable_per_mesh`, so CuraEngine
+couldn't fall back); verified live against the real binary. A scan found
+78 other overrides in the same file with the identical risky shape
+(value-only, no default_value) — not touched, since only this one was
+confirmed to actually crash; worth a systematic check during your
+integration pass rather than assuming they're all fine. **You're
+unblocked to start the actual wiring now** — nothing left standing
+between you and `main.py`/`slicer.py` integration.
 
 Original review: PR #87 ("Slicer ops," `slicer-ops` branch) — **not
 mergeable, REQUEST CHANGES.** `main.py` imports a function
@@ -791,12 +907,29 @@ needed yet.
 
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
-**New assignment as of 2026-08-06: P1-6 · Quote lifecycle end-to-end**
-(`BE+FE`, 4d — see Phase 1 in UNASSIGNED above). `QuoteLine.status`
-draft→sent→accepted/rejected has no real wiring today. Not 🔒 but real,
-and a reasonable next step given the DFM-gate UI/state work you already
-shipped. Every task previously listed in this section is done — nothing
-else queued behind this one yet.
+**P1-6 · Quote lifecycle end-to-end** (`BE+FE`, 4d — see Phase 1 in
+UNASSIGNED above). **PR #101 open, but got a REQUEST CHANGES review,
+2026-08-06 afternoon — not safe to merge as-is despite the PR's own
+TEAM-TASKS.md edit marking this "done."** Three real issues found
+reading the actual diff, not just the description:
+1. **IDOR** — `PATCH /{item_id}/status` allows role `customer` with zero
+   check that the quote belongs to them. Any logged-in customer can
+   accept/reject *any other customer's* quote by ID. Needs a real
+   ownership check before a `customer`-role caller can touch a row, or
+   drop `customer` from the allowed roles until that scoping exists.
+2. **Guaranteed `tsc -b` failure** — `InternalQuoteDetail.tsx` renders
+   `<Mail />` but never imports it from `lucide-react`.
+3. **New backend test can't even import** — `test_quote_status.py` uses
+   `pytest` (not a declared backend dependency here — only `httpx` is)
+   and imports `_generate_mock_jwt` from `auth.py`, which doesn't exist
+   anywhere in the codebase. Fails at collection, so it can't have been
+   run successfully as the PR description claims.
+
+Both backend (`quotes.py` — `/send`, `/status`, the `QuoteStatus` enum
+migration) and frontend (`InternalQuoteDetail.tsx`, `api.ts`) landed in
+this one PR despite the description framing them as separate branches.
+Fix the IDOR first — that's the one that actually matters for launch;
+the other two are quick.
 
 1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
    **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and
