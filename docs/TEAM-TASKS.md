@@ -1,6 +1,62 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-06 (afternoon pass).
+**Status:** active tactical board · updated 2026-08-07 (morning pass — full open-PR review).
+
+**⚠️ Status change, 2026-08-07 (morning)**: all 7 PRs open overnight/this
+morning were reviewed against their tasks, code quality, and
+dependencies — **every single one got REQUEST CHANGES except PR #107**
+(approved, verified live: 9/9 new integration tests pass, `tsc -b`
+clean, 19/19 existing frontend tests still pass). Full detail is in each
+person's section below; summary:
+
+- **PR #110 (Sandhanam, P1-1+P1-3)** — the core work (server-persisted
+  `quoteLineId` validation, once-only consumption, expiry, DFM
+  threshold gate) is real and well-shaped, but: **no migration file**
+  for a 9-field `schema.prisma` change (repeats the exact H2 near-miss
+  this repo already got burned by once), the new DFM gate defaults to
+  threshold **50** when the established value everywhere else in the
+  app is **30** (would reject orders the UI shows as passing), CRIT-8
+  and CRIT-9 (logged yesterday, same file) are still open despite this
+  PR touching the exact functions they're in, and three stray debug
+  files (`query.py`, `test_prisma.py`, `pricing.py.patch`) got
+  committed by accident.
+- **PR #106 / #108 (Reeban, slicer integration)** — real, wanted
+  integration work (wiring `profiles.py`/`material_quality.py` into
+  `main.py`), but both branches accidentally duplicated the entire
+  vendored CuraEngine AppImage extraction under a new `bin-test/`
+  folder (~35,000 files, hundreds of MB — this is why GitHub's diff API
+  couldn't even render either PR), both delete the live
+  `profiles/definitions/*` tree the production pipeline reads from
+  today (the exact mistake PR #87 made, that #97 already had to
+  rescue), and both have a guaranteed crash in the new `/analyze`
+  handler (references an undefined `material` variable). The two
+  branches look like near-duplicates of the same work — recommend
+  picking one, rebuilding clean off current `main`, closing the other.
+- **PR #109 (Naveen, P1-7 storage)** — clean abstraction, genuinely
+  good test coverage, but the refactor silently swallows a Supabase
+  upload failure and falls through to local (ephemeral) disk instead of
+  erroring — which quietly reintroduces the exact "files vanish on
+  Railway redeploy" bug this ticket exists to close, just harder to
+  detect now (no Sentry yet to catch the warning log it leaves behind).
+- **PR #107 (Naveen, P1-8 tests)** — ✅ **approved**, nothing to fix.
+- **PR #101 → #111 (Aniket, P1-6)** — real fix attempt on top of
+  yesterday's review (#111), 2 of 3 issues genuinely closed
+  (`statusActorId`/`statusUpdatedAt` now wired correctly), but the new
+  ownership check compares the wrong ID space (`QuoteLineItem.customerId`,
+  a `Customer.id`, against the JWT's `sub`, a `User.id` — these are
+  different tables/PKs and will never match, so it closes the IDOR but
+  also 403s every legitimate customer), and the test still can't
+  actually run (`pytest` was added under `[tool.poetry.dev-dependencies]`,
+  which `uv` doesn't read at all — verified live,
+  `ModuleNotFoundError: No module named 'pytest'`).
+
+Merging is blocked by the harness's own permission classifier for this
+session — **every approve/request-changes decision above is posted as a
+real GitHub review, but none of the mergeable ones (#107, plus #102-105
+from yesterday, still unmerged) have actually been merged yet.** Needs
+Pavan to merge directly or grant merge permission.
+
+---
 
 **⚠️ Status change, 2026-08-06 (afternoon)**: local `main` was found 102
 commits stale (never fast-forwarded since 2026-07-28) — fixed, no
@@ -252,6 +308,12 @@ copy-paste of CRIT-7's fix. Recommend Sandhanam or whoever's free
 triages these against P1-1/P1-3 (they're the same trust-boundary family,
 `confirm-order` in particular is literally the same endpoint P1-3 is
 already scoped to touch).
+
+**Update, 2026-08-07**: confirmed CRIT-8 and CRIT-9 are still open —
+PR #110 (Sandhanam's P1-1+P1-3) touches `confirm_order`/`place_order`
+directly (adding quote validation right alongside them) but doesn't
+close either gap. See Sandhanam's section above for the specific line
+references. CRIT-10/CRIT-11 untouched by anything open right now.
 
 ---
 
@@ -682,9 +744,41 @@ couldn't fall back); verified live against the real binary. A scan found
 78 other overrides in the same file with the identical risky shape
 (value-only, no default_value) — not touched, since only this one was
 confirmed to actually crash; worth a systematic check during your
-integration pass rather than assuming they're all fine. **You're
-unblocked to start the actual wiring now** — nothing left standing
-between you and `main.py`/`slicer.py` integration.
+integration pass rather than assuming they're all fine.
+
+**Update, 2026-08-07 morning — you started the wiring (good, exactly
+right instinct), but two branches (PR #106 `slicer-latest`, PR #108
+`slier-ops`) both hit real trouble, both got REQUEST CHANGES:**
+1. **The entire vendored CuraEngine AppImage got accidentally
+   duplicated** — `apps/slicer-service/bin/squashfs-root` got copied to
+   a *new* `bin-test/squashfs-root` instead of replacing it in place, in
+   both branches' `resolves merge conflicts` commit (~34,800 files each,
+   hundreds of MB — this is why GitHub's own diff API couldn't render
+   either PR). Needs `git rm -r apps/slicer-service/bin-test` and a
+   `.gitignore` entry before either branch is reviewable normally.
+2. **Both branches' `task: B05, B06, B4, E` commit deletes the live
+   `profiles/definitions/*.def.json` tree** the production pipeline
+   reads from today — the exact mistake PR #87 made that #97 already
+   had to rescue from once. Please don't delete that tree; the new
+   `resources/` modules are additive, the old tree stays until
+   `main.py`/`slicer.py` are actually cut over to reading from the new
+   one everywhere.
+3. **`main.py`'s new `/analyze` handler has a guaranteed crash in both
+   branches** — `material.print_temperature_c`, `material.bed_temperature_c`,
+   `material.extra_settings` in the `config` dict still reference the old
+   `material` variable from `load_material()`, but that call was removed
+   in favor of `fracktal_mat = resolve_fracktal_material(...)`. `material`
+   is never assigned — every `/analyze` request throws `NameError`. These
+   three should read from `fracktal_mat` instead.
+
+**#106 and #108 look like near-duplicate branches of the same work**
+(same commit messages, same bugs, same binary duplication) — recommend
+picking one, doing a clean rebuild off current `main` for just the real
+integration work (skip the `bin-test/` accident entirely this time), and
+closing the other as a duplicate once you've decided which to continue —
+same pattern as #92/#94 a couple of days ago. The underlying intent is
+exactly right and exactly what's needed next; it's the branch state that
+needs a redo, not the approach.
 
 Original review: PR #87 ("Slicer ops," `slicer-ops` branch) — **not
 mergeable, REQUEST CHANGES.** `main.py` imports a function
@@ -789,14 +883,41 @@ specifically if useful.
 
 ## 👤 Sandhanam (@SandhanamK)
 
-**New top priority as of 2026-08-06: P1-1 + P1-3** (see Phase 1 in
-UNASSIGNED above — server-authoritative pricing + the server-side DFM
-gate, bundled into one PR since both live in `confirm-order`). This is
-now your #1 item, ahead of everything below. §4 (blocked on Pavan
-regardless) and §5 (not launch-blocking) are deprioritized to make room
-— not dropped, just after P1-1/P1-3. §3 (DfmRule/charges wiring) is real
-and unblocked but is Phase 2 polish, not the launch gate — your call
-whether to fit it in alongside P1-1/P1-3 or after.
+**P1-1 + P1-3 — PR #110 open, got a REQUEST CHANGES review 2026-08-07.**
+The core approach is right — `quoteLineId`-based server-persisted
+validation (no more trusting client `unitPrice`/`totalPrice`), once-only
+quote consumption, expiry checking, and a real server-side DFM threshold
+check. Five things need fixing before merge, in priority order:
+1. **No migration file** for the `schema.prisma` change (9 new
+   `QuoteLineItem` fields + a new `OrderItem.quoteLineId` relation) —
+   this is the exact same shape as the H2 near-miss (`CLAUDE.md`/P0-1
+   exists specifically because of that incident). Please confirm how
+   this was applied to the dev DB and commit the real migration.
+2. **DFM threshold defaults to 50, not 30.** `DFM_MIN_SCORE` isn't
+   seeded anywhere (confirmed via grep), so the new gate always falls
+   back to its hardcoded `50.0` default — every other gate in the app
+   (`projects.py`, `CustomerHomePage.tsx`, `InlinePartCard.tsx`) uses
+   **30**, the actual product decision from 2026-08-04. As shipped, a
+   part scoring 30-49 passes every UI check and then gets hard-rejected
+   at `confirm-order`.
+3. **CRIT-9** (client-supplied `body.userId` trusted with zero identity
+   check, `confirm_order`) and **4. CRIT-8** (order-hijack via
+   `checkout`'s `body.orderId`, `place_order`) are both still open in
+   the exact functions this PR modifies — see the CRITICAL section
+   below for detail. Since this PR is specifically about making the
+   confirm-order trust boundary real, this is the natural place to
+   close them, not a separate ticket.
+5. **Stray debug files committed**: `apps/backend/query.py`,
+   `test_prisma.py` (ad-hoc local DB-probing scripts, not real tests),
+   and `pricing.py.patch` (a raw `.patch` file, not source) — please
+   remove before merge.
+
+Full review with code excerpts is on the PR itself. This stays your #1
+item, ahead of everything below. §4 (blocked on Pavan regardless) and §5
+(not launch-blocking) are deprioritized to make room — not dropped, just
+after P1-1/P1-3. §3 (DfmRule/charges wiring) is real and unblocked but is
+Phase 2 polish, not the launch gate — your call whether to fit it in
+alongside P1-1/P1-3 or after.
 
 **Everything below this is yours, in the order it was before.** §1 is a
 10-minute check-in, do it first. §2 is done (see below). Everything else
@@ -908,28 +1029,35 @@ needed yet.
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
 **P1-6 · Quote lifecycle end-to-end** (`BE+FE`, 4d — see Phase 1 in
-UNASSIGNED above). **PR #101 open, but got a REQUEST CHANGES review,
-2026-08-06 afternoon — not safe to merge as-is despite the PR's own
-TEAM-TASKS.md edit marking this "done."** Three real issues found
-reading the actual diff, not just the description:
-1. **IDOR** — `PATCH /{item_id}/status` allows role `customer` with zero
-   check that the quote belongs to them. Any logged-in customer can
-   accept/reject *any other customer's* quote by ID. Needs a real
-   ownership check before a `customer`-role caller can touch a row, or
-   drop `customer` from the allowed roles until that scoping exists.
-2. **Guaranteed `tsc -b` failure** — `InternalQuoteDetail.tsx` renders
-   `<Mail />` but never imports it from `lucide-react`.
-3. **New backend test can't even import** — `test_quote_status.py` uses
-   `pytest` (not a declared backend dependency here — only `httpx` is)
-   and imports `_generate_mock_jwt` from `auth.py`, which doesn't exist
-   anywhere in the codebase. Fails at collection, so it can't have been
-   run successfully as the PR description claims.
+UNASSIGNED above). **PR #101 got REQUEST CHANGES (2026-08-06); you
+opened a fix PR, #111, same day — good, real progress, but 2 of 3 things
+still need work (reviewed 2026-08-07):**
+- ✅ **Fixed**: `statusActorId`/`statusUpdatedAt` now correctly set from
+  `current_user.get("sub")` on both `/send` and `/status`.
+- ⚠️ **Ownership check closes the IDOR but also blocks every real
+  customer.** `item.customerId` is a `QuoteLineItem` → `Customer.id` FK;
+  the JWT's `sub` is a `User.id` — different tables, different PKs, will
+  never match even for the legitimate owner. Needs to resolve through
+  `Customer.userId` instead: fetch the `Customer` row by `item.customerId`
+  and compare *its* `userId` to `current_user.get("sub")`. (The
+  `project.customerId` fallback is also dead code — `Project` has no
+  `customerId` field, only `userId`.)
+- ⚠️ **Test still can't run** — verified live,
+  `ModuleNotFoundError: No module named 'pytest'`. The `pyproject.toml`
+  addition used `[tool.poetry.dev-dependencies]`, which `uv` (this
+  project's actual package manager) doesn't read at all — it's silently
+  inert. Simplest fix: drop `pytest` entirely and rewrite the test as
+  `unittest.IsolatedAsyncioTestCase` — `test_routes_integration.py`
+  (Naveen's PR #107, merged-ready, landed the same morning) is a working
+  example of exactly this shape (`httpx.AsyncClient` + `ASGITransport`,
+  no pytest) to copy from.
 
 Both backend (`quotes.py` — `/send`, `/status`, the `QuoteStatus` enum
 migration) and frontend (`InternalQuoteDetail.tsx`, `api.ts`) landed in
-this one PR despite the description framing them as separate branches.
-Fix the IDOR first — that's the one that actually matters for launch;
-the other two are quick.
+the original PR despite the description framing them as separate
+branches. Fix the ownership-check ID mismatch first — that's the one
+that actually matters for launch; the test fix is quick once you drop
+pytest.
 
 1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
    **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and
@@ -1031,13 +1159,36 @@ the other two are quick.
 
 ## 👤 Naveen (@Naveenthesparrow)
 
-**New assignment as of 2026-08-06, in order: P1-8's remaining ~2 days,
-then P1-7** (see Phase 1 in UNASSIGNED above). DB-backed route tests
-+ a Playwright E2E smoke run close out P1-8 first (natural continuation
-of your own E4 foundation); then P1-7 (file storage hardening — still
-local-disk, ephemeral on Railway) as a small, self-contained first
-backend-leaning ticket. Every task previously listed in this section is
-done — nothing else queued behind these two yet.
+**P1-8 — ✅ done, PR #107 approved 2026-08-07, verified live** (9/9 new
+`test_routes_integration.py` tests pass against the real app, `tsc -b`
+clean, 19/19 existing frontend tests still green, Playwright E2E smoke
+suite added). Ready to merge as soon as merging is unblocked — nothing
+further needed from you here.
+
+**P1-7 — PR #109 open, got a REQUEST CHANGES review 2026-08-07.** The
+`StorageService` abstraction and test coverage are both genuinely good
+(path-traversal check correctly preserved, 4 real tests including a
+mocked Supabase round-trip). One real issue: `store_file()` catches a
+Supabase upload exception and silently falls through to local disk,
+returning success either way —
+```python
+if supabase_client:
+    try:
+        supabase_client.storage.from_(...).upload(...)
+        return True, None
+    except Exception as e:
+        logger.warning(f"...Falling back to local disk.")
+# falls through, still returns (True, None) on local success
+```
+Previously, a Supabase failure surfaced as a clear 500. Now it silently
+degrades to ephemeral local storage — which is *exactly* the P1-7 bug
+("uploads vanish on Railway redeploy"), just quieter, and with no Sentry
+yet (P0-4, still open) to catch the warning log it leaves behind. Suggest
+re-raising on a Supabase failure instead of falling through (matches the
+old, honest behavior), or making local-fallback-after-cloud-failure an
+explicit opt-in rather than the default. Also: `apps/frontend/test-results/
+.last-run.json` looks like an accidentally-committed Playwright artifact —
+worth adding to `.gitignore` and removing.
 
 1. [x] **Frontend test foundation** (`E4` → `P1-8`). Done — Vitest + RTL
    set up, real tests covering the money path.
@@ -1184,8 +1335,8 @@ first time the same day. This table now tracks that staffing, not the
 | 2 | Sandhanam: slice-cache backend half ✅ (PR #85) · Naveen: slice-cache frontend half ✅ (PR #90) |
 | 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
-| **now (Wave 1)** | **Sandhanam: P1-1+P1-3 (server-authoritative pricing + server-side DFM gate, bundled)** · **Aniket: P1-6 (quote lifecycle)** · **Naveen: P1-8 remainder → P1-7 (file storage)** · Reeban: PR #87 rework (integration layer specifically) |
-| **next (Wave 2, queued)** | P1-4 (payments — needs P1-1 landed first; Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 once P1-1/P1-3 clear · the infill-500 repro (needs info from Pavan) |
+| **now (Wave 1)** | **Sandhanam: P1-1+P1-3** — PR #110 open, REQUEST CHANGES (5 issues, see his section) · **Aniket: P1-6** — PR #111 open, REQUEST CHANGES (2 issues, see his section) · **Naveen: P1-8 ✅ approved (PR #107)** → **P1-7** PR #109 open, REQUEST CHANGES (1 issue) · **Reeban**: started the real integration (right instinct), two branches (#106/#108) both need a clean rebuild — see his section |
+| **next (Wave 2, queued)** | P1-4 (payments — needs P1-1 landed first; Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 once P1-1/P1-3 clear · CRIT-8/9/10/11 (unauthenticated/unscoped order endpoints, found 2026-08-06, still open) |
 
 ## Dependency map
 
@@ -1197,10 +1348,12 @@ Naveen (test foundation) ──► done, independent
 Sandhanam (actuals capture, done) ──► independent (schema was additive)
 H1/H2 (Pavan) ──► both done 2026-08-04
 
-── Phase 1, staffed 2026-08-06 ──
-Sandhanam ──► P1-1 (server-authoritative pricing) + P1-3 (server-side DFM gate), same PR, same endpoint
-Aniket    ──► P1-6 (quote lifecycle)
-Naveen    ──► P1-8 (remaining ~2d) ──► P1-7 (file storage)
+── Phase 1, staffed 2026-08-06, all four in review as of 2026-08-07 ──
+Sandhanam ──► P1-1+P1-3, PR #110 open, REQUEST CHANGES (migration file, DFM threshold, CRIT-8/9, stray files)
+Aniket    ──► P1-6, PR #111 open, REQUEST CHANGES (ownership-check ID mismatch, pytest still uninstalled)
+Naveen    ──► P1-8 ✅ approved (PR #107, ready to merge) ──► P1-7, PR #109 open, REQUEST CHANGES (silent fallback)
+Reeban    ──► slicer integration, PR #106/#108 both REQUEST CHANGES (bin-test dup, deleted live profiles, undefined-var crash) — recommend one clean branch
 P1-1 (Sandhanam) ──► P1-4 (payments, Wave 2 — needs a real trusted order total to attach a payment intent to)
 Pavan     ──► Razorpay KYC application, independent action, starts now regardless of P1-4's code timeline
+Pavan     ──► merge permission — nothing above can land until merging is unblocked or done directly by Pavan
 ```
