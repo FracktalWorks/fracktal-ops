@@ -18,6 +18,10 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Test output
+test-results/
+playwright-report/
+
 # Environment
 .env
 .env.local
