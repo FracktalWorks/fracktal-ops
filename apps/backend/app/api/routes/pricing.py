@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.services.pricing_engine import calculate_price
 from app.services import config as engine_config
+from app.services import machine_selection
 from prisma.enums import ProcessFamily
 from typing import Optional
 
@@ -192,6 +193,27 @@ async def calculate_price_endpoint(request: PriceRequest):
             "name":        machine_match.name,
             "costPerHour": machine_match.costPerHour,
         }
+    else:
+        # No machineId supplied — the real customer flow's actual state
+        # today, since it has no machine picker at all. Previously this
+        # left resolved_machine as None, meaning every such quote silently
+        # fell back to the flat EngineSetting.default_printer_cost_per_hour
+        # rate regardless of the part's size or the material's real print
+        # temperature. Auto-select the cheapest available machine whose
+        # build volume actually fits the part and whose temperature
+        # capability covers the material, when known. Additive only —
+        # doesn't touch the real slice-time printerId (see
+        # machine_selection.py's own docstring for why that's still
+        # blocked). "Nothing fits" is not an error here — resolved_machine
+        # just stays None and pricing falls back exactly as it does today.
+        auto_selected = await machine_selection.select_machine(
+            db,
+            bounding_box=request.geometry.boundingBox,
+            process_family=effective_family,
+            material_print_temp_c=match.printTemperatureC if match else None,
+        )
+        if auto_selected:
+            resolved_machine = auto_selected
 
     # Resolve precision against the real DB PrecisionOption record (by UUID,
     # label, or keyword) instead of pricing_engine.py's own hardcoded
