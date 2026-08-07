@@ -465,6 +465,19 @@ model QuoteLineItem {
 
   orderItems       OrderItem[]
 
+  // Server-Authoritative snapshot fields
+  geometryHash       String?
+  slicerJson         Json?
+  configJson         Json?
+  engineSnapshotJson Json?
+  engineVersion      String?
+  expiresAt          DateTime?
+  dfmVerdict         String?
+  dfmScore           Int?
+  dfmAnalysisJson    Json?
+
+  orderItems       OrderItem[]
+
   @@map("quote_line_items")
 }
 

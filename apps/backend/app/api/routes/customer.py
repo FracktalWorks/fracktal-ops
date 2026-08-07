@@ -166,7 +166,7 @@ async def confirm_order(
             if quote.dfmScore is not None:
                 from app.services.config import get_config
                 config = await get_config()
-                dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
+                dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 50.0))
                 
                 if quote.dfmScore < dfm_threshold:
                     if item.ignoreDfm:
@@ -237,24 +237,10 @@ async def confirm_order(
         for quote, qty, line_total in validated_quotes:
             config = quote.configJson if isinstance(quote.configJson, dict) else {}
             
-            # Fetch precision label if available. config.precisionId is
-            # whatever the customer flow actually stored on this quote —
-            # InlinePartCard.tsx sends the raw UI keyword ("1"/"2"/"3"),
-            # never a UUID, so find_unique(where={"id": ...}) against a
-            # @db.Uuid column previously raised a raw Prisma UUID-parsing
-            # error here, 500ing every real order confirmation. This is
-            # cosmetic (an order-item display label), not part of the
-            # locked-in price, so a non-UUID value just skips the lookup
-            # rather than crashing the whole confirmation.
+            # Fetch precision label if available
             precision_label = None
-            raw_precision_id = config.get("precisionId")
-            if raw_precision_id:
-                try:
-                    uuid.UUID(str(raw_precision_id))
-                except ValueError:
-                    raw_precision_id = None
-            if raw_precision_id:
-                prec = await db.precisionoption.find_unique(where={"id": raw_precision_id})
+            if config.get("precisionId"):
+                prec = await db.precisionoption.find_unique(where={"id": config.get("precisionId")})
                 if prec:
                     precision_label = prec.label
 
@@ -377,9 +363,13 @@ async def place_order(
         if not customer:
             raise HTTPException(status_code=500, detail="Failed to create or update customer")
 
-        # ── 3. Compute totals ─────────────────────────────────────────────────
+        # ── 2. Compute totals ─────────────────────────────────────────────────
+        existing_order = None
         validated_quotes = []
-        if existing_order:
+        if body.orderId:
+            existing_order = await db.order.find_unique(where={"id": body.orderId})
+            if not existing_order:
+                raise HTTPException(status_code=404, detail="Order not found")
             subtotal = existing_order.subtotal
         else:
             subtotal = 0.0
@@ -400,7 +390,7 @@ async def place_order(
                     if quote.dfmScore is not None:
                         from app.services.config import get_config
                         config = await get_config()
-                        dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
+                        dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 50.0))
                         
                         if quote.dfmScore < dfm_threshold:
                             if item.ignoreDfm:
@@ -502,18 +492,10 @@ async def place_order(
             for quote, qty, line_total in validated_quotes:
                 config = quote.configJson if isinstance(quote.configJson, dict) else {}
                 
-                # Fetch precision label if available — see confirm_order's
-                # identical guard above for why raw config.precisionId
-                # can't be passed straight into a @db.Uuid find_unique.
+                # Fetch precision label if available
                 precision_label = None
-                raw_precision_id = config.get("precisionId")
-                if raw_precision_id:
-                    try:
-                        uuid.UUID(str(raw_precision_id))
-                    except ValueError:
-                        raw_precision_id = None
-                if raw_precision_id:
-                    prec = await db.precisionoption.find_unique(where={"id": raw_precision_id})
+                if config.get("precisionId"):
+                    prec = await db.precisionoption.find_unique(where={"id": config.get("precisionId")})
                     if prec:
                         precision_label = prec.label
 
