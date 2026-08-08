@@ -251,6 +251,15 @@ export interface CalculateRequest {
 /**
  * Sends the uploadedFileId + user config to the pricing-engine /calculate endpoint.
  * Returns a full price breakdown for the part and a quoteLineId.
+ *
+ * This is the ONE real slice for a quote (single-slice architecture,
+ * 2026-08-08) — the backend slices the part server-side at this exact
+ * config (including rotation) and returns its own geometry/slicer stats
+ * alongside the price, so callers no longer need a separate, earlier
+ * analyzeFile() call just to preview the same part. Two separate slice
+ * calls used to mean two chances for the previewed geometry and the
+ * priced result to diverge (and no way to guarantee applied rotation was
+ * even sent to both).
  */
 export const calculatePrice = async (request: CalculateRequest): Promise<any> => {
   const response = await apiClient.post<any>('/pricing/calculate', request);
