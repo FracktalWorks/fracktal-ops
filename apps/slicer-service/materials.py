@@ -38,11 +38,19 @@ _NS = {
     "cura": "http://www.ultimaker.com/cura",
 }
 
-# profiles/ sits next to this module both locally and in the Docker image (/app).
-_PROFILES_DIR = os.environ.get(
-    "PROFILES_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "profiles")
-)
-_MATERIALS_DIR = os.path.join(_PROFILES_DIR, "materials")
+# Search directories for material XML files (both resources/materials and legacy profiles/materials)
+_CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+_MATERIAL_SEARCH_DIRS = [
+    os.path.join(_CURRENT_DIR, "resources", "materials", "Fracktal Works"),
+    os.path.join(_CURRENT_DIR, "resources", "materials"),
+    os.path.join(_CURRENT_DIR, "resources", "materials", "Fracktal Works Pellet"),
+    os.path.join(_CURRENT_DIR, "profiles", "materials"),
+    os.path.join(_CURRENT_DIR, "profiles", "materials", "Fracktal Works"),
+    os.environ.get("PROFILES_DIR", os.path.join(_CURRENT_DIR, "profiles")),
+    os.path.join(os.environ.get("PROFILES_DIR", os.path.join(_CURRENT_DIR, "profiles")), "materials"),
+]
+_PROFILES_DIR = os.environ.get("PROFILES_DIR", os.path.join(_CURRENT_DIR, "profiles"))
+_MATERIALS_DIR = os.path.join(_CURRENT_DIR, "resources", "materials")
 
 
 @dataclass
@@ -150,12 +158,13 @@ def load_material(raw_key: str | None) -> MaterialProfile:
 
     for lookup_key in keys_to_try:
         for fname in _candidate_files(lookup_key):
-            path = os.path.join(_MATERIALS_DIR, fname)
-            if os.path.exists(path):
-                try:
-                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
-                except Exception:
-                    continue  # malformed file — try the next candidate
+            for sdir in _MATERIAL_SEARCH_DIRS:
+                path = os.path.join(sdir, fname)
+                if os.path.isfile(path):
+                    try:
+                        return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
+                    except Exception:
+                        continue  # malformed file — try the next candidate
     return _with_support_angle_fallback(PLA_DEFAULT)
 
 

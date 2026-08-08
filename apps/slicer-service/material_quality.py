@@ -182,6 +182,11 @@ FRACKTAL_MATERIALS: dict[str, FracktalMaterialMeta] = {
         default_bed_temperature=50.0,
         density_g_cm3=1.21,
         aliases=(
+            "tpu",
+            "fracktal_tpu",
+            "fracktal-tpu",
+            "fracktal_tpu_175",
+            "fracktal-tpu-175",
             "tpu 95a",
             "tpu_95a",
             "tpu-95a",
@@ -214,21 +219,29 @@ FRACKTAL_MATERIALS: dict[str, FracktalMaterialMeta] = {
 
 # Precompute lookup index
 _MATERIAL_LOOKUP: dict[str, FracktalMaterialMeta] = {}
+_MATERIAL_ALPHANUMERIC_LOOKUP: dict[str, FracktalMaterialMeta] = {}
+
 for _meta in FRACKTAL_MATERIALS.values():
     _MATERIAL_LOOKUP[_meta.canonical_key.lower()] = _meta
+    _MATERIAL_ALPHANUMERIC_LOOKUP[re.sub(r"[^a-z0-9]", "", _meta.canonical_key.lower())] = _meta
     for _alias in _meta.aliases:
-        _MATERIAL_LOOKUP[_alias.strip().lower()] = _meta
+        _alias_clean = _alias.strip().lower()
+        _MATERIAL_LOOKUP[_alias_clean] = _meta
+        _MATERIAL_ALPHANUMERIC_LOOKUP[re.sub(r"[^a-z0-9]", "", _alias_clean)] = _meta
 
 
-def resolve_fracktal_material(raw_key: str) -> FracktalMaterialMeta:
+def resolve_fracktal_material(raw_key: str | None) -> FracktalMaterialMeta:
     """
     Resolves a raw material string to its FracktalMaterialMeta.
     Strictly rejects generic materials (e.g. 'generic_pla') and unknown keys.
+    Gracefully handles Swagger defaults ('string', 'none', empty string) by defaulting to PLA.
     """
     if not raw_key or not isinstance(raw_key, str):
-        raise ValueError("material_key must be a non-empty string")
+        return FRACKTAL_MATERIALS["fracktal_pla_175"]
 
     normalized = raw_key.strip().lower()
+    if normalized in ("", "string", "none", "null", "undefined"):
+        return FRACKTAL_MATERIALS["fracktal_pla_175"]
 
     if normalized.startswith("generic_") or normalized.startswith("generic-"):
         raise ValueError(
@@ -242,6 +255,11 @@ def resolve_fracktal_material(raw_key: str) -> FracktalMaterialMeta:
     slug_key = re.sub(r"[\s_]+", "-", normalized)
     if slug_key in _MATERIAL_LOOKUP:
         return _MATERIAL_LOOKUP[slug_key]
+
+    # Attempt alphanumeric match (e.g. 'fracktal_pla175' -> 'fracktalpla175')
+    alpha_key = re.sub(r"[^a-z0-9]", "", normalized)
+    if alpha_key in _MATERIAL_ALPHANUMERIC_LOOKUP:
+        return _MATERIAL_ALPHANUMERIC_LOOKUP[alpha_key]
 
     raise ValueError(
         f"Invalid or unsupported Fracktal material_key: '{raw_key}'. "
@@ -290,15 +308,17 @@ def resolve_fracktal_material_quality(
     """
     material = resolve_fracktal_material(material_key)
     tier_lower = quality_tier.strip().lower()
+    from nozzle_selector import _QUALITY_ALIAS
+    canonical_tier = _QUALITY_ALIAS.get(tier_lower, tier_lower)
 
-    if tier_lower not in QUALITY_TO_LAYER_HEIGHT:
+    if canonical_tier not in QUALITY_TO_LAYER_HEIGHT:
         raise ValueError(
             f"Unsupported quality_tier: '{quality_tier}'. "
             f"Valid tiers: {list(QUALITY_TO_LAYER_HEIGHT.keys())}"
         )
 
     # 1. Global Quality Profile
-    global_cfg_name = f"base_fracktal_printer_global_{tier_lower}.inst.cfg"
+    global_cfg_name = f"base_fracktal_printer_global_{canonical_tier}.inst.cfg"
     global_cfg_path = os.path.join(quality_root, global_cfg_name)
     if not os.path.isfile(global_cfg_path):
         raise FileNotFoundError(f"Global quality configuration not found: {global_cfg_path}")
@@ -316,8 +336,8 @@ def resolve_fracktal_material_quality(
     mat_settings: dict[str, str] = {}
 
     if os.path.isdir(mat_quality_dir):
-        # Search for file matching _{tier_lower}.inst.cfg
-        suffix = f"_{tier_lower}.inst.cfg"
+        # Search for file matching _{canonical_tier}.inst.cfg
+        suffix = f"_{canonical_tier}.inst.cfg"
         for fname in os.listdir(mat_quality_dir):
             if fname.lower().endswith(suffix.lower()):
                 mat_cfg_path = os.path.join(mat_quality_dir, fname)
@@ -326,7 +346,7 @@ def resolve_fracktal_material_quality(
 
     return ResolvedMaterialQuality(
         material=material,
-        quality_tier=tier_lower,
+        quality_tier=canonical_tier,
         nozzle_size_mm=nozzle_size_mm,
         global_quality_path=global_cfg_path,
         material_quality_path=mat_cfg_path,

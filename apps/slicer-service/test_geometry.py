@@ -87,6 +87,36 @@ class TestParsePrintStatistics(unittest.TestCase):
         finally:
             os.remove(gcode_path)
 
+    def test_sums_filament_across_extruders_for_idex_machines(self):
+        """Regression test for the reported bug: a dual-extruder (IDEX)
+        machine like Twin Dragon 600 that prints entirely on its second
+        extruder logs "Filament (mm^3): 0" for extruder 0 and a separate
+        "Filament 2: <volume>" line for extruder 1 — reading only the
+        first line priced the part as zero material despite a real,
+        successful slice."""
+        log = "Print time (s): 238\nFilament (mm^3): 0\nFilament 2: 424\n"
+        gcode_path = self._write_gcode([])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertAlmostEqual(result["massGrams"], 424.0 * 0.00124, places=5)
+        finally:
+            os.remove(gcode_path)
+
+    def test_gcode_header_fallback_sums_comma_separated_per_extruder_values(self):
+        """Same bug, gcode-header fallback path: the header line is
+        comma-separated per extruder (";Filament used: 0m, 0.176511m"),
+        not a single value — the fallback must sum all of them too."""
+        log = "Print time (s): 238\n"  # no stdout "Filament (mm^3):" line at all
+        gcode_path = self._write_gcode([
+            ";Filament used: 0m, 0.176511m",
+            ";LAYER:0",
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertGreater(result["massGrams"], 0)
+        finally:
+            os.remove(gcode_path)
+
     def test_counts_layers_and_splits_extrusion_by_type(self):
         log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
         gcode_path = self._write_gcode([
@@ -259,14 +289,14 @@ class TestMaterialLoader(unittest.TestCase):
         self.assertEqual(m.source, "fracktal_pla_175.xml.fdm_material")
         self.assertAlmostEqual(m.density_g_cm3, 1.24)
         self.assertAlmostEqual(m.diameter_mm, 1.75)
-        self.assertEqual(m.print_temperature_c, 190)
-        self.assertEqual(m.bed_temperature_c, 60)
+        self.assertEqual(m.print_temperature_c, 190.0)
+        self.assertEqual(m.bed_temperature_c, 60.0)
 
     def test_loads_engineering_material_with_real_temps(self):
         m = load_material("cf-nylon")
         self.assertAlmostEqual(m.density_g_cm3, 1.14)
-        self.assertEqual(m.print_temperature_c, 260)
-        self.assertEqual(m.bed_temperature_c, 90)
+        self.assertEqual(m.print_temperature_c, 260.0)
+        self.assertEqual(m.bed_temperature_c, 90.0)
 
     def test_cura_namespace_settings_are_parsed(self):
         """CF-Nylon caps print speed and disables cooling; PLA runs the fan
@@ -320,7 +350,7 @@ class TestSliceObjectSettingScope(unittest.TestCase):
 
     def test_layer_height_is_general_scope(self):
         cmd = self._captured_command({
-            "printerId": "julia_basic", "infillPercent": 20, "layerHeight": 0.12,
+            "printerId": "Julia 200", "infillPercent": 20, "layerHeight": 0.12,
             "qualityType": "normal", "supportEnabled": False,
         })
         layer_height_idx = cmd.index("layer_height=0.12") - 1  # the preceding "-s"
@@ -332,7 +362,7 @@ class TestSliceObjectSettingScope(unittest.TestCase):
 
     def test_material_bed_temperature_is_general_scope(self):
         cmd = self._captured_command({
-            "printerId": "julia_basic", "infillPercent": 20, "layerHeight": 0.2,
+            "printerId": "Julia 200", "infillPercent": 20, "layerHeight": 0.2,
             "qualityType": "normal", "supportEnabled": False, "bedTemperature": 77.0,
         })
         bed_temp_idx = cmd.index("material_bed_temperature=77.0") - 1

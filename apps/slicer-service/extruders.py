@@ -282,6 +282,8 @@ _MODEL_NORMALIZATION_MAP: dict[str, str] = {
     "julia pro single": "julia_pro_single",
     "julia_pro_single": "julia_pro_single",
     "julia_pro_single_abl": "julia_pro_single",
+    "julia pro": "julia_pro_single",
+    "julia_pro": "julia_pro_single",
     "dragon 400": "dragon_400",
     "dragon_400": "dragon_400",
     "dragon": "dragon_400",

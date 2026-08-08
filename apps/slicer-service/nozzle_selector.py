@@ -99,6 +99,7 @@ _QUALITY_ALIAS: dict[str, str] = {
     "fine":     "high",
     "low":      "low",
     "draft":    "low",
+    "fast":     "low",
 }
 
 
