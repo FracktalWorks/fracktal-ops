@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
+import { getAuthHeaders } from '@/lib/api';
 
 const statusSteps: Array<{
   key: OrderStatus;
@@ -46,7 +47,7 @@ export default function OrderPage() {
       try {
         setLoading(true);
         const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-        const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`);
+        const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
         setOrder(res.data);
       } catch (err: any) {
         setError(err.response?.data?.detail || err.message);
