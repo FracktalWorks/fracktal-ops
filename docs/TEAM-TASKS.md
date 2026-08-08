@@ -1,6 +1,6 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-08 — full open-PR audit, P1-6 merged for real, a severe new issue found on P1-1/P1-3.
+**Status:** active tactical board · updated 2026-08-08 — P1-1/P1-3 (PR #110) and Reeban's slicer integration (PR #112 → #123) both fixed and merged; single-slice architecture now live end-to-end.
 
 ## ✅ P1-6 merged, 2026-08-08 (PR #117, third attempt)
 
@@ -15,54 +15,89 @@ exist, failing `tsc -b` outright — pushed directly to the PR branch.
 frontend tests. Merged. #101 and #111 closed as superseded — nothing left
 to carry over from either.
 
-## 🚨 New finding, 2026-08-08 — PR #110's `/calculate` rewrite isn't safe to merge
+## ✅ P1-1/P1-3 fixed and merged, 2026-08-08 (PR #110, single-slice architecture)
 
-Audited PR #110 again after new commits. **All 5 originally-flagged
-issues are genuinely fixed** (migration file committed, DFM threshold is
-30 everywhere, CRIT-8 and CRIT-9 both closed with real ownership checks,
-stray debug files removed) — plus real, unprompted bonus work: 4 new
-material profiles (PA6/PEEK/ULTEM/ULTEM-9085, closes Sandhanam's own D2
-gap) and full `MachineMaterial` CRUD + a new admin page (closes his own
-C2 gap).
+The 3 issues found auditing PR #110's `/calculate` rewrite (double-
+slicing, `resolved_machine["name"]`-as-`printerId` mismatch, DFM
+orientation dropped before the priced slice) were taken on directly and
+fixed on top of #110's real, already-correct work (migration committed,
+DFM threshold 30 everywhere, CRIT-8/9 ownership checks, the unprompted
+`MachineMaterial` CRUD + admin page + 4 new material profiles — all of
+that shipped as-is).
 
-But the same push (`f5ac0605`, the commit that triggered the DB reset)
-also rewrote `/pricing/calculate`'s entire request contract —
-`{geometry, slicer, config}` → `{uploadedFileId, config,
-dfmMeasurements}`, with the backend now doing its own slice + DFM pass
-server-side instead of trusting client-supplied results, and returning a
-`quoteLineId`. This is genuinely the right direction (real
-server-authoritative pricing, matching P1-1's actual goal) and the
-frontend *was* updated to match — not a half-finished oversight. Three
-real problems found verifying it, though:
-1. **The part gets sliced twice** — the frontend still calls
-   `slicerAnalyze()` directly for the live preview, then `/calculate`
-   does its *own*, independent re-slice server-side. Two chances to
-   disagree; the visible preview no longer determines the price.
-2. **The server-side re-slice passes `resolved_machine["name"]` straight
-   through as `printerId`** — but the still-live
-   `profiles/definitions/` tree only has old-naming files
-   (`julia_basic`, `volterra_dual`...). The new real machine names
-   ("Julia 250", "Volterra 300 ALF", seeded 2026-08-07) don't match, so
-   any quote auto-selecting either would 500 on the slicer call. Only
-   "Twin Dragon 600" happens to coincide.
-3. **The customer's applied DFM orientation never reaches the
-   price-determining slice** — `JobConfig` gained `rotationXDeg/YDeg/
-   ZDeg` fields, but the frontend's new `calculatePrice()` call never
-   populates them, even though the preview `slicerAnalyze()` call right
-   above it does. This silently reintroduces the exact "orientation
-   never reaches the real price" bug from earlier this week, in a new
-   form.
+**The fix**: `/calculate` is now the single authoritative slice —
+it returns its own `geometry`/`slicer` stats alongside the price, so
+`InlinePartCard` no longer makes a separate pre-price `slicerAnalyze()`
+call. `resolvedMachine.slicerPrinterId`/`resolvedMaterial.slicerMaterialKey`
+replace the display-name fields for the real slicer call. Orientation is
+threaded from `appliedOrientation` into the one remaining
+`calculatePrice()` call.
 
-**Not merged.** Full detail + a suggested resolution (stop double-slicing
-entirely — let the backend's one slice be authoritative, which also
-makes the orientation-drop problem disappear structurally) is on the PR
-itself. This is the single most important PR open right now — worth a
-direct conversation with Sandhanam, not another silent fix-and-hope pass.
+**Two more live bugs found verifying this end-to-end, both fixed**:
+- `pricing.py`'s own re-slice sent form fields `rotationX`/`rotationY`/
+  `rotationZ` — slicer-service's `/analyze` actually expects
+  `rotationXDeg`/`rotationYDeg`/`rotationZDeg`. FastAPI silently defaulted
+  the mismatched fields to `0.0`, meaning **rotation never reached the
+  backend's real slice at all**, independent of anything the frontend
+  sent. Confirmed live: two different rotations produced byte-identical
+  output before the fix, correctly diverged after (237s/24 layers vs
+  340s/42 layers for 45°/30°).
+- Machine auto-selection was reading `request.geometry.boundingBox` —
+  but `PriceRequest` has no `geometry` field under this PR's own request
+  shape. Live `AttributeError` on every real no-`machineId` customer
+  quote. Now reads the bbox from the `UploadedFile`'s own upload-time
+  analysis.
 
-## 👤 Reeban's PR #112 — unchanged, still blocked
+Also recovered 9 `QuoteLineItem` columns + 1 FK that a migration recorded
+as applied but a flaky pooled connection had silently dropped (same
+failure mode as the earlier machine-identity migration this session).
 
-No new commits since the 2026-08-07 review (julia_basic still 500s,
-`profiles/definitions` still deleted). Nothing to re-check yet.
+Verified live end-to-end against a real Docker-built slicer-service and
+the live dev DB. **Merged.**
+
+## ✅ Reeban's PR #112 fixed and merged, 2026-08-08 (as PR #123)
+
+The real blocker (`resolve_printer_profile()` only knowing family-level
+defaults, `julia_basic` 500ing) is resolved in Reeban's latest push —
+`profiles.py` now has full per-model resolution across all 18 real
+printer models, `.def.json` inheritance chains are flattened at slice
+time so CuraEngine never needs upstream-definition search paths, and the
+Docker build fetches CuraEngine directly from the Cura 5.9.0 AppImage
+instead of relying on a committed binary tree.
+
+Pushed as a fresh PR (**#123**, `#112` closed as superseded) rather than
+force-pushing over `slier-ops` — #112's diff deletes the entire committed
+`apps/slicer-service/bin/squashfs-root/` tree (180K+ lines), which timed
+out mid-checkout on the machine doing this merge. The old `bin/` and
+`profiles/definitions|extruders|materials|quality` trees were left in
+place rather than risk another slow mass deletion — harmless, unused now
+that `main.py` resolves every `printerId` through the new `resources/`
+tree; flagged as a followup cleanup, not blocking.
+
+**Bugs found and fixed while verifying live** (none caught by the
+branch's own 104 tests):
+- `def_json_resolver.py` hardcoded `/tmp` for flattened temp files —
+  broke on native Windows. Switched to `tempfile.gettempdir()`.
+- `main.py` raised a raw 500 instead of a clean 400 on an unknown
+  printerId/materialKey (the resolver calls ran before the try/except
+  block that handles slicing errors).
+- **Real pricing bug**: Twin Dragon 600 (the only real dual-extruder/IDEX
+  machine) reported `filamentGrams: 0` on every successful slice —
+  CuraEngine reports multi-extruder filament volume per-extruder
+  (`Filament (mm^3): 0` for extruder 0, `Filament 2: <real volume>` for
+  extruder 1, since the part printed entirely on the second extruder),
+  and `geometry.py`'s parser only ever read the first line. Any part
+  auto-routed to Twin Dragon 600 would have priced at ~zero material
+  cost. Fixed to sum every extruder's contribution (stdout log AND the
+  G-code header fallback, which is similarly comma-separated per
+  extruder) — 2 new regression tests added.
+
+Verified live: real Docker build (fetches the AppImage at build time),
+`julia_250`/`volterra_300_alf`/`twin_dragon_600` all slice correctly with
+real differentiated output, rotation confirmed reaching the slice, a bad
+printerId returns a clean 400, and a full `/pricing/calculate` against
+the live dev DB through this real build returns a real priced quote. 106
+slicer-service tests pass. **Merged** (PR #123).
 
 ---
 
@@ -1065,6 +1100,20 @@ with exact reproduction steps in PR #97 instead of just suspected.
 before any real cutover. The restructuring and per-material/per-nozzle
 resolution work itself doesn't need a redo. Happy to pair on the wiring
 specifically if useful.
+
+**✅ Resolved, 2026-08-08 — see "Reeban's PR #112 fixed and merged" above.**
+The B0.5/B0.6 catalog decision got made (with Pavan's explicit sign-off on
+"staff-level" judgment calls): `julia_basic` retired as the default
+printerId in favor of `julia_250` (confirmed via real Fracktory-5.9 data —
+`julia_basic` never had an upstream counterpart at all), real
+`julia_250`/`volterra_300_alf`/`twin_dragon_600` machine rows seeded with
+real build volumes/temps, and `resolve_printer_profile()`'s per-model gap
+(item 1 below) is now fixed on the merged branch — every real Machine
+catalog id resolves to its own real `.def.json`, not a family default.
+Item 1 below is kept for its historical material-list questions (still
+open — #2 in that item, the `abs+`/`cf-abs`/etc. material coverage
+question, was not part of this pass), but the printer-catalog blocker
+itself is closed.
 
 1. **Vendored data reconciliation against Fracktory-5** (`B0.5/B0.6`,
    backend). Reconcile our vendored printer/material data against the real
