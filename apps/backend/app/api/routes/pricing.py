@@ -120,6 +120,14 @@ class PriceResponse(BaseModel):
     dfmVerdict: Optional[str] = None
     charges: Optional[list] = None
     fitReport: Optional[list] = None
+    # The real slice's own geometry + slicer stats — added so /calculate is
+    # the single authoritative slice for a quote. The frontend previously
+    # made its own separate slicerAnalyze() call before this one purely to
+    # get these numbers for the viewer/debug panel, slicing the same part
+    # twice with two chances for the preview and the priced result to
+    # diverge (and no way to keep applied rotation in sync between them).
+    geometry: Optional[dict] = None
+    slicer: Optional[dict] = None
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -259,7 +267,6 @@ async def calculate_price_endpoint(
     # constant. Matches by DB id or (case-insensitive) name.
     resolved_machine = None
     machine_match = None
-    machine_match = None
     machine_id = request.config.machineId
     if machine_id:
         machines = await db.machine.find_many(where={"isAvailable": True})
@@ -358,20 +365,52 @@ async def calculate_price_endpoint(
                 "layerHeightMm": prec_match.layerHeightMm,
             }
 
-    # 2. Run Slicer
+    # 2. Run Slicer — the ONE real slice for this quote (single-slice
+    # architecture: this response's geometry/slicer stats are also returned
+    # to the caller below so the frontend never needs its own separate
+    # pre-price slicerAnalyze() call, which used to slice the same part
+    # twice with two chances for the preview and the priced result to
+    # diverge).
+    #
+    # printerId MUST be resolved_machine's real slicerPrinterId
+    # ("julia_250"/"volterra_300_alf"), never its DB display name
+    # ("Julia 250"/"Volterra 300 ALF") — the vendored .def.json files and
+    # slicer.py's _PRINTER_QUALITY_DIR dict are keyed by the lowercase id,
+    # not the human-readable Machine.name. Same class of bug as
+    # materialKey below (display label vs. real key) and the exact thing
+    # that would have 500'd every auto-selected quote once real per-machine
+    # definitions existed.
     slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{slicer_url}/analyze"
+    resolved_printer_id = (
+        (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
+        or "julia_250"
+    )
+    resolved_material_key = (
+        (resolved_material.get("slicerMaterialKey") if resolved_material else None)
+        or (resolved_material["label"] if resolved_material else "PLA")
+    )
     try:
         async with httpx.AsyncClient() as client:
             files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
             slicer_data = {
-                "printerId": resolved_machine["name"] if resolved_machine else "julia_basic",
-                "materialKey": resolved_material["label"] if resolved_material else "PLA",
+                "printerId": resolved_printer_id,
+                "materialKey": resolved_material_key,
                 "infillPercent": str(request.config.infillPercent),
                 "layerHeight": str(resolved_precision["layerHeightMm"] if resolved_precision else 0.2),
-                "rotationX": str(request.config.rotationXDeg),
-                "rotationY": str(request.config.rotationYDeg),
-                "rotationZ": str(request.config.rotationZDeg),
+                # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
+                # main.py declares its Form params with that exact name
+                # (see AnalyzeParams in api.ts, which sends both names
+                # defensively). The old "rotationX"/"rotationY"/"rotationZ"
+                # keys here never matched anything on the receiving end —
+                # FastAPI just silently defaulted them to 0.0, meaning this
+                # backend's own re-slice call NEVER actually rotated the
+                # mesh, regardless of what the frontend sent. Found live
+                # 2026-08-08 by slicing the same rotation twice and getting
+                # byte-identical print time/layers both times.
+                "rotationXDeg": str(request.config.rotationXDeg),
+                "rotationYDeg": str(request.config.rotationYDeg),
+                "rotationZDeg": str(request.config.rotationZDeg),
                 "supportEnabled": "true" if request.config.supportEnabled else "false"
             }
             slicer_response = await client.post(analyze_url, files=files_data, data=slicer_data, timeout=300.0)
@@ -520,7 +559,11 @@ async def calculate_price_endpoint(
         "folderPath": uploaded_file.fileUrl,
         "materialId": match.id if match else None,
         "processId": str(resolved_process["id"]) if resolved_process else None,
-        "machineId": machine_match.id if machine_match else None,
+        # machine_match is only set on an explicit machineId; an
+        # auto-selected machine (the real customer-flow path) previously
+        # left this null even though a machine WAS chosen and priced —
+        # the snapshot should reflect what actually determined the price.
+        "machineId": machine_match.id if machine_match else (resolved_machine.get("id") if resolved_machine else None),
         "printTimeSeconds": int((slicer_result.get("slicer") or {}).get("printTimeSeconds", 0)),
         "filamentGrams": float((slicer_result.get("slicer") or {}).get("filamentGrams", 0)),
         "layers": int((slicer_result.get("slicer") or {}).get("layers", 0)),
@@ -543,8 +586,11 @@ async def calculate_price_endpoint(
     price_data["quoteLineId"] = quote_line.id
     price_data["dfmVerdict"] = dfm_verdict
     price_data["dfmScore"] = dfm_score
-    price_data["geometry"] = slicer_result.get("geometry")
-    price_data["slicer"] = slicer_result.get("slicer")
+    # Single-slice architecture: hand back this request's own real geometry
+    # + slicer stats so the frontend can render the viewer/debug panel from
+    # THIS slice instead of running its own separate one beforehand.
+    price_data["geometry"] = slicer_result.get("geometry") or {}
+    price_data["slicer"] = slicer_result.get("slicer") or {}
     if resolved_machine:
         price_data["resolvedMachine"] = {
             "id": resolved_machine.get("id"),
@@ -562,5 +608,4 @@ async def calculate_price_endpoint(
         price_data["margin_price_paise"] = None
         price_data["marginPercent"] = None
         price_data["resolvedMachine"] = None
-
     return PriceResponse(**price_data)
