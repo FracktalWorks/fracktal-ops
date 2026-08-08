@@ -66,9 +66,20 @@ def parse_print_statistics(
     if time_match:
         print_time_seconds = int(time_match.group(1))
 
-    filament_match = re.search(r'Filament \(mm\^3\):\s*([\d\.]+)', log_output)
-    if filament_match:
-        filament_volume_mm3 = float(filament_match.group(1))
+    # Multi-extruder machines (e.g. Twin Dragon 600's IDEX setup) report
+    # filament volume PER EXTRUDER, not as one aggregate line: the first
+    # extruder logs "Filament (mm^3): X", every extruder after that logs
+    # "Filament N: Y" (N = 1-indexed extruder count starting at 2). A part
+    # printed entirely on the second extruder — the common case, since
+    # nothing here pins wall/infill to extruder 0 — logged "Filament
+    # (mm^3): 0" and "Filament 2: <real volume>"; reading only the first
+    # match silently priced the part as zero material. Sum every extruder's
+    # contribution instead of assuming a single line.
+    filament_volume_mm3 = sum(
+        float(v) for v in re.findall(r'Filament \(mm\^3\):\s*([\d\.]+)', log_output)
+    ) + sum(
+        float(v) for v in re.findall(r'Filament \d+:\s*([\d\.]+)', log_output)
+    )
 
     # --- Material physics (parameterized, not assumed) ---
     density_g_per_mm3 = material_density_g_cm3 / 1000.0   # g/cm³ → g/mm³
@@ -85,20 +96,26 @@ def parse_print_statistics(
     #     Fallback: parse the G-code header  ";Filament used: X.XXm"
     #     so we always return a reliable value.
     if filament_volume_mm3 == 0.0:
-        gcode_filament_match = None
+        gcode_filament_total_m = None
         if Path(gcode_path).exists():
             with open(gcode_path, 'r', encoding='utf-8') as _f:
                 for _line in _f:
                     _line = _line.strip()
                     if not _line.startswith(';'):
                         break  # Stop at first non-comment (header is at the top)
-                    m = re.search(r';Filament used:\s*([\d\.]+)m', _line)
-                    if m:
-                        gcode_filament_match = float(m.group(1))
+                    if _line.startswith(';Filament used:'):
+                        # Multi-extruder header is comma-separated, one value
+                        # per extruder (e.g. "0m, 0.176511m") — same per-
+                        # extruder shape as the stdout stats above. Summing
+                        # every value on the line, not just the first,
+                        # matters here for the identical reason.
+                        per_extruder = re.findall(r'([\d\.]+)m', _line)
+                        if per_extruder:
+                            gcode_filament_total_m = sum(float(v) for v in per_extruder)
                         break
-        if gcode_filament_match is not None:
+        if gcode_filament_total_m is not None:
             # Convert meters → mm³ using filament cross-section
-            filament_volume_mm3 = (gcode_filament_match * 1000.0) * cross_section_area
+            filament_volume_mm3 = (gcode_filament_total_m * 1000.0) * cross_section_area
 
     # massGrams = volume of extruded filament (mm³) × material density (g/mm³)
     mass_grams = filament_volume_mm3 * density_g_per_mm3

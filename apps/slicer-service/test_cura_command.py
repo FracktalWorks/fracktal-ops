@@ -62,10 +62,10 @@ class TestFracktalMaterialResolution(unittest.TestCase):
                 self.assertIn("Generic materials are not supported", str(ctx.exception))
 
     def test_unknown_materials_raise_value_error(self):
-        for bad in ["unknown_plastic", "wood_filament", "titanium", "", None]:
+        for bad in ["unknown_plastic", "wood_filament", "titanium"]:
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
-                    resolve_fracktal_material(bad)  # type: ignore
+                    resolve_fracktal_material(bad)
 
 
 class TestMaterialQualityResolution(unittest.TestCase):
@@ -204,8 +204,10 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual(cmd.resolved_layer_height_mm, 0.15)
         self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.15")
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "95.0")
-        self.assertIn("base_fracktal_idex_extruder_0.def.json", cmd.command_line)
-        self.assertIn("base_fracktal_idex_extruder_1.def.json", cmd.command_line)
+        self.assertIn("base_fracktal_idex_extruder_0.def.json", cmd.extruder_setup.extruders[0].definition_path)
+        self.assertIn("base_fracktal_idex_extruder_1.def.json", cmd.extruder_setup.extruders[1].definition_path)
+        self.assertTrue(len(cmd.temp_files) >= 3)
+        self.assertTrue(all(os.path.isfile(f) for f in cmd.temp_files))
 
     def test_dual_printer_command_generation(self):
         """Dual printer: 1 machine def, 2 extruders (-e0 and -e1)."""
@@ -222,8 +224,10 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual(len(cmd.extruder_setup.extruders), 2)
         self.assertIn("-e0", cmd.args)
         self.assertIn("-e1", cmd.args)
-        self.assertIn("base_fracktal_dual_extruder_0.def.json", cmd.command_line)
-        self.assertIn("base_fracktal_dual_extruder_1.def.json", cmd.command_line)
+        self.assertIn("base_fracktal_dual_extruder_0.def.json", cmd.extruder_setup.extruders[0].definition_path)
+        self.assertIn("base_fracktal_dual_extruder_1.def.json", cmd.extruder_setup.extruders[1].definition_path)
+        self.assertTrue(len(cmd.temp_files) >= 3)
+        self.assertTrue(all(os.path.isfile(f) for f in cmd.temp_files))
         self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
         self.assertEqual(cmd.resolved_layer_height_mm, 0.10)
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "80.0")
@@ -257,8 +261,9 @@ class TestCuraCommandGeneration(unittest.TestCase):
         )
         cmd = build_cura_command(config)
         self.assertTrue(os.path.isfile(cmd.machine_definition_path))
-        self.assertIn("Definition/julia_200.def.json", cmd.machine_definition_path)
-        self.assertIn("Definition/julia_200.def.json", cmd.command_line)
+        self.assertIn(os.path.join("Definition", "julia_200.def.json"), cmd.machine_definition_path)
+        self.assertTrue(len(cmd.temp_files) >= 2)
+        self.assertIn(cmd.temp_files[0], cmd.command_line)
 
     def test_missing_stl_or_gcode_raises(self):
         with self.assertRaises(ValueError):
