@@ -144,9 +144,20 @@ checkpoint.
 
 ### Phase 2 — config & audit *(weeks 9–12)*
 
-- [ ] **A2-1 · Pricing config schema** · 3 d — `Printer` → `Machine` with
-  `processId`; add `ParameterSet`, `PostProcessingStep`, `MachineMaterial`,
-  `CustomerPricingAgreement`, `EngineConfigAudit`, `MachineMaterialCalibration`.
+- [ ] **A2-1 · Pricing config schema** · 3 d — **partially done, 2026-08-08**:
+  `Printer` → `Machine` with `processId` ✅ done, `MachineMaterial` ✅ done
+  (full CRUD, PR #110). Still missing: `ParameterSet` (today's
+  `PrecisionOption` is a flat, non-technology-scoped stand-in — no
+  per-process quality tiers, no speeds/wall-count fields),
+  `PostProcessingStep` (only `PostProcessingCharge`, the one-off-charge
+  catalogue, exists — no per-part/per-build post-processing step
+  catalogue), `CustomerPricingAgreement` (no negotiated per-customer
+  margin/discount/terms — the config chain's "customer agreement" level
+  doesn't exist), `EngineConfigAudit` (no write-audit at all — admin
+  config edits carry no actor/timestamp/before-after; `EngineSetting.
+  updatedAt` exists but nothing records *who* or *what changed from*),
+  `MachineMaterialCalibration` (no fitted-`a`/`b`/residual table — the
+  Tier 1 estimator's calibration data has nowhere to live yet).
 - [ ] **A2-2 · Admin config routes + staged apply** · 4 d — self-describing
   settings, atomic `apply`, audit with revert, per [`admin-config.md`](../contracts/admin-config.md).
 - [ ] **A2-3 · Live-quote exposure endpoint** · 1 d — G-17.
