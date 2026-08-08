@@ -229,6 +229,14 @@ export interface MaterialOption {
   pricePerArea?: number;
   startupCostBase?: number;
   machineCostPerHour?: number;
+  // Real apps/slicer-service/profiles/materials/*.xml.fdm_material key
+  // (e.g. "cf-nylon", "tpu85a") — NOT the same string as `name` for every
+  // row (materials.py's normalize_key() only lowercases/hyphenates, it
+  // doesn't know "Carbon Fiber" means "cf-nylon"). Use this, not `name`,
+  // wherever a real slice needs to resolve the material's actual physics —
+  // sending `name` instead silently falls back to PLA defaults for any
+  // material whose display name doesn't happen to match its real key.
+  slicerMaterialKey?: string;
 }
 
 export interface InfillOption {

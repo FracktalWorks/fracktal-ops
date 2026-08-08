@@ -472,6 +472,12 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               pricePerArea: m.pricePerArea ?? undefined,
               startupCostBase: m.startupCostBase ?? undefined,
               machineCostPerHour: m.machineCostPerHour ?? undefined,
+              // The real apps/slicer-service/apps/dfm material key (e.g.
+              // "cf-nylon") — without this, every real caller fell back to
+              // sending the display name instead, which silently resolves
+              // to PLA physics for any material whose name doesn't happen
+              // to match its key. Found live 2026-08-07.
+              slicerMaterialKey: m.slicerMaterialKey ?? undefined,
             }));
             set({ materials: mapped });
           }

@@ -41,6 +41,13 @@ _PRINTER_QUALITY_DIR = {
     # only when real per-variant quality profiles are authored (see CLAUDE.md backlog).
     "twin_dragon_600":    "julia_extended",
     "volterra_dual":      "julia_pro_dual",
+    # Real Fracktory-5.9 machines added 2026-08-08 to close the julia_basic/
+    # B0.5 catalog-naming gap — julia_basic never had a real upstream match;
+    # julia_250 is its real replacement. Both borrow speeds for the same
+    # reason as twin_dragon_600 above (no dedicated base_fracktal_printer
+    # quality dir vendored yet — CLAUDE.md backlog #20, still open).
+    "julia_250":          "julia_extended",
+    "volterra_300_alf":   "julia_pro_dual",
 }
 
 

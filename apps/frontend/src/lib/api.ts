@@ -170,7 +170,7 @@ export interface AnalyzeParams {
 export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysisResult> => {
   const {
     file,
-    printerId = 'julia_basic',
+    printerId = 'julia_250', // julia_basic never had a real Fracktory-5 counterpart; julia_250 is its real replacement (2026-08-08)
     infillPercent = 20,
     layerHeight = 0.2,
     qualityType = 'normal',
@@ -280,6 +280,24 @@ export const confirmOrder = async (payload: any): Promise<any> => {
   const response = await apiClient.post('/customers/confirm-order', payload);
   return response.data;
 };
+
+// ── Quote Status ──────────────────────────────────────────────────────────
+
+export const getQuote = async (quoteId: string): Promise<any> => {
+  const response = await apiClient.get(`/quotes/${quoteId}`);
+  return response.data;
+};
+
+export const sendQuote = async (quoteId: string): Promise<any> => {
+  const response = await apiClient.post(`/quotes/${quoteId}/send`);
+  return response.data;
+};
+
+export const updateQuoteStatus = async (quoteId: string, status: 'accepted' | 'rejected'): Promise<any> => {
+  const response = await apiClient.patch(`/quotes/${quoteId}/status`, { status });
+  return response.data;
+};
+
 
 // ── DFM Service ───────────────────────────────────────────────────────────
 
