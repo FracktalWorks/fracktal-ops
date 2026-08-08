@@ -395,6 +395,8 @@ model OrderItem {
   precisionLabel    String?
   precisionOptionId String? @db.Uuid
   order             Order   @relation(fields: [orderId], references: [id])
+  quoteLineId       String? @db.Uuid
+  quoteLine         QuoteLineItem? @relation(fields: [quoteLineId], references: [id])
 
   // Actuals capture (Task D1)
   actualMachineTimeSeconds Int?
@@ -449,6 +451,19 @@ model QuoteLineItem {
   status           QuoteStatus @default(draft)
   statusUpdatedAt  DateTime?
   statusActorId    String?     @db.Uuid
+
+  // Server-Authoritative snapshot fields
+  geometryHash       String?
+  slicerJson         Json?
+  configJson         Json?
+  engineSnapshotJson Json?
+  engineVersion      String?
+  expiresAt          DateTime?
+  dfmVerdict         String?
+  dfmScore           Int?
+  dfmAnalysisJson    Json?
+
+  orderItems       OrderItem[]
 
   @@map("quote_line_items")
 }

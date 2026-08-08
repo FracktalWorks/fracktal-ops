@@ -600,7 +600,8 @@ export default function CustomerHomePage() {
     totalPrice: number,
     slicerData?: any,
     dfmData?: any,
-    geometryData?: any
+    geometryData?: any,
+    quoteLineId?: string
   ) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
@@ -632,6 +633,7 @@ export default function CustomerHomePage() {
                     totalPrice,
                     breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 },
                     estimatedDays: 2,
+                    quoteLineId,
                   },
                 }
               : i
@@ -750,22 +752,8 @@ export default function CustomerHomePage() {
           : null;
 
         itemsPayload.push({
-          fileName: item.file.name.replace(/\.[^/.]+$/, ''),
+          quoteLineId: item.pricing?.quoteLineId,
           quantity: item.config.quantity,
-          unitPrice: item.pricing?.unitPrice || 0,
-          totalPrice: item.pricing?.totalPrice || 0,
-          materialName: selectedMat?.name || 'PLA',
-          color: item.config.color || 'White',
-          processName: item.config.selectedProcessKey || 'FDM',
-          folderPath: fileUrl,
-          infillOptionId: item.config.infillOptionId || null,
-          precisionOptionId: item.config.precisionOptionId || null,
-          infillLabel: selectedInfill
-            ? `${selectedInfill.name} (${selectedInfill.percent}%)`
-            : item.config.infillPercent != null ? `Custom (${item.config.infillPercent}%)` : null,
-          precisionLabel: selectedPrecision
-            ? selectedPrecision.name
-            : null,
         });
       }
 
@@ -1416,7 +1404,7 @@ export default function CustomerHomePage() {
                         totalPrice={item.pricing?.totalPrice}
                         onRemove={() => handleRemoveFile(item.file.id)}
                         onConfigChange={(config) => handleConfigChange(item.id, config)}
-                        onPriceCalculated={(u, t, s, d, g) => handlePriceCalculated(item.id, u, t, s, d, g)}
+                        onPriceCalculated={(u, t, s, d, g) => { handlePriceCalculated(item.id, u, t, s, d, g); }}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                         onPlaceOrder={() => {}}
                         onGetHelp={() => handleGetHelp(item.id)}

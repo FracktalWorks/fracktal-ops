@@ -39,6 +39,7 @@ import AdminMaterials from "@/pages/admin/AdminMaterials";
 import AdminMachines from "@/pages/admin/AdminMachines";
 import AdminInfill from "@/pages/admin/AdminInfill";
 import AdminEngine from "@/pages/admin/AdminEngine";
+import AdminMachineMaterials from "@/pages/admin/AdminMachineMaterials";
 import AdminSettings from "@/pages/admin/AdminSettings";
 
 // Standalone public tools (no auth, no portal layout)
@@ -138,6 +139,14 @@ const router = createBrowserRouter(
           element: (
             <ProtectedRoute allowedRoles={["admin"]}>
               <AdminEngine />
+            </ProtectedRoute>
+          ),
+        },
+        {
+          path: "machine-materials",
+          element: (
+            <ProtectedRoute allowedRoles={["admin"]}>
+              <AdminMachineMaterials />
             </ProtectedRoute>
           ),
         },

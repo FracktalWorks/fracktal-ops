@@ -15,12 +15,12 @@ an explicit machineId — the customer flow (no machine picker exists) and
 today's real default. Explicit machineId (internal quote builder) bypasses
 this entirely and is unaffected.
 
-Deliberately additive-only, this pass: only feeds pricing_engine.py's rate
-resolution. Does NOT touch the real slice-time printerId — that cutover is
-still blocked on Reeban's B0.5/B0.6 printer-catalog reconciliation (see
-docs/TEAM-TASKS.md's Reeban section), and PR #112 already showed live what
-happens if it's wired in before that's resolved (a 500 on the current
-default machine).
+Also feeds the real slice-time printerId now (2026-08-08, once the
+julia_250/volterra_300_alf definitions were vendored into the live
+apps/slicer-service tree — see CLAUDE.md backlog #21 and the B0.5
+resolution) via the returned "slicerPrinterId" — pricing.py's single
+authoritative slice uses it directly instead of the machine's display
+name, which never matched a real .def.json id.
 """
 
 from itertools import permutations
@@ -68,10 +68,10 @@ async def select_machine(
 ) -> Optional[dict]:
     """
     Returns the cheapest available, fitting, temperature-compatible
-    Machine as {"id", "name", "costPerHour"} — the same shape pricing.py
-    already builds for an explicit machineId — or None if nothing fits
-    (never a silent fallback to a machine that doesn't actually fit; the
-    caller decides how to surface "nothing fits", matching DFM's own
+    Machine as {"id", "name", "costPerHour", "slicerPrinterId"} — the same
+    shape pricing.py builds for an explicit machineId — or None if nothing
+    fits (never a silent fallback to a machine that doesn't actually fit;
+    the caller decides how to surface "nothing fits", matching DFM's own
     build-volume check design).
     """
     machines = await db.machine.find_many(where={"isAvailable": True, "family": process_family})
@@ -89,4 +89,9 @@ async def select_machine(
         return None
 
     best = min(candidates, key=lambda m: m.costPerHour)
-    return {"id": best.id, "name": best.name, "costPerHour": best.costPerHour}
+    return {
+        "id": best.id,
+        "name": best.name,
+        "costPerHour": best.costPerHour,
+        "slicerPrinterId": best.slicerPrinterId,
+    }

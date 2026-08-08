@@ -217,6 +217,8 @@ export default function AdminEngine() {
     }
   };
 
+
+
   const load = async () => {
     setLoading(true);
     setLoadError(null);
@@ -991,12 +993,6 @@ export default function AdminEngine() {
               </button>
             )}
           </SectionCard>
-        </div>
-      )}
-
-      {!loading && tab !== 'global' && !activeProcess && processes.length === 0 && (
-        <div className="rounded-lg border border-border bg-muted/20 px-4 py-8 text-center text-sm text-muted-foreground">
-          No processes configured yet. Use "Add Process" above to create the first one.
         </div>
       )}
 

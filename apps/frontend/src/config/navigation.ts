@@ -51,6 +51,7 @@ export const navSections: NavSection[] = [
       { icon: Gauge, label: 'Infill & Precision', path: '/dashboard/infill', allowedRoles: ['admin'] },
       { icon: Printer, label: 'Machines', path: '/dashboard/machines', allowedRoles: ['admin'] },
       { icon: Code2, label: 'Pricing Engine', path: '/dashboard/engine', allowedRoles: ['admin'] },
+      { icon: Settings, label: 'Overrides', path: '/dashboard/machine-materials', allowedRoles: ['admin'] },
       { icon: Settings, label: 'Settings', path: '/dashboard/settings', allowedRoles: ['admin'] },
     ],
   },
@@ -67,5 +68,6 @@ export const dashboardRouteLabels: Record<string, string> = {
   '/dashboard/infill': 'Infill & Precision',
   '/dashboard/machines': 'Machines',
   '/dashboard/engine': 'Pricing Engine',
+  '/dashboard/machine-materials': 'Machine-Material Overrides',
   '/dashboard/settings': 'Settings',
 };

@@ -229,22 +229,45 @@ export interface CalculateConfig {
   machineId?: string;
   /** Process id, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting); defaults to FDM */
   processId?: string;
+  /** Orientation overrides */
+  rotationXDeg?: number;
+  rotationYDeg?: number;
+  rotationZDeg?: number;
+  supportEnabled?: boolean;
 }
 
 export interface CalculateRequest {
-  geometry: SlicerAnalysisResult['geometry'];
-  slicer: SlicerAnalysisResult['slicer'];
+  uploadedFileId: string;
   config: CalculateConfig;
+  dfmMeasurements?: {
+    overhang: number;
+    thin_wall: number;
+    manifold: boolean;
+    support_burn: number;
+    oversize: boolean;
+  };
 }
 
 /**
- * Sends the merged slicer analysis + user config to the pricing-engine /calculate endpoint.
- * Returns a full price breakdown for the part.
+ * Sends the uploadedFileId + user config to the pricing-engine /calculate endpoint.
+ * Returns a full price breakdown for the part and a quoteLineId.
+ *
+ * This is the ONE real slice for a quote (single-slice architecture,
+ * 2026-08-08) — the backend slices the part server-side at this exact
+ * config (including rotation) and returns its own geometry/slicer stats
+ * alongside the price, so callers no longer need a separate, earlier
+ * analyzeFile() call just to preview the same part. Two separate slice
+ * calls used to mean two chances for the previewed geometry and the
+ * priced result to diverge (and no way to guarantee applied rotation was
+ * even sent to both).
  */
-export const calculatePrice = async (request: CalculateRequest): Promise<PricingBreakdown> => {
+export const calculatePrice = async (request: CalculateRequest): Promise<any> => {
   const response = await apiClient.post<any>('/pricing/calculate', request);
   const d = response.data;
   return {
+    quoteLineId: d.quoteLineId,
+    dfmVerdict: d.dfmVerdict,
+    dfmScore: d.dfmScore,
     material_cost: d.break_down?.material_cost ?? d.material_cost ?? 0,
     machineTime_price: d.break_down?.machineTime_price ?? d.machineTime_price ?? 0,
     support_cost: d.break_down?.support_cost ?? d.support_cost ?? 0,
@@ -257,7 +280,12 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
     calculatedPrice: d.calculatedPrice,
     minimumApplied: d.minimumApplied,
     charges: d.charges,
+    fitReport: d.fitReport,
     totalCharges: d.totalCharges,
+    // This request's own real slice — geometry/slicer stats, same shape
+    // analyzeFile() used to be the only source of.
+    geometry: d.geometry,
+    slicer: d.slicer,
   };
 };
 

@@ -1,11 +1,16 @@
+import os
+import httpx
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from app.api.core.db import db
+from app.api.core.supabase import supabase
 from app.services.pricing_engine import calculate_price
 from app.services import config as engine_config
+from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
 from prisma.enums import ProcessFamily
-from typing import Optional
+from prisma.types import QuoteLineItemCreateInput
+from typing import Optional, cast
 
 router = APIRouter()
 
@@ -52,12 +57,24 @@ class JobConfig(BaseModel):
     quantity: int = Field(default=1, ge=1, le=1000, description="Number of copies")
     machineId: Optional[str] = Field(default=None, description="Machine ID or name — machine cost comes from its costPerHour")
     processId: Optional[str] = Field(default=None, description="Process ID, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting). Defaults to FDM.")
+    rotationXDeg: float = Field(default=0.0, description="Rotation X in degrees")
+    rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
+    rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
+    supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
+
+
+class DfmMeasurements(BaseModel):
+    overhang: float = 0.0
+    thin_wall: float = 0.0
+    manifold: bool = True
+    support_burn: float = 0.0
+    oversize: bool = False
 
 
 class PriceRequest(BaseModel):
-    geometry: GeometryInput
-    slicer: SlicerInput
+    uploadedFileId: str
     config: JobConfig
+    dfmMeasurements: Optional[DfmMeasurements] = None
 
 
 class BreakDown(BaseModel):
@@ -68,6 +85,7 @@ class BreakDown(BaseModel):
 
 
 class PriceResponse(BaseModel):
+    quoteLineId: str
     total_price:    float
     unit_price:     float
     shipping_price: float
@@ -81,6 +99,17 @@ class PriceResponse(BaseModel):
     # buckets above collapse away. None for FDM; every existing consumer of
     # break_down.* is unaffected since that shape is untouched.
     processBreakdown: Optional[dict] = None
+    dfmVerdict: Optional[str] = None
+    charges: Optional[list] = None
+    fitReport: Optional[list] = None
+    # The real slice's own geometry + slicer stats — added so /calculate is
+    # the single authoritative slice for a quote. The frontend previously
+    # made its own separate slicerAnalyze() call before this one purely to
+    # get these numbers for the viewer/debug panel, slicing the same part
+    # twice with two chances for the preview and the priced result to
+    # diverge (and no way to keep applied rotation in sync between them).
+    geometry: Optional[dict] = None
+    slicer: Optional[dict] = None
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -88,8 +117,40 @@ class PriceResponse(BaseModel):
 @router.post("/calculate", response_model=PriceResponse)
 async def calculate_price_endpoint(request: PriceRequest):
     """
-    Calculate the price for a 3D-printed part based on geometry and slicer data.
+    Calculate the price for a 3D-printed part via Server-Authoritative pricing.
     """
+    file_id = request.uploadedFileId
+    if not file_id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing uploadedFileId")
+
+    uploaded_file = None
+    if file_id.startswith("http"):
+        uploaded_file = await db.uploadedfile.find_first(where={"fileUrl": file_id})
+    else:
+        import uuid
+        try:
+            uuid.UUID(file_id)
+            uploaded_file = await db.uploadedfile.find_unique(where={"id": file_id})
+        except ValueError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"uploadedFileId must be a valid UUID or a file URL, got: {file_id}")
+
+    if not uploaded_file:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"File {file_id} not found.")
+
+    filename = uploaded_file.fileUrl.split("/")[-1]
+    if supabase:
+        try:
+            res = supabase.storage.from_("models").download(filename)
+            content = res
+        except Exception as e:
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to download file: {e}")
+    else:
+        local_path = os.path.join("uploads", filename)
+        if not os.path.exists(local_path):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Local file not found.")
+        with open(local_path, "rb") as f:
+            content = f.read()
+
     material_id = request.config.materialId
 
     # Resolve the manufacturing process family FIRST — Material/Machine
@@ -165,6 +226,7 @@ async def calculate_price_endpoint(request: PriceRequest):
             "ratePerGram":        match.pricePerGram,
             "density":            match.density or 1.24,
             "label":              match.name,
+            "slicerMaterialKey":  match.slicerMaterialKey,
             "marginPercent":      match.marginPercent,
             "pricePerArea":       match.pricePerArea,
             "startupCostBase":    match.startupCostBase,
@@ -175,6 +237,7 @@ async def calculate_price_endpoint(request: PriceRequest):
     # economics (Machine.costPerHour per Julia variant), not a material-level
     # constant. Matches by DB id or (case-insensitive) name.
     resolved_machine = None
+    machine_match = None
     machine_id = request.config.machineId
     if machine_id:
         machines = await db.machine.find_many(where={"isAvailable": True})
@@ -190,8 +253,9 @@ async def calculate_price_endpoint(request: PriceRequest):
                 f"Machine '{machine_match.name}' is a {machine_match.family} machine, not compatible with the {effective_family} process.",
             )
         resolved_machine = {
-            "name":        machine_match.name,
-            "costPerHour": machine_match.costPerHour,
+            "name":            machine_match.name,
+            "costPerHour":     machine_match.costPerHour,
+            "slicerPrinterId": machine_match.slicerPrinterId,
         }
     else:
         # No machineId supplied — the real customer flow's actual state
@@ -201,17 +265,25 @@ async def calculate_price_endpoint(request: PriceRequest):
         # rate regardless of the part's size or the material's real print
         # temperature. Auto-select the cheapest available machine whose
         # build volume actually fits the part and whose temperature
-        # capability covers the material, when known. Additive only —
-        # doesn't touch the real slice-time printerId (see
-        # machine_selection.py's own docstring for why that's still
-        # blocked). "Nothing fits" is not an error here — resolved_machine
-        # just stays None and pricing falls back exactly as it does today.
-        auto_selected = await machine_selection.select_machine(
-            db,
-            bounding_box=request.geometry.boundingBox,
-            process_family=effective_family,
-            material_print_temp_c=match.printTemperatureC if match else None,
-        )
+        # capability covers the material, when known. "Nothing fits" is
+        # not an error here — resolved_machine just stays None and pricing
+        # falls back exactly as it does today.
+        # Bounding box comes from the UploadedFile's own upload-time
+        # analysis (upload.py persists boundingBoxX/Y/Z), not the request
+        # body — this is a single-slice pipeline now, so there's no
+        # pre-slice geometry on PriceRequest to read (it only carries
+        # uploadedFileId/config/dfmMeasurements; a stale `request.geometry`
+        # reference here used to raise AttributeError on every real
+        # no-machineId call, since PriceRequest was never given that field).
+        upload_bbox = [uploaded_file.boundingBoxX, uploaded_file.boundingBoxY, uploaded_file.boundingBoxZ]
+        auto_selected = None
+        if all(v is not None for v in upload_bbox):
+            auto_selected = await machine_selection.select_machine(
+                db,
+                bounding_box=upload_bbox,
+                process_family=effective_family,
+                material_print_temp_c=match.printTemperatureC if match else None,
+            )
         if auto_selected:
             resolved_machine = auto_selected
 
@@ -235,7 +307,86 @@ async def calculate_price_endpoint(request: PriceRequest):
                 "layerHeightMm": prec_match.layerHeightMm,
             }
 
-    payload = request.model_dump()
+    # 2. Run Slicer — the ONE real slice for this quote (single-slice
+    # architecture: this response's geometry/slicer stats are also returned
+    # to the caller below so the frontend never needs its own separate
+    # pre-price slicerAnalyze() call, which used to slice the same part
+    # twice with two chances for the preview and the priced result to
+    # diverge).
+    #
+    # printerId MUST be resolved_machine's real slicerPrinterId
+    # ("julia_250"/"volterra_300_alf"), never its DB display name
+    # ("Julia 250"/"Volterra 300 ALF") — the vendored .def.json files and
+    # slicer.py's _PRINTER_QUALITY_DIR dict are keyed by the lowercase id,
+    # not the human-readable Machine.name. Same class of bug as
+    # materialKey below (display label vs. real key) and the exact thing
+    # that would have 500'd every auto-selected quote once real per-machine
+    # definitions existed.
+    slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
+    analyze_url = f"{slicer_url}/analyze"
+    resolved_printer_id = (
+        (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
+        or "julia_250"
+    )
+    resolved_material_key = (
+        (resolved_material.get("slicerMaterialKey") if resolved_material else None)
+        or (resolved_material["label"] if resolved_material else "PLA")
+    )
+    try:
+        async with httpx.AsyncClient() as client:
+            files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
+            slicer_data = {
+                "printerId": resolved_printer_id,
+                "materialKey": resolved_material_key,
+                "infillPercent": str(request.config.infillPercent),
+                "layerHeight": str(resolved_precision["layerHeightMm"] if resolved_precision else 0.2),
+                # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
+                # main.py declares its Form params with that exact name
+                # (see AnalyzeParams in api.ts, which sends both names
+                # defensively). The old "rotationX"/"rotationY"/"rotationZ"
+                # keys here never matched anything on the receiving end —
+                # FastAPI just silently defaulted them to 0.0, meaning this
+                # backend's own re-slice call NEVER actually rotated the
+                # mesh, regardless of what the frontend sent. Found live
+                # 2026-08-08 by slicing the same rotation twice and getting
+                # byte-identical print time/layers both times.
+                "rotationXDeg": str(request.config.rotationXDeg),
+                "rotationYDeg": str(request.config.rotationYDeg),
+                "rotationZDeg": str(request.config.rotationZDeg),
+                "supportEnabled": "true" if request.config.supportEnabled else "false"
+            }
+            slicer_response = await client.post(analyze_url, files=files_data, data=slicer_data, timeout=300.0)
+            if slicer_response.status_code != 200:
+                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {slicer_response.text}")
+            slicer_result = slicer_response.json()
+    except Exception as e:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {e}")
+
+    # 3. Run DFM
+    from app.services.dfm_engine import analyze_with_dfm_engine
+    dfm_error = None
+    dfm_result = None
+    try:
+        dfm_result = await analyze_with_dfm_engine(
+            content, uploaded_file.originalName, "application/octet-stream",
+            45.0, 2.0, False
+        )
+    except Exception as e:
+        dfm_error = str(e)
+    
+    dfm_score = dfm_result.get("score") if dfm_result else None
+    dfm_verdict = dfm_result.get("verdict") if dfm_result else None
+    
+    # Server-Side DFM Gate: Fail if DFM < 30
+    if dfm_score is not None and dfm_score < 30:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"DFM score {dfm_score} is below the acceptable threshold (30).")
+
+    # Construct payload for calculate_price
+    payload = {
+        "geometry": slicer_result.get("geometry", {}),
+        "slicer": slicer_result.get("slicer", {}),
+        "config": request.config.model_dump()
+    }
     if resolved_material:
         payload["resolvedMaterial"] = resolved_material
     if resolved_machine:
@@ -248,11 +399,89 @@ async def calculate_price_endpoint(request: PriceRequest):
     # the engine's code defaults if config is empty/unavailable).
     payload["resolvedConfig"] = await engine_config.get_config()
 
+    # DFM Rules integration
+    dfm_charges = []
+    dfm_verdict = None
+    dfm_violations = []
+    
+    if request.dfmMeasurements:
+        measurements_dict = {
+            "overhang": request.dfmMeasurements.overhang,
+            "thin_wall": request.dfmMeasurements.thin_wall,
+            "manifold": not request.dfmMeasurements.manifold, # True means it violates the rule (is not manifold)
+            "support_burn": request.dfmMeasurements.support_burn,
+            "oversize": request.dfmMeasurements.oversize
+        }
+        process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
+        mat_id = match.id if match else None
+        
+        dfm_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
+        dfm_verdict = dfm_result["verdict"]
+        dfm_violations = dfm_result["violations"]
+        
+        if dfm_result.get("chargeIds"):
+            charges = await db.postprocessingcharge.find_many(
+                where={"id": {"in": dfm_result["chargeIds"]}, "isActive": True}
+            )
+            dfm_charges = [c.model_dump() for c in charges]
+            
+    payload["dfmCharges"] = dfm_charges
+    payload["dfmVerdict"] = dfm_verdict
+    payload["fitReport"] = dfm_violations
+
     try:
         price_data = calculate_price(payload)
-        return PriceResponse(**price_data)
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to calculate price: {str(e)}",
         )
+
+    from datetime import datetime, timedelta
+    from prisma import Json
+    # 4. Save QuoteLineItem snapshot
+    quote_data = {
+        "calculatedPrice": price_data["calculatedPrice"],
+        "taxAmount": price_data.get("taxAmount", 0.0),
+        "shippingPrice": price_data["shipping_price"],
+        "materialCost": price_data["break_down"]["material_cost"],
+        "machineTimeCost": price_data["break_down"]["machineTime_price"],
+        "supportCost": price_data["break_down"]["support_cost"],
+        "laborCost": price_data["break_down"]["post_processing_cost"],
+        "quantity": request.config.quantity,
+        "color": None,
+        "materialId": match.id if match else None,
+        "processId": str(resolved_process["id"]) if resolved_process else None,
+        # machine_match is only set on an explicit machineId; an
+        # auto-selected machine (the real customer-flow path) previously
+        # left this null even though a machine WAS chosen and priced —
+        # the snapshot should reflect what actually determined the price.
+        "machineId": machine_match.id if machine_match else (resolved_machine.get("id") if resolved_machine else None),
+        "printTimeSeconds": int((slicer_result.get("slicer") or {}).get("printTimeSeconds", 0)),
+        "filamentGrams": float((slicer_result.get("slicer") or {}).get("filamentGrams", 0)),
+        "layers": int((slicer_result.get("slicer") or {}).get("layers", 0)),
+        "supportVolumeMm3": float((slicer_result.get("slicer") or {}).get("supportVolumeMm3", 0)),
+        "infillVolumeMm3": float((slicer_result.get("slicer") or {}).get("infillVolumeMm3", 0)),
+        "shellVolumeMm3": float((slicer_result.get("slicer") or {}).get("shellVolumeMm3", 0)),
+        "geometryHash": uploaded_file.geometryHash,
+        "slicerJson": Json(slicer_result.get("slicer") or {}),
+        "configJson": Json(request.config.model_dump()),
+        "dfmVerdict": dfm_verdict,
+        "dfmScore": dfm_score,
+        "expiresAt": datetime.utcnow() + timedelta(days=30),
+        "status": "draft"
+    }
+    if dfm_result:
+        quote_data["dfmAnalysisJson"] = Json(dfm_result)
+
+    quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
+    
+    price_data["quoteLineId"] = quote_line.id
+    price_data["dfmVerdict"] = dfm_verdict
+    price_data["dfmScore"] = dfm_score
+    # Single-slice architecture: hand back this request's own real geometry
+    # + slicer stats so the frontend can render the viewer/debug panel from
+    # THIS slice instead of running its own separate one beforehand.
+    price_data["geometry"] = slicer_result.get("geometry") or {}
+    price_data["slicer"] = slicer_result.get("slicer") or {}
+    return PriceResponse(**price_data)

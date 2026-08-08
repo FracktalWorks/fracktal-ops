@@ -462,24 +462,7 @@ export default function InternalQuoteBuilder() {
         if (!item.slicerOutput || item.file.volumeMm3 === 0) continue;
         
         const priceData = await calculatePrice({
-          geometry: {
-            volumeMm3: item.file.volumeMm3,
-            surfaceAreaMm2: item.file.surfaceAreaMm2,
-            boundingBox: item.file.boundingBox,
-            triangleCount: item.file.triangleCount,
-            isManifold: item.file.isManifold,
-            geometryHash: item.file.geometryHash || '',
-          },
-          slicer: {
-            printTimeSeconds: item.slicerOutput.printTimeSeconds,
-            filamentGrams: item.slicerOutput.filamentGrams,
-            filamentMeters: item.slicerOutput.filamentMeters,
-            massGrams: item.slicerOutput.filamentGrams, // fallback
-            layers: item.slicerOutput.layers,
-            supportVolumeMm3: item.slicerOutput.supportVolumeMm3,
-            infillVolumeMm3: item.slicerOutput.infillVolumeMm3,
-            shellVolumeMm3: item.slicerOutput.shellVolumeMm3,
-          },
+          uploadedFileId: item.file.url || item.file.name,
           config: {
             materialId: item.config.materialId,
             infillPercent: item.config.infillPercent,
@@ -547,7 +530,7 @@ export default function InternalQuoteBuilder() {
       breakdown: newBreakdown as any,
       calculatedPrice: Math.max(0, firstItem.pricing.calculatedPrice + (diffFinalPerUnit * qty)),
       finalPrice: Math.max(0, firstItem.pricing.finalPrice + (diffFinalPerUnit * qty)),
-      margin: Math.max(0, firstItem.pricing.margin + (diffPerUnit * (firstItem.pricing.marginPercent / 100) * qty))
+      margin_price: Math.max(0, firstItem.pricing.margin_price + (diffPerUnit * (firstItem.pricing.marginPercent / 100) * qty))
     });
     
     setTimeout(() => {
