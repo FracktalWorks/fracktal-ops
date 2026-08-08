@@ -236,10 +236,24 @@ async def confirm_order(
         for quote, qty, line_total in validated_quotes:
             config = quote.configJson if isinstance(quote.configJson, dict) else {}
             
-            # Fetch precision label if available
+            # Fetch precision label if available. config.precisionId is
+            # whatever the customer flow actually stored on this quote —
+            # InlinePartCard.tsx sends the raw UI keyword ("1"/"2"/"3"),
+            # never a UUID, so find_unique(where={"id": ...}) against a
+            # @db.Uuid column previously raised a raw Prisma UUID-parsing
+            # error here, 500ing every real order confirmation. This is
+            # cosmetic (an order-item display label), not part of the
+            # locked-in price, so a non-UUID value just skips the lookup
+            # rather than crashing the whole confirmation.
             precision_label = None
-            if config.get("precisionId"):
-                prec = await db.precisionoption.find_unique(where={"id": config.get("precisionId")})
+            raw_precision_id = config.get("precisionId")
+            if raw_precision_id:
+                try:
+                    uuid.UUID(str(raw_precision_id))
+                except ValueError:
+                    raw_precision_id = None
+            if raw_precision_id:
+                prec = await db.precisionoption.find_unique(where={"id": raw_precision_id})
                 if prec:
                     precision_label = prec.label
 
@@ -487,10 +501,18 @@ async def place_order(
             for quote, qty, line_total in validated_quotes:
                 config = quote.configJson if isinstance(quote.configJson, dict) else {}
                 
-                # Fetch precision label if available
+                # Fetch precision label if available — see confirm_order's
+                # identical guard above for why raw config.precisionId
+                # can't be passed straight into a @db.Uuid find_unique.
                 precision_label = None
-                if config.get("precisionId"):
-                    prec = await db.precisionoption.find_unique(where={"id": config.get("precisionId")})
+                raw_precision_id = config.get("precisionId")
+                if raw_precision_id:
+                    try:
+                        uuid.UUID(str(raw_precision_id))
+                    except ValueError:
+                        raw_precision_id = None
+                if raw_precision_id:
+                    prec = await db.precisionoption.find_unique(where={"id": raw_precision_id})
                     if prec:
                         precision_label = prec.label
 
@@ -720,8 +742,17 @@ async def list_orders(
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.get("/orders/{order_id}")
-async def get_order(order_id: str):
-    """Fetch one order by UUID including customer info and line items."""
+async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+    """Fetch one order by UUID including customer info and line items.
+
+    Ownership check (CRIT-11): a guest order (no userId — the accepted
+    guest-checkout trust model, same as list_orders' `ids=` path) stays
+    reachable by UUID alone, same as today. But once an order IS linked to
+    a registered user, only that user (or staff) may fetch it — previously
+    this endpoint returned full customer PII (name/email/phone) plus order
+    contents to anyone who had or guessed the UUID, regardless of who the
+    order actually belonged to.
+    """
     try:
         order = await db.order.find_unique(
             where={"id": order_id},
@@ -732,6 +763,10 @@ async def get_order(order_id: str):
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Order '{order_id}' not found.",
             )
+        if order.userId:
+            is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+            if not is_staff and (not current_user or current_user.get("id") != order.userId):
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
         o_dict["placedAt"] = o_dict.get("createdAt")
         return o_dict
@@ -749,24 +784,37 @@ async def get_order(order_id: str):
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.delete("/orders/{order_id}/items/{item_id}")
-async def remove_item_from_order(order_id: str, item_id: str):
-    """Remove a specific item from an order and recalculate totals."""
+async def remove_item_from_order(order_id: str, item_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+    """Remove a specific item from an order and recalculate totals.
+
+    Ownership check (CRIT-10): same rule as get_order's CRIT-11 fix — a
+    guest order (no userId) stays reachable by UUID alone; an order linked
+    to a registered user can only be modified by that user or staff.
+    Previously this had no auth/ownership check at all — anyone who knew
+    or guessed an orderId+itemId (both guessable off the next item) could
+    delete line items from any order.
+    """
     try:
         # Check if order exists
         order = await db.order.find_unique(
             where={"id": order_id},
             include={"items": True}
         )
-        
+
         if not order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Order '{order_id}' not found.",
             )
-            
+
+        if order.userId:
+            is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+            if not is_staff and (not current_user or current_user.get("id") != order.userId):
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
+
         # Optional: Prevent modifying completed/shipped orders
         # For now, allow modifying if it's placed/confirmed/configuring
-        
+
         # Check if item belongs to this order
         item_exists = any(item.id == item_id for item in (order.items or []))
         if not item_exists:

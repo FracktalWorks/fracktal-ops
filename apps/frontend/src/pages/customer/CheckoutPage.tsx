@@ -17,7 +17,7 @@ import { CreditCard,
   AlertCircle,
   Trash2,
 } from 'lucide-react';
-import { uploadFiles } from '@/lib/api';
+import { uploadFiles, getAuthHeaders } from '@/lib/api';
 import axios from 'axios';
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
@@ -121,7 +121,7 @@ export default function CheckoutPage() {
         try {
           setIsFetchingOrder(true);
           const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-          const res = await axios.get(`${BACKEND}/api/customers/orders/${orderId}`);
+          const res = await axios.get(`${BACKEND}/api/customers/orders/${orderId}`, { headers: getAuthHeaders() });
           setFetchedOrder(res.data);
           
           if (res.data.customer) {
@@ -345,15 +345,15 @@ export default function CheckoutPage() {
     if (orderId && fetchedOrder) {
       try {
         const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
-        await axios.delete(`${BACKEND_URL}/customers/orders/${orderId}/items/${itemId}`);
+        await axios.delete(`${BACKEND_URL}/customers/orders/${orderId}/items/${itemId}`, { headers: getAuthHeaders() });
         toast({
           title: 'Removed from order',
           description: `${itemName} was removed successfully.`,
         });
-        
+
         // Re-fetch the order to update UI
         setIsFetchingOrder(true);
-        const res = await axios.get(`${BACKEND_URL}/customers/orders/${orderId}`);
+        const res = await axios.get(`${BACKEND_URL}/customers/orders/${orderId}`, { headers: getAuthHeaders() });
         setFetchedOrder(res.data);
         setIsFetchingOrder(false);
       } catch (error) {
