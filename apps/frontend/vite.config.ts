@@ -1,10 +1,20 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import path from "path";
 import { componentTagger } from "lovable-tagger";
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode }) => {
+  // Loaded so the /api proxy target can follow VITE_BACKEND_URL instead of a
+  // hardcoded port — found live 2026-08-08: any relative `/api/...` fetch
+  // (bypassing lib/api.ts's apiClient, which does read VITE_API_URL) was
+  // silently proxied to a hardcoded 127.0.0.1:8001 regardless of what the
+  // real backend's actual port was, so pointing .env at a different port
+  // only fixed half the app's requests.
+  const env = loadEnv(mode, process.cwd(), "");
+  const backendTarget = env.VITE_BACKEND_URL || "http://127.0.0.1:8001";
+
+  return {
   server: {
     host: "::",
     port: 8080,
@@ -30,9 +40,11 @@ export default defineConfig(({ mode }) => ({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/dfm-api/, ""),
       },
-      // Proxy /api → FastAPI Backend on 8001
+      // Proxy /api → FastAPI backend. Defaults to 8001 (unset VITE_BACKEND_URL
+      // matches lib/api.ts's own fallback), but follows .env like every other
+      // backend-URL reference in this app once set.
       "/api": {
-        target: "http://127.0.0.1:8001",
+        target: backendTarget,
         changeOrigin: true,
       },
     },
@@ -43,6 +55,7 @@ export default defineConfig(({ mode }) => ({
       "@": path.resolve(__dirname, "./src"),
     },
   },
-}));
+  };
+});
 
 
