@@ -243,7 +243,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         
         const newItems: InternalQuoteItem[] = files.map((file) => {
           const config: InternalJobItemConfig = {
-            materialId: '1',
+            materialId: 'PLA',
             color: 'White',
             infillPercent: 20,
             precisionId: '2',

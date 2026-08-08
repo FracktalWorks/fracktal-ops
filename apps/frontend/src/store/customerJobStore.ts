@@ -159,7 +159,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             id: crypto.randomUUID(),
             file,
             config: {
-              materialId: '1',
+              materialId: 'PLA',
               color: 'White',
               infillPercent: 20,
               infillOptionId: null,
@@ -192,7 +192,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             id: crypto.randomUUID(),
             file,
             config: {
-              materialId: '1',
+              materialId: 'PLA',
               color: 'White',
               infillPercent: 20,
               infillOptionId: null,

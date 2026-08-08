@@ -227,7 +227,7 @@ export default function CustomerHomePage() {
       id: crypto.randomUUID(),
       file,
       config: {
-        materialId: '1',
+        materialId: 'PLA',
         color: 'White',
         infillPercent: 20,
         infillOptionId: null as string | null,
@@ -274,7 +274,7 @@ export default function CustomerHomePage() {
       id: crypto.randomUUID(),
       file,
       config: {
-        materialId: '1',
+        materialId: 'PLA',
         color: 'White',
         infillPercent: 20,
         infillOptionId: null as string | null,

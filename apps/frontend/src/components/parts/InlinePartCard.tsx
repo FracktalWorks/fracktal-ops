@@ -1010,12 +1010,15 @@ export function InlinePartCard({
                     {activeSection === 'process' && (
                       <>
                         <div className="grid grid-cols-5 gap-1.5 mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
-                          {PROCESS_DEFINITIONS.map((proc) => (
+                          {PROCESS_DEFINITIONS.map((proc) => {
+                            const isClickable = proc.enabled;
+                            
+                            return (
                             <button
                               key={proc.id}
-                              disabled={!proc.enabled}
+                              disabled={!isClickable}
                               onClick={() => {
-                                if (!proc.enabled) return;
+                                if (!isClickable) return;
                                 setSelectedProcessId(proc.id);
                                 const defaultMat = proc.materials[0]?.id || null;
                                 setSelectedProcessMaterialId(defaultMat);
@@ -1024,7 +1027,7 @@ export function InlinePartCard({
                                   const adminMat = materials.find(m => m.name.toLowerCase() === matName?.toLowerCase());
                                   onConfigChange({
                                     selectedProcessKey: proc.id,
-                                    materialId: adminMat?.id || materials[0]?.id || '1',
+                                    materialId: adminMat?.id || materials[0]?.id || 'PLA',
                                     color: proc.colors[0] || 'White',
                                   });
                                 } else {
@@ -1054,7 +1057,7 @@ export function InlinePartCard({
                                 )}
                               </div>
                             </button>
-                          ))}
+                          )})}
                         </div>
                         {renderWizardControls('process')}
                       </>
@@ -1089,7 +1092,7 @@ export function InlinePartCard({
                                 const mat = processMaterials.find(m => m.id === val);
                                 if (mat) {
                                   const adminMat = materials.find(m => m.name.toLowerCase() === mat.name.toLowerCase());
-                                  onConfigChange({ materialId: adminMat?.id || materials[0]?.id || '1' });
+                                  onConfigChange({ materialId: adminMat?.id || materials[0]?.id || 'PLA' });
                                   setCalcResult(null);
                                 }
                               }

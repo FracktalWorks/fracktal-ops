@@ -118,7 +118,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Materials
       addMaterial: async (material) => {
         try {
-          await adminApi.post(`${API_BASE_URL}/admin/materials/`, {
+          await adminApi.post('/admin/materials/', {
             name: material.name,
             colors: material.colors,
             density: material.density,
@@ -138,7 +138,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateMaterial: async (id, updates) => {
         try {
-          await adminApi.patch(`${API_BASE_URL}/admin/materials/${id}`, {
+          await adminApi.patch(`/admin/materials/${id}`, {
             name: updates.name,
             colors: updates.colors,
             density: updates.density,
@@ -161,7 +161,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteMaterial: async (id) => {
         try {
-          await adminApi.delete(`${API_BASE_URL}/admin/materials/${id}`);
+          await adminApi.delete(`/admin/materials/${id}`);
         } catch (err) {
           console.error("Failed to delete material in backend:", err);
         }
@@ -187,7 +187,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Infill
       addInfillOption: async (option) => {
         try {
-          const res = await adminApi.post(`${API_BASE_URL}/admin/infill/`, {
+          const res = await adminApi.post('/admin/infill/', {
             label: option.name,
             percent: option.percent,
             description: option.description,
@@ -209,7 +209,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateInfillOption: async (id, updates) => {
         try {
-          await adminApi.patch(`${API_BASE_URL}/admin/infill/${id}`, {
+          await adminApi.patch(`/admin/infill/${id}`, {
             label: updates.name,
             percent: updates.percent,
             description: updates.description,
@@ -225,7 +225,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteInfillOption: async (id) => {
         try {
-          await adminApi.delete(`${API_BASE_URL}/admin/infill/${id}`);
+          await adminApi.delete(`/admin/infill/${id}`);
         } catch (err) {
           console.error("Failed to delete infill option in backend:", err);
         }
@@ -237,7 +237,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Precision
       addPrecisionOption: async (option) => {
         try {
-          const res = await adminApi.post(`${API_BASE_URL}/admin/precision/`, {
+          const res = await adminApi.post('/admin/precision/', {
             name: option.name,
             sizeInMm: option.layerHeight,
             description: option.description,
@@ -259,7 +259,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updatePrecisionOption: async (id, updates) => {
         try {
-          await adminApi.patch(`${API_BASE_URL}/admin/precision/${id}`, {
+          await adminApi.patch(`/admin/precision/${id}`, {
             name: updates.name,
             sizeInMm: updates.layerHeight,
             description: updates.description,
@@ -275,7 +275,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deletePrecisionOption: async (id) => {
         try {
-          await adminApi.delete(`${API_BASE_URL}/admin/precision/${id}`);
+          await adminApi.delete(`/admin/precision/${id}`);
         } catch (err) {
           console.error("Failed to delete precision option in backend:", err);
         }
@@ -287,7 +287,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Machines
       addMachine: async (machine) => {
         try {
-          await adminApi.post(`${API_BASE_URL}/admin/machines/`, {
+          await adminApi.post('/admin/machines/', {
             name: machine.name,
             model: machine.model,
             buildVolumeX: machine.buildVolume[0],
@@ -306,7 +306,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateMachine: async (id, updates) => {
         try {
-          await adminApi.patch(`${API_BASE_URL}/admin/machines/${id}`, {
+          await adminApi.patch(`/admin/machines/${id}`, {
             name: updates.name,
             model: updates.model,
             buildVolumeX: updates.buildVolume?.[0],
@@ -329,7 +329,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteMachine: async (id) => {
         try {
-          await adminApi.delete(`${API_BASE_URL}/admin/machines/${id}`);
+          await adminApi.delete(`/admin/machines/${id}`);
         } catch (err) {
           console.error("Failed to delete machine in backend:", err);
         }
@@ -344,7 +344,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // than a client-guessed one, or a freshly-added process would be
         // un-editable/un-deletable (404) until the next full page refresh.
         try {
-          const res = await adminApi.post(`${API_BASE_URL}/admin/processes/`, {
+          const res = await adminApi.post('/admin/processes/', {
             name: process.name,
             description: process.description,
             family: process.family,
@@ -369,7 +369,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateProcess: async (id, updates) => {
         try {
-          await adminApi.patch(`${API_BASE_URL}/admin/processes/${id}`, {
+          await adminApi.patch(`/admin/processes/${id}`, {
             name: updates.name,
             description: updates.description,
             family: updates.family,
@@ -387,7 +387,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteProcess: async (id) => {
         try {
-          await adminApi.delete(`${API_BASE_URL}/admin/processes/${id}`);
+          await adminApi.delete(`/admin/processes/${id}`);
         } catch (err) {
           console.error("Failed to delete process in backend:", err);
         }
@@ -404,99 +404,93 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
       // Sync Configurations
       fetchConfigurations: async () => {
-        // 1. Fetch Materials
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/admin/materials/`);
-          if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
-            const mapped = res.data.materials.map((m: any) => ({
-              id: m.id,
-              name: m.name,
-              colors: m.colors || [],
-              pricePerGram: m.pricePerGram,
-              description: m.description || undefined,
-              density: m.density || undefined,
-              family: m.family || 'fdm',
-              marginPercent: m.marginPercent ?? undefined,
-              pricePerArea: m.pricePerArea ?? undefined,
-              startupCostBase: m.startupCostBase ?? undefined,
-              machineCostPerHour: m.machineCostPerHour ?? undefined,
-            }));
-            set({ materials: mapped });
-          }
-        } catch (err) {
-          console.error("Failed to fetch materials from backend:", err);
-        }
+        // Run all non-dependent configuration fetches concurrently to speed up load time
+        await Promise.allSettled([
+          // 1. Fetch Materials
+          (async () => {
+            const res = await adminApi.get('/admin/materials/');
+            if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
+              const mapped = res.data.materials.map((m: any) => ({
+                id: m.id,
+                name: m.name,
+                colors: m.colors || [],
+                density: m.density || 1.24,
+                pricePerGram: m.pricePerGram || 3,
+                description: m.description || undefined,
+                isActive: m.isActive ?? true,
+                family: m.family || 'fdm',
+                marginPercent: m.marginPercent,
+                pricePerArea: m.pricePerArea,
+                startupCostBase: m.startupCostBase,
+                machineCostPerHour: m.machineCostPerHour,
+              }));
+              set({ materials: mapped });
+            }
+          })().catch(err => console.error("Failed to fetch materials from backend:", err)),
 
-        // 2. Fetch Machines
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/admin/machines/`);
-          if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
-            const mapped = res.data.machines.map((m: any) => ({
-              id: m.id,
-              name: m.name,
-              model: m.model,
-              buildVolume: [m.buildVolumeX || 0, m.buildVolumeY || 0, m.buildVolumeZ || 0] as [number, number, number],
-              nozzleDiameter: m.nozzleSizeMm || 0,
-              costPerHour: m.costPerHour || 0,
-              family: m.family || 'fdm',
-              processId: m.processId,
-              isAvailable: m.isAvailable ?? true,
-            }));
-            set({ machines: mapped });
-          }
-        } catch (err) {
-          console.error("Failed to fetch machines from backend:", err);
-        }
+          // 2. Fetch Machines
+          (async () => {
+            const res = await adminApi.get('/admin/machines/');
+            if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
+              const mapped = res.data.machines.map((m: any) => ({
+                id: m.id,
+                name: m.name,
+                model: m.model,
+                buildVolume: [m.buildVolumeX || 0, m.buildVolumeY || 0, m.buildVolumeZ || 0] as [number, number, number],
+                nozzleDiameter: m.nozzleSizeMm || 0,
+                costPerHour: m.costPerHour || 0,
+                family: m.family || 'fdm',
+                processId: m.processId,
+                isAvailable: m.isAvailable ?? true,
+              }));
+              set({ machines: mapped });
+            }
+          })().catch(err => console.error("Failed to fetch machines from backend:", err)),
 
-        // 3. Fetch Processes
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/admin/processes/`);
-          if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
-            const mapped = res.data.processes.map((pr: any) => ({
-              id: pr.id,
-              name: pr.name,
-              description: pr.description || undefined,
-              family: pr.family || 'fdm',
-              baseMultiplier: pr.multiplier || 1.0,
-              isActive: pr.isActive ?? true,
-            }));
-            set({ processes: mapped });
-          }
-        } catch (err) {
-          console.error("Failed to fetch processes from backend:", err);
-        }
+          // 3. Fetch Processes
+          (async () => {
+            const res = await adminApi.get('/admin/processes/');
+            if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
+              const mapped = res.data.processes.map((pr: any) => ({
+                id: pr.id,
+                name: pr.name,
+                description: pr.description || undefined,
+                family: pr.family || 'fdm',
+                baseMultiplier: pr.multiplier || 1.0,
+                isActive: pr.isActive ?? true,
+              }));
+              set({ processes: mapped });
+            }
+          })().catch(err => console.error("Failed to fetch processes from backend:", err)),
 
-        // 4. Fetch Infill Options (public endpoint — no auth needed)
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/infill/`);
-          if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
-            const mapped = res.data.infillOptions.map((o: any) => ({
-              id: o.id,
-              name: o.label,
-              percent: o.percent,
-              description: o.description || undefined,
-            }));
-            set({ infillOptions: mapped });
-          }
-        } catch (err) {
-          console.error("Failed to fetch infill options from backend:", err);
-        }
+          // 4. Fetch Infill Options (public endpoint — no auth needed)
+          (async () => {
+            const res = await adminApi.get('/infill/');
+            if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
+              const mapped = res.data.infillOptions.map((o: any) => ({
+                id: o.id,
+                name: o.label,
+                percent: o.percent,
+                description: o.description || undefined,
+              }));
+              set({ infillOptions: mapped });
+            }
+          })().catch(err => console.error("Failed to fetch infill options from backend:", err)),
 
-        // 5. Fetch Precision Levels (public endpoint — no auth needed)
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/precision/`);
-          if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
-            const mapped = res.data.precisionLevels.map((o: any) => ({
-              id: o.id,
-              name: o.label,
-              layerHeight: o.layerHeightMm,
-              description: o.description || undefined,
-            }));
-            set({ precisionOptions: mapped });
-          }
-        } catch (err) {
-          console.error("Failed to fetch precision levels from backend:", err);
-        }
+          // 5. Fetch Precision Levels (public endpoint — no auth needed)
+          (async () => {
+            const res = await adminApi.get('/precision/');
+            if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
+              const mapped = res.data.precisionLevels.map((o: any) => ({
+                id: o.id,
+                name: o.label,
+                layerHeight: o.layerHeightMm,
+                description: o.description || undefined,
+              }));
+              set({ precisionOptions: mapped });
+            }
+          })().catch(err => console.error("Failed to fetch precision levels from backend:", err))
+        ]);
       },
     }),
     {
