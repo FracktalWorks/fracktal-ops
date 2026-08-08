@@ -1,6 +1,70 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-07 (evening — DB reset incident + recovery, machine catalog, materialKey fix).
+**Status:** active tactical board · updated 2026-08-08 — full open-PR audit, P1-6 merged for real, a severe new issue found on P1-1/P1-3.
+
+## ✅ P1-6 merged, 2026-08-08 (PR #117, third attempt)
+
+Aniket's third pass at P1-6 (#101 → #111 → #117) genuinely fixed both
+remaining issues: the IDOR ownership check now correctly resolves through
+`Customer.userId` (not comparing `Customer.id` to `User.id` directly,
+#111's mistake), and the test suite is real `unittest`, not the broken
+`pytest` setup. Found and fixed one more bug live during verification —
+`QuoteStatus.test.tsx` mocked a module (`lib/api-client`) that doesn't
+exist, failing `tsc -b` outright — pushed directly to the PR branch.
+**Verified live**: 81/81 backend tests (real DB), `tsc -b` clean, 21/21
+frontend tests. Merged. #101 and #111 closed as superseded — nothing left
+to carry over from either.
+
+## 🚨 New finding, 2026-08-08 — PR #110's `/calculate` rewrite isn't safe to merge
+
+Audited PR #110 again after new commits. **All 5 originally-flagged
+issues are genuinely fixed** (migration file committed, DFM threshold is
+30 everywhere, CRIT-8 and CRIT-9 both closed with real ownership checks,
+stray debug files removed) — plus real, unprompted bonus work: 4 new
+material profiles (PA6/PEEK/ULTEM/ULTEM-9085, closes Sandhanam's own D2
+gap) and full `MachineMaterial` CRUD + a new admin page (closes his own
+C2 gap).
+
+But the same push (`f5ac0605`, the commit that triggered the DB reset)
+also rewrote `/pricing/calculate`'s entire request contract —
+`{geometry, slicer, config}` → `{uploadedFileId, config,
+dfmMeasurements}`, with the backend now doing its own slice + DFM pass
+server-side instead of trusting client-supplied results, and returning a
+`quoteLineId`. This is genuinely the right direction (real
+server-authoritative pricing, matching P1-1's actual goal) and the
+frontend *was* updated to match — not a half-finished oversight. Three
+real problems found verifying it, though:
+1. **The part gets sliced twice** — the frontend still calls
+   `slicerAnalyze()` directly for the live preview, then `/calculate`
+   does its *own*, independent re-slice server-side. Two chances to
+   disagree; the visible preview no longer determines the price.
+2. **The server-side re-slice passes `resolved_machine["name"]` straight
+   through as `printerId`** — but the still-live
+   `profiles/definitions/` tree only has old-naming files
+   (`julia_basic`, `volterra_dual`...). The new real machine names
+   ("Julia 250", "Volterra 300 ALF", seeded 2026-08-07) don't match, so
+   any quote auto-selecting either would 500 on the slicer call. Only
+   "Twin Dragon 600" happens to coincide.
+3. **The customer's applied DFM orientation never reaches the
+   price-determining slice** — `JobConfig` gained `rotationXDeg/YDeg/
+   ZDeg` fields, but the frontend's new `calculatePrice()` call never
+   populates them, even though the preview `slicerAnalyze()` call right
+   above it does. This silently reintroduces the exact "orientation
+   never reaches the real price" bug from earlier this week, in a new
+   form.
+
+**Not merged.** Full detail + a suggested resolution (stop double-slicing
+entirely — let the backend's one slice be authoritative, which also
+makes the orientation-drop problem disappear structurally) is on the PR
+itself. This is the single most important PR open right now — worth a
+direct conversation with Sandhanam, not another silent fix-and-hope pass.
+
+## 👤 Reeban's PR #112 — unchanged, still blocked
+
+No new commits since the 2026-08-07 review (julia_basic still 500s,
+`profiles/definitions` still deleted). Nothing to re-check yet.
+
+---
 
 ## 🚨 Incident, 2026-08-07 — shared dev database fully reset
 
@@ -1065,41 +1129,46 @@ specifically if useful.
 
 ## 👤 Sandhanam (@SandhanamK)
 
-**P1-1 + P1-3 — PR #110 open, got a REQUEST CHANGES review 2026-08-07.**
-The core approach is right — `quoteLineId`-based server-persisted
-validation (no more trusting client `unitPrice`/`totalPrice`), once-only
-quote consumption, expiry checking, and a real server-side DFM threshold
-check. Five things need fixing before merge, in priority order:
-1. **No migration file** for the `schema.prisma` change (9 new
-   `QuoteLineItem` fields + a new `OrderItem.quoteLineId` relation) —
-   this is the exact same shape as the H2 near-miss (`CLAUDE.md`/P0-1
-   exists specifically because of that incident). Please confirm how
-   this was applied to the dev DB and commit the real migration.
-2. **DFM threshold defaults to 50, not 30.** `DFM_MIN_SCORE` isn't
-   seeded anywhere (confirmed via grep), so the new gate always falls
-   back to its hardcoded `50.0` default — every other gate in the app
-   (`projects.py`, `CustomerHomePage.tsx`, `InlinePartCard.tsx`) uses
-   **30**, the actual product decision from 2026-08-04. As shipped, a
-   part scoring 30-49 passes every UI check and then gets hard-rejected
-   at `confirm-order`.
-3. **CRIT-9** (client-supplied `body.userId` trusted with zero identity
-   check, `confirm_order`) and **4. CRIT-8** (order-hijack via
-   `checkout`'s `body.orderId`, `place_order`) are both still open in
-   the exact functions this PR modifies — see the CRITICAL section
-   below for detail. Since this PR is specifically about making the
-   confirm-order trust boundary real, this is the natural place to
-   close them, not a separate ticket.
-5. **Stray debug files committed**: `apps/backend/query.py`,
-   `test_prisma.py` (ad-hoc local DB-probing scripts, not real tests),
-   and `pricing.py.patch` (a raw `.patch` file, not source) — please
-   remove before merge.
+**P1-1 + P1-3 — PR #110, re-reviewed 2026-08-08. All 5 original issues
+are genuinely fixed** — migration file committed and reconciled against
+the live DB, DFM threshold is 30 everywhere now, CRIT-8 and CRIT-9 both
+closed with real ownership checks, stray debug files removed. Also real,
+unprompted bonus work: 4 new material profiles (PA6/PEEK/ULTEM/
+ULTEM-9085 — closes your own D2 gap) and full `MachineMaterial` CRUD +
+a new `AdminMachineMaterials.tsx` page (closes your own C2 gap). Good
+work — genuinely thorough.
 
-Full review with code excerpts is on the PR itself. This stays your #1
-item, ahead of everything below. §4 (blocked on Pavan regardless) and §5
-(not launch-blocking) are deprioritized to make room — not dropped, just
-after P1-1/P1-3. §3 (DfmRule/charges wiring) is real and unblocked but is
-Phase 2 polish, not the launch gate — your call whether to fit it in
-alongside P1-1/P1-3 or after.
+**But a bigger, new issue turned up underneath, in the same push that
+triggered the DB reset incident**: `/pricing/calculate`'s entire request
+contract got rewritten (`{geometry, slicer, config}` →
+`{uploadedFileId, config, dfmMeasurements}`, server does its own slice +
+DFM pass now, returns a `quoteLineId`). Genuinely the right direction —
+real server-authoritative pricing, matches P1-1's actual goal, and the
+frontend was updated to match, not a half-finished oversight. Three real
+problems in it though:
+1. The part now gets sliced twice — frontend still slices directly for
+   the live preview, then `/calculate` does its own independent re-slice
+   server-side. The visible preview no longer determines the price.
+2. The server-side re-slice sends `resolved_machine["name"]` straight
+   through as `printerId` — but the still-live `profiles/definitions/`
+   tree only has old-naming files. The new real machine names ("Julia
+   250", "Volterra 300 ALF") don't match anything there, so those two
+   would 500 on the slicer call.
+3. The customer's applied DFM orientation never reaches the new
+   `calculatePrice()` call at all, even though `JobConfig` now has
+   rotation fields ready for it — silently reintroduces the
+   "orientation never reaches the real price" bug from earlier this
+   week, in a new form.
+
+Full detail + a suggested resolution (stop double-slicing — let the
+backend's one slice be authoritative, which also makes the
+orientation-drop problem disappear structurally, not just patch around
+it) is on the PR. This is the biggest, most important thing open right
+now — worth a real conversation, not another silent pass. §4 (blocked on
+Pavan regardless) and §5 (not launch-blocking) stay deprioritized. §3
+(DfmRule/charges wiring) — you've actually already started this
+(`evaluate_dfm_policy` wiring is in the same PR) — keep going once the
+slicing-contract question above is resolved.
 
 **Everything below this is yours, in the order it was before.** §1 is a
 10-minute check-in, do it first. §2 is done (see below). Everything else
@@ -1210,36 +1279,19 @@ needed yet.
 
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
-**P1-6 · Quote lifecycle end-to-end** (`BE+FE`, 4d — see Phase 1 in
-UNASSIGNED above). **PR #101 got REQUEST CHANGES (2026-08-06); you
-opened a fix PR, #111, same day — good, real progress, but 2 of 3 things
-still need work (reviewed 2026-08-07):**
-- ✅ **Fixed**: `statusActorId`/`statusUpdatedAt` now correctly set from
-  `current_user.get("sub")` on both `/send` and `/status`.
-- ⚠️ **Ownership check closes the IDOR but also blocks every real
-  customer.** `item.customerId` is a `QuoteLineItem` → `Customer.id` FK;
-  the JWT's `sub` is a `User.id` — different tables, different PKs, will
-  never match even for the legitimate owner. Needs to resolve through
-  `Customer.userId` instead: fetch the `Customer` row by `item.customerId`
-  and compare *its* `userId` to `current_user.get("sub")`. (The
-  `project.customerId` fallback is also dead code — `Project` has no
-  `customerId` field, only `userId`.)
-- ⚠️ **Test still can't run** — verified live,
-  `ModuleNotFoundError: No module named 'pytest'`. The `pyproject.toml`
-  addition used `[tool.poetry.dev-dependencies]`, which `uv` (this
-  project's actual package manager) doesn't read at all — it's silently
-  inert. Simplest fix: drop `pytest` entirely and rewrite the test as
-  `unittest.IsolatedAsyncioTestCase` — `test_routes_integration.py`
-  (Naveen's PR #107, merged-ready, landed the same morning) is a working
-  example of exactly this shape (`httpx.AsyncClient` + `ASGITransport`,
-  no pytest) to copy from.
-
-Both backend (`quotes.py` — `/send`, `/status`, the `QuoteStatus` enum
-migration) and frontend (`InternalQuoteDetail.tsx`, `api.ts`) landed in
-the original PR despite the description framing them as separate
-branches. Fix the ownership-check ID mismatch first — that's the one
-that actually matters for launch; the test fix is quick once you drop
-pytest.
+**P1-6 · Quote lifecycle end-to-end — ✅ done, merged 2026-08-08 (PR
+#117, third attempt).** #101 → #111 → #117: both remaining issues from
+#111's review are genuinely fixed this time — the ownership check
+correctly resolves through `Customer.userId` (not comparing `Customer.id`
+to `User.id` directly), and the test suite is real `unittest`, not the
+broken `pytest`/`_generate_mock_jwt` setup. One more bug found and fixed
+live during verification (pushed directly to the PR branch, not sent
+back for another round): `QuoteStatus.test.tsx` mocked
+`'../lib/api-client'`, a module that doesn't exist in this codebase —
+failed `tsc -b` outright. Fixed by mocking `axios.create()` itself via
+`vi.hoisted()`. Verified: 81/81 backend tests against the real DB,
+`tsc -b` clean, 21/21 frontend tests. #101 and #111 closed as superseded.
+Nothing queued behind this — good work getting it fully closed out.
 
 1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
    **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and
