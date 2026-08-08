@@ -33,9 +33,13 @@ async def analyze_slicer(filename: str, content: bytes, content_type: str) -> Tu
         async with httpx.AsyncClient() as client:
             files_data = {"file": (filename, content, content_type)}
             data = {
-                # julia_basic: generic "fdmprinter" lacks values the vendored
-                # quality profiles need (fails with roofing_layer_count error)
-                "printerId": os.environ.get("SLICER_DEFAULT_PRINTER_ID", "julia_basic"),
+                # julia_250, not the bare "fdmprinter": the generic Cura root
+                # definition lacks values the vendored quality profiles need
+                # (fails with a roofing_layer_count error). julia_basic (the
+                # previous default here) never had a real Fracktory-5
+                # counterpart — julia_250 is its real replacement, added
+                # 2026-08-08 alongside the rest of the real machine catalog.
+                "printerId": os.environ.get("SLICER_DEFAULT_PRINTER_ID", "julia_250"),
                 "infillPercent": "20",
                 "layerHeight": "0.2"
             }

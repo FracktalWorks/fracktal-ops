@@ -38,7 +38,10 @@ def health_check():
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
     file: UploadFile = File(...),
-    printerId: str = Form("julia_basic"),
+    # julia_250, not julia_basic — julia_basic never had a real Fracktory-5
+    # counterpart (see CLAUDE.md/TEAM-TASKS.md's B0.5), julia_250 is its
+    # real replacement, added 2026-08-08 with the rest of the machine catalog.
+    printerId: str = Form("julia_250"),
     infillPercent: int = Form(20),
     layerHeight: float = Form(0.2),
     qualityType: str = Form("normal"),   # e.g. 'normal', 'fast', 'draft', 'high'

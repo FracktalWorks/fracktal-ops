@@ -170,7 +170,7 @@ export interface AnalyzeParams {
 export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysisResult> => {
   const {
     file,
-    printerId = 'julia_basic',
+    printerId = 'julia_250', // julia_basic never had a real Fracktory-5 counterpart; julia_250 is its real replacement (2026-08-08)
     infillPercent = 20,
     layerHeight = 0.2,
     qualityType = 'normal',
