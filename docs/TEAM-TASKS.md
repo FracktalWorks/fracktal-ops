@@ -1,6 +1,64 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-08 — P1-1/P1-3 (PR #110) and Reeban's slicer integration (PR #112 → #123) both fixed and merged; single-slice architecture now live end-to-end. Pre-handoff live flow testing found + fixed CRIT-10/11 (unauthenticated order PII leak + item deletion) and 2 correctness bugs (thin_wall check inverted, confirm-order/checkout 500ing on every real order) — see below.
+**Status:** active tactical board · updated 2026-08-08 — P1-1/P1-3 (PR #110) and Reeban's slicer integration (PR #112 → #123) both fixed and merged; single-slice architecture now live end-to-end. Pre-handoff live flow testing found + fixed CRIT-10/11 (unauthenticated order PII leak + item deletion) and 2 correctness bugs (thin_wall check inverted, confirm-order/checkout 500ing on every real order) — see below. **🚨 One CRITICAL bug found, stopgapped but NOT root-caused — see CRIT-12 below: supports crashed CuraEngine on every real part, disabled in the UI as a stopgap.**
+
+## 🚨 CRIT-12 (BE/slicer), NOT yet root-caused — supports disabled as a stopgap
+
+Found live 2026-08-08 testing the full customer flow in a real browser.
+`InlinePartCard.tsx`'s `calculatePrice()` call hardcoded `supportEnabled:
+true` — **there was no UI toggle at all**, every single customer quote
+requested supports unconditionally. Any real part with an overhang (i.e.
+almost anything non-trivial — confirmed with a synthetic mushroom/overhang
+shape, not just the one real customer STL that surfaced this) crashed
+CuraEngine with heap corruption (`malloc(): unsorted double linked list
+corrupted`, `pure virtual method called`, `terminate called without an
+active exception`) instead of returning a price. The crash is subprocess-
+isolated (CuraEngine runs via `subprocess.run`), so it fails one request
+with a 500 rather than taking down the whole service — but it means
+**every quote for a part needing support material has been silently
+broken**, not a rare edge case.
+
+**Root cause, confirmed but not yet fixed**: `def_json_resolver.py`'s
+flatten/merge/reconstruct pipeline (the system PR #123 added to solve the
+earlier `roofing_layer_count` "missing setting" bug class) drops or
+mishandles Cura settings that use a computed `"value"` formula with no
+`"default_value"` fallback. Support-generation code paths reference far
+more of the deep setting tree than plain slicing does, so this bug class
+— present but rare in plain slicing — becomes near-guaranteed once
+supports are requested. **Reproduced identically against both CuraEngine
+5.5.0 and 5.9.0** (copied the old 5.5.0 binary + its runtime libs into the
+live container and ran the exact same command directly) — this rules out
+"wrong CuraEngine version" as the cause; it's our own flattening code.
+
+**A real fix was attempted and reverted** — swapping the vendored,
+apparently-deliberately-curated `resources/process/FDM/fdmprinter.def.json`
+for the complete, authentic upstream Cura file fixed the specific missing
+settings it was tested against (`brim_outside_only`), but introduced many
+*more* unresolved `"value"`-formula settings and broke plain (non-support)
+slicing too — confirmed as a regression, reverted immediately, normal
+slicing re-verified working on the rebuilt image. Do not attempt this
+swap again without first solving the underlying formula-resolution gap in
+`def_json_resolver.py` — the vendored file's apparent minimalism looks
+like an existing, deliberate workaround for the same limitation, not an
+oversight.
+
+**Stopgap shipped**: `supportEnabled` forced to `false` in
+`InlinePartCard.tsx` (`c171fcfe`). **Not yet fixed**: the actual
+`def_json_resolver.py` bug. Whoever picks this up next should:
+1. Reproduce with the synthetic mushroom-shape STL (a cylinder stem +
+   wide overhanging cap — trivial to regenerate via `trimesh`, any
+   watertight mesh with a real overhang triggers it, no need for a
+   customer's actual file).
+2. Instrument `generate_flattened_file()` to log every setting CuraEngine
+   warns about (`"JSON setting 'X' has no [default_]value!"`) across a
+   support-enabled run, and cross-reference against the real upstream
+   Cura source for what a correct `default_value` should be — likely a
+   batch fix (add explicit `default_value` overrides for the affected
+   settings in `base_fracktal_printer.def.json`, matching the existing
+   `roofing_layer_count` precedent), not a single-line fix.
+3. Re-enable `supportEnabled` in `InlinePartCard.tsx` only after a
+   support-enabled slice on a real overhang shape succeeds end-to-end,
+   verified live against the actual Docker image — not just unit tests.
 
 ## ✅ P1-6 merged, 2026-08-08 (PR #117, third attempt)
 
