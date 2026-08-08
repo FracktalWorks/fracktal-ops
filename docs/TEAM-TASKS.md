@@ -1,6 +1,6 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-08 — P1-1/P1-3 (PR #110) and Reeban's slicer integration (PR #112 → #123) both fixed and merged; single-slice architecture now live end-to-end.
+**Status:** active tactical board · updated 2026-08-08 — P1-1/P1-3 (PR #110) and Reeban's slicer integration (PR #112 → #123) both fixed and merged; single-slice architecture now live end-to-end. Pre-handoff live flow testing found + fixed CRIT-10/11 (unauthenticated order PII leak + item deletion) and 2 correctness bugs (thin_wall check inverted, confirm-order/checkout 500ing on every real order) — see below.
 
 ## ✅ P1-6 merged, 2026-08-08 (PR #117, third attempt)
 
@@ -482,36 +482,36 @@ previously tracked anywhere in this doc or CLAUDE.md:
       (needs a restart), so re-check this actually blocks the request
       once deployed, don't merge on faith alone given the severity.
 
-**🚨 Found 2026-08-06, NOT yet fixed — needs a priority call, flagged
-rather than patched unilaterally since some of these touch the same
-guest-checkout trust boundary CRIT-2/CRIT-4 deliberately preserved
-(breaking that would be its own regression):**
+**Found 2026-08-06 — all four now fixed. CRIT-8/9 were fixed as part of
+PR #110 (verified live during this session's #110 merge work); CRIT-10/11
+were still genuinely open and were fixed + verified live 2026-08-08
+during pre-handoff flow testing (both had zero auth/ownership check at
+all — confirmed by direct code read, not assumed from the original
+finding):**
 
-- [ ] **CRIT-8 (BE).** `POST /api/customers/checkout`
-      (`customer.py:307-353`) — when `body.orderId` is supplied, the
-      route fetches the existing order and reassigns its `customerId` to
-      whoever's email is in the request body, with **no check that the
-      caller owns that order**. Anyone who learns/guesses another
-      customer's `orderId` can hijack it — reassign it to themselves,
-      flip its status, control delivery/payment fields — while the
-      original customer's line items ride along.
-- [ ] **CRIT-9 (BE).** `POST /api/customers/confirm-order`
-      (`customer.py:137-190`) — no auth dependency at all, yet accepts a
-      client-supplied `body.userId` and links the new order to that
-      user's account if it exists. Anyone who obtains a victim's `userId`
-      (leaks easily — `GET /me`, referral links, support tickets) can
-      inject arbitrary confirmed orders into that victim's order history.
-- [ ] **CRIT-10 (BE).** `DELETE
-      /api/customers/orders/{order_id}/items/{item_id}`
-      (`customer.py:644-703`) — no auth, no ownership check. Anyone who
-      knows an orderId+itemId (both guessable off the next item) can
-      delete line items from any order.
-- [ ] **CRIT-11 (BE).** `GET /api/customers/orders/{order_id}`
-      (`customer.py:615-637`) — no auth, no ownership check, returns full
-      customer PII (name/email/phone) plus order contents to anyone with
-      a valid order UUID. Inconsistent with its own neighbor,
-      `list_orders` (`/orders/all`), which does correctly scope by
-      role/ownership per CRIT-2's 2026-08-01 fix — this one was missed.
+- [x] **CRIT-8 (BE).** ✅ Fixed (PR #110). `POST /api/customers/checkout`
+      now checks `existing_order.userId` against `current_user` before
+      allowing a caller to attach to / modify an existing order (see the
+      explicit `# Check existing order ownership (CRIT-8)` comment at the
+      top of `place_order`).
+- [x] **CRIT-9 (BE).** ✅ Fixed (PR #110). `POST /api/customers/confirm-order`
+      now requires `current_user` and rejects `current_user.id != body.userId`
+      for a customer-role caller before linking an order to that
+      `userId`.
+- [x] **CRIT-10 (BE).** ✅ Fixed 2026-08-08. `DELETE
+      /api/customers/orders/{order_id}/items/{item_id}` now applies the
+      same rule as CRIT-8/9: a guest order (no `userId`) stays reachable
+      by UUID alone; an order linked to a registered user requires that
+      user or staff. Verified live: anonymous 403, a different logged-in
+      customer 403, the owner 200.
+- [x] **CRIT-11 (BE).** ✅ Fixed 2026-08-08. `GET
+      /api/customers/orders/{order_id}` — same rule, same live
+      verification. Also found + fixed a real regression this introduced:
+      `CheckoutPage.tsx`/`OrderPage.tsx` fetch orders via a raw `axios`
+      call with no `Authorization` header at all, so a logged-in customer
+      viewing their own (now correctly `userId`-linked, per CRIT-9) order
+      would have been locked out by this exact fix — both now send
+      `getAuthHeaders()`.
 
 Fixing CRIT-9/10/11 cleanly likely means adding real ownership checks
 (compare against `get_current_user_optional` + the `ids=` guest-session
