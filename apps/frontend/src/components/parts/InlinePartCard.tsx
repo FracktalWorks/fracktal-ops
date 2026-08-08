@@ -617,7 +617,17 @@ export function InlinePartCard({
           rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
           rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
           rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-          supportEnabled: true,
+          // TEMPORARILY forced off (was hardcoded `true`, no UI toggle at
+          // all — every real part with an overhang was silently crashing
+          // the priced slice). Root cause found live 2026-08-08:
+          // def_json_resolver.py's flatten/merge/reconstruct pipeline
+          // drops some settings CuraEngine's support-generation code path
+          // needs (confirmed present in source .def.json files, confirmed
+          // absent from the flattened output) — reproduced with both
+          // CuraEngine 5.5.0 and 5.9.0, so it's our own flattening bug,
+          // not an engine-version issue. Revert to `true` once that's
+          // fixed — see docs/TEAM-TASKS.md for the full writeup.
+          supportEnabled: false,
         },
         dfmMeasurements: localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
