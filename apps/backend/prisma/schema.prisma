@@ -445,13 +445,19 @@ model QuoteLineItem {
   // the same internal quoting flow.
   projectId        String?     @db.Uuid
   project          Project?    @relation(fields: [projectId], references: [id])
-  // draft | sent | accepted | rejected — the frontend previously computed
-  // this value and silently discarded it (saveQuoteToBackend never sent it,
-  // and this column didn't exist), so "Save Draft" vs "Send to Customer"
-  // were indistinguishable in the DB.
-  status           String?     @default("draft")
+  // draft | sent | accepted | rejected
+  status           QuoteStatus @default(draft)
+  statusUpdatedAt  DateTime?
+  statusActorId    String?     @db.Uuid
 
   @@map("quote_line_items")
+}
+
+enum QuoteStatus {
+  draft
+  sent
+  accepted
+  rejected
 }
 
 enum UserRole {
