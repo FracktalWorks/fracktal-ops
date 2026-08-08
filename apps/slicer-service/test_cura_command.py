@@ -246,7 +246,11 @@ class TestCuraCommandGeneration(unittest.TestCase):
         )
         cmd = build_cura_command(config)
 
-        self.assertEqual(self._find_setting_value(cmd.args, "support_enable"), "True")
+        # Must be lowercase "true" — CuraEngine's boolean setting parser
+        # expects Cura's own JSON convention, not Python's str(bool).
+        # Regression test for a real CuraEngine crash this caused live
+        # (2026-08-08): "malloc(): unsorted double linked list corrupted".
+        self.assertEqual(self._find_setting_value(cmd.args, "support_enable"), "true")
         self.assertEqual(self._find_setting_value(cmd.args, "support_angle"), "45.0")
         self.assertEqual(self._find_setting_value(cmd.args, "speed_print"), "80.0")
         self.assertEqual(self._find_setting_value(cmd.args, "brim_line_count"), "15")

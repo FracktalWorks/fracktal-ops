@@ -238,7 +238,15 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
 
     # --- Support Settings ---
     if config.support_enabled:
-        cmd += ["-s", "support_enable=True"]
+        # CuraEngine's boolean settings expect lowercase "true"/"false"
+        # (standard Cura JSON convention) — the Python-capitalized "True"
+        # here reproduced a real CuraEngine crash live (2026-08-08):
+        # "malloc(): unsorted double linked list corrupted" on a real STL
+        # (laptop-stand.stl) with supports enabled, hardened into an
+        # actual memory-corruption crash by whatever CuraEngine's support-
+        # generation code does when it fails to parse this setting as the
+        # boolean it expects.
+        cmd += ["-s", "support_enable=true"]
         if config.support_angle is not None:
             cmd += ["-s", f"support_angle={config.support_angle}"]
 
