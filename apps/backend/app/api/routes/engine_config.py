@@ -9,14 +9,25 @@ invalidates the backend config cache so the next quote uses the new value.
 """
 
 import math
-from typing import Optional
+from typing import Optional, Any, cast
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
 from app.services.pricing_engine import calculate_price
+from app.services.pricing_engine import calculate_price
 from prisma.enums import ProcessFamily
+from prisma.types import (
+    ProcessParameterWhereInput,
+    ProcessParameterCreateInput,
+    ProcessParameterOrderByInput,
+    DfmRuleWhereInput,
+    DfmRuleCreateInput,
+    DfmRuleOrderByInput,
+    PostProcessingChargeWhereInput,
+    PostProcessingChargeCreateInput,
+)
 
 router = APIRouter(dependencies=[Depends(require_role(["admin"]))])
 
@@ -158,7 +169,7 @@ async def list_process_parameters(processFamily: Optional[ProcessFamily] = None,
     if processId:
         where["processId"] = processId
     rows = await db.processparameter.find_many(
-        where=where or None, order=[{"processFamily": "asc"}, {"key": "asc"}])
+        where=where, order=[{"processFamily": "asc"}, {"key": "asc"}]) # type: ignore
     return {"parameters": rows}
 
 
@@ -166,7 +177,7 @@ async def _assert_no_duplicate_parameter(process_family: Optional[ProcessFamily]
     """Same app-layer guard as _assert_no_duplicate_rule — the DB unique
     constraint can't stop two processId=NULL rows for the same
     family+key (NULLs are distinct in SQL), so enforce "at most one" here."""
-    existing = await db.processparameter.find_many(where={"processFamily": process_family, "processId": process_id, "key": key})
+    existing = await db.processparameter.find_many(where={"processFamily": process_family, "processId": process_id, "key": key}) # type: ignore
     existing = [r for r in existing if r.id != exclude_id]
     if existing:
         scope = f"process {process_id}" if process_id else "the whole family (no process override)"
@@ -187,7 +198,7 @@ async def create_process_parameter(body: ProcessParameterCreate):
     await _assert_no_duplicate_parameter(family, body.processId, body.key)
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
-    created = await db.processparameter.create(data=data)
+    created = await db.processparameter.create(data=data) # type: ignore
     engine_config.invalidate()
     return {"parameter": created}
 
@@ -209,8 +220,7 @@ async def update_process_parameter(param_id: str, body: ValueUpdate):
 async def list_dfm_rules(processId: Optional[str] = None):
     where = {"processId": processId} if processId else None
     rows = await db.dfmrule.find_many(
-        where=where,
-        order=[{"processFamily": "asc"}, {"check": "asc"}],
+        order=[{"processFamily": "asc"}, {"check": "asc"}], # type: ignore
         include={"material": True},
     )
     return {"rules": rows}
@@ -220,7 +230,7 @@ async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], pro
     """App-layer guard for the documented DB gap: the unique constraint
     can't stop two materialId=NULL rows for the same family+check (standard
     SQL treats NULLs as distinct), so enforce "at most one" here instead."""
-    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "processId": process_id, "check": check, "materialId": material_id})
+    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "check": check, "materialId": material_id}) # type: ignore
     existing = [r for r in existing if r.id != exclude_id]
     if existing:
         scope = f"material {material_id}" if material_id else "all materials (no material override)"
@@ -252,7 +262,7 @@ async def create_dfm_rule(body: DfmRuleCreate):
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
     created = await db.dfmrule.create(
-        data=data,
+        data=body.model_dump(exclude_none=False), # type: ignore
         include={"material": True},
     )
     engine_config.invalidate()
@@ -292,7 +302,7 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
 @router.get("/charges")
 async def list_charges(processId: Optional[str] = None):
     where = {"processId": processId} if processId else None
-    rows = await db.postprocessingcharge.find_many(where=where, order={"name": "asc"})
+    rows = await db.postprocessingcharge.find_many(where=cast(Any, where), order={"name": "asc"})
     return {"charges": rows}
 
 
@@ -313,7 +323,7 @@ async def create_charge(body: ChargeCreate):
     family = await _resolve_process_family(body.processId, body.processFamily)
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
-    created = await db.postprocessingcharge.create(data=data)
+    created = await db.postprocessingcharge.create(data=cast(Any, data))
     engine_config.invalidate()
     return {"charge": created}
 
@@ -334,6 +344,57 @@ async def update_charge(charge_id: str, body: ChargeUpdate):
     updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=typing.cast(typing.Any, data))
     engine_config.invalidate()
     return {"charge": updated}
+
+# ── Machine Material Overrides ───────────────────────────────────────────────
+
+class MachineMaterialCreate(BaseModel):
+    machineId: str
+    materialId: str
+    costPerHourOverride: Optional[float] = None
+
+class MachineMaterialUpdate(BaseModel):
+    costPerHourOverride: Optional[float] = None
+    isActive: Optional[bool] = None
+
+@router.get("/machine-materials")
+async def list_machine_materials():
+    rows = await db.machinematerial.find_many(
+        include={"machine": True, "material": True}
+    )
+    return {"machineMaterials": [r.model_dump() for r in rows]}
+
+@router.post("/machine-materials", status_code=status.HTTP_201_CREATED)
+async def create_machine_material(body: MachineMaterialCreate):
+    existing = await db.machinematerial.find_first(where={"machineId": body.machineId, "materialId": body.materialId})
+    if existing:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Mapping already exists for this machine and material.")
+    data = body.model_dump(exclude_none=True)
+    created = await db.machinematerial.create(data=cast(Any, data), include={"machine": True, "material": True})
+    engine_config.invalidate()
+    return {"machineMaterial": created.model_dump()}
+
+@router.patch("/machine-materials/{id}")
+async def update_machine_material(id: str, body: MachineMaterialUpdate):
+    row = await db.machinematerial.find_unique(where={"id": id})
+    if not row:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
+    data = body.model_dump(exclude_unset=True)
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
+    updated = await db.machinematerial.update(where={"id": id}, data=cast(Any, data), include={"machine": True, "material": True})
+    if not updated:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found during update")
+    engine_config.invalidate()
+    return {"machineMaterial": updated.model_dump()}
+
+@router.delete("/machine-materials/{id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_machine_material(id: str):
+    row = await db.machinematerial.find_unique(where={"id": id})
+    if not row:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
+    await db.machinematerial.delete(where={"id": id})
+    engine_config.invalidate()
+    return None
 
 # ── Back-Test (Task D2) ──────────────────────────────────────────────────────
 
@@ -393,6 +454,7 @@ async def backtest_price(body: BacktestRequest):
         "isManifold": file_data.isManifold if (file_data and file_data.isManifold) else False
     }
 
+
     slicer = {
         "printTimeSeconds": matched_qli.printTimeSeconds or 0.0,
         "filamentGrams": matched_qli.filamentGrams or 0.0,
@@ -412,16 +474,10 @@ async def backtest_price(body: BacktestRequest):
         "materialId": material.id if material else None,
         "precisionId": order_item.precisionLabel or "standard",
         "quantity": order_item.quantity,
-        "printerId": machine.id if machine else None,
+        "machineId": machine.id if machine else None,
         "processId": process.id if process else None,
     }
-    
-    # calculate_price() reads specific renamed keys (ratePerGram, not the raw
-    # Prisma field pricePerGram; resolvedMachine, not resolvedPrinter) — see
-    # pricing.py's own resolver, which this mirrors. A raw model_dump() here
-    # previously missed both renames, so the backtest silently fell back to
-    # the hardcoded default rate/machine cost instead of this order's real
-    # material/machine economics, no matter which ones were actually used.
+
     resolved_material = {
         "ratePerGram":        material.pricePerGram,
         "density":            material.density,
@@ -430,12 +486,13 @@ async def backtest_price(body: BacktestRequest):
         "pricePerArea":       material.pricePerArea,
         "startupCostBase":    material.startupCostBase,
         "machineCostPerHour": material.machineCostPerHour,
-    } if material else None
-    resolved_process = process.model_dump() if process else None
+    } if material else {}
+    
+    resolved_process = process.model_dump() if process else {}
     resolved_machine = {
         "name":        machine.name,
         "costPerHour": machine.costPerHour,
-    } if machine else None
+    } if machine else {}
 
     resolved_config = await engine_config.get_config()
 

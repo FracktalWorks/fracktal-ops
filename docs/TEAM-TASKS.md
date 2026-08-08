@@ -1,6 +1,251 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-07 (afternoon — P1-7 merged, re-checked who's actually responded).
+**Status:** active tactical board · updated 2026-08-08 — P1-1/P1-3 (PR #110) and Reeban's slicer integration (PR #112 → #123) both fixed and merged; single-slice architecture now live end-to-end. Pre-handoff live flow testing found + fixed CRIT-10/11 (unauthenticated order PII leak + item deletion) and 2 correctness bugs (thin_wall check inverted, confirm-order/checkout 500ing on every real order) — see below. **🚨 One CRITICAL bug found, stopgapped but NOT root-caused — see CRIT-12 below: supports crashed CuraEngine on every real part, disabled in the UI as a stopgap.**
+
+## 🚨 CRIT-12 (BE/slicer), NOT yet root-caused — supports disabled as a stopgap
+
+Found live 2026-08-08 testing the full customer flow in a real browser.
+`InlinePartCard.tsx`'s `calculatePrice()` call hardcoded `supportEnabled:
+true` — **there was no UI toggle at all**, every single customer quote
+requested supports unconditionally. Any real part with an overhang (i.e.
+almost anything non-trivial — confirmed with a synthetic mushroom/overhang
+shape, not just the one real customer STL that surfaced this) crashed
+CuraEngine with heap corruption (`malloc(): unsorted double linked list
+corrupted`, `pure virtual method called`, `terminate called without an
+active exception`) instead of returning a price. The crash is subprocess-
+isolated (CuraEngine runs via `subprocess.run`), so it fails one request
+with a 500 rather than taking down the whole service — but it means
+**every quote for a part needing support material has been silently
+broken**, not a rare edge case.
+
+**Root cause, confirmed but not yet fixed**: `def_json_resolver.py`'s
+flatten/merge/reconstruct pipeline (the system PR #123 added to solve the
+earlier `roofing_layer_count` "missing setting" bug class) drops or
+mishandles Cura settings that use a computed `"value"` formula with no
+`"default_value"` fallback. Support-generation code paths reference far
+more of the deep setting tree than plain slicing does, so this bug class
+— present but rare in plain slicing — becomes near-guaranteed once
+supports are requested. **Reproduced identically against both CuraEngine
+5.5.0 and 5.9.0** (copied the old 5.5.0 binary + its runtime libs into the
+live container and ran the exact same command directly) — this rules out
+"wrong CuraEngine version" as the cause; it's our own flattening code.
+
+**A real fix was attempted and reverted** — swapping the vendored,
+apparently-deliberately-curated `resources/process/FDM/fdmprinter.def.json`
+for the complete, authentic upstream Cura file fixed the specific missing
+settings it was tested against (`brim_outside_only`), but introduced many
+*more* unresolved `"value"`-formula settings and broke plain (non-support)
+slicing too — confirmed as a regression, reverted immediately, normal
+slicing re-verified working on the rebuilt image. Do not attempt this
+swap again without first solving the underlying formula-resolution gap in
+`def_json_resolver.py` — the vendored file's apparent minimalism looks
+like an existing, deliberate workaround for the same limitation, not an
+oversight.
+
+**Stopgap shipped**: `supportEnabled` forced to `false` in
+`InlinePartCard.tsx` (`c171fcfe`). **Not yet fixed**: the actual
+`def_json_resolver.py` bug. Whoever picks this up next should:
+1. Reproduce with the synthetic mushroom-shape STL (a cylinder stem +
+   wide overhanging cap — trivial to regenerate via `trimesh`, any
+   watertight mesh with a real overhang triggers it, no need for a
+   customer's actual file).
+2. Instrument `generate_flattened_file()` to log every setting CuraEngine
+   warns about (`"JSON setting 'X' has no [default_]value!"`) across a
+   support-enabled run, and cross-reference against the real upstream
+   Cura source for what a correct `default_value` should be — likely a
+   batch fix (add explicit `default_value` overrides for the affected
+   settings in `base_fracktal_printer.def.json`, matching the existing
+   `roofing_layer_count` precedent), not a single-line fix.
+3. Re-enable `supportEnabled` in `InlinePartCard.tsx` only after a
+   support-enabled slice on a real overhang shape succeeds end-to-end,
+   verified live against the actual Docker image — not just unit tests.
+
+## ✅ P1-6 merged, 2026-08-08 (PR #117, third attempt)
+
+Aniket's third pass at P1-6 (#101 → #111 → #117) genuinely fixed both
+remaining issues: the IDOR ownership check now correctly resolves through
+`Customer.userId` (not comparing `Customer.id` to `User.id` directly,
+#111's mistake), and the test suite is real `unittest`, not the broken
+`pytest` setup. Found and fixed one more bug live during verification —
+`QuoteStatus.test.tsx` mocked a module (`lib/api-client`) that doesn't
+exist, failing `tsc -b` outright — pushed directly to the PR branch.
+**Verified live**: 81/81 backend tests (real DB), `tsc -b` clean, 21/21
+frontend tests. Merged. #101 and #111 closed as superseded — nothing left
+to carry over from either.
+
+## ✅ P1-1/P1-3 fixed and merged, 2026-08-08 (PR #110, single-slice architecture)
+
+The 3 issues found auditing PR #110's `/calculate` rewrite (double-
+slicing, `resolved_machine["name"]`-as-`printerId` mismatch, DFM
+orientation dropped before the priced slice) were taken on directly and
+fixed on top of #110's real, already-correct work (migration committed,
+DFM threshold 30 everywhere, CRIT-8/9 ownership checks, the unprompted
+`MachineMaterial` CRUD + admin page + 4 new material profiles — all of
+that shipped as-is).
+
+**The fix**: `/calculate` is now the single authoritative slice —
+it returns its own `geometry`/`slicer` stats alongside the price, so
+`InlinePartCard` no longer makes a separate pre-price `slicerAnalyze()`
+call. `resolvedMachine.slicerPrinterId`/`resolvedMaterial.slicerMaterialKey`
+replace the display-name fields for the real slicer call. Orientation is
+threaded from `appliedOrientation` into the one remaining
+`calculatePrice()` call.
+
+**Two more live bugs found verifying this end-to-end, both fixed**:
+- `pricing.py`'s own re-slice sent form fields `rotationX`/`rotationY`/
+  `rotationZ` — slicer-service's `/analyze` actually expects
+  `rotationXDeg`/`rotationYDeg`/`rotationZDeg`. FastAPI silently defaulted
+  the mismatched fields to `0.0`, meaning **rotation never reached the
+  backend's real slice at all**, independent of anything the frontend
+  sent. Confirmed live: two different rotations produced byte-identical
+  output before the fix, correctly diverged after (237s/24 layers vs
+  340s/42 layers for 45°/30°).
+- Machine auto-selection was reading `request.geometry.boundingBox` —
+  but `PriceRequest` has no `geometry` field under this PR's own request
+  shape. Live `AttributeError` on every real no-`machineId` customer
+  quote. Now reads the bbox from the `UploadedFile`'s own upload-time
+  analysis.
+
+Also recovered 9 `QuoteLineItem` columns + 1 FK that a migration recorded
+as applied but a flaky pooled connection had silently dropped (same
+failure mode as the earlier machine-identity migration this session).
+
+Verified live end-to-end against a real Docker-built slicer-service and
+the live dev DB. **Merged.**
+
+## ✅ Reeban's PR #112 fixed and merged, 2026-08-08 (as PR #123)
+
+The real blocker (`resolve_printer_profile()` only knowing family-level
+defaults, `julia_basic` 500ing) is resolved in Reeban's latest push —
+`profiles.py` now has full per-model resolution across all 18 real
+printer models, `.def.json` inheritance chains are flattened at slice
+time so CuraEngine never needs upstream-definition search paths, and the
+Docker build fetches CuraEngine directly from the Cura 5.9.0 AppImage
+instead of relying on a committed binary tree.
+
+Pushed as a fresh PR (**#123**, `#112` closed as superseded) rather than
+force-pushing over `slier-ops` — #112's diff deletes the entire committed
+`apps/slicer-service/bin/squashfs-root/` tree (180K+ lines), which timed
+out mid-checkout on the machine doing this merge. The old `bin/` and
+`profiles/definitions|extruders|materials|quality` trees were left in
+place rather than risk another slow mass deletion — harmless, unused now
+that `main.py` resolves every `printerId` through the new `resources/`
+tree; flagged as a followup cleanup, not blocking.
+
+**Bugs found and fixed while verifying live** (none caught by the
+branch's own 104 tests):
+- `def_json_resolver.py` hardcoded `/tmp` for flattened temp files —
+  broke on native Windows. Switched to `tempfile.gettempdir()`.
+- `main.py` raised a raw 500 instead of a clean 400 on an unknown
+  printerId/materialKey (the resolver calls ran before the try/except
+  block that handles slicing errors).
+- **Real pricing bug**: Twin Dragon 600 (the only real dual-extruder/IDEX
+  machine) reported `filamentGrams: 0` on every successful slice —
+  CuraEngine reports multi-extruder filament volume per-extruder
+  (`Filament (mm^3): 0` for extruder 0, `Filament 2: <real volume>` for
+  extruder 1, since the part printed entirely on the second extruder),
+  and `geometry.py`'s parser only ever read the first line. Any part
+  auto-routed to Twin Dragon 600 would have priced at ~zero material
+  cost. Fixed to sum every extruder's contribution (stdout log AND the
+  G-code header fallback, which is similarly comma-separated per
+  extruder) — 2 new regression tests added.
+
+Verified live: real Docker build (fetches the AppImage at build time),
+`julia_250`/`volterra_300_alf`/`twin_dragon_600` all slice correctly with
+real differentiated output, rotation confirmed reaching the slice, a bad
+printerId returns a clean 400, and a full `/pricing/calculate` against
+the live dev DB through this real build returns a real priced quote. 106
+slicer-service tests pass. **Merged** (PR #123).
+
+---
+
+## 🚨 Incident, 2026-08-07 — shared dev database fully reset
+
+**What happened**: at 09:56:54 UTC, `prisma migrate dev` hit a migration-
+history mismatch it couldn't reconcile and reset the entire shared dev
+database (project `zdnyqtsxmxregmbciire`) — every table, for the whole
+team. Confirmed via `_prisma_migrations` timestamps (all 5 pre-existing
+migrations "finished" within a 7-second window, the signature of a
+drop-and-replay reset, not organic day-by-day application) and every
+table showing `n_tup_ins: 0` since.
+
+**Who/why**: traced via git, not guesswork. The commit that triggered it
+(`f5ac0605`, PR #110, "fix-all the isuue on pr") pushed 7 minutes after
+the reset, under Sandhanam's GitHub push auth but with `git config
+user.name`/`user.email` never set on whatever machine ran it (`Author:
+Your Name <your.email@example.com>` — every commit in that fix series,
+not just one). Consistent story: a fresh environment fixing the "no
+migration file" review comment on PR #110, whose local migration history
+had nothing in common with the shared DB's real state — close to the
+worst-case setup for `migrate dev`'s reset-on-drift behavior.
+
+**What was actually lost vs. recoverable** (checked before assuming
+anything, not guessed):
+- `EngineSetting`/`ProcessParameter` (all pricing formula knobs, **all 6
+  process families including SLA/SLS/MJF/DLP/PolyJet/VacuumCasting**) —
+  **zero real loss**. These are checked-in Python constants
+  (`seed_config.py`, `process_models.py`'s `PROCESS_PARAMS`) that just
+  needed re-running.
+- `materials`/`machines`/`processes` (the real catalog) — genuinely
+  lost, no seed script existed for these before today. Rebuilt via the
+  new `seed_catalog.py` (see below) — physics/specs are real, pricing is
+  an explicit flagged placeholder pending Pavan/finance.
+- `users`/`orders`/`customers`/`projects` — almost certainly test data;
+  `ROADMAP.md`'s launch gate is still in progress, nothing indicates a
+  real paying customer ever went through this environment.
+
+**Recovery, this session**:
+1. `seed_config.py` re-run — 69 rows restored (14 EngineSetting, 48
+   ProcessParameter across all 6 families, 5 DfmRule, 2
+   PostProcessingCharge).
+2. New `apps/backend/seed_catalog.py` (companion script, same idempotent
+   philosophy): 13 real materials with density/print-temp physics parsed
+   directly from our own vendored `.xml.fdm_material` files, the FDM
+   `Process` row, 3 real `Machine` rows (see below), `PrecisionOption`
+   multipliers pulled from the restored `EngineSetting` values (not
+   invented), standard `InfillOption` tiers. `Material.pricePerGram`/
+   `Machine.costPerHour` are explicit placeholders (₹3.5/g, ₹100/hr,
+   matching `seed_config.py`'s own existing fallback constants) — run
+   `seed_catalog.py --check-placeholders` any time to list every row
+   still needing a real number.
+3. **Action for Pavan/finance**: real per-material rates and per-machine
+   shop costs. Nothing in this repo (code, docs, or Fracktory-5) has ever
+   had these numbers — they only ever lived in the now-reset DB, entered
+   by hand. Floor-team sign-off on the placeholder list is the right next
+   step, not a guess from me.
+4. **Process fix worth the whole team knowing about**: this is the
+   second time (see H2 in the CRITICAL section below for the first) that
+   treating one shared Supabase instance as if it were each engineer's
+   own local dev DB has caused real damage. Worth a real per-developer DB
+   isolation story, or at minimum a guard that refuses `migrate dev`
+   against a URL matching the team's known shared host.
+
+## ✅ Also shipped this session (2026-08-07 evening)
+
+- **PR #118 (merged)**: real 3-tier machine catalog (Julia 250, Volterra
+  300 ALF, Twin Dragon 600 — real specs pulled live from
+  `FracktalWorks/Fracktory-5` @ `Fracktory-5.9`, corrects Twin Dragon
+  600's build volume to 700×600×400) + `machine_selection.py`, a new
+  build-volume/material-temperature-aware auto-selection module wired
+  into `pricing.py`'s `/calculate` whenever `machineId` isn't supplied
+  (the real customer-flow case today — no machine picker exists).
+  Additive only: doesn't touch the real slice-time `printerId`, which
+  stays blocked on Reeban's B0.5/B0.6 reconciliation (see his section).
+  13/13 new tests, 93/93 full suite, verified live against the real
+  restored DB (small PLA → Julia 250, CF-Nylon → Volterra 300 ALF,
+  oversized part → Twin Dragon 600, impossible size → explicit no-match).
+- **PR #119 (merged)**: found while checking whether the customer
+  material dropdown actually reaches the real slice — it mostly did, but
+  `InlinePartCard.tsx`'s two materialKey-sending calls sent the
+  material's **display name**, not its real slicer key. Silently
+  resolved to PLA physics for any material whose name didn't already
+  match its key — concretely broken for 3 of the 13 just-reseeded
+  materials ("Carbon Fiber"→cf-nylon, "TPU 85A"/"TPU 95A"→tpu85a/tpu95a).
+  Root cause: `Material.slicerMaterialKey` was never threaded through
+  `adminStore.ts`'s materials fetch, which maps the API response to a
+  fixed field allowlist. Fixed the whole chain.
+
+---
 
 **✅ Merged, 2026-08-07**: **#102, #103, #104 (critical auth fix), #105,
 #107 (P1-8 tests), #113** (midday), and **#109 (P1-7 storage, afternoon)**
@@ -295,36 +540,36 @@ previously tracked anywhere in this doc or CLAUDE.md:
       (needs a restart), so re-check this actually blocks the request
       once deployed, don't merge on faith alone given the severity.
 
-**🚨 Found 2026-08-06, NOT yet fixed — needs a priority call, flagged
-rather than patched unilaterally since some of these touch the same
-guest-checkout trust boundary CRIT-2/CRIT-4 deliberately preserved
-(breaking that would be its own regression):**
+**Found 2026-08-06 — all four now fixed. CRIT-8/9 were fixed as part of
+PR #110 (verified live during this session's #110 merge work); CRIT-10/11
+were still genuinely open and were fixed + verified live 2026-08-08
+during pre-handoff flow testing (both had zero auth/ownership check at
+all — confirmed by direct code read, not assumed from the original
+finding):**
 
-- [ ] **CRIT-8 (BE).** `POST /api/customers/checkout`
-      (`customer.py:307-353`) — when `body.orderId` is supplied, the
-      route fetches the existing order and reassigns its `customerId` to
-      whoever's email is in the request body, with **no check that the
-      caller owns that order**. Anyone who learns/guesses another
-      customer's `orderId` can hijack it — reassign it to themselves,
-      flip its status, control delivery/payment fields — while the
-      original customer's line items ride along.
-- [ ] **CRIT-9 (BE).** `POST /api/customers/confirm-order`
-      (`customer.py:137-190`) — no auth dependency at all, yet accepts a
-      client-supplied `body.userId` and links the new order to that
-      user's account if it exists. Anyone who obtains a victim's `userId`
-      (leaks easily — `GET /me`, referral links, support tickets) can
-      inject arbitrary confirmed orders into that victim's order history.
-- [ ] **CRIT-10 (BE).** `DELETE
-      /api/customers/orders/{order_id}/items/{item_id}`
-      (`customer.py:644-703`) — no auth, no ownership check. Anyone who
-      knows an orderId+itemId (both guessable off the next item) can
-      delete line items from any order.
-- [ ] **CRIT-11 (BE).** `GET /api/customers/orders/{order_id}`
-      (`customer.py:615-637`) — no auth, no ownership check, returns full
-      customer PII (name/email/phone) plus order contents to anyone with
-      a valid order UUID. Inconsistent with its own neighbor,
-      `list_orders` (`/orders/all`), which does correctly scope by
-      role/ownership per CRIT-2's 2026-08-01 fix — this one was missed.
+- [x] **CRIT-8 (BE).** ✅ Fixed (PR #110). `POST /api/customers/checkout`
+      now checks `existing_order.userId` against `current_user` before
+      allowing a caller to attach to / modify an existing order (see the
+      explicit `# Check existing order ownership (CRIT-8)` comment at the
+      top of `place_order`).
+- [x] **CRIT-9 (BE).** ✅ Fixed (PR #110). `POST /api/customers/confirm-order`
+      now requires `current_user` and rejects `current_user.id != body.userId`
+      for a customer-role caller before linking an order to that
+      `userId`.
+- [x] **CRIT-10 (BE).** ✅ Fixed 2026-08-08. `DELETE
+      /api/customers/orders/{order_id}/items/{item_id}` now applies the
+      same rule as CRIT-8/9: a guest order (no `userId`) stays reachable
+      by UUID alone; an order linked to a registered user requires that
+      user or staff. Verified live: anonymous 403, a different logged-in
+      customer 403, the owner 200.
+- [x] **CRIT-11 (BE).** ✅ Fixed 2026-08-08. `GET
+      /api/customers/orders/{order_id}` — same rule, same live
+      verification. Also found + fixed a real regression this introduced:
+      `CheckoutPage.tsx`/`OrderPage.tsx` fetch orders via a raw `axios`
+      call with no `Authorization` header at all, so a logged-in customer
+      viewing their own (now correctly `userId`-linked, per CRIT-9) order
+      would have been locked out by this exact fix — both now send
+      `getAuthHeaders()`.
 
 Fixing CRIT-9/10/11 cleanly likely means adding real ownership checks
 (compare against `get_current_user_optional` + the `ids=` guest-session
@@ -914,6 +1159,20 @@ before any real cutover. The restructuring and per-material/per-nozzle
 resolution work itself doesn't need a redo. Happy to pair on the wiring
 specifically if useful.
 
+**✅ Resolved, 2026-08-08 — see "Reeban's PR #112 fixed and merged" above.**
+The B0.5/B0.6 catalog decision got made (with Pavan's explicit sign-off on
+"staff-level" judgment calls): `julia_basic` retired as the default
+printerId in favor of `julia_250` (confirmed via real Fracktory-5.9 data —
+`julia_basic` never had an upstream counterpart at all), real
+`julia_250`/`volterra_300_alf`/`twin_dragon_600` machine rows seeded with
+real build volumes/temps, and `resolve_printer_profile()`'s per-model gap
+(item 1 below) is now fixed on the merged branch — every real Machine
+catalog id resolves to its own real `.def.json`, not a family default.
+Item 1 below is kept for its historical material-list questions (still
+open — #2 in that item, the `abs+`/`cf-abs`/etc. material coverage
+question, was not part of this pass), but the printer-catalog blocker
+itself is closed.
+
 1. **Vendored data reconciliation against Fracktory-5** (`B0.5/B0.6`,
    backend). Reconcile our vendored printer/material data against the real
    `Fracktory-5` source repo. Read `.claude/skills/slicer-service/SKILL.md`
@@ -977,41 +1236,46 @@ specifically if useful.
 
 ## 👤 Sandhanam (@SandhanamK)
 
-**P1-1 + P1-3 — PR #110 open, got a REQUEST CHANGES review 2026-08-07.**
-The core approach is right — `quoteLineId`-based server-persisted
-validation (no more trusting client `unitPrice`/`totalPrice`), once-only
-quote consumption, expiry checking, and a real server-side DFM threshold
-check. Five things need fixing before merge, in priority order:
-1. **No migration file** for the `schema.prisma` change (9 new
-   `QuoteLineItem` fields + a new `OrderItem.quoteLineId` relation) —
-   this is the exact same shape as the H2 near-miss (`CLAUDE.md`/P0-1
-   exists specifically because of that incident). Please confirm how
-   this was applied to the dev DB and commit the real migration.
-2. **DFM threshold defaults to 50, not 30.** `DFM_MIN_SCORE` isn't
-   seeded anywhere (confirmed via grep), so the new gate always falls
-   back to its hardcoded `50.0` default — every other gate in the app
-   (`projects.py`, `CustomerHomePage.tsx`, `InlinePartCard.tsx`) uses
-   **30**, the actual product decision from 2026-08-04. As shipped, a
-   part scoring 30-49 passes every UI check and then gets hard-rejected
-   at `confirm-order`.
-3. **CRIT-9** (client-supplied `body.userId` trusted with zero identity
-   check, `confirm_order`) and **4. CRIT-8** (order-hijack via
-   `checkout`'s `body.orderId`, `place_order`) are both still open in
-   the exact functions this PR modifies — see the CRITICAL section
-   below for detail. Since this PR is specifically about making the
-   confirm-order trust boundary real, this is the natural place to
-   close them, not a separate ticket.
-5. **Stray debug files committed**: `apps/backend/query.py`,
-   `test_prisma.py` (ad-hoc local DB-probing scripts, not real tests),
-   and `pricing.py.patch` (a raw `.patch` file, not source) — please
-   remove before merge.
+**P1-1 + P1-3 — PR #110, re-reviewed 2026-08-08. All 5 original issues
+are genuinely fixed** — migration file committed and reconciled against
+the live DB, DFM threshold is 30 everywhere now, CRIT-8 and CRIT-9 both
+closed with real ownership checks, stray debug files removed. Also real,
+unprompted bonus work: 4 new material profiles (PA6/PEEK/ULTEM/
+ULTEM-9085 — closes your own D2 gap) and full `MachineMaterial` CRUD +
+a new `AdminMachineMaterials.tsx` page (closes your own C2 gap). Good
+work — genuinely thorough.
 
-Full review with code excerpts is on the PR itself. This stays your #1
-item, ahead of everything below. §4 (blocked on Pavan regardless) and §5
-(not launch-blocking) are deprioritized to make room — not dropped, just
-after P1-1/P1-3. §3 (DfmRule/charges wiring) is real and unblocked but is
-Phase 2 polish, not the launch gate — your call whether to fit it in
-alongside P1-1/P1-3 or after.
+**But a bigger, new issue turned up underneath, in the same push that
+triggered the DB reset incident**: `/pricing/calculate`'s entire request
+contract got rewritten (`{geometry, slicer, config}` →
+`{uploadedFileId, config, dfmMeasurements}`, server does its own slice +
+DFM pass now, returns a `quoteLineId`). Genuinely the right direction —
+real server-authoritative pricing, matches P1-1's actual goal, and the
+frontend was updated to match, not a half-finished oversight. Three real
+problems in it though:
+1. The part now gets sliced twice — frontend still slices directly for
+   the live preview, then `/calculate` does its own independent re-slice
+   server-side. The visible preview no longer determines the price.
+2. The server-side re-slice sends `resolved_machine["name"]` straight
+   through as `printerId` — but the still-live `profiles/definitions/`
+   tree only has old-naming files. The new real machine names ("Julia
+   250", "Volterra 300 ALF") don't match anything there, so those two
+   would 500 on the slicer call.
+3. The customer's applied DFM orientation never reaches the new
+   `calculatePrice()` call at all, even though `JobConfig` now has
+   rotation fields ready for it — silently reintroduces the
+   "orientation never reaches the real price" bug from earlier this
+   week, in a new form.
+
+Full detail + a suggested resolution (stop double-slicing — let the
+backend's one slice be authoritative, which also makes the
+orientation-drop problem disappear structurally, not just patch around
+it) is on the PR. This is the biggest, most important thing open right
+now — worth a real conversation, not another silent pass. §4 (blocked on
+Pavan regardless) and §5 (not launch-blocking) stay deprioritized. §3
+(DfmRule/charges wiring) — you've actually already started this
+(`evaluate_dfm_policy` wiring is in the same PR) — keep going once the
+slicing-contract question above is resolved.
 
 **Everything below this is yours, in the order it was before.** §1 is a
 10-minute check-in, do it first. §2 is done (see below). Everything else
@@ -1122,36 +1386,19 @@ needed yet.
 
 ## 👤 Aniket (@aniketmukherjee-jpg)
 
-**P1-6 · Quote lifecycle end-to-end** (`BE+FE`, 4d — see Phase 1 in
-UNASSIGNED above). **PR #101 got REQUEST CHANGES (2026-08-06); you
-opened a fix PR, #111, same day — good, real progress, but 2 of 3 things
-still need work (reviewed 2026-08-07):**
-- ✅ **Fixed**: `statusActorId`/`statusUpdatedAt` now correctly set from
-  `current_user.get("sub")` on both `/send` and `/status`.
-- ⚠️ **Ownership check closes the IDOR but also blocks every real
-  customer.** `item.customerId` is a `QuoteLineItem` → `Customer.id` FK;
-  the JWT's `sub` is a `User.id` — different tables, different PKs, will
-  never match even for the legitimate owner. Needs to resolve through
-  `Customer.userId` instead: fetch the `Customer` row by `item.customerId`
-  and compare *its* `userId` to `current_user.get("sub")`. (The
-  `project.customerId` fallback is also dead code — `Project` has no
-  `customerId` field, only `userId`.)
-- ⚠️ **Test still can't run** — verified live,
-  `ModuleNotFoundError: No module named 'pytest'`. The `pyproject.toml`
-  addition used `[tool.poetry.dev-dependencies]`, which `uv` (this
-  project's actual package manager) doesn't read at all — it's silently
-  inert. Simplest fix: drop `pytest` entirely and rewrite the test as
-  `unittest.IsolatedAsyncioTestCase` — `test_routes_integration.py`
-  (Naveen's PR #107, merged-ready, landed the same morning) is a working
-  example of exactly this shape (`httpx.AsyncClient` + `ASGITransport`,
-  no pytest) to copy from.
-
-Both backend (`quotes.py` — `/send`, `/status`, the `QuoteStatus` enum
-migration) and frontend (`InternalQuoteDetail.tsx`, `api.ts`) landed in
-the original PR despite the description framing them as separate
-branches. Fix the ownership-check ID mismatch first — that's the one
-that actually matters for launch; the test fix is quick once you drop
-pytest.
+**P1-6 · Quote lifecycle end-to-end — ✅ done, merged 2026-08-08 (PR
+#117, third attempt).** #101 → #111 → #117: both remaining issues from
+#111's review are genuinely fixed this time — the ownership check
+correctly resolves through `Customer.userId` (not comparing `Customer.id`
+to `User.id` directly), and the test suite is real `unittest`, not the
+broken `pytest`/`_generate_mock_jwt` setup. One more bug found and fixed
+live during verification (pushed directly to the PR branch, not sent
+back for another round): `QuoteStatus.test.tsx` mocked
+`'../lib/api-client'`, a module that doesn't exist in this codebase —
+failed `tsc -b` outright. Fixed by mocking `axios.create()` itself via
+`vi.hoisted()`. Verified: 81/81 backend tests against the real DB,
+`tsc -b` clean, 21/21 frontend tests. #101 and #111 closed as superseded.
+Nothing queued behind this — good work getting it fully closed out.
 
 1. **Walk the full customer journey live** (`A1.3/A1.4/A1.6/A1.7`) — ✅
    **A1.3/A1.4/A1.6 done, per your own PR #76 evidence, extracted and

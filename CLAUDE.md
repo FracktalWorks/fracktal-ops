@@ -117,11 +117,29 @@ is what it points at.
   and part splitting.
 - `docs/PRICING-ENGINE-SPEC.md` — the 8-term universal cost skeleton, per-process
   models for FDM/SLA/DLP/SLS/MJF/DMLS, the 6-level config resolution chain, the
-  admin console structure (one tab per technology), and the DFM gate. **Note:**
-  this session's per-process schema work (`ProcessFamily` enum: fdm/sla/dlp/sls/
-  mjf/polyjet/vacuum_casting) predates this spec and does not yet match it
-  (no DMLS, no `Machine`/`MachineMaterial`, no `resolvedFrom` provenance) —
-  reconciliation against this spec is the next open item, see backlog below.
+  admin console structure (one tab per technology), and the DFM gate.
+  **Reconciliation status, checked directly against schema.prisma + the
+  actual admin routes, 2026-08-08** (see `docs/tracks/TRACK-A-PLATFORM.md`'s
+  A2-1 ticket for the same list, kept in sync): `Machine`/`MachineMaterial`
+  exist now (full CRUD, PR #110) — closes part of the original gap. Still
+  genuinely missing: no DMLS process family; no `ParameterSet` (today's
+  `PrecisionOption` is a flat, non-technology-scoped stand-in — one global
+  precision list shared across every process, not per-process quality
+  tiers); no `PostProcessingStep` (only `PostProcessingCharge`, the
+  one-off-charge catalogue); no `CustomerPricingAgreement` (no negotiated
+  per-customer margin/discount/terms); no `EngineConfigAudit` (admin config
+  edits carry no actor/before-after — `EngineSetting.updatedAt` exists but
+  nothing records *who* or *what changed from*, the exact gap
+  `docs/contracts/admin-config.md` §7 calls "non-negotiable once more than
+  one person can change pricing"); no `MachineMaterialCalibration`. The
+  precedence chain itself is real but partial: `pricing_engine.py` resolves
+  material-override → machine/process → global (3 of the spec's 6 levels)
+  as inline checks, not a single named `resolve()` — the "quote-line
+  override" and "customer agreement" levels have no schema or code at all.
+  Config *writes* are also still per-field (`PATCH /settings/{key}`, one
+  value at a time) — none of `admin-config.md` §2's staged/atomic
+  `preview`→`apply` flow exists. This is a real, working Phase-1 CRUD
+  layer, not yet the Phase-2/3 console the contract specifies.
 - `docs/UX-SPEC.md` — wireframes + interaction specs for all three portals,
   including how admins change pricing/machines/processes.
 - `docs/ROADMAP.md` — phased work plan (P0 foundation → P1 launch gate → P2
@@ -440,10 +458,15 @@ re-running everything, including auto-orient, on every toggle).
 - Internal portal: read-only display of the pre-computed score/verdict
   (badge, a fail-filter, quote-builder routing for flagged leads) — no live
   DFM call, nothing internal is gated by it.
-- `dfm_policy.py`'s pass/warn/surcharge/consult/block pricing-gate logic is
-  scaffolding only — its own docstring says wiring it into
-  `/pricing/calculate` is unscheduled, and it's exercised only by its own
-  unit test. `pricing.py` has zero DFM references today.
+- ✅ **Wired 2026-08-08** (PR #110). `dfm_policy.py`'s pass/warn/surcharge/
+  consult/block pricing-gate logic is now called from `/pricing/calculate`
+  when the caller supplies `dfmMeasurements`, and the resulting
+  `PostProcessingCharge` rows are genuinely summed into the returned price
+  (`pricing_engine.py`'s "DFM Surcharges" block) — not just computed and
+  discarded. `InlinePartCard.tsx` sends real `overhang`/`thin_wall`/
+  `manifold` values from the client-side DFM check; `support_burn`/
+  `oversize` are still hardcoded placeholders (`0`/`false`), not real
+  measurements — a real gap, just a narrower one than "nothing is wired."
 
 Test suite grew from 46 → 58 (`apps/dfm/test_dfm.py`) across this pass, all
 regression-tested against the exact reported bug shape, not just synthetic

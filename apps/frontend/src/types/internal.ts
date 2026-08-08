@@ -33,10 +33,8 @@ export interface InternalJobItemConfig {
 
 // Internal pricing with overrides
 export interface InternalPricing {
-  /** Flat margin amount used by newer internal UI; margin_price kept for the pricing-engine shape */
-  margin?: number;
+  quoteLineId?: string;
   calculatedPrice: number;
-  overridePrice?: number;
   finalPrice: number;
   breakdown: {
     material_cost: number;
@@ -161,6 +159,16 @@ export interface MachineOption {
   /** FK to the Process row this machine belongs to (H2) */
   processId: string;
   isAvailable: boolean;
+}
+
+export interface MachineMaterial {
+  id: string;
+  machineId: string;
+  materialId: string;
+  costPerHourOverride: number | null;
+  isActive: boolean;
+  machine?: { id: string; name: string };
+  material?: { id: string; name: string };
 }
 
 // Process option (internal only)

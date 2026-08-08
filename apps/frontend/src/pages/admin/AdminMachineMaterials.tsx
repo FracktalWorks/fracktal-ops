@@ -1,0 +1,197 @@
+import { useState } from 'react';
+import { useAdminStore } from '@/store/adminStore';
+import { Plus, Pencil, Trash2, Settings } from 'lucide-react';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
+import { PageHeader } from '@/components/shared/PageHeader';
+import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
+import type { MachineMaterial } from '@/types/internal';
+
+export default function AdminMachineMaterials() {
+  const { machineMaterials, machines, materials, addMachineMaterial, updateMachineMaterial, deleteMachineMaterial } = useAdminStore();
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
+  const [selectedMapping, setSelectedMapping] = useState<MachineMaterial | null>(null);
+
+  // Form state
+  const [machineId, setMachineId] = useState('');
+  const [materialId, setMaterialId] = useState('');
+  const [costPerHourOverride, setCostPerHourOverride] = useState('');
+  const [isActive, setIsActive] = useState(true);
+
+  const openAddModal = () => {
+    setMachineId(machines[0]?.id || '');
+    setMaterialId(materials[0]?.id || '');
+    setCostPerHourOverride('');
+    setIsActive(true);
+    setModalMode('add');
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (mapping: MachineMaterial) => {
+    setSelectedMapping(mapping);
+    setMachineId(mapping.machineId);
+    setMaterialId(mapping.materialId);
+    setCostPerHourOverride(mapping.costPerHourOverride !== null ? mapping.costPerHourOverride.toString() : '');
+    setIsActive(mapping.isActive);
+    setModalMode('edit');
+    setIsModalOpen(true);
+  };
+
+  const handleSave = async () => {
+    try {
+      const overrideVal = costPerHourOverride.trim() ? parseFloat(costPerHourOverride) : null;
+      if (modalMode === 'add') {
+        await addMachineMaterial({
+          machineId,
+          materialId,
+          costPerHourOverride: overrideVal,
+          isActive,
+        });
+      } else if (selectedMapping) {
+        await updateMachineMaterial(selectedMapping.id, {
+          costPerHourOverride: overrideVal,
+          isActive,
+        });
+      }
+      setIsModalOpen(false);
+    } catch (err: any) {
+      alert("Failed to save mapping: " + (err?.response?.data?.detail || err.message));
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (confirm("Are you sure you want to delete this override?")) {
+      await deleteMachineMaterial(id);
+    }
+  };
+
+  const columns: DataTableColumn<MachineMaterial>[] = [
+    {
+      key: 'machine',
+      header: 'Machine',
+      render: (row) => row.machine?.name || machines.find(m => m.id === row.machineId)?.name || 'Unknown',
+    },
+    {
+      key: 'material',
+      header: 'Material',
+      render: (row) => row.material?.name || materials.find(m => m.id === row.materialId)?.name || 'Unknown',
+    },
+    {
+      key: 'costPerHourOverride',
+      header: 'Cost Per Hour Override (₹)',
+      render: (row) => row.costPerHourOverride !== null ? `₹${row.costPerHourOverride}/hr` : 'None',
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (row) => (
+        <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${row.isActive ? 'bg-emerald-500/10 text-emerald-500' : 'bg-destructive/10 text-destructive'}`}>
+          {row.isActive ? 'Active' : 'Inactive'}
+        </span>
+      ),
+    },
+    {
+      key: 'actions',
+      header: 'Actions',
+      render: (row) => (
+        <div className="flex items-center gap-2">
+          <button onClick={() => openEditModal(row)} className="p-1 text-muted-foreground hover:text-foreground transition-colors" title="Edit Override">
+            <Pencil className="h-4 w-4" />
+          </button>
+          <button onClick={() => handleDelete(row.id)} className="p-1 text-muted-foreground hover:text-destructive transition-colors" title="Delete Override">
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-6 max-w-[1200px] mx-auto animate-in">
+      <PageHeader
+        icon={Settings}
+        title="Machine-Material Overrides"
+        subtitle="Configure specific cost per hour overrides when a material is run on a specific machine."
+        actions={
+          <button onClick={openAddModal} className="btn-primary">
+            <Plus className="h-4 w-4" />
+            Add Override
+          </button>
+        }
+      />
+
+      <DataTable data={machineMaterials} columns={columns} emptyMessage="No machine-material overrides configured." getRowKey={(row) => row.id} />
+
+      <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{modalMode === 'add' ? 'Add Machine-Material Override' : 'Edit Override'}</DialogTitle>
+          </DialogHeader>
+
+          <div className="grid gap-4 py-4">
+            <div className="grid gap-2">
+              <label className="text-sm font-medium">Machine</label>
+              <select
+                value={machineId}
+                onChange={(e) => setMachineId(e.target.value)}
+                className="input-field bg-background"
+                disabled={modalMode === 'edit'}
+              >
+                <option value="" disabled>Select Machine</option>
+                {machines.map((m) => (
+                  <option key={m.id} value={m.id}>{m.name} ({m.model})</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid gap-2">
+              <label className="text-sm font-medium">Material</label>
+              <select
+                value={materialId}
+                onChange={(e) => setMaterialId(e.target.value)}
+                className="input-field bg-background"
+                disabled={modalMode === 'edit'}
+              >
+                <option value="" disabled>Select Material</option>
+                {materials.map((m) => (
+                  <option key={m.id} value={m.id}>{m.name}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid gap-2">
+              <label className="text-sm font-medium">Cost Per Hour Override (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={costPerHourOverride}
+                onChange={(e) => setCostPerHourOverride(e.target.value)}
+                className="input-field"
+                placeholder="Leave blank for none"
+              />
+              <p className="text-xs text-muted-foreground">If set, this cost/hour will override the machine's base cost when this material is used.</p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                id="isActive"
+                checked={isActive}
+                onChange={(e) => setIsActive(e.target.checked)}
+                className="rounded border-input bg-background text-primary"
+              />
+              <label htmlFor="isActive" className="text-sm font-medium cursor-pointer">
+                Active
+              </label>
+            </div>
+          </div>
+
+          <DialogFooter>
+            <button onClick={() => setIsModalOpen(false)} className="btn-secondary">Cancel</button>
+            <button onClick={handleSave} className="btn-primary" disabled={!machineId || !materialId}>Save Override</button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

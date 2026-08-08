@@ -12,6 +12,7 @@ Integrates:
 - Strict Global vs Extruder CLI Scoping Order (Skill Rules)
 """
 
+import logging
 import os
 import shlex
 from dataclasses import dataclass, field
@@ -34,6 +35,9 @@ from material_quality import (
     resolve_fracktal_material_quality,
     resolve_fracktal_material,
 )
+from def_json_resolver import generate_flattened_file
+
+logger = logging.getLogger("uvicorn")
 
 
 def calculate_infill_line_distance(infill_percent: float, nozzle_size_mm: float) -> float:
@@ -84,6 +88,7 @@ class GeneratedCuraCommand:
     resolved_layer_height_mm: float
     resolved_initial_layer_height_mm: float
     infill_line_distance: float
+    temp_files: List[str] = field(default_factory=list)
 
 
 def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
@@ -149,6 +154,42 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         nozzle_size_mm=resolved_nozzle,
     )
 
+    # 6.5. Generate Flattened Definition Files
+    #      Python resolves the full inheritance chain and writes self-contained
+    #      temp .def.json files so CuraEngine's headless loader never needs to
+    #      search for upstream definitions.
+    temp_files: List[str] = []
+    try:
+        # Printer definition — independent chain
+        flat_printer_path = generate_flattened_file(
+            start_def_path=setup.machine_definition_path,
+            label=f"printer_{setup.printer_model}",
+            nozzle_size_mm=resolved_nozzle,
+        )
+        temp_files.append(flat_printer_path)
+        logger.info("Flattened printer def: %s -> %s", setup.machine_definition_path, flat_printer_path)
+
+        # Extruder definitions — independent chain per extruder train with printer fallback
+        flat_extruder_paths: List[str] = []
+        for extruder in setup.extruders:
+            flat_ext_path = generate_flattened_file(
+                start_def_path=extruder.definition_path,
+                label=f"extruder_{extruder.position}",
+                printer_def_path=setup.machine_definition_path,
+                nozzle_size_mm=extruder.nozzle_size_mm,
+            )
+            temp_files.append(flat_ext_path)
+            flat_extruder_paths.append(flat_ext_path)
+            logger.info("Flattened extruder def [%d]: %s -> %s", extruder.position, extruder.definition_path, flat_ext_path)
+    except Exception:
+        # If flattening fails, clean up any temp files already created
+        for tmp in temp_files:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
+
     # 7. Assemble Command Tokens with Strict Scoping
     cmd: List[str] = [
         config.cura_engine_bin,
@@ -157,24 +198,26 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         "-p",
     ]
 
-    # --- Machine Definition ---
-    cmd += ["-j", setup.machine_definition_path]
+    # --- Machine Definition (flattened, self-contained) ---
+    cmd += ["-j", flat_printer_path]
 
     # --- CRITICAL SCOPING RULE: Global settings MUST precede any -e flags ---
     cmd += [
         "-s", f"layer_height={resolved_layer_h}",
         "-s", f"layer_height_0={resolved_initial_layer_h}",
         "-s", f"material_bed_temperature={effective_bed_temp}",
+        "-s", "roofing_layer_count=1",
     ]
 
-    # --- Extruder Trains Scope ---
-    for extruder in setup.extruders:
+    # --- Extruder Trains Scope (flattened, self-contained) ---
+    for idx, extruder in enumerate(setup.extruders):
         pos_flag = f"-e{extruder.position}"
         cmd += [
-            pos_flag, "-j", extruder.definition_path,
+            pos_flag, "-j", flat_extruder_paths[idx],
             pos_flag, "-s", f"machine_nozzle_size={extruder.nozzle_size_mm}",
             pos_flag, "-s", f"line_width={extruder.nozzle_size_mm}",
             pos_flag, "-s", f"material_print_temperature={effective_print_temp}",
+            pos_flag, "-s", "roofing_layer_count=1",
         ]
 
     # --- Global Quality Profile Values ---
@@ -195,7 +238,15 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
 
     # --- Support Settings ---
     if config.support_enabled:
-        cmd += ["-s", "support_enable=True"]
+        # CuraEngine's boolean settings expect lowercase "true"/"false"
+        # (standard Cura JSON convention) — the Python-capitalized "True"
+        # here reproduced a real CuraEngine crash live (2026-08-08):
+        # "malloc(): unsorted double linked list corrupted" on a real STL
+        # (laptop-stand.stl) with supports enabled, hardened into an
+        # actual memory-corruption crash by whatever CuraEngine's support-
+        # generation code does when it fails to parse this setting as the
+        # boolean it expects.
+        cmd += ["-s", "support_enable=true"]
         if config.support_angle is not None:
             cmd += ["-s", f"support_angle={config.support_angle}"]
 
@@ -230,4 +281,5 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         resolved_layer_height_mm=resolved_layer_h,
         resolved_initial_layer_height_mm=resolved_initial_layer_h,
         infill_line_distance=infill_distance,
+        temp_files=temp_files,
     )

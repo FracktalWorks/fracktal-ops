@@ -85,7 +85,9 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   const volumeCm3 = file.volumeMm3 / 1000;
   const infillVolume = volumeCm3 * (config.infillPercent / 100) * 0.8;
   const shellVolume = volumeCm3 * 0.15;
-  const supportVolume = file.slicer?.supportVolumeMm3 ? (file.slicer.supportVolumeMm3 / 1000) : (config.supportType !== 'none' ? volumeCm3 * 0.1 : 0);
+  const supportVolume = file.slicer?.supportVolumeMm3 !== undefined 
+    ? (file.slicer.supportVolumeMm3 / 1000) 
+    : (config.supportType !== 'none' ? volumeCm3 * 0.1 : 0);
   
   const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
   const density = material?.density ?? 1.24;
@@ -93,12 +95,12 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   const estimatedMassGrams = Math.round((infillVolume + shellVolume + supportVolume) * density);
 
   return {
-    printTimeSeconds: file.slicer?.printTimeSeconds || Math.round(volumeCm3 * 180 + 1800),
-    filamentGrams: file.slicer?.filamentGrams || estimatedMassGrams,
-    filamentMeters: file.slicer?.filamentMeters || Math.round((infillVolume + shellVolume + supportVolume) * 0.4),
-    massGrams: file.slicer?.massGrams || estimatedMassGrams,
-    layers: file.slicer?.layers || Math.round(file.boundingBox[2] / (config.precisionId === '1' ? 0.3 : config.precisionId === '2' ? 0.2 : 0.1)),
-    supportVolumeMm3: file.slicer?.supportVolumeMm3 || Math.round(supportVolume * 1000),
+    printTimeSeconds: file.slicer?.printTimeSeconds ?? Math.round(volumeCm3 * 180 + 1800),
+    filamentGrams: file.slicer?.filamentGrams ?? estimatedMassGrams,
+    filamentMeters: file.slicer?.filamentMeters ?? Math.round((infillVolume + shellVolume + supportVolume) * 0.4),
+    massGrams: file.slicer?.massGrams ?? estimatedMassGrams,
+    layers: file.slicer?.layers ?? Math.round(file.boundingBox[2] / (config.precisionId === '1' ? 0.3 : config.precisionId === '2' ? 0.2 : 0.1)),
+    supportVolumeMm3: file.slicer?.supportVolumeMm3 ?? Math.round(supportVolume * 1000),
     infillVolumeMm3: Math.round(infillVolume * 1000),
     shellVolumeMm3: Math.round(shellVolume * 1000),
   };
@@ -124,14 +126,7 @@ const calculateRealInternalPricing = async (
   slicerOutput: SlicerOutput
 ): Promise<InternalPricing> => {
   const result = await calculatePrice({
-    geometry: {
-      volumeMm3: file.volumeMm3,
-      surfaceAreaMm2: file.surfaceAreaMm2,
-      boundingBox: file.boundingBox,
-      triangleCount: file.triangleCount,
-      isManifold: file.isManifold,
-    },
-    slicer: slicerOutput,
+    uploadedFileId: file.url || file.name,
     config: {
       materialId: config.materialId,
       infillPercent: config.infillPercent,
@@ -143,6 +138,7 @@ const calculateRealInternalPricing = async (
   });
 
   return {
+    quoteLineId: result.quoteLineId,
     calculatedPrice: Math.round(result.unit_price),
     finalPrice: Math.round(result.total_price),
     breakdown: {
@@ -579,7 +575,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         const total = afterDiscount + tax;
         
         const totalMargin = currentInternalQuote.items.reduce(
-          (sum, item) => sum + item.pricing.margin,
+          (sum, item) => sum + item.pricing.margin_price,
           0
         );
         const marginPercent = subtotal > 0 ? (totalMargin / subtotal) * 100 : 0;

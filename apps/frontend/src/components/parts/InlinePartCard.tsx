@@ -24,7 +24,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
-import { analyzeFile as slicerAnalyze, uploadFiles, calculatePrice } from '@/lib/api';
+import { uploadFiles, calculatePrice } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
@@ -76,7 +76,7 @@ export interface InlinePartCardProps {
   // Configuration
   materialId: string;
   materialName: string;
-  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number }>;
+  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number; slicerMaterialKey?: string }>;
   color: string;
   colors: string[];
   infillPercent: number;
@@ -290,7 +290,10 @@ export function InlinePartCard({
       // absent, so passing materialKey and omitting thinWallLimit/
       // overhangThreshold here is what actually turns the resolution on —
       // passing both would just make materialKey a no-op.
-      const report = await analyzeDfm({ file: rawFile, autoOrient: true, materialKey: selectedMaterial?.name });
+      // Real slicer key, not the display name — same fix as the slice call
+      // below; apps/dfm's material_thresholds.py normalizes the same way
+      // and expects "cf-nylon", not "Carbon Fiber".
+      const report = await analyzeDfm({ file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name });
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
         const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;
@@ -554,11 +557,13 @@ export function InlinePartCard({
     // We do this before slicing so folderPath is always a persistent URL
     const currentFileUrl = thumbnailUrl || '';
     const alreadyUploaded = currentFileUrl && !currentFileUrl.startsWith('blob:');
+    let finalFileUrl = currentFileUrl;
     if (!alreadyUploaded && fileToAnalyze) {
       try {
         const uploadRes = await uploadFiles([fileToAnalyze]);
         const persistentUrl = uploadRes.files?.[0]?.url;
         if (persistentUrl) {
+          finalFileUrl = persistentUrl;
           // Persist to config.fileUrl and file.url in the store
           onConfigChange({ fileUrl: persistentUrl } as any);
           onFileUploaded?.(persistentUrl);
@@ -587,45 +592,76 @@ export function InlinePartCard({
         throw new Error('No file available to slice.');
       }
 
-      // Real slice: sends the actual file at the selected config (material
-      // temps/density via materialKey, layer height, infill, support, and DFM
-      // auto-orient rotation angles) to CuraEngine via slicer-service.
-      const analysis = await slicerAnalyze({
-        file: fileToAnalyze,
-        infillPercent,
-        layerHeight: resolvedLayerHeight,
-        qualityType: resolvedQualityType,
-        supportEnabled: true,
-        materialKey: selectedMaterial?.name,
-        // Same appliedOrientation the viewer renders (viewerRotationDeg,
-        // below) — one source of truth for "what orientation is this
-        // part actually in," never a passive recommendation the customer
-        // hasn't consented to yet.
-        rotationDeg: appliedOrientation ?? undefined,
-        rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
-        rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
-        rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-      });
-
-      setSlicerResult(analysis);
-      // Persist to the store so config changes can reprice without re-slicing
-      onSlicerAnalyzed?.(analysis.slicer);
-
+      // Single-slice architecture (2026-08-08): the backend's /calculate
+      // does the ONE real slice for this quote itself (material temps/
+      // density via materialKey, layer height, infill, support, and DFM
+      // auto-orient rotation angles) and returns its own geometry/slicer
+      // stats alongside the price. Previously this called slicerAnalyze()
+      // here for a preview AND calculatePrice() separately (which does its
+      // own server-side slice) — two slices, two chances to diverge, and
+      // the customer-visible preview didn't actually determine the price.
+      // Also, that separate preview call was the only one sending rotation
+      // — calculatePrice()'s config never carried rotationXDeg/YDeg/ZDeg,
+      // so an applied DFM auto-orient silently never reached the priced
+      // slice. Threading appliedOrientation into this one remaining call
+      // fixes both.
+      const uploadedFileId = finalFileUrl || name;
       const pricing = await calculatePrice({
-        geometry: analysis.geometry,
-        slicer: analysis.slicer,
+        uploadedFileId,
         config: {
           materialId,
           infillPercent,
           precisionId,
           quantity,
           processId: selectedProcessKey ?? undefined,
+          rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
+          rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
+          rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
+          // TEMPORARILY forced off (was hardcoded `true`, no UI toggle at
+          // all — every real part with an overhang was silently crashing
+          // the priced slice). Root cause found live 2026-08-08:
+          // def_json_resolver.py's flatten/merge/reconstruct pipeline
+          // drops some settings CuraEngine's support-generation code path
+          // needs (confirmed present in source .def.json files, confirmed
+          // absent from the flattened output) — reproduced with both
+          // CuraEngine 5.5.0 and 5.9.0, so it's our own flattening bug,
+          // not an engine-version issue. Revert to `true` once that's
+          // fixed — see docs/TEAM-TASKS.md for the full writeup.
+          supportEnabled: false,
         },
+        dfmMeasurements: localDfm ? {
+          overhang: localDfm.overhang?.overhang_percentage ?? 0,
+          // dfm_policy.py's "thin_wall" rule is a BELOW-threshold check —
+          // it violates when the measurement is LESS than the seeded
+          // threshold (0.4, a minimum wall thickness in mm), the same
+          // convention as apps/dfm's own DFM_THIN_WALL_LIMIT_MM. Sending
+          // thin_wall_percentage (a 0-100 measurement of HOW MUCH of the
+          // part is thin) here inverted the check for realistic values —
+          // a defect-free part (0% thin walls) numerically satisfies
+          // "0 < 0.4" and gets falsely flagged, while a part with a real
+          // problem (e.g. 15% thin) reads as "15 < 0.4" = false and never
+          // gets flagged at all. Found live 2026-08-08 testing the
+          // /calculate flow end-to-end: a defect-free 10mm test cube came
+          // back with dfmVerdict "warn" on thin_wall. Fallback is a large
+          // "safe" thickness (999mm), not 0, so a missing measurement
+          // doesn't itself read as critically thin.
+          thin_wall: localDfm.thin_wall?.min_wall_thickness_mm ?? 999,
+          manifold: localDfm.manifold?.is_manifold ?? true,
+          support_burn: 0,
+          oversize: false,
+        } : undefined,
       });
+
+      const slicerStats = pricing.slicer ?? {};
+      const geometryStats = pricing.geometry ?? {};
+      setSlicerResult({ slicer: slicerStats, geometry: geometryStats });
+      // Persist to the store so config changes elsewhere can reflect the
+      // real slice that actually produced this price.
+      onSlicerAnalyzed?.(slicerStats);
 
       setCalcResult(pricing);
       hasCalculatedOnceRef.current = true;
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm, analysis.geometry);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
@@ -1316,16 +1352,6 @@ export function InlinePartCard({
                   )}
 
                   {/* Slicer estimates */}
-                  {/* Gated on slicerResult.slicer specifically, not just
-                      slicerResult — every access below reads slicerResult.
-                      slicer.X with no further guard. The backend contract
-                      guarantees .slicer/.geometry both exist on any real
-                      200, but this is the cheap belt-and-suspenders fix
-                      for the exact crash a gap in that guarantee caused
-                      live 2026-08-06 (TypeError: Cannot read properties
-                      of undefined, reading 'filamentGrams') — one bad
-                      response should show the amber "Instant Estimate"
-                      fallback state below, not crash the whole card. */}
                   {slicerResult?.slicer ? (
                     <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
                       <div className="flex items-center justify-between">

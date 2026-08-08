@@ -7,6 +7,9 @@ from models import GeometryOutput, AnalyzeResponse
 from slicer import slice_object
 from geometry import analyze_geometry, parse_print_statistics
 from materials import load_material
+from profiles import resolve_printer_profile
+
+from material_quality import resolve_fracktal_material
 
 app = FastAPI()
 
@@ -38,11 +41,10 @@ def health_check():
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
     file: UploadFile = File(...),
-    printerId: str = Form("julia_basic"),
+    printerId: str = Form("Julia"),
     infillPercent: int = Form(20),
     layerHeight: float = Form(0.2),
-    qualityType: str = Form("normal"),   # e.g. 'normal', 'fast', 'draft', 'high'
-    speedPrint: float = Form(None),      # mm/s — overrides quality profile speed
+    qualityType: str = Form("normal"),   # e.g. 'normal', 'high', 'ultra', 'low'
     supportEnabled: bool = Form(False),  # whether to enable support structures
     materialKey: str = Form(None),       # e.g. 'pla', 'abs', 'cf-nylon' — resolves density/diameter/temps from profiles/materials
     materialDensity: float = Form(None), # g/cm³ — explicit override for materials outside the library
@@ -53,6 +55,26 @@ async def analyze_file(
 ):
     if not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
+
+    # Validate and resolve printer profile according to Task 1 whitelist and defaults.
+    # Both resolvers raise ValueError/FileNotFoundError on a bad/unknown id — caught
+    # here explicitly since this runs before the main try/except below, which only
+    # covers slicing itself; left uncaught this was a raw 500 instead of a clean 400.
+    try:
+        resolved_profile = resolve_printer_profile(printerId)
+
+        # Validate and resolve Fracktal material physical profile (density, temperatures)
+        raw_mat_key = materialKey or "fracktal_pla_175"
+        fracktal_mat = resolve_fracktal_material(raw_mat_key)
+    except (ValueError, FileNotFoundError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # Load per-material setting overrides (speed, cooling, etc.) from XML if available
+    legacy_mat = load_material(fracktal_mat.slug)
+    mat_extra_settings = legacy_mat.extra_settings if legacy_mat else {}
+
+    effective_nozzle = nozzleSizeMm if (nozzleSizeMm and nozzleSizeMm > 0) else None
+    effective_density = materialDensity if (materialDensity and materialDensity > 0) else fracktal_mat.density_g_cm3
 
     fd, temp_path = tempfile.mkstemp(suffix=".stl")
     try:
@@ -66,22 +88,18 @@ async def analyze_file(
 
         geometry_data = analyze_geometry(temp_path)
 
-        # Resolve the material's physical profile (density, diameter, temps).
-        # Falls back to PLA defaults when no key given — same as legacy behavior.
-        material = load_material(materialKey)
-        density = materialDensity if materialDensity else material.density_g_cm3
-
         config = {
-            "printerId": printerId,
+            "printerId": resolved_profile.definition_filename.replace(".def.json", ""),
+            "printerProfile": resolved_profile,
+            "materialKey": fracktal_mat.canonical_key,
             "infillPercent": infillPercent,
             "layerHeight": layerHeight,
             "qualityType": qualityType,
-            "speedPrint": speedPrint,
             "supportEnabled": supportEnabled,
-            "printTemperature": material.print_temperature_c,
-            "bedTemperature": material.bed_temperature_c,
-            "materialSettings": material.extra_settings,
-            "nozzleSizeMm": nozzleSizeMm,
+            "printTemperature": fracktal_mat.default_print_temperature,
+            "bedTemperature": fracktal_mat.default_bed_temperature,
+            "materialSettings": mat_extra_settings,
+            "nozzleSizeMm": effective_nozzle,
             "rotationXDeg": rotationXDeg,
             "rotationYDeg": rotationYDeg,
             "rotationZDeg": rotationZDeg,
@@ -92,12 +110,12 @@ async def analyze_file(
         gcode_path = slice_result["gcodePath"]
 
         try:
-            # Parse print statistics from logs and generated G-code
+            # Parse print statistics from logs and generated G-code using auto-resolved material density
             slicer_data = parse_print_statistics(
                 slice_result["logOutput"],
                 gcode_path,
-                material_density_g_cm3=density,
-                filament_diameter_mm=material.diameter_mm,
+                material_density_g_cm3=effective_density,
+                filament_diameter_mm=1.75,
             )
         finally:
             # Clean up the temporary G-code file

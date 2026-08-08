@@ -5,15 +5,16 @@ from profiles import (
     resolve_printer_profile,
     get_profiles_base_dir,
     FAMILY_DEFAULTS,
+    MODEL_PROFILES,
     ResolvedPrinterProfile,
 )
 
 
 class TestPrinterIdValidation(unittest.TestCase):
-    """Tests whitelist validation for printer_id."""
+    """Tests whitelist validation for printer families and specific model variants."""
 
-    def test_valid_printer_ids(self):
-        valid_cases = [
+    def test_valid_family_printer_ids(self):
+        valid_families = [
             ("Julia", "Julia"),
             ("julia", "Julia"),
             ("JULIA", "Julia"),
@@ -28,7 +29,64 @@ class TestPrinterIdValidation(unittest.TestCase):
             ("Volterra", "Volterra"),
             ("volterra", "Volterra"),
         ]
-        for input_id, expected_canonical in valid_cases:
+        for input_id, expected_canonical in valid_families:
+            with self.subTest(input_id=input_id):
+                result = validate_printer_id(input_id)
+                self.assertEqual(result, expected_canonical)
+
+    def test_valid_model_variant_printer_ids(self):
+        valid_models = [
+            # Julia variants
+            ("julia_200", "julia_200"),
+            ("julia 200", "julia_200"),
+            ("julia_250", "julia_250"),
+            ("julia advanced", "julia_advanced"),
+            ("julia_advanced", "julia_advanced"),
+            ("julia extended", "julia_extended"),
+            ("julia_extended", "julia_extended"),
+            ("julia intermediate", "julia_intermediate"),
+            ("julia_intermediate", "julia_intermediate"),
+            ("julia plus", "julia_plus"),
+            ("julia_plus", "julia_plus"),
+            ("julia pro", "julia_pro_single"),
+            ("julia_pro", "julia_pro_single"),
+            ("julia pro single", "julia_pro_single"),
+            ("julia_pro_single", "julia_pro_single"),
+            ("julia pro dual", "julia_pro_dual"),
+            ("julia_pro_dual", "julia_pro_dual"),
+
+            # Dragon variants
+            ("dragon_400", "dragon_400"),
+            ("dragon 400", "dragon_400"),
+            ("dragon_500", "dragon_500"),
+            ("dragon 500", "dragon_500"),
+            ("dragon_700", "dragon_700"),
+            ("dragon 700", "dragon_700"),
+
+            # Twin Dragon variants
+            ("twin_dragon_300", "twin_dragon_300"),
+            ("twin dragon 300", "twin_dragon_300"),
+            ("twin-dragon-300", "twin_dragon_300"),
+            ("twin_dragon_400", "twin_dragon_400"),
+            ("twin dragon 400", "twin_dragon_400"),
+            ("twin_dragon_600", "twin_dragon_600"),
+            ("twin dragon 600", "twin_dragon_600"),
+            ("twin_dragon_600x300", "twin_dragon_600x300"),
+            ("twin dragon 600x300", "twin_dragon_600x300"),
+            ("twin dragon 600 x 300", "twin_dragon_600x300"),
+
+            # Volterra variants
+            ("volterra_300_alf", "volterra_300_alf"),
+            ("volterra 300 alf", "volterra_300_alf"),
+            ("volterra_dual", "volterra_dual"),
+            ("volterra dual", "volterra_dual"),
+            ("volterra 400 dual", "volterra_dual"),
+
+            # Snowflake
+            ("snowflake", "Snowflake"),
+            ("Snowflake", "Snowflake"),
+        ]
+        for input_id, expected_canonical in valid_models:
             with self.subTest(input_id=input_id):
                 result = validate_printer_id(input_id)
                 self.assertEqual(result, expected_canonical)
@@ -46,7 +104,6 @@ class TestPrinterIdValidation(unittest.TestCase):
             None,
             123,
             "../../etc/passwd",
-            "Julia_200",
         ]
         for invalid_id in invalid_cases:
             with self.subTest(invalid_id=invalid_id):
@@ -56,49 +113,43 @@ class TestPrinterIdValidation(unittest.TestCase):
 
 
 class TestPrinterProfileResolution(unittest.TestCase):
-    """Tests default definition and variant path resolution for all 5 printers."""
+    """Tests default definition and variant path resolution for families and specific models."""
 
-    def test_resolve_julia_defaults(self):
-        profile = resolve_printer_profile("Julia")
-        self.assertIsInstance(profile, ResolvedPrinterProfile)
-        self.assertEqual(profile.family, "Julia")
-        self.assertEqual(profile.definition_filename, "julia_200.def.json")
-        self.assertEqual(profile.variant_relative_path, "Julia 200/julia_200_model_0.4.inst.cfg")
-        self.assertTrue(os.path.isfile(profile.definition_path), f"File not found: {profile.definition_path}")
-        self.assertTrue(os.path.isfile(profile.variant_path), f"File not found: {profile.variant_path}")
+    def test_resolve_family_defaults(self):
+        families = ["Julia", "Dragon", "Snowflake", "Twin Dragon", "Volterra"]
+        for fam in families:
+            with self.subTest(family=fam):
+                profile = resolve_printer_profile(fam)
+                self.assertIsInstance(profile, ResolvedPrinterProfile)
+                self.assertEqual(profile.family, fam)
+                self.assertTrue(os.path.isfile(profile.definition_path), f"File not found: {profile.definition_path}")
+                self.assertTrue(os.path.isfile(profile.variant_path), f"File not found: {profile.variant_path}")
 
-    def test_resolve_dragon_defaults(self):
-        profile = resolve_printer_profile("Dragon")
-        self.assertEqual(profile.family, "Dragon")
-        self.assertEqual(profile.definition_filename, "dragon_400.def.json")
-        self.assertEqual(profile.variant_relative_path, "Dragon 400/dragon_400_model_0.4.inst.cfg")
-        self.assertTrue(os.path.isfile(profile.definition_path), f"File not found: {profile.definition_path}")
-        self.assertTrue(os.path.isfile(profile.variant_path), f"File not found: {profile.variant_path}")
+    def test_resolve_all_18_specific_models(self):
+        for model_key, meta in MODEL_PROFILES.items():
+            with self.subTest(model=model_key):
+                profile = resolve_printer_profile(model_key)
+                self.assertIsInstance(profile, ResolvedPrinterProfile)
+                self.assertEqual(profile.family, meta["family"])
+                self.assertEqual(profile.definition_filename, meta["def_filename"])
+                self.assertTrue(os.path.isfile(profile.definition_path), f"Def file not found: {profile.definition_path}")
+                self.assertTrue(os.path.isfile(profile.variant_path), f"Variant file not found: {profile.variant_path}")
 
-    def test_resolve_snowflake_defaults(self):
-        profile = resolve_printer_profile("Snowflake")
-        self.assertEqual(profile.family, "Snowflake")
-        self.assertEqual(profile.definition_filename, "snowflake.def.json")
-        self.assertEqual(profile.variant_relative_path, "Snowflake/snowflake_model_0.4.inst.cfg")
-        self.assertTrue(os.path.isfile(profile.definition_path), f"File not found: {profile.definition_path}")
-        self.assertTrue(os.path.isfile(profile.variant_path), f"File not found: {profile.variant_path}")
-
-    def test_resolve_twin_dragon_defaults(self):
-        profile = resolve_printer_profile("Twin Dragon")
-        self.assertEqual(profile.family, "Twin Dragon")
-        self.assertEqual(profile.directory_name, "Twin-Dragon")
-        self.assertEqual(profile.definition_filename, "twin_dragon_300.def.json")
-        self.assertEqual(profile.variant_relative_path, "Twin Dragon 300/twin_dragon_300_model_0.4.inst.cfg")
-        self.assertTrue(os.path.isfile(profile.definition_path), f"File not found: {profile.definition_path}")
-        self.assertTrue(os.path.isfile(profile.variant_path), f"File not found: {profile.variant_path}")
-
-    def test_resolve_volterra_defaults(self):
-        profile = resolve_printer_profile("Volterra")
-        self.assertEqual(profile.family, "Volterra")
-        self.assertEqual(profile.definition_filename, "volterra_300_alf.def.json")
-        self.assertEqual(profile.variant_relative_path, "Volterra 300 Alf/volterra_300_alf_model_0.4.inst.cfg")
-        self.assertTrue(os.path.isfile(profile.definition_path), f"File not found: {profile.definition_path}")
-        self.assertTrue(os.path.isfile(profile.variant_path), f"File not found: {profile.variant_path}")
+    def test_resolve_case_insensitive_variants(self):
+        test_inputs = [
+            ("julia advanced", "Julia", "julia_advanced.def.json"),
+            ("dragon 500", "Dragon", "dragon_500.def.json"),
+            ("twin dragon 400", "Twin Dragon", "twin_dragon_400.def.json"),
+            ("volterra dual", "Volterra", "volterra_dual.def.json"),
+            ("julia pro", "Julia", "julia_pro_single.def.json"),
+        ]
+        for raw_id, exp_family, exp_def in test_inputs:
+            with self.subTest(raw_id=raw_id):
+                profile = resolve_printer_profile(raw_id)
+                self.assertEqual(profile.family, exp_family)
+                self.assertEqual(profile.definition_filename, exp_def)
+                self.assertTrue(os.path.isfile(profile.definition_path))
+                self.assertTrue(os.path.isfile(profile.variant_path))
 
     def test_resolve_invalid_printer_id_raises_value_error(self):
         with self.assertRaises(ValueError) as ctx:

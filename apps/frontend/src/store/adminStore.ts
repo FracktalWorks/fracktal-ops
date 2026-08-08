@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
-import type { MachineOption, ProcessOption } from '@/types/internal';
+import type { MachineOption, ProcessOption, MachineMaterial } from '@/types/internal';
 import axios from 'axios';
 import { useAuthStore } from '@/store/authStore';
 
@@ -39,6 +39,9 @@ interface AdminState {
   
   // Processes (internal only)
   processes: ProcessOption[];
+  
+  // Machine Materials (Overrides)
+  machineMaterials: MachineMaterial[];
   
   // Settings
   settings: {
@@ -83,6 +86,11 @@ interface AdminActions {
   updateProcess: (id: string, updates: Partial<ProcessOption>) => void;
   deleteProcess: (id: string) => void;
   
+  // Machine Materials
+  addMachineMaterial: (mapping: Omit<MachineMaterial, 'id'>) => Promise<void>;
+  updateMachineMaterial: (id: string, updates: Partial<MachineMaterial>) => Promise<void>;
+  deleteMachineMaterial: (id: string) => Promise<void>;
+  
   // Settings
   updateSettings: (updates: Partial<AdminState['settings']>) => void;
 
@@ -105,6 +113,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       ],
       machines: [],
       processes: [],
+      machineMaterials: [],
       settings: {
         companyName: 'Fracktal Works',
         companyEmail: 'quotes@fracktal.in',
@@ -396,6 +405,49 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         }));
       },
 
+      // Machine Materials
+      addMachineMaterial: async (mapping) => {
+        try {
+          const res = await adminApi.post(`${API_BASE_URL}/admin/engine/machine-materials/`, {
+            machineId: mapping.machineId,
+            materialId: mapping.materialId,
+            costPerHourOverride: mapping.costPerHourOverride,
+          });
+          const created = res.data.machineMaterial;
+          set((state) => ({ machineMaterials: [...state.machineMaterials, created] }));
+        } catch (err) {
+          console.error("Failed to add machine material in backend:", err);
+          throw err;
+        }
+      },
+      updateMachineMaterial: async (id, updates) => {
+        try {
+          await adminApi.patch(`${API_BASE_URL}/admin/engine/machine-materials/${id}`, {
+            costPerHourOverride: updates.costPerHourOverride,
+            isActive: updates.isActive,
+          });
+          set((state) => ({
+            machineMaterials: state.machineMaterials.map((m) =>
+              m.id === id ? { ...m, ...updates } : m
+            ),
+          }));
+        } catch (err) {
+          console.error("Failed to update machine material in backend:", err);
+          throw err;
+        }
+      },
+      deleteMachineMaterial: async (id) => {
+        try {
+          await adminApi.delete(`${API_BASE_URL}/admin/engine/machine-materials/${id}`);
+          set((state) => ({
+            machineMaterials: state.machineMaterials.filter((m) => m.id !== id),
+          }));
+        } catch (err) {
+          console.error("Failed to delete machine material in backend:", err);
+          throw err;
+        }
+      },
+
       // Settings
       updateSettings: (updates) =>
         set((state) => ({
@@ -408,7 +460,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         await Promise.allSettled([
           // 1. Fetch Materials
           (async () => {
-            const res = await adminApi.get('/admin/materials/');
+            const res = await adminApi.get(`${API_BASE_URL}/admin/materials/`);
             if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
               const mapped = res.data.materials.map((m: any) => ({
                 id: m.id,
@@ -423,6 +475,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
                 pricePerArea: m.pricePerArea,
                 startupCostBase: m.startupCostBase,
                 machineCostPerHour: m.machineCostPerHour,
+                slicerMaterialKey: m.slicerMaterialKey ?? undefined,
               }));
               set({ materials: mapped });
             }
@@ -430,7 +483,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
           // 2. Fetch Machines
           (async () => {
-            const res = await adminApi.get('/admin/machines/');
+            const res = await adminApi.get(`${API_BASE_URL}/admin/machines/`);
             if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
               const mapped = res.data.machines.map((m: any) => ({
                 id: m.id,
@@ -449,7 +502,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
           // 3. Fetch Processes
           (async () => {
-            const res = await adminApi.get('/admin/processes/');
+            const res = await adminApi.get(`${API_BASE_URL}/admin/processes/`);
             if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
               const mapped = res.data.processes.map((pr: any) => ({
                 id: pr.id,
@@ -463,9 +516,17 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             }
           })().catch(err => console.error("Failed to fetch processes from backend:", err)),
 
+          // Fetch Machine Materials
+          (async () => {
+            const res = await adminApi.get(`${API_BASE_URL}/admin/engine/machine-materials/`);
+            if (res.data && Array.isArray(res.data.machineMaterials)) {
+              set({ machineMaterials: res.data.machineMaterials });
+            }
+          })().catch(err => console.error("Failed to fetch machine materials from backend:", err)),
+
           // 4. Fetch Infill Options (public endpoint — no auth needed)
           (async () => {
-            const res = await adminApi.get('/infill/');
+            const res = await adminApi.get(`${API_BASE_URL}/infill/`);
             if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
               const mapped = res.data.infillOptions.map((o: any) => ({
                 id: o.id,
@@ -479,7 +540,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
           // 5. Fetch Precision Levels (public endpoint — no auth needed)
           (async () => {
-            const res = await adminApi.get('/precision/');
+            const res = await adminApi.get(`${API_BASE_URL}/precision/`);
             if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
               const mapped = res.data.precisionLevels.map((o: any) => ({
                 id: o.id,
