@@ -24,7 +24,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
-import { analyzeFile as slicerAnalyze, uploadFiles, calculatePrice } from '@/lib/api';
+import { uploadFiles, calculatePrice } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
@@ -592,37 +592,19 @@ export function InlinePartCard({
         throw new Error('No file available to slice.');
       }
 
-      // Real slice: sends the actual file at the selected config (material
-      // temps/density via materialKey, layer height, infill, support, and DFM
-      // auto-orient rotation angles) to CuraEngine via slicer-service.
-      const analysis = await slicerAnalyze({
-        file: fileToAnalyze,
-        infillPercent,
-        layerHeight: resolvedLayerHeight,
-        qualityType: resolvedQualityType,
-        supportEnabled: true,
-        // The real apps/slicer-service key ("cf-nylon", "tpu85a"), not the
-        // display name — materials.py's normalize_key() only lowercases/
-        // hyphenates, it has no idea "Carbon Fiber" means "cf-nylon".
-        // Sending `.name` here silently fell back to PLA physics for every
-        // material whose display name doesn't already match its real key —
-        // found live 2026-08-07 auditing the freshly-reseeded catalog.
-        materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
-        // Same appliedOrientation the viewer renders (viewerRotationDeg,
-        // below) — one source of truth for "what orientation is this
-        // part actually in," never a passive recommendation the customer
-        // hasn't consented to yet.
-        rotationDeg: appliedOrientation ?? undefined,
-        rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
-        rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
-        rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-      });
-
-      setSlicerResult(analysis);
-      // Persist to the store so config changes can reprice without re-slicing
-      onSlicerAnalyzed?.(analysis.slicer);
-
-      // Calculate price using the backend persistent uploaded file.
+      // Single-slice architecture (2026-08-08): the backend's /calculate
+      // does the ONE real slice for this quote itself (material temps/
+      // density via materialKey, layer height, infill, support, and DFM
+      // auto-orient rotation angles) and returns its own geometry/slicer
+      // stats alongside the price. Previously this called slicerAnalyze()
+      // here for a preview AND calculatePrice() separately (which does its
+      // own server-side slice) — two slices, two chances to diverge, and
+      // the customer-visible preview didn't actually determine the price.
+      // Also, that separate preview call was the only one sending rotation
+      // — calculatePrice()'s config never carried rotationXDeg/YDeg/ZDeg,
+      // so an applied DFM auto-orient silently never reached the priced
+      // slice. Threading appliedOrientation into this one remaining call
+      // fixes both.
       const uploadedFileId = finalFileUrl || name;
       const pricing = await calculatePrice({
         uploadedFileId,
@@ -632,6 +614,10 @@ export function InlinePartCard({
           precisionId,
           quantity,
           processId: selectedProcessKey ?? undefined,
+          rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
+          rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
+          rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
+          supportEnabled: true,
         },
         dfmMeasurements: localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
@@ -642,9 +628,16 @@ export function InlinePartCard({
         } : undefined,
       });
 
+      const slicerStats = pricing.slicer ?? {};
+      const geometryStats = pricing.geometry ?? {};
+      setSlicerResult({ slicer: slicerStats, geometry: geometryStats });
+      // Persist to the store so config changes elsewhere can reflect the
+      // real slice that actually produced this price.
+      onSlicerAnalyzed?.(slicerStats);
+
       setCalcResult(pricing);
       hasCalculatedOnceRef.current = true;
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm, analysis.geometry);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
