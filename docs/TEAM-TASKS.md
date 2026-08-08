@@ -1236,46 +1236,28 @@ itself is closed.
 
 ## 👤 Sandhanam (@SandhanamK)
 
-**P1-1 + P1-3 — PR #110, re-reviewed 2026-08-08. All 5 original issues
-are genuinely fixed** — migration file committed and reconciled against
-the live DB, DFM threshold is 30 everywhere now, CRIT-8 and CRIT-9 both
-closed with real ownership checks, stray debug files removed. Also real,
-unprompted bonus work: 4 new material profiles (PA6/PEEK/ULTEM/
-ULTEM-9085 — closes your own D2 gap) and full `MachineMaterial` CRUD +
-a new `AdminMachineMaterials.tsx` page (closes your own C2 gap). Good
-work — genuinely thorough.
+**P1-1 + P1-3 — ✅ fully resolved and merged, 2026-08-08.** All 5
+original issues fixed as described below, plus the 3 double-slicing/
+printerId/orientation-drop problems this section used to describe as
+open — see "✅ P1-1/P1-3 fixed and merged" near the top of this doc for
+the full writeup (single-slice architecture, `slicerPrinterId` fix,
+rotation threading, plus 2 more live bugs found verifying it: the
+`rotationX` vs `rotationXDeg` form-field mismatch, and the
+`request.geometry` `AttributeError` in machine auto-selection). Kept the
+original review below for the record, since it's what triggered the
+fix — everything in it is now closed, not a live task list.
 
-**But a bigger, new issue turned up underneath, in the same push that
-triggered the DB reset incident**: `/pricing/calculate`'s entire request
-contract got rewritten (`{geometry, slicer, config}` →
-`{uploadedFileId, config, dfmMeasurements}`, server does its own slice +
-DFM pass now, returns a `quoteLineId`). Genuinely the right direction —
-real server-authoritative pricing, matches P1-1's actual goal, and the
-frontend was updated to match, not a half-finished oversight. Three real
-problems in it though:
-1. The part now gets sliced twice — frontend still slices directly for
-   the live preview, then `/calculate` does its own independent re-slice
-   server-side. The visible preview no longer determines the price.
-2. The server-side re-slice sends `resolved_machine["name"]` straight
-   through as `printerId` — but the still-live `profiles/definitions/`
-   tree only has old-naming files. The new real machine names ("Julia
-   250", "Volterra 300 ALF") don't match anything there, so those two
-   would 500 on the slicer call.
-3. The customer's applied DFM orientation never reaches the new
-   `calculatePrice()` call at all, even though `JobConfig` now has
-   rotation fields ready for it — silently reintroduces the
-   "orientation never reaches the real price" bug from earlier this
-   week, in a new form.
+Migration file committed and reconciled against the live DB, DFM
+threshold is 30 everywhere now, CRIT-8 and CRIT-9 both closed with real
+ownership checks, stray debug files removed. Also real, unprompted bonus
+work: 4 new material profiles (PA6/PEEK/ULTEM/ULTEM-9085 — closes your
+own D2 gap) and full `MachineMaterial` CRUD + a new
+`AdminMachineMaterials.tsx` page (closes your own C2 gap). Good work —
+genuinely thorough.
 
-Full detail + a suggested resolution (stop double-slicing — let the
-backend's one slice be authoritative, which also makes the
-orientation-drop problem disappear structurally, not just patch around
-it) is on the PR. This is the biggest, most important thing open right
-now — worth a real conversation, not another silent pass. §4 (blocked on
-Pavan regardless) and §5 (not launch-blocking) stay deprioritized. §3
-(DfmRule/charges wiring) — you've actually already started this
-(`evaluate_dfm_policy` wiring is in the same PR) — keep going once the
-slicing-contract question above is resolved.
+§4 (blocked on Pavan regardless) and §5 (not launch-blocking) stay
+deprioritized. §3 (DfmRule/charges wiring) is now also done — see the
+updated item 3 below.
 
 **Everything below this is yours, in the order it was before.** §1 is a
 10-minute check-in, do it first. §2 is done (see below). Everything else
@@ -1306,17 +1288,15 @@ here is independent.
    also done — see his section.
 
 3. **Wire `DfmRule` actions + charges into quoting** (`C2` → `P3-6`/`P2-9`).
-   Fully unblocked now. `dfm_policy.py`'s pass/warn/surcharge/consult/block
-   resolution is scaffolding today — its own docstring says wiring into
-   `/pricing/calculate` is unscheduled, and `pricing.py` has zero DFM
-   references. Add `dfmVerdict`/`fitReport`/`charges[]` to the
-   `/pricing/calculate` response, verdict banners + split-plan notice in
-   the FE, and confirm a rule edited live in Admin changes quoting
-   behavior with no redeploy (that's the actual acceptance test, not just
-   "the field exists"). **Bundle into the same PR**: H2 added the
-   `MachineMaterial` table (per-machine-per-material cost override) but no
-   CRUD routes or admin screen exist for it yet — build both, same shape
-   as the existing Material/Machine admin CRUD.
+   ✅ **Done — PR #110, merged 2026-08-08.** `dfmVerdict`/`fitReport`/
+   `charges[]` are now real in the `/pricing/calculate` response, and the
+   resulting `PostProcessingCharge` rows are genuinely summed into the
+   returned price (verified live). `MachineMaterial` CRUD + admin screen
+   also shipped in the same PR (`AdminMachineMaterials.tsx`). **Still
+   open, not part of this pass**: verdict banners / split-plan notice in
+   the frontend UI (the API surface exists, nothing renders it yet), and
+   `support_burn`/`oversize` are still hardcoded placeholders on the
+   frontend side (`InlinePartCard.tsx`) rather than real measurements.
 
 4. **Tune process parameters with real shop numbers** (`D2` → `P4-7`).
    Blocked on Pavan/finance supplying real numbers — build the plumbing
@@ -1663,30 +1643,35 @@ first time the same day. This table now tracks that staffing, not the
 | 2 | Sandhanam: slice-cache backend half ✅ (PR #85) · Naveen: slice-cache frontend half ✅ (PR #90) |
 | 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
-| **now (Wave 1)** | **Sandhanam: P1-1+P1-3** — PR #110 open, REQUEST CHANGES (5 issues, see his section) · **Aniket: P1-6** — PR #111 open, REQUEST CHANGES (2 issues, see his section) · **Naveen: P1-8 ✅ merged (PR #107) and P1-7 ✅ merged (PR #109)** — both done · **Reeban**: real integration work rescued into merged **PR #113**; the actual wiring is blocked on a printer-catalog decision from Pavan (B0.5/B0.6), not a bug — see his section |
-| **next (Wave 2, queued)** | P1-4 (payments — needs P1-1 landed first; Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 once P1-1/P1-3 clear · CRIT-8/9/10/11 (unauthenticated/unscoped order endpoints, found 2026-08-06, still open) |
+| Wave 1 | **Sandhanam: P1-1+P1-3 ✅ merged (PR #110, 2026-08-08)** · **Aniket: P1-6 ✅ merged (PR #117, 2026-08-08)** · **Naveen: P1-8 ✅ merged (PR #107) and P1-7 ✅ merged (PR #109)** · **Reeban: slicer integration ✅ merged (PR #123, 2026-08-08)** — B0.5/B0.6 printer-catalog decision resolved, per-model resolution now live. **Wave 1 is fully closed.** |
+| **now** | **CRIT-12 (supports crash) — stopgapped, not root-caused**, see below · CRIT-8/9/10/11 all fixed (2026-08-08) · admin bootstrap gap found + script added, not yet run against the live DB (someone needs to actually create the first admin account) |
+| **next (Wave 2, queued)** | P1-4 (payments — Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 (DfmRule UI banners, per-process DFM rules, real shop-cost tuning) |
 
 ## Dependency map
 
 ```
 Aniket (walkthrough) ──► Sandhanam (slice-cache BE) ──► Naveen (slice-cache FE) ──► Naveen (DFM-orient-to-slice)
                           ✅ done                        ✅ done                     ✅ done — chain complete 2026-08-06
-Reeban (vendored-data reconciliation, quality profiles) ──► attempted (PR #87), needs rework, not done
+Reeban (vendored-data reconciliation, quality profiles) ──► ✅ done, PR #123 merged 2026-08-08
 Naveen (test foundation) ──► done, independent
 Sandhanam (actuals capture, done) ──► independent (schema was additive)
 H1/H2 (Pavan) ──► both done 2026-08-04
 
-── Phase 1, staffed 2026-08-06, reviewed 2026-08-07, first merges landed midday ──
-Sandhanam ──► P1-1+P1-3, PR #110 open, REQUEST CHANGES (migration file, DFM threshold, CRIT-8/9, stray files)
-Aniket    ──► P1-6, PR #111 open, REQUEST CHANGES (ownership-check ID mismatch, pytest still uninstalled)
+── Phase 1 (the launch gate) — Wave 1 fully closed as of 2026-08-08 ──
+Sandhanam ──► P1-1+P1-3 ✅ MERGED (PR #110) — single-slice architecture, real quoteLineId persistence, server DFM gate
+Aniket    ──► P1-6 ✅ MERGED (PR #117) — quote lifecycle draft→sent→accepted/rejected
 Naveen    ──► P1-8 ✅ MERGED (PR #107) ──► P1-7 ✅ MERGED (PR #109) — both done, nothing queued
-Reeban    ──► slicer integration: #106/#108 closed (bin-test dup, deleted live profiles, undefined-var crash),
-              #112 (same branch) also REQUEST CHANGES, safe part rescued as #113 (✅ MERGED)
-          ──► real wiring blocked on Pavan: which Fracktory-5 printer variant maps to which of our machine
-              names (B0.5/B0.6) — resolve_printer_profile() only knows family-level defaults today, not
-              per-Machine variants, so wiring it in before this is answered would misprice real quotes
-P1-1 (Sandhanam) ──► P1-4 (payments, Wave 2 — needs a real trusted order total to attach a payment intent to)
+Reeban    ──► slicer integration ✅ MERGED (PR #123) — real per-model printer resolution, definition
+              flattening, IDEX support. B0.5/B0.6 printer-catalog decision resolved.
+
+── What pre-handoff live testing surfaced, 2026-08-08 (not part of the original Phase 1 scope) ──
+CRIT-12 (supports crash) ──► stopgapped (supports disabled in UI), root cause NOT fixed — see CRIT-12 above,
+              this is the single most important open item right now
+Admin bootstrap ──► script exists (seed_admin.py), not yet run against the live DB — nobody can log into
+              admin/internal console until someone runs it with real credentials
+
+── Queued, Wave 2 ──
+P1-1 (done) ──► P1-4 (payments — needs a real trusted order total to attach a payment intent to, now unblocked)
 Pavan     ──► Razorpay KYC application, independent action, starts now regardless of P1-4's code timeline
-Pavan     ──► B0.5/B0.6 printer-catalog decision — now the actual blocker on Reeban's next PR, not optional polish
-Pavan     ──► merge permission — nothing above can land until merging is unblocked or done directly by Pavan
+Pavan     ──► merge permission — confirm whether this is still a live constraint or resolved
 ```
