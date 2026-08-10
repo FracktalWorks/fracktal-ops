@@ -148,6 +148,20 @@ class TestCheckViolated(unittest.TestCase):
     def test_missing_measurement_never_violates(self):
         self.assertFalse(_check_violated("overhang", 45.0, {}))
 
+    def test_new_above_threshold_checks(self):
+        # trapped_volume is an above-threshold check
+        self.assertTrue(_check_violated("trapped_volume", 50.0, {"trapped_volume": 100.0}))
+        self.assertFalse(_check_violated("trapped_volume", 50.0, {"trapped_volume": 20.0}))
+
+    def test_new_below_threshold_checks(self):
+        # powder_escape is a below-threshold check
+        self.assertTrue(_check_violated("powder_escape", 4.0, {"powder_escape": 2.0}))
+        self.assertFalse(_check_violated("powder_escape", 4.0, {"powder_escape": 6.0}))
+
+        # clearance is a below-threshold check
+        self.assertTrue(_check_violated("clearance", 0.5, {"clearance": 0.2}))
+        self.assertFalse(_check_violated("clearance", 0.5, {"clearance": 0.8}))
+
 
 class TestEvaluate(unittest.IsolatedAsyncioTestCase):
     async def test_most_severe_action_wins_across_violations(self):

@@ -26,6 +26,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional
+from prisma.enums import QuoteStatus
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -290,7 +291,7 @@ async def confirm_order(
 
         # Mark QuoteLineItems as accepted
         for quote, _, _ in validated_quotes:
-            await db.quotelineitem.update(where={"id": quote.id}, data={"status": "accepted"})
+            await db.quotelineitem.update(where={"id": quote.id}, data={"status": QuoteStatus.accepted})
 
         return {
             "message":     "Order confirmed",
@@ -547,7 +548,7 @@ async def place_order(
 
             # Mark QuoteLineItems as accepted
             for quote, _, _ in validated_quotes:
-                await db.quotelineitem.update(where={"id": quote.id}, data={"status": "accepted"})
+                await db.quotelineitem.update(where={"id": quote.id}, data={"status": QuoteStatus.accepted})
 
         if not order:
             raise HTTPException(status_code=500, detail="Failed to create or update order")

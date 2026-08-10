@@ -61,4 +61,5 @@ def adapt_dfm_response_to_legacy_shape(report: dict) -> dict:
         "auto_orient": auto_orient,
         "printability_score": (report.get("score") or 0) / 100.0,
         "recommendations": report.get("recommendations") or [],
+        "cavity": report.get("cavity"),
     }
