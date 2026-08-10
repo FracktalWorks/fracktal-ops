@@ -534,14 +534,25 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           console.error("Failed to fetch processes from backend:", err);
         }
 
-        // Fetch Machine Materials
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/admin/engine/machine-materials/`);
-          if (res.data && Array.isArray(res.data.machineMaterials)) {
-            set({ machineMaterials: res.data.machineMaterials });
+        // Fetch Machine Materials — engine_config.py's entire router is
+        // gated to role==="admin" (real internal pricing economics), and
+        // this state is only ever read by the admin-only
+        // AdminMachineMaterials.tsx page. But fetchConfigurations() itself
+        // runs unconditionally for every visitor (App.tsx's root mount
+        // effect), including anonymous customers — who would 401 on this
+        // exact call every single page load. Skip it entirely for anyone
+        // who isn't a logged-in admin instead of sending a doomed request.
+        // Found live 2026-08-10 (console noise, not a security gap — the
+        // backend was already correctly rejecting it).
+        if (useAuthStore.getState().user?.role === 'admin') {
+          try {
+            const res = await adminApi.get(`${API_BASE_URL}/admin/engine/machine-materials/`);
+            if (res.data && Array.isArray(res.data.machineMaterials)) {
+              set({ machineMaterials: res.data.machineMaterials });
+            }
+          } catch (err) {
+            console.error("Failed to fetch machine materials from backend:", err);
           }
-        } catch (err) {
-          console.error("Failed to fetch machine materials from backend:", err);
         }
 
         // 4. Fetch Infill Options (public endpoint — no auth needed)

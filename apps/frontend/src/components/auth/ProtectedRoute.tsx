@@ -14,14 +14,22 @@ interface ProtectedRouteProps {
 export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) {
   const { isAuthenticated, user } = useAuthStore();
 
-  // Not authenticated → redirect to appropriate login
+  // Not authenticated → redirect to appropriate login.
+  // Check 'internal' first: /internal/login's backend accepts BOTH
+  // internal and admin roles (auth.py's internal_login), while
+  // /admin/login only accepts admin. The merged dashboard's outer guard
+  // allows both roles (["internal", "admin"]) — checking 'admin' first
+  // meant every unauthenticated visit, regardless of whether it came from
+  // /internal or /admin, landed on /admin/login, making /internal/login
+  // unreachable via any redirect. Only routes that are genuinely
+  // admin-exclusive (allowedRoles = ["admin"], no "internal") still land
+  // on /admin/login. Found live 2026-08-10.
   if (!isAuthenticated || !user) {
-    // Determine which login page based on allowed roles
-    if (allowedRoles.includes('admin')) {
-      return <Navigate to="/admin/login" replace />;
-    }
     if (allowedRoles.includes('internal')) {
       return <Navigate to="/internal/login" replace />;
+    }
+    if (allowedRoles.includes('admin')) {
+      return <Navigate to="/admin/login" replace />;
     }
     return <Navigate to="/login" replace />;
   }

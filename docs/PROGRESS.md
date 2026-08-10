@@ -9,6 +9,63 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (even later) — staff login routing bug + unnecessary admin-only 401 on every page load; confirmed customer signup can't reach staff roles
+
+Founder reported a console 401 on `/api/admin/engine/machine-materials`
+on every page load, and separately noticed `/internal` always redirects to
+`/admin/login` instead of `/internal/login`, asking whether both staff
+login endpoints were still live and whether a customer could self-register
+into a staff role. Investigated all three before writing any fix, per the
+founder's explicit ask to plan before flagging as a server issue.
+
+**401 noise (not a security gap)**: `App.tsx`'s root mount effect calls
+`fetchConfigurations()` unconditionally for every visitor, which included
+a call to `/admin/engine/machine-materials/` — `engine_config.py`'s entire
+router requires `role=="admin"` (real internal pricing economics), so
+every anonymous customer's browser fired a request that could never
+succeed, logged as a `console.error`. Backend was already correctly
+rejecting it. Confirmed `machineMaterials` state is read only by the
+admin-only `AdminMachineMaterials.tsx` page, so the fetch is pointless for
+anyone but a logged-in admin. Fixed: gated behind
+`useAuthStore.getState().user?.role === 'admin'`.
+
+**`/internal` → `/admin/login` (real routing bug)**: `/internal` redirects
+to `/dashboard`, guarded by `ProtectedRoute allowedRoles={["internal",
+"admin"]}`. The guard's unauthenticated branch checked `allowedRoles.
+includes('admin')` first — since the merged dashboard's outer guard always
+allows admin too, every unauthenticated visit landed on `/admin/login`
+regardless of intent, making `/internal/login` unreachable via any
+redirect (only usable if bookmarked directly). Backend's `/internal/login`
+already accepts both `internal` and `admin` roles (`auth.py`'s
+`internal_login`), so it's the correct universal staff landing page; only
+routes that are genuinely admin-exclusive (nested children like
+`/dashboard/materials`, allowedRoles=["admin"] only, no "internal") should
+land on `/admin/login`. Fixed by reordering the check: `internal` before
+`admin`.
+
+**Customer self-registration into staff roles — verified, not a bug**:
+`/api/auth/internal/register` and `/api/auth/admin/register` both require
+an existing admin's JWT (`dependencies=[Depends(require_role(["admin"]))]`,
+`auth.py:254,353`) — a customer or anonymous visitor hitting
+`/internal/register` or `/admin/register` in the browser and submitting
+the form gets a 401/403 every time; no account is ever created. This was
+already correctly enforced (CRIT-7, per `seed_admin.py`'s own docstring),
+not something this pass needed to fix.
+
+**Real remaining gaps, not fixed this pass** (operational/UX, not code bugs):
+the DB still has zero admin accounts (confirmed via this file's
+2026-08-08 entry, still unrun) — `seed_admin.py` is still the founder's
+own step to run for real before `/admin/login` or `/internal/login` can
+work for anyone. And once an admin exists, there is no in-app link to
+`/internal/register`/`/admin/register` anywhere in `DashboardLayout.tsx`'s
+sidebar — adding a teammate is a type-the-URL-while-logged-in workflow
+today, not discoverable from the UI. Worth a small "Team" entry point on
+the Admin Settings page as a fast-follow, not urgent.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
 ## 2026-08-10 (very very late) — root cause of the "unpriced item" bug: a resumed project's price has no quoteLineId behind it, ever
 
 Direct follow-up to the previous entry's Bug 2 — the founder supplied the
