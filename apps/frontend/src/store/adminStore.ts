@@ -17,6 +17,14 @@ adminApi.interceptors.request.use((config) => {
   return config;
 });
 
+// Module-level (not per-store-instance) dedup: fetchConfigurations is
+// called from both App.tsx's root mount and CustomerHomePage.tsx's own
+// mount, which fired 6 GET requests twice in immediate succession on
+// every customer home page load. Caching the in-flight/settled promise
+// here means every caller within the same SPA session shares one real
+// fetch — a full page reload still gets fresh data (the module re-runs).
+let configsFetchPromise: Promise<void> | null = null;
+
 // ===========================================
 // ADMIN STORE - Configuration management
 // ===========================================
@@ -456,6 +464,8 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
       // Sync Configurations
       fetchConfigurations: async () => {
+        if (configsFetchPromise) return configsFetchPromise;
+        configsFetchPromise = (async () => {
         // 1. Fetch Materials
         try {
           const res = await adminApi.get(`${API_BASE_URL}/admin/materials/`);
@@ -565,6 +575,8 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         } catch (err) {
           console.error("Failed to fetch precision levels from backend:", err);
         }
+        })();
+        return configsFetchPromise;
       },
     }),
     {

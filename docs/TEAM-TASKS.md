@@ -181,16 +181,25 @@ configuration** anywhere for the built frontend's static assets.
   deciding whether it needs tuning (e.g., a looser cache key that
   survives cosmetic config differences that don't actually change the
   slice output).
-- [ ] **P0-7 · Adopt React Query on the frontend** · **Naveen** (has the
-  test-infra context already; this is the single biggest concrete
-  "fast and responsive" win available). Installed, mounted, zero real
-  usage — confirmed by grep, 0 files match `useQuery`/`useMutation`.
-  Start with the mostly-static reference data every page currently
-  re-fetches on load with no client-side caching or request
-  deduplication: materials, machines, processes, precision/infill
-  options. This directly reduces both perceived latency (cached data
-  renders instantly on repeat navigation) and real backend load
-  (fewer redundant GET requests hitting the DB).
+- [x] **Quick win landed 2026-08-10**: `adminStore.ts`'s `fetchConfigurations()`
+  (materials/machines/processes/machine-materials/infill/precision — 6 GET
+  requests) was firing twice in immediate succession on every customer
+  home page load — once from `App.tsx`'s root mount, again from
+  `CustomerHomePage.tsx`'s own mount. Added a module-level in-flight/
+  settled-promise cache so every caller within one SPA session shares a
+  single real fetch, and removed the now-redundant call in
+  `CustomerHomePage.tsx`. Cuts 6 redundant requests off every home page
+  load immediately, no framework change. Verified: `tsc -b` clean, 21/21
+  frontend tests pass.
+- [ ] **P0-7 · Adopt React Query on the frontend, the fuller fix** ·
+  **Naveen** (has the test-infra context already). The dedup fix above
+  is a scoped stopgap on top of the existing Zustand store, not the real
+  ticket — installed, mounted, still zero real `useQuery`/`useMutation`
+  usage anywhere. A real migration gets per-resource `staleTime`/
+  background revalidation/mutation cache invalidation instead of one
+  all-or-nothing fetch-once-per-session blob, and is the pattern the rest
+  of the frontend should converge on. Start with the same reference-data
+  set (materials, machines, processes, precision/infill options).
 - [ ] **CDN / `Cache-Control` for the built frontend static assets** ·
   **Sandhanam**, as part of the deployment-architecture review above.
   No CDN or cache-header strategy exists today for the Vite production
