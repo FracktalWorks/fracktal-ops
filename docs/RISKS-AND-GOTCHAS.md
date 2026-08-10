@@ -328,11 +328,17 @@ hash, **scale/units**, **orientation transform**, every resolved parameter,
 machine profile, material key, tier/`source`, **and engine version**. A version
 bump must invalidate — otherwise a fixed bug keeps serving its old wrong answer.
 
-### G-21 🟠 DFM results must be snapshotted, not re-fetched
+### G-21 ✅ DFM results must be snapshotted, not re-fetched — fixed, PR #110 (2026-08-08)
 
 If a quote re-reads the DFM score at order time and the DFM engine has been
 updated, the gate decision changes retroactively. Snapshot the score, verdict,
 orientation and `dfmVersion` onto the `QuoteLine`, and treat it as immutable.
+
+**Closed.** `pricing.py` writes `dfmScore`/`dfmVerdict`/`dfmAnalysisJson` onto
+`QuoteLineItem` once at quote time; `confirm-order`/`checkout` read only that
+stored snapshot, never re-call the DFM service. Confirmed by a docs-vs-code
+audit, 2026-08-10 — left as ✅ here (not deleted) so the table below still
+resolves.
 
 ### G-22 🟡 Slicer worker exhaustion is a denial-of-service
 

@@ -136,9 +136,24 @@ analysis (Phase 3) a stable baseline.
 
 ### 3.3 Migration path
 
+> **[Annotation, 2026-08-10, docs-vs-code audit] This section is stale —
+> most of "the work" below is already done, as of PR #110 (2026-08-08).**
+> `QuoteLineItem` has `geometryHash`/`slicerJson`/`configJson`/
+> `engineSnapshotJson`/`engineVersion`/`expiresAt`/`dfmVerdict`/`dfmScore`/
+> `dfmAnalysisJson` (item 1, done). `/pricing/calculate` builds this exact
+> snapshot and persists a real row, returning `quoteLineId` (item 2, done).
+> `confirm-order`/`checkout` load the `QuoteLineItem` by id, reject an
+> expired or already-consumed one, and recompute the total server-side
+> (item 3, done) — the inbound payload (`ConfirmOrderItemPayload`) already
+> carries only `quoteLineId`/`quantity`, no price fields; the old raw-price
+> payload shape is dead code (item 4, done). **Still genuinely open**: no
+> `consumedByOrderItemId` column — consumption is currently inferred via a
+> `find_first` query against `OrderItem.quoteLineId` rather than a direct
+> FK, which works but isn't quite what this section originally specified.
+
 `QuoteLineItem` already exists and already carries most of these columns
 (`printTimeSeconds`, `materialCost`, `machineTimeCost`, `calculatedPrice`,
-`status`). The work is:
+`status`). The work was:
 
 1. Add the missing snapshot columns (`geometryHash`, `slicerJson`, `configJson`,
    `engineSnapshotJson`, `engineVersion`, `expiresAt`, `consumedByOrderItemId`).
