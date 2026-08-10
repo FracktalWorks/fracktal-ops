@@ -218,6 +218,24 @@ configuration** anywhere for the built frontend's static assets.
   (the same one `analysis_cache.py` already optimizes for on the DFM
   side) has an equivalent cheap win on the slicer side beyond what
   `SliceCache`'s exact-match key already covers.
+- [ ] **Async job queue for slicing** · **unassigned, watch-and-raise.**
+  Found 2026-08-10: every slice this session ran synchronously inside the
+  HTTP request — a modest test file took 20-30+ seconds end to end,
+  blocking the FastAPI worker handling it for the full duration. Not
+  urgent at current traffic, but the concrete trigger to watch for:
+  concurrent uploads becoming common, or slices regularly exceeding
+  ~10-15s. Cheapest first step needs no new infrastructure — FastAPI
+  `BackgroundTasks` + a poll endpoint; a real queue (Redis + RQ/Celery)
+  is the right long-term shape once volume justifies the operational
+  cost.
+- [ ] **Confirm whether Railway is actually sleeping the backend on
+  idle** · **Sandhanam**, fold into the existing Railway env-hardening
+  item above. Raised by Pavan 2026-08-10 — not independently verified
+  this session (needs the actual dashboard/plan checked, not guessed).
+  If real: either disable it / move to an always-on tier if traffic
+  justifies it, or add a cheap external uptime ping (hit `/health` every
+  few minutes) as a low-effort mitigation that doesn't require a plan
+  change.
 
 ---
 
@@ -262,6 +280,28 @@ queued behind it, not dropped.
   devices.
 - [ ] **P1-5 · Notifications** 🔒 · **unstaffed.** BE, ~4d. No
   transactional email at all — no order confirmation, no lead alert.
+- [ ] **Send-to-production email handoff — new, not previously tracked.**
+  Found via a live workflow test 2026-08-10: no mechanism exists for
+  internal staff to send a job's STL + config details to Fracktory's
+  production side by email (or any channel) in one click — genuinely
+  zero email infrastructure exists to build this on at all. Needs product
+  scoping from Pavan (who receives it, what details, is it really email
+  or a different handoff mechanism) before this is even a sized ticket —
+  bundle the scoping conversation with P1-5 above, since both need the
+  same underlying email-sending capability built first.
+- [ ] **Disconnected quote lines — structural finding, needs a decision**
+  · unassigned. Every call to `/pricing/calculate` creates a brand-new
+  `QuoteLineItem`, never updates an existing one — confirmed live
+  2026-08-10: a customer's own checkout and an internal reanalysis of the
+  identical file produced two unrelated quote-line rows, and "accepting"
+  a quote via `PATCH /quotes/{id}/status` has no relationship to whether
+  an order already exists for that same part. There's no "quote accepted
+  → order automatically created" pipeline, unlike what the older written
+  `docs/contracts/orders.md` describes. Whether this needs fixing (e.g. a
+  real edit-in-place quote flow) or is fine as-is (the direct
+  configure→price→checkout path already works standalone) is a product
+  question, not obviously a bug — flagging for a deliberate call rather
+  than assuming either way.
 
 ---
 
@@ -349,6 +389,30 @@ close.
 
 ## 👤 Sandhanam (@SandhanamK) — pending
 
+0. [ ] **`ParameterSet` schema — adopt the already-spec'd design**
+   (`docs/PRICING-ENGINE-SPEC.md` §4.2). Found 2026-08-10:
+   `PrecisionOption`/`InfillOption` are flat, global tables with zero
+   per-process scoping — every technology (FDM, SLA, SLS, DMLS...) is
+   forced to share one FDM-shaped precision/infill list. Not a new
+   design question, just needs building: a `ParameterSet` table
+   (layer height/speed/wall-count/multiplier, scoped per `Process`),
+   additive only — existing FDM rows/behavior untouched. Full plan
+   (with a migration-safety checklist, given this repo's history with
+   `schema.prisma`) in a private internal artifact — ask for the link.
+   **`EngineConfigAudit`** (who changed what config, when, old→new) is
+   the next highest-value additive table after this one — already
+   flagged in `CLAUDE.md`'s reconciliation note as "non-negotiable once
+   more than one person can change pricing," still missing.
+0.5. [ ] **Payment history schema** — found 2026-08-10 via a live workflow
+   test: zero payment schema exists today (`Order.paymentMethod` is just
+   an enum, no transaction record, no gateway call, `OrderStatus` has no
+   payment-related states at all). Needs a new `Payment` table
+   (orderId/gateway/intentId/eventId-for-webhook-dedup/amount/status) +
+   `pending_payment`/`cancelled`/`refunded` added to `OrderStatus` —
+   additive, per `docs/contracts/orders.md` §5's already-designed shape.
+   Schema/sandbox-integration work can start before Pavan's Razorpay KYC
+   application completes (see P1-4 in Phase 1 Wave 2 above) — don't
+   block on the paperwork.
 1. [ ] **Check in on the `backend` branch** (E1.3). ~10-minute
    conversation: ask that branch's author whether its
    `pricing_configurations` table is still relevant now that `Machine`/

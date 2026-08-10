@@ -9,6 +9,65 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (late) — full order→internal→quote→payment workflow live-tested against the target architecture; schema/payment/scaling plan drafted
+
+At the founder's direct request: ran the actual upload → configure →
+guest checkout → internal reanalysis → quote list → send → accept
+sequence live against the real backend, to check it against what the
+target-architecture docs describe. A temporary admin account
+(`internal-test@fracktal.in`) was created via `seed_admin.py` to test the
+internal side and **deleted immediately after** — the live DB is back to
+zero admin accounts, so `seed_admin.py` is still yours to run with real
+credentials, nothing here consumed that step.
+
+**What's real**: upload → real DFM analysis → real price (margin/machine
+correctly hidden from the customer, verified live — today's earlier fix
+holds up end to end) → guest checkout → a real `Order` with real GST
+(₹214.75 → ₹253.41 at 18%). Internal reanalysis with a staff JWT
+correctly shows `resolvedMachine`/margin now (also verified live).
+
+**What isn't**: `POST /quotes/{id}/send` only flips a status field — no
+email or any notification actually reaches the customer (confirmed: zero
+email/SMTP code exists anywhere in the codebase, matching the
+already-tracked P1-5 gap). `PATCH /quotes/{id}/status` → `accepted` is
+the closest existing analog to "customer approves the price," but it's a
+data state, not a payment — there is no `Payment` model, no
+payment-intent endpoint, no gateway integration at all, and `OrderStatus`
+has no payment-related states (`placed/confirmed/in_production/
+quality_check/ready/shipped/delivered` only). "Email the STL + details to
+Fracktory in one click" doesn't exist in any form — no email
+infrastructure exists to build it on yet.
+
+**A structural finding, not just a missing feature**: every call to
+`/pricing/calculate` creates a brand-new `QuoteLineItem` — never updates
+an existing one. In this test, the customer's checkout and the internal
+reanalysis produced two completely disconnected quote lines for the same
+file. There is no "quote accepted → order automatically created"
+pipeline, contrary to what the older written `orders.md` contract
+describes — the customer still has to separately call checkout with a
+real `quoteLineId`, exactly like the existing direct flow already does.
+
+**Schema investigation**: `Process` itself is already correctly one
+merged table (`family` enum distinguishes technologies) — not the
+problem. The real gap is the opposite direction: `PrecisionOption`/
+`InfillOption` are flat, global tables with zero per-process scoping, so
+every technology is forced to share one FDM-shaped precision/infill list.
+This is already fully spec'd as `ParameterSet` in
+`docs/PRICING-ENGINE-SPEC.md` §4.2 — confirmed as the concrete next step,
+not a new design question.
+
+Full findings, the live API responses, and a proposal-stage plan
+(`ParameterSet` adoption, a `Payment`/`OrderStatus` schema addition, and
+an async-job-queue recommendation grounded in this session's own observed
+20-30+ second synchronous slice times) are in a private internal artifact
+(ask for the link). **Nothing has been applied to `schema.prisma`** — per
+explicit instruction given this repo's history of DB incidents from
+careless migrations (the H2 near-miss, the 2026-08-07 full reset), the
+artifact's final section spells out the exact safe migration procedure
+for whoever picks this work up.
+
+---
+
 ## 2026-08-10 (evening) — auto-orientation investigation: not a DFM accuracy problem, a silent price-drop bug
 
 Prompted directly by the founder reporting "auto orientation doesn't seem
