@@ -396,18 +396,6 @@ close.
   (`SliceCache` hit-rate measurement, CDN/`Cache-Control`, Redis-if-scaled
   decision).
 9. [ ] **Admin console functional testing** — see Testing section above.
-10. [ ] **Check whether the internal quote builder's manual machine-override
-   dropdown actually reaches pricing** — found 2026-08-10, unconfirmed, not
-   yet fixed. `InternalQuoteBuilder.tsx`'s `handleCalculate()` only sends
-   `materialId`/`infillPercent`/`precisionId`/`quantity` to
-   `/pricing/calculate` — no `machineId`, despite `InternalJobCard.tsx`
-   having a real machine-override dropdown bound to
-   `item.config.machineId`. If real, every internal quote silently
-   auto-selects a machine regardless of what staff pick in that dropdown.
-   Found while wiring up the new "Auto-assigned: X" display (same section,
-   2026-08-10) — worth a deliberate live check (pick a machine explicitly,
-   confirm the price/resolvedMachine actually reflects it) before either
-   fixing or ruling out.
 
 ---
 

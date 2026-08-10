@@ -58,12 +58,18 @@ never captured or displayed at all — staff had no way to see which
 machine got auto-assigned. Added: `InternalPricing`/`InternalQuoteItem`
 now carry it, and `InternalJobCard.tsx` shows "Auto-assigned: `<machine>`"
 next to its existing manual-override dropdown whenever no explicit
-machine is picked. **Found in the same pass, not yet fixed or fully
-confirmed**: that manual-override dropdown (`item.config.machineId`)
-doesn't appear to actually reach the pricing call at all —
-`handleCalculate()` sends only `materialId`/`infillPercent`/
-`precisionId`/`quantity` — flagged in `TEAM-TASKS.md` for Sandhanam to
-verify live rather than asserted as confirmed here.
+machine is picked. **Confirmed and fixed, same day**: that manual-override
+dropdown (`item.config.machineId`) genuinely never reached the pricing
+call — `handleCalculate()` sent only `materialId`/`infillPercent`/
+`precisionId`/`quantity`, meaning every internal quote silently
+auto-selected a machine regardless of what staff picked. Confirmed live
+via direct requests against the running local backend: the same file
+priced through `/pricing/calculate` with no `machineId` (auto-selects
+Julia 250, 1583s) vs. an explicit `machineId: "Volterra 300 ALF"`
+(1585s, genuinely different settings applied, not silently ignored).
+Fixed: `handleCalculate()` now forwards `item.config.machineId`
+(`|| undefined` so "Auto-assign" — an empty string — still falls through
+to auto-selection exactly as before).
 
 5 new unit tests for `_is_staff_caller` (`test_pricing_routes.py`), full
 backend suite (103 tests), full frontend suite (21 tests) and `tsc -b` all
