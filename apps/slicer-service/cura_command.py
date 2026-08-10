@@ -219,6 +219,19 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
             pos_flag, "-s", f"material_print_temperature={effective_print_temp}",
             pos_flag, "-s", "roofing_layer_count=1",
         ]
+        if config.support_enabled:
+            # settable_per_extruder — same failure shape as
+            # roofing_layer_count above: present with a real default_value
+            # in the source .def.json, but CuraEngine's headless support-
+            # mesh resolution can't retrieve it from the flattened file
+            # alone (crashes with heap corruption once support generation
+            # actually runs, not a clean error). An explicit -s override
+            # bypasses it entirely — confirmed live 2026-08-10 on all 3
+            # real machines including the dual-extruder Twin Dragon 600,
+            # which needed it scoped per-extruder, not just globally (see
+            # the matching global override in the Support Settings block
+            # below for single-extruder machines).
+            cmd += [pos_flag, "-s", "support_z_seam_away_from_model=true"]
 
     # --- Global Quality Profile Values ---
     for k, v in mat_quality.global_settings.items():
@@ -249,6 +262,9 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         cmd += ["-s", "support_enable=true"]
         if config.support_angle is not None:
             cmd += ["-s", f"support_angle={config.support_angle}"]
+        # Global scope too, for single-extruder machines — see the matching
+        # per-extruder override above for why this needs both.
+        cmd += ["-s", "support_z_seam_away_from_model=true"]
 
     # --- Speed Override ---
     if config.speed_print is not None:
