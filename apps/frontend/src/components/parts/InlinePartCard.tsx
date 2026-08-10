@@ -84,7 +84,6 @@ export interface InlinePartCardProps {
   precisionOptionId?: string | null;
   precisionOptions?: PrecisionOption[];
   quantity: number;
-  /** Undefined/true = supports on (default); false = customer turned them off. */
   supportEnabled?: boolean;
 
   // Process / application (from store)
@@ -708,19 +707,6 @@ export function InlinePartCard({
           rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
           rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
           rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-          // Re-enabled 2026-08-10 (was force-disabled 2026-08-08 after a
-          // real crash — see CRIT-12 in docs/TEAM-TASKS.md). Root cause:
-          // support_z_seam_away_from_model has a real default_value in
-          // the source .def.json, but CuraEngine's headless support-mesh
-          // resolution couldn't retrieve it from the flattened file alone
-          // once support generation actually ran on real overhang
-          // geometry. Fixed in cura_command.py with an explicit -s
-          // override (both global and per-extruder scope — the
-          // dual-extruder Twin Dragon 600 needed the latter specifically).
-          // Verified live across all 3 real machines, 6 material/infill
-          // combinations, before re-enabling here. Real customer-facing
-          // toggle added below (Density step) — was hardcoded true with
-          // no UI control until now.
           supportEnabled,
           // Was missing from this call entirely — the customer's selected
           // color never reached the QuoteLineItem/OrderItem the internal
@@ -1390,9 +1376,7 @@ export function InlinePartCard({
                                 />
                               </div>
                             )}
-                            {/* Real toggle — supportEnabled was hardcoded
-                                true with no UI control until now (see the
-                                Calculate handler's comment above). */}
+                            {/* Toggle for Support Material */}
                             <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/40 select-none">
                               <div className="flex flex-col">
                                 <span className="text-[11px] font-semibold text-foreground">Support Structures</span>

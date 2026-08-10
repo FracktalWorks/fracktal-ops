@@ -89,8 +89,6 @@ export interface JobItemConfig {
   rotationXDeg?: number;
   rotationYDeg?: number;
   rotationZDeg?: number;
-  /** Undefined/true = supports on (the long-standing default); false = customer
-   *  explicitly turned them off via InlinePartCard.tsx's toggle. */
   supportEnabled?: boolean;
 }
 

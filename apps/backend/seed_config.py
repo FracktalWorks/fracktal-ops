@@ -9,6 +9,7 @@ Idempotent: upserts by key, never overwrites an admin-modified value
 import asyncio
 
 from prisma import Prisma
+from prisma.enums import ProcessFamily
 
 from app.services.process_models import PROCESS_PARAMS
 
@@ -59,18 +60,18 @@ PARAM_DESCRIPTIONS = {
 # processFamily a real nullable ProcessFamily enum (see schema.prisma).
 DFM_RULES = [
     # (processFamily, check, threshold, severity, action)
-    ("fdm", "thin_wall",    0.4,  "warning",  "warn"),
-    (None,  "manifold",     None, "critical", "consult"),
-    ("fdm", "overhang",     50.0, "warning",  "warn"),
-    ("fdm", "support_burn", 0.6,  "warning",  "consult"),
-    (None,  "oversize",     None, "warning",  "consult"),
+    (ProcessFamily.fdm, "thin_wall",    0.4,  "warning",  "warn"),
+    (None,              "manifold",     None, "critical", "consult"),
+    (ProcessFamily.fdm, "overhang",     50.0, "warning",  "warn"),
+    (ProcessFamily.fdm, "support_burn", 0.6,  "warning",  "consult"),
+    (None,              "oversize",     None, "warning",  "consult"),
 ]
 
 CHARGES = [
     # (name, processFamily, trigger, chargeType, amount, description)
-    ("Section joining",       "fdm", "oversize_split", "per_seam", 250.0,
+    ("Section joining",       ProcessFamily.fdm, "oversize_split", "per_seam", 250.0,
      "Bonding + finishing one seam between printed sections"),
-    ("Heavy support removal", "fdm", "dfm_rule",       "flat",     150.0,
+    ("Heavy support removal", ProcessFamily.fdm, "dfm_rule",       "flat",     150.0,
      "Manual support removal for high support-to-part ratio prints"),
 ]
 
@@ -83,7 +84,7 @@ async def main() -> None:
     for key, (value, unit, mn, mx, desc) in ENGINE_SETTINGS.items():
         existing = await db.enginesetting.find_unique(where={"key": key})
         if existing is None:
-            await db.enginesetting.create(data={
+            await db.enginesetting.create(data={  # type: ignore
                 "key": key, "value": value, "unit": unit,
                 "minValue": mn, "maxValue": mx, "description": desc,
             })
@@ -94,7 +95,7 @@ async def main() -> None:
             existing_param = await db.processparameter.find_first(
                 where={"processFamily": family, "key": key})
             if existing_param is None:
-                await db.processparameter.create(data={
+                await db.processparameter.create(data={  # type: ignore
                     "processFamily": family, "key": key, "value": float(value),
                     "description": PARAM_DESCRIPTIONS.get(key, key),
                 })
@@ -102,9 +103,10 @@ async def main() -> None:
 
     for family, check, threshold, severity, action in DFM_RULES:
         existing_rule = await db.dfmrule.find_first(
-            where={"processFamily": family, "check": check})
+            where={"processFamily": family, "check": check}  # type: ignore
+        )
         if existing_rule is None:
-            await db.dfmrule.create(data={
+            await db.dfmrule.create(data={  # type: ignore
                 "processFamily": family, "check": check, "threshold": threshold,
                 "severity": severity, "action": action,
             })
@@ -113,7 +115,7 @@ async def main() -> None:
     for name, family, trigger, charge_type, amount, desc in CHARGES:
         existing_charge = await db.postprocessingcharge.find_first(where={"name": name})
         if existing_charge is None:
-            await db.postprocessingcharge.create(data={
+            await db.postprocessingcharge.create(data={  # type: ignore
                 "name": name, "processFamily": family, "trigger": trigger,
                 "chargeType": charge_type, "amount": amount, "description": desc,
             })

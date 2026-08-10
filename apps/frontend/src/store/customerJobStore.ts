@@ -115,21 +115,9 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
       // Process keyword resolved from the chosen application (e.g. 'FDM', 'SLA') —
       // the backend maps it to the matching cost model; absent → FDM.
       processId: config.selectedProcessKey ?? undefined,
-      // Was missing entirely — this call fires on every config change
-      // (material/infill/precision/quantity), independent of
-      // InlinePartCard.tsx's own "Calculate"/"Recalculate" button, which
-      // DID send rotation. Any config change made after applying DFM's
-      // recommended orientation silently re-priced the as-uploaded pose,
-      // even while the UI still showed "Applied [X°, Y°, Z°]" (found
-      // 2026-08-10). config.rotation*Deg is now persisted (not just local
-      // component state), so this path sees it too.
       rotationXDeg: config.rotationXDeg,
       rotationYDeg: config.rotationYDeg,
       rotationZDeg: config.rotationZDeg,
-      // Same "this path fires independently of InlinePartCard's own
-      // Calculate button" reasoning as rotation above — supportEnabled
-      // needs to be read from the persisted config here too, not assumed
-      // true, now that the customer can actually turn it off.
       supportEnabled: config.supportEnabled !== false,
       // Same gap as rotation/supportEnabled above — color was never sent
       // from this auto-recalculate path either (issue #132).

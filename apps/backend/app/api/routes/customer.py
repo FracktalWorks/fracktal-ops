@@ -239,9 +239,10 @@ async def confirm_order(
             config = quote.configJson if isinstance(quote.configJson, dict) else {}
             
             # Fetch precision label if available
+            precision_id = config.get("precisionId")
             precision_label = None
-            if config.get("precisionId"):
-                prec = await db.precisionoption.find_unique(where={"id": config.get("precisionId")})
+            if isinstance(precision_id, str):
+                prec = await db.precisionoption.find_unique(where={"id": precision_id})
                 if prec:
                     precision_label = prec.label
 
@@ -282,12 +283,12 @@ async def confirm_order(
 
         return {
             "message":     "Order confirmed",
-            "orderId":     result["orderId"],
-            "orderNumber": result["orderNumber"],
+            "orderId":     order_updated.id,
+            "orderNumber": order_updated.orderNumber,
             "status":      "confirmed",
-            "subtotal":    result["subtotal"],
-            "taxAmount":   result["taxAmount"],
-            "totalAmount": result["totalAmount"],
+            "subtotal":    order_updated.subtotal,
+            "taxAmount":   order_updated.taxAmount,
+            "totalAmount": order_updated.totalAmount,
             "items":       [{"id": i.id, "fileName": i.fileName, "quantity": i.quantity, "totalPrice": i.totalPrice} for i in (order_updated.items or [])],
         }
 
@@ -349,7 +350,7 @@ async def place_order(
             )
         else:
             customer = await db.customer.create(
-                data={
+                data=typing.cast(typing.Any, {
                     "name":    body.customer.fullName,
                     "email":   body.customer.email,
                     "phone":   body.customer.phone,
@@ -358,7 +359,7 @@ async def place_order(
                     "city":     body.delivery.address.city   if body.delivery.address else None,
                     "state":    body.delivery.address.state  if body.delivery.address else None,
                     "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
-                }
+                })
             )
 
         if not customer:
@@ -453,6 +454,39 @@ async def place_order(
             import time
             order_number = f"FW-{int(time.time() * 1000):X}"
 
+            order_items_data = []
+            if body.cart:
+                for quote, qty, line_total in validated_quotes:
+                    config = quote.configJson if isinstance(quote.configJson, dict) else {}
+                    
+                    # Fetch precision label if available
+                    precision_id = config.get("precisionId")
+                    precision_label = None
+                    if isinstance(precision_id, str):
+                        prec = await db.precisionoption.find_unique(where={"id": precision_id})
+                        if prec:
+                            precision_label = prec.label
+
+                    # Fetch infill label if available
+                    infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
+                    
+                    item_data = {
+                        "quantity":     qty,
+                        "unitPrice":    quote.calculatedPrice,
+                        "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
+                        "totalPrice":   line_total,
+                        "totalPricePaise": to_paise(line_total),
+                        "fileName":     quote.geometryHash,
+                        "materialName": quote.material.name if quote.material else None,
+                        "color":        quote.color,
+                        "processName":  quote.process.name if quote.process else "FDM",
+                        "folderPath":   quote.folderPath,
+                        "infillLabel":  infill_label,
+                        "precisionLabel": precision_label,
+                        "quoteLineId":  quote.id
+                    }
+                    order_items_data.append(item_data)
+
             order = await db.order.create(
                 data=typing.cast(typing.Any, {
                     "orderNumber":       order_number,
@@ -480,55 +514,12 @@ async def place_order(
                     "totalAmountPaise":  to_paise(total_amount),
                     "projectName":       body.projectName,
                     "projectId":         body.projectId,
-                }),
-                include={"customer": True},
-            )
-
-        if not order:
-            raise HTTPException(status_code=500, detail="Failed to create or update order")
-
-        # Create OrderItems for legacy flow
-        if not body.orderId and body.cart:
-            order_items_data = []
-            for quote, qty, line_total in validated_quotes:
-                config = quote.configJson if isinstance(quote.configJson, dict) else {}
-                
-                # Fetch precision label if available
-                precision_label = None
-                if config.get("precisionId"):
-                    prec = await db.precisionoption.find_unique(where={"id": config.get("precisionId")})
-                    if prec:
-                        precision_label = prec.label
-
-                # Fetch infill label if available
-                infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
-                
-                item_data = {
-                    "quantity":     qty,
-                    "unitPrice":    quote.calculatedPrice,
-                    "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
-                    "totalPrice":   line_total,
-                    "totalPricePaise": to_paise(line_total),
-                    "fileName":     quote.geometryHash,
-                    "materialName": quote.material.name if quote.material else None,
-                    "color":        quote.color,
-                    "processName":  quote.process.name if quote.process else "FDM",
-                    "folderPath":   quote.folderPath,
-                    "infillLabel":  infill_label,
-                    "precisionLabel": precision_label,
-                    "quoteLineId":  quote.id
-                }
-                order_items_data.append(item_data)
-
-            order = await db.order.update(
-                where={"id": order.id},
-                data={
-                    "trackingNumber": body.notes[:500] if body.notes else None,
+                    "trackingNumber":    body.notes[:500] if body.notes else None,
                     "items": {
-                        "create": typing.cast(typing.Any, order_items_data)
+                        "create": order_items_data
                     }
-                },
-                include={"customer": True, "items": True}
+                }),
+                include={"customer": True, "items": True},
             )
 
             # Mark QuoteLineItems as accepted and connect them directly to
@@ -1004,6 +995,9 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
 
     updated = await db.order.update(where={"id": order_id}, data={"sentToProductionAt": datetime.utcnow()})
+    if not updated:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+
     return {
         "message": f"Order sent to {recipient}" if sent_via_smtp else f"SMTP not configured — logged instead of sent (would have gone to {recipient})",
         "sentViaSmtp": sent_via_smtp,
