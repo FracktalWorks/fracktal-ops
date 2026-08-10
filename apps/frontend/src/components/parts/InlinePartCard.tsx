@@ -111,6 +111,9 @@ export interface InlinePartCardProps {
     applicationCategoryId?: string | null;
     subApplicationId?: string | null;
     selectedProcessKey?: string | null;
+    rotationXDeg?: number;
+    rotationYDeg?: number;
+    rotationZDeg?: number;
   }) => void;
   onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
@@ -237,8 +240,17 @@ export function InlinePartCard({
   useEffect(() => {
     if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation) {
       setAppliedOrientation(recommendedOrientation);
+      // Same persistence as handleApplyOrientation below — this effect
+      // sets the local state directly rather than calling that handler,
+      // so it needs its own copy of the config write.
+      onConfigChange({
+        rotationXDeg: recommendedOrientation[0],
+        rotationYDeg: recommendedOrientation[1],
+        rotationZDeg: recommendedOrientation[2],
+      });
       setCalcResult(null); // Mark price for re-calculation/re-slicing
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recommendedOrientation, orientationMode]);
 
   // Previously, applying/reverting an orientation only invalidated the
@@ -262,11 +274,19 @@ export function InlinePartCard({
     const target = orient ?? recommendedOrientation;
     if (!target) return;
     setAppliedOrientation(target);
+    // Persisted into the shared job-item config, not just this component's
+    // local state — customerJobStore.ts's calculateRealPricing() (fired by
+    // every OTHER config change: material/infill/precision/quantity) reads
+    // it from here now too, so a rotation applied once survives whatever
+    // the customer touches next instead of silently reverting to the
+    // as-uploaded pose on the next unrelated recalculation.
+    onConfigChange({ rotationXDeg: target[0], rotationYDeg: target[1], rotationZDeg: target[2] });
     setCalcResult(null); // Mark price for re-calculation/re-slicing
   };
 
   const handleRevertOrientation = () => {
     setAppliedOrientation(null);
+    onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined });
     setCalcResult(null); // Mark price for re-calculation/re-slicing
   };
 

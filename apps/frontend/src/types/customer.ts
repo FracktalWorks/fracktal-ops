@@ -74,6 +74,21 @@ export interface JobItemConfig {
   /** Process keyword resolved from the sub-application (e.g. 'FDM', 'SLS') */
   selectedProcessKey: string | null;
   fileUrl?: string;
+  /** DFM auto-orient rotation the customer has applied (or manually set),
+   *  in degrees — undefined means "as uploaded, no rotation." Persisted
+   *  here (not just local component state) so ANY recalculation trigger
+   *  — not only InlinePartCard's own "Calculate"/"Recalculate" button —
+   *  carries it through to the real slice. Previously lived only in
+   *  InlinePartCard.tsx's local React state, invisible to
+   *  customerJobStore.ts's own calculateRealPricing() path (fired by
+   *  every other config change — material/infill/precision/quantity),
+   *  which silently re-sliced the as-uploaded orientation every time,
+   *  even while the UI still showed "Applied [X°, Y°, Z°]" (found
+   *  2026-08-10).
+   */
+  rotationXDeg?: number;
+  rotationYDeg?: number;
+  rotationZDeg?: number;
 }
 
 // Mock pricing result

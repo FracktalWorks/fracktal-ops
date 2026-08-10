@@ -9,6 +9,71 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (evening) — auto-orientation investigation: not a DFM accuracy problem, a silent price-drop bug
+
+Prompted directly by the founder reporting "auto orientation doesn't seem
+accurate" while live-testing `cassettiera_na_-_cassetto.stl` (the same
+file whose earlier `/pricing/calculate` 400 turned out unrelated — see
+above).
+
+**DFM's own recommendation logic checked out fine.** `apps/dfm/checks/
+orientation.py`'s `auto_orient()` (candidate generation from the largest
+planar faces + a 45° grid fallback, scored on overhang% (50% weight) +
+estimated support volume (20%) + tip-over risk (20%) + a hard
+stability-floor exclusion for any pose that can't physically stand on its
+own) is sound on inspection, and its rotation composition order
+(`Rz @ Ry @ Rx`) matches `slicer.py`'s own `_rotation_matrix_3x3()`
+exactly — no mismatch between what DFM recommends and how the slicer
+applies it. For `cassettiera_na_-_cassetto.stl` specifically, DFM
+correctly recommends **no rotation at all** (0°,0°,0°) — the part is
+already near-optimal as uploaded (0.1% overhang, 91/100 DFM score, 0
+support material needed) — so this file isn't actually a case where
+orientation *should* change anything.
+
+**The real bug: an applied orientation gets silently discarded by a
+second, separate pricing code path.** `InlinePartCard.tsx`'s own
+`handleCalculate()` (fired by its Calculate/Recalculate button) correctly
+threads `appliedOrientation` into the priced slice — this was fixed
+2026-08-08 (see the single-slice-architecture entry earlier in this log).
+But `appliedOrientation` lived **only** in that component's local React
+state, never persisted anywhere else. Every *other* config change
+(material, infill, precision, quantity) fires `onConfigChange` →
+`CustomerHomePage.tsx`'s `handleConfigChange` → `customerJobStore.ts`'s
+`calculateItemPricing`/`calculateRealPricing` — a **completely separate**
+pricing call that never carried rotation fields at all. The moment a
+customer applied DFM's recommended orientation and then touched *any*
+other config field — an entirely normal interaction — the next
+recalculation silently re-priced the as-uploaded, unrotated part, while
+the UI kept showing "Applied [X°, Y°, Z°]" and the 3D viewer kept showing
+the rotated pose. The price actually charged and the pose actually shown
+could diverge with no visible indication anything had gone wrong.
+
+**Fixed at the root**: `appliedOrientation` is now also persisted into
+the shared job-item config (`JobItemConfig.rotationXDeg/YDeg/ZDeg`, new
+fields) whenever it's applied, auto-applied, or reverted — not just kept
+in local state. `customerJobStore.ts`'s `calculateRealPricing()` now
+reads and forwards these fields too, so *either* pricing path — the
+component's own button or the store's config-change-triggered
+recalculation — carries the correct rotation into the real slice.
+**Known smaller follow-up, not fixed here**: `InlinePartCard.tsx` doesn't
+currently read `rotationXDeg/YDeg/ZDeg` back out of incoming props to
+re-hydrate its local "Applied ✓" badge state on a remount — pricing
+correctness survives a remount (it reads from persisted config now), but
+the visual badge could reset until Calculate is clicked again. Not
+chased further given the core bug (wrong price, not just a stale badge)
+is what's fixed.
+
+**Cross-checked `cassettiera_na_-_cassetto.stl` against Fracktory as
+asked**, real DFM data + both engines, `julia_250`/PLA/Normal/20%/
+supports-on, no rotation (matching DFM's own recommendation): Fracktory
+27506s/80.83g/905.93mm³ support vs. ours 27355s/80.14g/905.93mm³ support
+— support volume identical, time/mass within ~1%, consistent with every
+other file checked earlier today.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
 ## 2026-08-10 (latest) — auto machine-selection verified across size/material; margin and resolved machine were leaking to customers, fixed
 
 Two follow-ups to the same-day material reconciliation above, both raised

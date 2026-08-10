@@ -409,6 +409,17 @@ close.
    screen-walkthrough of the customer journey (A1.7) is genuinely not
    required, or still worth capturing as acceptance evidence. Both
    originated from decisions Aniket made or reported on.
+4. [ ] **Small follow-up from the 2026-08-10 orientation-persistence
+   fix**: `InlinePartCard.tsx` doesn't read `rotationXDeg/YDeg/ZDeg` back
+   out of its incoming `item.config` props to re-hydrate the local
+   "Applied ✓" orientation badge on a remount (e.g. navigating away and
+   back within the same session). Pricing correctness isn't affected —
+   the real fix persisted rotation into shared config, which
+   `customerJobStore.ts` now reads regardless of this component's local
+   state — but the badge could visually reset to "not applied" until
+   Calculate is clicked again, even though the persisted rotation is
+   still correctly in effect. Small, cosmetic, not chased further in the
+   same pass as the real bug.
 
 ---
 
