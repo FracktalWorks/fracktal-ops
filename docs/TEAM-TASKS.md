@@ -1,64 +1,66 @@
 # Fracktal OPS — Team Task Breakdown
 
-**Status:** active tactical board · updated 2026-08-08 — P1-1/P1-3 (PR #110) and Reeban's slicer integration (PR #112 → #123) both fixed and merged; single-slice architecture now live end-to-end. Pre-handoff live flow testing found + fixed CRIT-10/11 (unauthenticated order PII leak + item deletion) and 2 correctness bugs (thin_wall check inverted, confirm-order/checkout 500ing on every real order) — see below. **🚨 One CRITICAL bug found, stopgapped but NOT root-caused — see CRIT-12 below: supports crashed CuraEngine on every real part, disabled in the UI as a stopgap.**
+**Status:** active tactical board · updated 2026-08-10 — CRIT-12 (supports crash) root-caused and fixed, supports re-enabled. Auto machine-selection verified live end-to-end and made visible to the customer (previously silent); "nothing fits" is now a clean error instead of a silently wrong price. P1-1/P1-3 (PR #110) and Reeban's slicer integration (PR #112 → #123) both merged 2026-08-08; single-slice architecture live end-to-end. All CRIT-1 through CRIT-12 now closed.
 
-## 🚨 CRIT-12 (BE/slicer), NOT yet root-caused — supports disabled as a stopgap
+## ✅ CRIT-12 (BE/slicer) — root-caused and fixed, 2026-08-10
 
-Found live 2026-08-08 testing the full customer flow in a real browser.
+Found live 2026-08-08 testing the full customer flow in a real browser:
 `InlinePartCard.tsx`'s `calculatePrice()` call hardcoded `supportEnabled:
-true` — **there was no UI toggle at all**, every single customer quote
-requested supports unconditionally. Any real part with an overhang (i.e.
-almost anything non-trivial — confirmed with a synthetic mushroom/overhang
-shape, not just the one real customer STL that surfaced this) crashed
-CuraEngine with heap corruption (`malloc(): unsorted double linked list
-corrupted`, `pure virtual method called`, `terminate called without an
-active exception`) instead of returning a price. The crash is subprocess-
-isolated (CuraEngine runs via `subprocess.run`), so it fails one request
-with a 500 rather than taking down the whole service — but it means
-**every quote for a part needing support material has been silently
-broken**, not a rare edge case.
+true` with no UI toggle at all, and any real part with an overhang
+crashed CuraEngine with heap corruption instead of returning a price.
+Stopgapped same-day by forcing supports off in the UI. **Root cause found
+and fixed 2026-08-10** — full detail below; this section previously said
+"not yet root-caused," now resolved.
 
-**Root cause, confirmed but not yet fixed**: `def_json_resolver.py`'s
-flatten/merge/reconstruct pipeline (the system PR #123 added to solve the
-earlier `roofing_layer_count` "missing setting" bug class) drops or
-mishandles Cura settings that use a computed `"value"` formula with no
-`"default_value"` fallback. Support-generation code paths reference far
-more of the deep setting tree than plain slicing does, so this bug class
-— present but rare in plain slicing — becomes near-guaranteed once
-supports are requested. **Reproduced identically against both CuraEngine
-5.5.0 and 5.9.0** (copied the old 5.5.0 binary + its runtime libs into the
-live container and ran the exact same command directly) — this rules out
-"wrong CuraEngine version" as the cause; it's our own flattening code.
+**Root cause**: `support_z_seam_away_from_model` has a real
+`default_value: true` in the source `fdmprinter.def.json` — this is NOT
+the `roofing_layer_count`-style "missing default_value" bug the earlier
+investigation suspected. CuraEngine's headless engine simply can't
+resolve this specific `settable_per_extruder` setting from the flattened
+definition file once support generation actually creates its internal
+support mesh at runtime — it needs the value supplied as an explicit
+`-s` CLI override instead. Confirmed by direct A/B test: the exact same
+flattened files, same geometry, same everything — only difference was
+passing `-s support_z_seam_away_from_model=true` on the command line —
+took it from a guaranteed crash to a clean, successful slice.
 
-**A real fix was attempted and reverted** — swapping the vendored,
-apparently-deliberately-curated `resources/process/FDM/fdmprinter.def.json`
-for the complete, authentic upstream Cura file fixed the specific missing
-settings it was tested against (`brim_outside_only`), but introduced many
-*more* unresolved `"value"`-formula settings and broke plain (non-support)
-slicing too — confirmed as a regression, reverted immediately, normal
-slicing re-verified working on the rebuilt image. Do not attempt this
-swap again without first solving the underlying formula-resolution gap in
-`def_json_resolver.py` — the vendored file's apparent minimalism looks
-like an existing, deliberate workaround for the same limitation, not an
-oversight.
+**Fix** (`cura_command.py`): added the explicit override in both global
+scope (covers single-extruder machines) and per-extruder scope (`-e0`/
+`-e1` — the dual-extruder Twin Dragon 600 still crashed with only the
+global override present, needed it scoped to each extruder
+independently). Same pattern already established for
+`roofing_layer_count` in the same function, just a different specific
+setting.
 
-**Stopgap shipped**: `supportEnabled` forced to `false` in
-`InlinePartCard.tsx` (`c171fcfe`). **Not yet fixed**: the actual
-`def_json_resolver.py` bug. Whoever picks this up next should:
-1. Reproduce with the synthetic mushroom-shape STL (a cylinder stem +
-   wide overhanging cap — trivial to regenerate via `trimesh`, any
-   watertight mesh with a real overhang triggers it, no need for a
-   customer's actual file).
-2. Instrument `generate_flattened_file()` to log every setting CuraEngine
-   warns about (`"JSON setting 'X' has no [default_]value!"`) across a
-   support-enabled run, and cross-reference against the real upstream
-   Cura source for what a correct `default_value` should be — likely a
-   batch fix (add explicit `default_value` overrides for the affected
-   settings in `base_fracktal_printer.def.json`, matching the existing
-   `roofing_layer_count` precedent), not a single-line fix.
-3. Re-enable `supportEnabled` in `InlinePartCard.tsx` only after a
-   support-enabled slice on a real overhang shape succeeds end-to-end,
-   verified live against the actual Docker image — not just unit tests.
+**Verified live before re-enabling**: reproduced the crash on demand
+with a synthetic overhang shape (cylinder stem + wide cap — genuinely
+needs support material, not a flat part where `support_enable=true`
+never actually triggers generation). Fix verified across all 3 real
+machines × 6 material/infill/quality combinations. Full HTTP round-trip
+through `/analyze` on the rebuilt Docker image: 200 OK, real
+`supportVolumeMm3` (12488.68) and `supportTimeS` (2741.27) — not zero,
+confirming supports are genuinely generated and measured, not just
+not-crashing. 3 new regression tests, 109/109 slicer-service tests,
+101/101 backend tests.
+
+`supportEnabled` reverted from the stopgap back to `true` in
+`InlinePartCard.tsx`. **Still genuinely open, smaller scope**: there is
+still no real customer-facing UI toggle for supports — every quote
+requests them unconditionally, exactly as before the crash. A real
+on/off control (with a price-impact preview, ideally) is a separate,
+smaller ticket, unassigned.
+
+**Also shipped in the same investigation window**: auto machine-selection
+(build-volume fit + material temperature compatibility, quietly driving
+pricing since PR #118) is now genuinely visible — `resolvedMachine`
+returned from `/pricing/calculate` and shown in the customer's price
+breakdown, verified live (PLA → Julia 250, Carbon Fiber's 260°C →
+Volterra 300 ALF's 450°C-rated machine, automatically). Also closed a
+real "nothing fits" gap: previously fell through silently to a flat
+default rate, pricing a part that literally can't be produced on any
+available machine — now an honest 400 naming the reason (too big vs. too
+hot vs. no machines configured), verified live by patching a real
+uploaded file's bbox to 900×900×900mm.
 
 ## ✅ P1-6 merged, 2026-08-08 (PR #117, third attempt)
 
@@ -1644,7 +1646,7 @@ first time the same day. This table now tracks that staffing, not the
 | 3 | Naveen: DFM-orient-to-slice ✅ (PR #90, resolved a real conflict against Aniket's PR #89) |
 | — | Pavan (H1/H2) — both done 2026-08-04 |
 | Wave 1 | **Sandhanam: P1-1+P1-3 ✅ merged (PR #110, 2026-08-08)** · **Aniket: P1-6 ✅ merged (PR #117, 2026-08-08)** · **Naveen: P1-8 ✅ merged (PR #107) and P1-7 ✅ merged (PR #109)** · **Reeban: slicer integration ✅ merged (PR #123, 2026-08-08)** — B0.5/B0.6 printer-catalog decision resolved, per-model resolution now live. **Wave 1 is fully closed.** |
-| **now** | **CRIT-12 (supports crash) — stopgapped, not root-caused**, see below · CRIT-8/9/10/11 all fixed (2026-08-08) · admin bootstrap gap found + script added, not yet run against the live DB (someone needs to actually create the first admin account) |
+| **now** | **CRIT-12 (supports crash) ✅ root-caused and fixed (2026-08-10)**, supports re-enabled · auto machine-selection made visible + "nothing fits" now an honest error (2026-08-10) · CRIT-8/9/10/11 all fixed (2026-08-08) · admin bootstrap gap found + script added, not yet run against the live DB (someone needs to actually create the first admin account) · no real UI toggle for supports yet — unassigned, small |
 | **next (Wave 2, queued)** | P1-4 (payments — Razorpay KYC application is a separate, immediate action for Pavan, not gated on any of this) · P1-5 (notifications) · P1-2 (sessions/auth) · Sandhanam's §3–7 (DfmRule UI banners, per-process DFM rules, real shop-cost tuning) |
 
 ## Dependency map
@@ -1664,9 +1666,10 @@ Naveen    ──► P1-8 ✅ MERGED (PR #107) ──► P1-7 ✅ MERGED (PR #109
 Reeban    ──► slicer integration ✅ MERGED (PR #123) — real per-model printer resolution, definition
               flattening, IDEX support. B0.5/B0.6 printer-catalog decision resolved.
 
-── What pre-handoff live testing surfaced, 2026-08-08 (not part of the original Phase 1 scope) ──
-CRIT-12 (supports crash) ──► stopgapped (supports disabled in UI), root cause NOT fixed — see CRIT-12 above,
-              this is the single most important open item right now
+── What pre-handoff live testing surfaced, 2026-08-08 through 2026-08-10 (not part of the original Phase 1 scope) ──
+CRIT-12 (supports crash) ──► ✅ FIXED (2026-08-10) — see CRIT-12 above. Remaining, unassigned, small:
+              a real customer-facing on/off toggle for supports still doesn't exist.
+Auto machine-selection ──► ✅ made visible to the customer + "nothing fits" is now an honest error (2026-08-10)
 Admin bootstrap ──► script exists (seed_admin.py), not yet run against the live DB — nobody can log into
               admin/internal console until someone runs it with real credentials
 
