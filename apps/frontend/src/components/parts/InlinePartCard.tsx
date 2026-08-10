@@ -617,17 +617,21 @@ export function InlinePartCard({
           rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
           rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
           rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-          // TEMPORARILY forced off (was hardcoded `true`, no UI toggle at
-          // all — every real part with an overhang was silently crashing
-          // the priced slice). Root cause found live 2026-08-08:
-          // def_json_resolver.py's flatten/merge/reconstruct pipeline
-          // drops some settings CuraEngine's support-generation code path
-          // needs (confirmed present in source .def.json files, confirmed
-          // absent from the flattened output) — reproduced with both
-          // CuraEngine 5.5.0 and 5.9.0, so it's our own flattening bug,
-          // not an engine-version issue. Revert to `true` once that's
-          // fixed — see docs/TEAM-TASKS.md for the full writeup.
-          supportEnabled: false,
+          // Re-enabled 2026-08-10 (was force-disabled 2026-08-08 after a
+          // real crash — see CRIT-12 in docs/TEAM-TASKS.md). Root cause:
+          // support_z_seam_away_from_model has a real default_value in
+          // the source .def.json, but CuraEngine's headless support-mesh
+          // resolution couldn't retrieve it from the flattened file alone
+          // once support generation actually ran on real overhang
+          // geometry. Fixed in cura_command.py with an explicit -s
+          // override (both global and per-extruder scope — the
+          // dual-extruder Twin Dragon 600 needed the latter specifically).
+          // Verified live across all 3 real machines, 6 material/infill
+          // combinations, before re-enabling here. There's still no real
+          // UI toggle for this — every quote requests supports
+          // unconditionally, same as before the crash; a customer-facing
+          // on/off control is a separate, smaller ticket.
+          supportEnabled: true,
         },
         dfmMeasurements: localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,

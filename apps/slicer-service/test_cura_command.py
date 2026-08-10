@@ -255,6 +255,66 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual(self._find_setting_value(cmd.args, "speed_print"), "80.0")
         self.assertEqual(self._find_setting_value(cmd.args, "brim_line_count"), "15")
 
+    def test_support_z_seam_setting_reaches_both_global_and_extruder_scope(self):
+        """Regression test for a real CuraEngine crash found live 2026-08-10:
+        support_z_seam_away_from_model has a real default_value in the
+        source .def.json, but CuraEngine's headless support-mesh
+        resolution can't retrieve it from the flattened file alone once
+        support generation actually runs on real overhang geometry
+        ("Trying to retrieve setting with no value given", then heap
+        corruption) — same failure shape as roofing_layer_count, needing
+        an explicit -s override in both scopes, not just one."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Dragon 400",
+            material_key="PLA",
+            quality_tier="normal",
+            support_enabled=True,
+        )
+        cmd = build_cura_command(config)
+        occurrences = sum(1 for tok in cmd.args if tok == "support_z_seam_away_from_model=true")
+        # At least one global + one per-extruder occurrence for this
+        # single-extruder machine.
+        self.assertGreaterEqual(occurrences, 2)
+
+    def test_support_z_seam_setting_reaches_every_extruder_on_idex(self):
+        """Same regression, dual-extruder case — Twin Dragon 600 crashed
+        live even with the global-only override; the setting must be
+        scoped to -e0 AND -e1 independently, not just the global scene."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Twin Dragon 300",
+            material_key="PLA",
+            quality_tier="normal",
+            support_enabled=True,
+        )
+        cmd = build_cura_command(config)
+        e0_idx = self._find_token_index(cmd.args, "-e0")
+        e1_idx = self._find_token_index(cmd.args, "-e1")
+        # Each extruder scope has its own "-e{N} -s support_z_seam_away_from_model=true"
+        # triplet somewhere in the arg list after that extruder's flag.
+        e0_scope = cmd.args[e0_idx:e1_idx]
+        self.assertIn("support_z_seam_away_from_model=true", e0_scope)
+        e1_scope = cmd.args[e1_idx:]
+        self.assertIn("support_z_seam_away_from_model=true", e1_scope)
+
+    def test_support_z_seam_setting_absent_when_supports_disabled(self):
+        """No support-related settings should appear at all when supports
+        aren't requested — confirms the fix is additive, not unconditional."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Dragon 400",
+            material_key="PLA",
+            quality_tier="normal",
+            support_enabled=False,
+        )
+        cmd = build_cura_command(config)
+        self.assertNotIn("support_z_seam_away_from_model=true", cmd.args)
+        self.assertNotIn("support_enable=true", cmd.args)
+
     def test_machine_definition_path_points_to_definition_subfolder(self):
         config = SlicerJobConfig(
             stl_path="/tmp/test.stl",
