@@ -86,7 +86,7 @@ export default function CustomerHomePage() {
 
   const jobItems = currentJob?.items || [];
 
-  const { materials, processes, infillOptions, precisionOptions, fetchConfigurations } = useAdminStore();
+  const { materials, processes, infillOptions, precisionOptions } = useAdminStore();
   const {
     projects,
     addProject,
@@ -102,10 +102,9 @@ export default function CustomerHomePage() {
   const activeProj = activeSessionProjectId ? projects.find((p) => p.id === activeSessionProjectId) : null;
   const projectStatus = activeProj?.status;
 
-  // Fetch infill and precision options from DB on mount
-  useEffect(() => {
-    fetchConfigurations();
-  }, []);
+  // Reference data (materials/processes/infill/precision) is fetched once
+  // at the App root (App.tsx) — no need to re-fetch here, it was firing
+  // the same 6 GET requests a second time on every home page mount.
 
   const [searchParams] = useSearchParams();
   const selectedItemId = searchParams.get('selectedItemId');
