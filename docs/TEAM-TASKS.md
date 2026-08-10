@@ -20,77 +20,14 @@ it — if you don't see your name anywhere, you have nothing currently
 assigned; check with Pavan rather than picking up someone else's line.
 
 **We are at the final stage of product implementation — the priority
-order for the next push is:** (1) founder-blocked items that unblock
-everyone else, (2) product functional testing across all three portals,
-(3) monitoring/observability so failures are visible instead of silent,
-(4) cloud deployment hardening, (5) the caching/performance pass, (6)
-everything else below in the order listed.
-
----
-
-## 🔴 Pavan — founder-only, blocking
-
-Nobody else can act on these; they're listed here so nothing silently
-waits without a visible owner.
-
-- [ ] **Run `seed_admin.py` against the live DB.** The database currently
-  has **zero admin accounts** — nobody can log into `/admin/login` or
-  `/internal/login` at all. Script exists (`apps/backend/seed_admin.py`,
-  env-driven via `ADMIN_EMAIL`/`ADMIN_PASSWORD`/`ADMIN_NAME`, refuses to
-  run if any admin already exists), just needs real DB credentials to
-  execute. **Highest-priority item in this entire file** — it blocks
-  every other admin-console task below.
-- [ ] **Run `prisma db push --accept-data-loss`** to actually drop the
-  `jobs`/`job_items`/`cart_items` tables and `order_items.jobItemId`
-  column (P0-6 remainder). Confirmed live already: all three tables are
-  0 rows, zero `order_items` reference a `jobItemId` — this is a
-  confirmed-safe cleanup waiting on someone with write access to say go.
-- [ ] **Real per-material rates + per-machine shop costs.** Every price
-  in `seed_catalog.py`/`seed_config.py` is a placeholder (₹3.5/g materials,
-  ₹100/hr machines) — nothing in this repo, docs, or Fracktory-5 has ever
-  had the real numbers; they only ever lived in the reset dev DB, entered
-  by hand. Run `seed_catalog.py --check-placeholders` for the exact list.
-- [ ] **Real shop numbers for process-parameter calibration** (→ Sandhanam
-  D2/P4-7) — invoices, machine utilization, measured recoat times, so
-  Sandhanam can back-test the pricing engine against 2–3 known past jobs.
-- [ ] **Real material datasheets for PA6/PEEK/ULTEM/ULTEM-9085** (density,
-  print/bed temp) — 4 of 10 live materials have zero real Fracktal-branded
-  physics data and silently slice as PLA today.
-- [ ] **Submit the Razorpay merchant KYC application now**, independent of
-  engineering timeline. Per the payments spec, this is paperwork-bound
-  (days to weeks) and doesn't accelerate with more engineering — starting
-  it now just stops it from being the long pole once P1-4 is staffed.
-- [ ] **Grant Sandhanam Railway dashboard access** so env hardening
-  (below) can actually start.
-- [ ] **Add `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` as a GitHub
-  repo/org secret** — `claude-pr-review.yml` (the automated PR review
-  bot) has failed on every single run since before 2026-08-04 for lack of
-  this credential. Needs whoever has admin access to this repo's Settings
-  → Secrets.
-- [ ] **Rotate the Supabase `service_role` key** (it transited a chat
-  earlier) — loop in before Sandhanam actually rotates it, it's a shared
-  production secret and a blind rotation could break another service.
-- [ ] **Decide on a GitHub plan upgrade** for branch protection (P0-2) —
-  the current plan returns `403 Upgrade to GitHub Pro or make this
-  repository public` on any attempt to require green CI before merge.
-  Without this, nothing blocks a red PR from merging, and there is
-  currently no CI test gate running at all (the deploy workflows that
-  used to run tests were deleted 2026-08-04 per an earlier explicit
-  request).
-- [ ] **Confirm whether merge-permission is still a live constraint** —
-  earlier sessions needed you to merge PRs directly because the harness's
-  own permission classifier blocked it; confirm if that's still true.
-- [ ] **Sign off on two open product-decision flags**: (1) the "default
-  to manual, toggle to auto" DFM-orientation UX default Aniket shipped
-  as an engineering judgment call, never explicitly confirmed with you;
-  (2) whether a recorded screen-walkthrough of the customer journey
-  (A1.7) is genuinely not required, or still worth capturing as
-  acceptance evidence.
-- [ ] **Confirm real per-variant material/printer coverage** Reeban will
-  bring back (which of Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/`cf-petg`/
-  `peek`/`plapluss`/`ultem9085` we're actually planning to support, and
-  whether `fracktal_aquatek-bvoh`/`fracktal_cpe` — carried on our side but
-  not upstream — stay).
+order for the next push is:** (1) product functional testing across all
+three portals, (2) monitoring/observability so failures are visible
+instead of silent, (3) cloud deployment hardening, (4) the
+caching/performance pass, (5) everything else below in the order listed.
+A handful of items throughout still need a founder call or credential
+(DB access, Razorpay KYC, real pricing numbers, Railway access, a GitHub
+secret) — each is flagged inline where it comes up rather than collected
+in one place, so it doesn't block picking up everything else.
 
 ---
 
@@ -114,8 +51,12 @@ incidentally.
   machine/material override), quote lifecycle status transitions
   (draft→sent→accepted/rejected, his own P1-6 work), internal order list
   and detail views, DFM fail-filter routing.
-- [ ] **Admin console checklist** · **Sandhanam** (blocked on Pavan's
-  admin-bootstrap run above — flag this dependency, don't silently wait).
+- [ ] **Admin console checklist** · **Sandhanam** — blocked on Pavan
+  running `seed_admin.py` against the live DB first (the database
+  currently has **zero admin accounts**, nobody can log into
+  `/admin/login` or `/internal/login` at all; script exists at
+  `apps/backend/seed_admin.py`, env-driven, just needs real DB
+  credentials — flag this dependency to him, don't silently wait).
   Materials/Machines/Processes CRUD, Pricing Engine tabs (4), Engine
   Config edits reflected in a real next quote, `MachineMaterial` CRUD.
 - [ ] **Slicer/DFM correctness spot-check** · **Reeban.** Re-run the
@@ -180,7 +121,7 @@ production.
   `scripts/smoke.py` against staging and confirm green, and confirm the
   slicer image's `materials.py`/nozzle-size fixes actually survived into
   the deployed image (check a live response, don't assume). Depends on
-  Pavan granting dashboard access (above).
+  Pavan granting Railway dashboard access first.
 - [ ] **Deployment architecture review** · **Sandhanam + Pavan.** Today's
   shape: `docker-compose.yml` wires backend+slicer-service only (frontend
   and DFM deploy independently, DFM as a submodule with its own
@@ -188,12 +129,15 @@ production.
   (4 independently-deployed services, no shared orchestration layer) or
   whether a real staging/production separation and a documented rollback
   procedure is needed before real traffic — neither currently exists.
-- [ ] **CI test gate** (P0-2) · **needs Pavan's plan-upgrade decision
-  above, then Sandhanam to wire it.** Currently nothing blocks a
-  type-check or test failure from merging — the deploy workflows that
-  used to run a test job were deleted 2026-08-04. At minimum, re-add a
-  test+type-check-only CI job (no auto-deploy) that reports status on
-  every PR, even before branch protection can enforce it.
+- [ ] **CI test gate** (P0-2) · **Sandhanam to wire, needs a decision
+  from Pavan first**: the current GitHub plan returns `403 Upgrade to
+  GitHub Pro or make this repository public` on any attempt to require
+  green CI before merge, so branch protection can't be enforced without
+  a plan upgrade. Currently nothing blocks a type-check or test failure
+  from merging — the deploy workflows that used to run a test job were
+  deleted 2026-08-04. At minimum, re-add a test+type-check-only CI job
+  (no auto-deploy) that reports status on every PR, even before branch
+  protection can enforce it.
 - [ ] **Confirm DFM-Engine submodule deploy story** · **Sandhanam.** It's
   pinned by commit SHA in `.gitmodules` and deployed independently — make
   sure the staging/production deploy process actually bumps that pin
@@ -277,8 +221,12 @@ configuration** anywhere for the built frontend's static assets.
 - [ ] **P0-7 · React Query** — see Caching section above (Naveen).
 - [ ] **P0-2 · CI correctness gates** — see Cloud Deployment section above
   (Pavan decision → Sandhanam implementation).
-- [ ] **P0-6 remainder** — see Pavan's section above (the actual DB write
-  is the only remaining step).
+- [ ] **P0-6 remainder** · **Pavan.** Run `prisma db push
+  --accept-data-loss` to actually drop the `jobs`/`job_items`/
+  `cart_items` tables and `order_items.jobItemId` column. Confirmed live
+  already: all three tables are 0 rows, zero `order_items` reference a
+  `jobItemId` — a confirmed-safe cleanup, just needs someone with DB
+  write access to run it.
 
 ---
 
@@ -294,10 +242,11 @@ queued behind it, not dropped.
   A1-7, `docs/RISKS-AND-GOTCHAS.md` G-14 (GST place-of-supply) and G-30
   (KYC lead time). P1-1 (its hard dependency) is done, so this is now
   fully unblocked from an engineering standpoint — only staffing and
-  Pavan's KYC application (above) remain. Recommend Sandhanam once the
-  monitoring/cloud items above are stable, given his P1-1 context on the
-  exact trust boundary this attaches to — confirm with Pavan before
-  reassigning him again.
+  Pavan's Razorpay merchant KYC application (paperwork-bound, days to
+  weeks, worth starting now regardless of the code timeline) remain.
+  Recommend Sandhanam once the monitoring/cloud items above are stable,
+  given his P1-1 context on the exact trust boundary this attaches to —
+  confirm with Pavan before reassigning him again.
 - [ ] **P1-2 · Real sessions & authorization** 🔒 · **unstaffed.** BE+FE,
   ~5d. Today's mechanism is the `ids=` query-param stopgap from CRIT-2 —
   works, but doesn't survive a cleared localStorage or work across
@@ -363,15 +312,14 @@ close.
    split-plan into segments/seams for a part too big for any single
    available machine. No schema/UX decision made yet for how a
    multi-segment order is represented or priced.
-4. [ ] **Material coverage decision** — bring back to Pavan (see his
-   section above) which of Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/
-   `cf-petg`/`peek`/`plapluss`/`ultem9085` to actually support, and
-   whether our own `fracktal_aquatek-bvoh`/`fracktal_cpe` (not upstream)
-   stay.
+4. [ ] **Material coverage decision** — bring back to Pavan which of
+   Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`peek`/`plapluss`/
+   `ultem9085` to actually support, and whether our own
+   `fracktal_aquatek-bvoh`/`fracktal_cpe` (not upstream) stay.
 5. [ ] **Seed real per-material DFM thresholds** (F3.4) — blocked on
-   Pavan supplying real shop calibration numbers (his section above);
-   build the admin-entry plumbing now against placeholder values so it's
-   ready the moment real numbers land, don't fabricate numbers yourself.
+   Pavan supplying real shop calibration numbers; build the admin-entry
+   plumbing now against placeholder values so it's ready the moment real
+   numbers land, don't fabricate numbers yourself.
 6. [ ] **Product functional testing — slicer/DFM spot-check** (see
    Testing section above).
 7. [ ] **Caching, exploratory** — support-mesh/slice pre-warming (see
@@ -392,9 +340,12 @@ close.
    already-existing `DfmRule` table — no new schema needed. In the
    separate `DFM-Engine` repo.
 3. [ ] **Tune process parameters with real shop numbers** (D2 → P4-7) —
-   blocked on Pavan/finance (his section above). Build the plumbing now
-   against placeholders. Bundle the PA6/PEEK/ULTEM/ULTEM-9085 material
-   physics profiles into the same PR once Pavan supplies datasheets.
+   blocked on Pavan/finance supplying invoices, machine utilization, and
+   measured recoat times so this can be back-tested against 2–3 known
+   past jobs. Build the plumbing now against placeholders. Bundle the
+   PA6/PEEK/ULTEM/ULTEM-9085 material physics profiles into the same PR
+   once Pavan supplies datasheets (4 of 10 live materials have zero real
+   Fracktal-branded physics data and silently slice as PLA today).
    **DMLS stays quote-on-request only** until this calibration lands —
    do not wire it to auto-price.
 4. [ ] **DFM engine checks into pricing** (F4.2) — not a today-task, a
@@ -416,10 +367,12 @@ close.
 
 1. [ ] **P0-3 · Money as integers** — see Phase 0 section above.
 2. [ ] **Internal portal functional testing** — see Testing section above.
-3. [ ] **Confirm with Pavan**: the "default to manual" DFM-orientation
-   default, and whether A1.7's screen recording is genuinely not needed —
-   both flagged in his section above, both originated from decisions
-   Aniket made or reported on.
+3. [ ] **Confirm with Pavan**: the "default to manual, toggle to auto"
+   DFM-orientation UX default was an engineering judgment call, never
+   explicitly confirmed with him; separately, whether a recorded
+   screen-walkthrough of the customer journey (A1.7) is genuinely not
+   required, or still worth capturing as acceptance evidence. Both
+   originated from decisions Aniket made or reported on.
 
 ---
 
