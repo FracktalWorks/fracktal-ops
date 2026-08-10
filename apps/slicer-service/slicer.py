@@ -180,7 +180,6 @@ def slice_object(stl_path: str, config: dict[str, Any]) -> dict[str, Any]:
 
         generated = build_cura_command(job_config)
         logger.info(f"CURA COMMAND: {generated.command_line}")
-        print("CURA COMMAND:", generated.command_line, flush=True)
 
         result = subprocess.run(generated.args, capture_output=True, text=True)
 

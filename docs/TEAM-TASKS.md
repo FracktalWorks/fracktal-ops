@@ -280,15 +280,23 @@ queued behind it, not dropped.
   devices.
 - [ ] **P1-5 · Notifications** 🔒 · **unstaffed.** BE, ~4d. No
   transactional email at all — no order confirmation, no lead alert.
-- [ ] **Send-to-production email handoff — new, not previously tracked.**
-  Found via a live workflow test 2026-08-10: no mechanism exists for
-  internal staff to send a job's STL + config details to Fracktory's
-  production side by email (or any channel) in one click — genuinely
-  zero email infrastructure exists to build this on at all. Needs product
-  scoping from Pavan (who receives it, what details, is it really email
-  or a different handoff mechanism) before this is even a sized ticket —
-  bundle the scoping conversation with P1-5 above, since both need the
-  same underlying email-sending capability built first.
+- [ ] **Send-to-production email handoff — new, not previously tracked,
+  confirmed absent from every architecture doc (not just unbuilt).**
+  Found via a live workflow test 2026-08-10, then explicitly checked
+  against every doc under `docs/` (`grep -i "hand-off"` across all of
+  them): the docs *do* describe a "human hand-off" — but it's a
+  *customer*-facing one, routing a customer whose part failed DFM or is
+  low-confidence to chat/call/email support (`ROADMAP.md` P2-9,
+  `PRICING-ENGINE-SPEC.md` §6.4, `contracts/orders.md`'s
+  `POST /projects/:id/request-help`). Nothing anywhere describes
+  *internal staff* sending a job's STL + config to Fracktory's actual
+  production side. This isn't unimplemented spec — it's a real
+  operational need nobody has designed yet. Needs product scoping from
+  Pavan (who receives it, what details, is it really email or a
+  different mechanism — e.g. a shared drive/folder, a printer-queue
+  system) before this is even a sized ticket. Bundle the scoping
+  conversation with P1-5 above, since both need the same underlying
+  email-sending capability built first regardless of the answer.
 - [ ] **Disconnected quote lines — structural finding, needs a decision**
   · unassigned. Every call to `/pricing/calculate` creates a brand-new
   `QuoteLineItem`, never updates an existing one — confirmed live

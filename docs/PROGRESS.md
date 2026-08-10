@@ -9,6 +9,35 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (night) — slicer-service log review: healthy, but noisy; log noise fixed
+
+Founder pasted a stretch of live `slicer-service` container logs for a
+health check. Every request in the sample returned `200 OK` (including
+`/health`), no tracebacks, no crashes — genuinely healthy. Real, small
+finding: `extruders.py`'s `parse_extruder_overrides()` had 4 unconditional
+`print("[DEBUG-CHAIN] ...")` statements firing on *every* request with no
+log-level gating, plus `slicer.py` logged its `CURA COMMAND` line twice
+(once via `logger.info()`, once via a redundant raw `print()`) — real
+noise/cost in a production log stream, not gated behind any debug flag.
+Fixed: the 4 prints now go through `logger.debug()` (a module-level
+logger was added to `extruders.py`, which had none), and the redundant
+`print()` in `slicer.py` was removed since `logger.info()` right above it
+already logs the identical line. 61/61 affected tests green
+(`test_extruders.py`, `test_cura_command.py`, `test_geometry.py`).
+
+Also checked, per a direct question: is the "send the STL + job details
+to Fracktory's production side by email, one click" feature described
+anywhere in the architecture docs? No — `grep -i "hand-off"` across every
+doc under `docs/` found only a *customer*-facing hand-off (routing a
+customer whose part fails DFM to chat/call/email support —
+`ROADMAP.md` P2-9, `PRICING-ENGINE-SPEC.md` §6.4,
+`contracts/orders.md`'s `request-help`). Nothing describes an
+internal-to-production handoff. This is a real, undesigned operational
+gap, not unimplemented spec — noted precisely as such in
+`docs/TEAM-TASKS.md` rather than left ambiguous.
+
+---
+
 ## 2026-08-10 (late) — full order→internal→quote→payment workflow live-tested against the target architecture; schema/payment/scaling plan drafted
 
 At the founder's direct request: ran the actual upload → configure →
