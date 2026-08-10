@@ -9,6 +9,71 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (latest) — auto machine-selection verified across size/material; margin and resolved machine were leaking to customers, fixed
+
+Two follow-ups to the same-day material reconciliation above, both raised
+directly by the founder reviewing that work.
+
+**Auto machine-selection tested for the first time against real files and
+a real temperature spread.** `machine_selection.select_machine()` called
+directly against the live DB's 3 machines, the 6 files' real bounding
+boxes, and 5 materials (PLA 190°C through ULTEM 9085 410°C). All 6 files
+fit within Julia 250's envelope, so the split observed was purely
+temperature-driven: PLA/ABS → Julia 250 (no rated ceiling, assumed 250°C
+stock default); CF-Nylon/PEEK/ULTEM 9085 → Volterra 300 ALF (real 450°C
+rating, heated chamber). Synthetic bounding boxes exercised the size
+dimension specifically: 280×280×350mm routes to Volterra (too big for
+Julia), 500×500×350mm and 650×550×380mm both route to Twin Dragon 600 (the
+second only fits via the 6-permutation orientation search, not
+axis-aligned — confirmed that search genuinely works, not just the
+axis-aligned fast path), and a combined too-big-and-too-hot case
+(500×500×350mm PEEK) correctly fails closed with `None` rather than
+silently mis-selecting. The existing 900×900×900mm oversize case still
+returns its honest, named-reason 400.
+
+**Real bug found and fixed: margin and the resolved machine were visible
+to any customer who opened devtools, regardless of what the UI rendered.**
+`POST /pricing/calculate` has no auth requirement at all (guest checkout
+has to reach it) — `InlinePartCard.tsx` (the only component that renders
+a customer's price, confirmed by checking every importer) was rendering a
+"Machine" row and a "Margin (X%)" row directly from the raw response, but
+hiding them in that one component would have done nothing to stop a
+customer from reading the real values straight off the network response.
+Fixed at the actual trust boundary: `pricing.py` now takes an optional
+`current_user` (via the existing `get_current_user_optional` pattern,
+same as CRIT-2/10/11's guest-safe ownership checks), and a new
+`_is_staff_caller()` check nulls `margin_price`/`marginPercent`/
+`resolvedMachine` in the response for anyone who isn't an authenticated
+internal/admin caller — including a *logged-in customer account*, not
+just anonymous guests. `PriceResponse`'s Pydantic model and the frontend's
+`PricingBreakdown`/`InternalPricing` types were made honestly
+`Optional`/nullable to match. The customer-facing card's Machine/Margin
+rows were removed outright (dead code for that caller regardless, now
+that the backend guarantees they're always empty) rather than left as
+UI-only hiding.
+
+**The internal side had the opposite gap**: `resolvedMachine` was
+computed and returned on every internal quote-builder calculation but
+never captured or displayed at all — staff had no way to see which
+machine got auto-assigned. Added: `InternalPricing`/`InternalQuoteItem`
+now carry it, and `InternalJobCard.tsx` shows "Auto-assigned: `<machine>`"
+next to its existing manual-override dropdown whenever no explicit
+machine is picked. **Found in the same pass, not yet fixed or fully
+confirmed**: that manual-override dropdown (`item.config.machineId`)
+doesn't appear to actually reach the pricing call at all —
+`handleCalculate()` sends only `materialId`/`infillPercent`/
+`precisionId`/`quantity` — flagged in `TEAM-TASKS.md` for Sandhanam to
+verify live rather than asserted as confirmed here.
+
+5 new unit tests for `_is_staff_caller` (`test_pricing_routes.py`), full
+backend suite (103 tests), full frontend suite (21 tests) and `tsc -b` all
+green. Full writeup, the pricing-structure walkthrough (margin/GST/
+shipping), and the machine-selection test matrix are in a private internal
+artifact (ask for the link) — not published for customer or public
+sharing, since it documents the shop's actual markup structure.
+
+---
+
 ## 2026-08-10 (later) — full material-physics/pricing reconciliation against real Fracktory data, live DB corrected
 
 Follow-up to the same-day Fracktory re-verification above, at the founder's
