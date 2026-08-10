@@ -299,16 +299,27 @@ close.
 
 ## 👤 Reeban (@ReebanAustrive) — pending
 
-1. [ ] **Print-time overestimate investigation** (fold of H1). Real
-   Fracktory-5.9-vs-our-app side-by-side (2026-08-04) found our app
-   overestimates print time by 1.3×–3.06× vs. the real desktop app on
-   identical STL files, worse on smaller parts — mass matched fine, only
-   time is wrong. Two candidate causes already ruled out live
-   (`cool_min_layer_time`, `retraction_combing` — identical either way).
-   Needs a `-v` verbose-output diff between both engines for one matched
-   config (dump every resolved setting from each, diff line-by-line) —
-   same rigor as the original H1 investigation. Full 21-row raw data is
-   in `PROGRESS.md`'s 2026-08-04 entry.
+1. [x] **Print-time overestimate investigation — substantially resolved,
+   re-verified 2026-08-10.** The 2026-08-04 finding (our app overestimated
+   print time 1.3×–3.06× vs. real Fracktory) used `julia_basic`, a
+   placeholder printer id with no real upstream counterpart — retired the
+   same week `julia_250` became the real default (see "Reeban's PR #112
+   fixed and merged" above). Re-ran the same methodology today against 6
+   fresh real customer files (not synthetic), `julia_250`/PLA/Normal/20%
+   infill/supports-on, real Fracktory 5.9.13 (`CuraEngine.exe` 5.9.2)
+   vs. our live slicer-service (Linux CuraEngine 5.9.0): **time agreed
+   within 0.0%–2.1%, mass within 0.0%–0.7%, computed price within
+   0.0%–0.7%** across every file — caliper, Stanford Bunny, a random STL,
+   a small Czech-named part, an enclosure cover, and a 3MF (converted to
+   STL via trimesh for both sides; came back non-manifold, worth a DFM
+   look separately). Full methodology and raw numbers in `PROGRESS.md`'s
+   2026-08-10 entry. **One real, small residual gap found in the same
+   pass**: our `material_quality.py`'s hardcoded PLA print temperature
+   (205°C) doesn't match the real vendored `fracktal_pla_175.xml.fdm_material`
+   (190°C) — didn't move today's numbers meaningfully for PLA, but worth
+   reconciling all 14 materials' hardcoded temps against their real XML
+   files rather than trusting they still match (bundle into item 2 below,
+   same "our defs vs. the real ones" reconciliation work).
 2. [ ] **Real per-variant quality profiles** (B4 → P2-5). `julia_250`/
    `volterra_300_alf` need `base_fracktal_printer`'s 7 global quality
    tiers vendored in — currently borrowing another variant's speeds.
@@ -407,8 +418,7 @@ close.
 | 3 | CDN/Cache-Control for frontend build | Sandhanam |
 | 3 | `SliceCache` hit-rate measurement | Sandhanam |
 | 3 | Money-as-integers (P0-3) | Aniket |
-| 4 | Print-time overestimate investigation | Reeban |
-| 4 | Real per-variant quality profiles | Reeban |
+| 4 | Real per-variant quality profiles (+ reconcile material temps) | Reeban |
 | 4 | Split-plan for oversize parts | Reeban |
 | 4 | Per-process DFM rules | Sandhanam |
 | — | P1-4 Payments, P1-2 Sessions, P1-5 Notifications | unstaffed, pick up after the above |

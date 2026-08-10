@@ -9,6 +9,92 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 — PR #124 review found a silently-broken DFM gate; real Fracktory-vs-app re-verification closes the H1 print-time question
+
+**PR #124 (Sandhanam) closed in favor of #125.** #124's diff hit GitHub's
+300-file API limit — the `fra-ops` branch forked from `main` on 2026-08-08
+(the same commit as the H2 DB-reset incident) and diverged on ~650 unrelated
+files once `main` moved through PR #123's slicer-service restructure and
+everything since. The actual intended work was one commit, 7 files: D3/P4-2
+(per-process DFM rules — `trapped_volume`/`powder_escape`/`clearance` added
+to the valid check set, wired into `dfm_policy.py`'s threshold semantics,
+`cavity` retained through `dfm_adapter.py`), and a P1-6 type fix
+(`QuoteStatus.accepted` enum instead of a raw string). Cherry-picked cleanly
+onto current `main`, zero conflicts, 103/103 backend tests green — merged as
+**PR #125**.
+
+**Real bug found reviewing it, not by design**: `pricing.py` computed
+`dfm_score = dfm_result.get("score")` — but `dfm_result` is always
+`dfm_adapter.py`'s legacy-shape output, which **never has a `"score"` key**
+(only `printability_score`, deliberately rescaled to 0.0–1.0). `dfm_score`
+has therefore been `None` on every real quote. Both server-side DFM gates
+that read it (`pricing.py`'s own `< 30` check, and `customer.py`'s
+confirm-order/checkout gate reading the persisted `quote.dfmScore`) treat
+`None` as "no measurement, don't block" — so **the server-side DFM gate has
+been enforcing nothing since it was believed closed** (P1-3/CRIT-9,
+2026-08-08). Fixed in the same PR: `dfm_score =
+int(dfm_result.get("printability_score", 0.0) * 100.0)`. `CLAUDE.md`
+corrected twice in the same session as a result — first to document the
+gate mechanism as real (true), then again once this scoring bug surfaced
+(the mechanism was real, the input to it wasn't).
+
+**Docs-vs-codebase audit + admin/internal consolidation audit** (two
+background agents, full findings in the same session). Admin/Internal: the
+merge is real and complete — one `DashboardLayout` shell, consistent
+backend role-gating, docs already annotated. No action needed. Doc drift:
+`CLAUDE.md`'s DFM section, `docs/contracts/orders.md`'s `unitPrice`/
+`totalPrice` claim, and `docs/TARGET-ARCHITECTURE.md` §3.3's "unbuilt" framing
+were all stale — PR #110 (2026-08-08) had already closed what they described
+as open; corrected all three with file:line evidence.
+
+**Fracktory-vs-app re-verification, 6 real customer files.** The 2026-08-04
+H1 finding (our app overestimated print time 1.3×–3.06× vs. the real
+Fracktory 5.9.13 desktop app) used `julia_basic`, a placeholder printer id
+retired days later in favor of the real `julia_250`. Re-ran the same
+methodology today against 6 fresh files (`caliper01.stl`, `Stanford_Bunny.stl`,
+a random customer STL, a small Czech-named part, an enclosure-cover STL, and
+a `.3mf` converted to STL via `trimesh` for both sides) — real Fracktory
+5.9.13 (`CuraEngine.exe` 5.9.2, its own real vendored resources) vs. our live
+`slicer-service` (Linux CuraEngine 5.9.0, our own vendored resources),
+`julia_250`/PLA/Normal/20% infill/supports-on both sides, each side using its
+own real current resolution logic (deliberately not forced-identical
+settings — the point was "does our app match reality," not "do two engines
+agree given identical input").
+
+| File | Time (Fracktory/Ours) | Δtime | Mass g (Fk/Ours) | Δmass | Price ₹ (Fk/Ours) | Δprice |
+|---|---|---|---|---|---|---|
+| caliper01 | 2411s / 2461s | +2.1% | 4.12 / 4.14 | +0.3% | 257.89 / 259.69 | +0.7% |
+| Stanford_Bunny | 39013s / 39271s | +0.7% | 139.17 / 139.23 | +0.0% | 2528.25 / 2537.48 | +0.4% |
+| f0730d6d (random part) | 126113s / 126090s | −0.0% | 470.83 / 467.73 | −0.7% | 8219.60 / 8205.25 | −0.2% |
+| Dist. kroužek 7x4 | 413s / 413s | +0.0% | 0.44 / 0.44 | +0.0% | 145.32 / 145.32 | +0.0% |
+| psubb-enclosure-cover | 10380s / 10483s | +1.0% | 31.21 / 31.26 | +0.2% | 899.69 / 903.50 | +0.4% |
+| the-loftyo-figure (3mf) | 12883s / 13024s | +1.1% | 17.65 / 17.75 | +0.6% | 1224.32 / 1229.96 | +0.5% |
+
+Every file agreed within ±2.1% time, ±0.7% mass, ±0.7% computed price
+(computed via the real `pricing_engine.calculate_price()`, PLA/Julia 250
+placeholder rates — ₹3.5/g, ₹100/hr). This closes the H1 print-time question
+raised 2026-08-04 — the real cause was the printer-id mismatch, already
+fixed by the catalog work, not a deeper engine-config divergence as
+originally suspected. `the-loftyo-figure`'s converted mesh came back
+non-manifold on both sides — a DFM finding, not a pricing one, not chased
+further here.
+
+**One real, small residual gap found in the same pass**: our
+`material_quality.py`'s hardcoded PLA print temperature (205°C) doesn't
+match the real vendored `fracktal_pla_175.xml.fdm_material` (190°C) — didn't
+move today's numbers meaningfully for PLA, but the same mismatch could be
+larger for another material and hasn't been checked. Folded into Reeban's
+existing "real per-variant quality profiles" ticket in `TEAM-TASKS.md`
+rather than opened as a separate item.
+
+Also fixed in the same window: `adminStore.ts`'s `fetchConfigurations()`
+was firing 6 GET requests twice on every customer home page load (once
+from `App.tsx`'s root mount, again from `CustomerHomePage.tsx`'s own
+mount) — added a module-level in-flight/settled-promise cache, removed the
+redundant call site.
+
+---
+
 ## 2026-08-08 through 2026-08-10 — Wave 1 fully merged, pre-handoff live flow testing, CRIT-8/9/10/11/12 all closed, TEAM-TASKS.md restructured
 
 Everything Phase 1 ("the launch gate") had staffed on 2026-08-06 landed
