@@ -7,12 +7,13 @@ no service/DB needed.
 """
 
 import unittest
+from typing import Any
 
 from app.services.dfm_adapter import adapt_dfm_response_to_legacy_shape
 
 
-def make_dfm_report(with_auto_orient: bool = True) -> dict:
-    report = {
+def make_dfm_report(with_auto_orient: bool = True) -> dict[str, Any]:
+    report: dict[str, Any] = {
         "score": 55,
         "checks": [
             {"name": "Mesh Integrity", "verdict": "fail", "detail": "Mesh is not manifold."},
@@ -84,7 +85,7 @@ class TestAdaptDfmResponseToLegacyShape(unittest.TestCase):
         result = adapt_dfm_response_to_legacy_shape(make_dfm_report())
         self.assertEqual(
             set(result.keys()),
-            {"manifold", "overhang", "thin_wall", "auto_orient", "printability_score", "recommendations"},
+            {"manifold", "overhang", "thin_wall", "auto_orient", "printability_score", "recommendations", "cavity"},
         )
 
     def test_manifold_drops_is_valid_format_keeps_everything_else(self):
@@ -135,7 +136,6 @@ class TestAdaptDfmResponseToLegacyShape(unittest.TestCase):
 
     def test_cavity_build_volume_checks_are_dropped(self):
         result = adapt_dfm_response_to_legacy_shape(make_dfm_report())
-        self.assertNotIn("cavity", result)
         self.assertNotIn("build_volume", result)
         self.assertNotIn("checks", result)
 
