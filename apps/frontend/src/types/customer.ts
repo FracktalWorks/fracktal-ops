@@ -89,6 +89,7 @@ export interface JobItemConfig {
   rotationXDeg?: number;
   rotationYDeg?: number;
   rotationZDeg?: number;
+  supportEnabled?: boolean;
 }
 
 // Mock pricing result
