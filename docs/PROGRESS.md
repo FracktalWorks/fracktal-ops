@@ -9,6 +9,55 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (latest) — laptop-stand.stl 400: a resumed project's material can be reconstructed from a stale localStorage snapshot, not the live backend
+
+Founder reported a fresh `/pricing/calculate` 400 for `laptop-stand.stl`
+right after the previous quoteLineId fix landed. Root-caused by direct
+reproduction rather than guessing:
+
+1. Queried the live DB for this file's `ProjectItem` row directly:
+   `materialName: "PETG"`, `infillPercent: 50`, `unitPrice/totalPrice:
+   1580.29`.
+2. Re-uploaded the actual file and replayed the exact reconstructed
+   config (`materialId=<PETG's real id>`, `precisionId: "2"`,
+   `infillPercent: 50`) against the live backend directly — clean `200`,
+   `total_price: 1580.29`, matching the DB row exactly. So the file, the
+   material, and this project's persisted config are all completely
+   healthy — the 400 the founder saw was not reproducible from the DB's
+   own data.
+3. That meant the browser sent something the current backend didn't
+   recognize even though the reconstruction code (`CustomerHomePage.tsx`'s
+   `applyProjectToJobStore`) looks up the material by name correctly
+   (`materials.find(m => m.name === item.materialName)`). The remaining
+   explanation: `adminStore`'s `materials` list is a `persist`-backed
+   zustand store — on a fresh page load it hydrates synchronously from
+   whatever was last saved to localStorage, which can be **stale**
+   relative to the live DB (materials were in fact edited earlier today,
+   08:35-08:36, in a separate session). The reconstruction effect's guard
+   was `if (materials.length === 0) return` — satisfied immediately by
+   the stale hydrated cache, well before `fetchConfigurations()`'s real
+   network fetch resolves and overwrites it with fresh data. Once
+   `currentJob.id` is set from that first (possibly stale) pass, an
+   early-return a few lines up means the effect never redoes the
+   reconstruction even after fresh materials arrive — so a stale-cache
+   race right after a hard reload can permanently bake a materialId the
+   live backend no longer recognizes into that session's job state.
+
+Fixed at the source rather than patching the symptom: added a
+`configsLoaded` boolean to `adminStore` (`apps/frontend/src/store/
+adminStore.ts`), set `true` only once `fetchConfigurations()`'s real
+network round-trip resolves, and explicitly excluded from the persisted
+snapshot (`partialize`) so it always rehydrates back to `false` on a
+fresh load — `materials.length > 0` can never stand in for "this is
+fresh" again. `CustomerHomePage.tsx`'s project-reconstruction effect now
+gates on `configsLoaded` instead of `materials.length`, and its
+dependency array picks up `configsLoaded` so it correctly waits for the
+real fetch before ever touching a resumed project's material config.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
 ## 2026-08-10 (even later) — staff login routing bug + unnecessary admin-only 401 on every page load; confirmed customer signup can't reach staff roles
 
 Founder reported a console 401 on `/api/admin/engine/machine-materials`

@@ -30,6 +30,17 @@ let configsFetchPromise: Promise<void> | null = null;
 // ===========================================
 
 interface AdminState {
+  // True only once a real fetchConfigurations() network round-trip has
+  // resolved this session — NOT the same as materials.length > 0, which
+  // the zustand `persist` middleware satisfies immediately on page load
+  // from a possibly-stale localStorage snapshot (e.g. from before a
+  // material was renamed/edited in another session). Consumers that need
+  // to know "is this data actually fresh, not just non-empty" (like
+  // CustomerHomePage's project-reconstruction effect, which bakes a
+  // materialId into a project permanently) should gate on this instead
+  // of materials.length. Found live 2026-08-10.
+  configsLoaded: boolean;
+
   // Fracktal Materials (DB-backed)
   materials: MaterialOption[];
 
@@ -110,6 +121,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
   persist(
     (set) => ({
       // Initial state with defaults
+      configsLoaded: false,
       materials: [],
       genericMaterials: [],
       infillOptions: [],
@@ -586,12 +598,23 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         } catch (err) {
           console.error("Failed to fetch precision levels from backend:", err);
         }
+        set({ configsLoaded: true });
         })();
         return configsFetchPromise;
       },
     }),
     {
       name: 'fracktal-admin-store',
+      // configsLoaded must NOT survive a page reload via the persisted
+      // snapshot — it exists specifically to distinguish "fresh fetch
+      // resolved this session" from "materials array happens to be
+      // non-empty" (which persisted state satisfies immediately, before
+      // the real fetch even starts). Excluding it from the persisted
+      // blob means it always rehydrates back to its initial `false`.
+      partialize: (state) => {
+        const { configsLoaded, ...rest } = state;
+        return rest;
+      },
     }
   )
 );

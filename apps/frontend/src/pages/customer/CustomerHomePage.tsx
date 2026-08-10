@@ -86,7 +86,7 @@ export default function CustomerHomePage() {
 
   const jobItems = currentJob?.items || [];
 
-  const { materials, processes, infillOptions, precisionOptions } = useAdminStore();
+  const { materials, processes, infillOptions, precisionOptions, configsLoaded } = useAdminStore();
   const {
     projects,
     addProject,
@@ -936,8 +936,21 @@ export default function CustomerHomePage() {
         return;
       }
 
-      // Wait until materials are loaded from the backend before trying to reconstruct the job
-      if (materials.length === 0) {
+      // Wait until a real fetchConfigurations() round-trip has resolved
+      // this session — NOT just materials.length > 0, which the
+      // zustand `persist` middleware satisfies immediately on page load
+      // from a possibly-stale localStorage snapshot. Reconstructing
+      // against stale materials (e.g. right after a material was
+      // renamed/re-priced in another session) can bake a wrong-but-
+      // plausible materialId into this project's config permanently,
+      // since this effect never re-runs once currentJob.id is set (see
+      // the early-return above). Found live 2026-08-10: a resumed
+      // project's background price-refresh 400'd against the live
+      // backend using exactly this stale-data path. Confirmed by
+      // replaying the DB's real persisted config for the flagged item
+      // against the live backend directly — it succeeds cleanly, so the
+      // mismatch was a client-side staleness race, not a backend issue.
+      if (!configsLoaded) {
         return;
       }
 
@@ -1099,7 +1112,7 @@ export default function CustomerHomePage() {
     };
 
     loadProjectData();
-  }, [activeSessionProjectId, materials]);
+  }, [activeSessionProjectId, materials, configsLoaded]);
 
   // ── Sync job items with projectStore automatically ───────────
   useEffect(() => {
