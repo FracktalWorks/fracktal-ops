@@ -9,6 +9,48 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (very late) — two real live bugs found and fixed via the founder's own browser console output
+
+Two customer-flow bugs, both reproduced and root-caused directly from
+console traces pasted live during testing, not from a synthetic
+reproduction.
+
+**Bug 1 — an unselected material silently 400'd `/pricing/calculate`.**
+`customerJobStore.ts`'s `addFilesToJob` defaults every new job item's
+config to `materialId: '1'`/`precisionId: '2'` — long-standing stub
+sentinels used consistently across this file and `CustomerHomePage.tsx`,
+not something to change here. The bug: an unrelated config-sync effect
+(`InlinePartCard.tsx` defaulting `precisionOptionId`) can trigger a real
+recalculation through `calculateRealPricing` before the customer has
+picked an actual material, sending the placeholder `'1'` straight to the
+backend and getting a real `400 Unknown material '1'` — reproduced
+directly via a raw request to the live backend. Fixed: `calculateRealPricing`
+now checks the attempted `materialId` against the real fetched materials
+list (matching by id or name, mirroring `pricing.py`'s own resolution
+exactly) before ever calling the API — skips silently (same "not ready
+yet" shape as the existing `!file.slicer` guard) instead of sending a
+request that was never going to succeed.
+
+**Bug 2 — one unpriced item silently 422'd the whole order.**
+`CustomerHomePage.tsx`'s `handlePlaceProjectOrder` already had a
+pre-flight guard for unpriced items, but it only checked
+`pricing.totalPrice`, not `pricing.quoteLineId` specifically — the exact
+field `confirm-order`'s backend model requires as a non-optional string
+per item. An item stuck in the Bug 1 failure state (or any other
+still-not-really-priced state) could have a defined `totalPrice` from a
+stale/partial object while `quoteLineId` was genuinely undefined, slip
+past the guard, and get pushed into the order payload as
+`quoteLineId: undefined` — 422ing the *entire* multi-item order with no
+indication which part was actually the problem. Fixed: the existing
+guard now also checks `!pricing.quoteLineId`, and both this guard and the
+already-existing DFM-gate guard now name the specific file(s) still
+blocking confirmation in the toast, instead of a generic "wait for
+calculation" message.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
 ## 2026-08-10 (night) — slicer-service log review: healthy, but noisy; log noise fixed
 
 Founder pasted a stretch of live `slicer-service` container logs for a

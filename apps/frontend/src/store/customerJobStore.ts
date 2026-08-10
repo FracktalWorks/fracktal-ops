@@ -81,6 +81,28 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
     console.debug(`Skipping price for "${file.name}" — no slicer analysis yet.`);
     return null;
   }
+  // addFilesToJob defaults every new item's config to materialId: '1' /
+  // precisionId: '2' — stub sentinels from before the DB-backed material
+  // list existed, still used as the initial placeholder throughout this
+  // file and CustomerHomePage.tsx (out of scope to change here). Real
+  // selection overwrites materialId with the actual Material id/name once
+  // the customer picks one. Found live 2026-08-10: unrelated config-sync
+  // effects (e.g. defaulting precisionOptionId) can trigger a
+  // recalculation through this same path before that selection happens —
+  // matching by id OR name here mirrors pricing.py's own resolution
+  // exactly (`m.name.lower() == material_id.lower() or m.id ==
+  // material_id`), so this catches the real "not actually a material
+  // yet" case rather than guessing at specific placeholder strings like
+  // '1'. Same "not ready yet" shape as the !file.slicer guard above — a
+  // skip, not an error, since this was never a real request.
+  const knownMaterials = useAdminStore.getState().materials;
+  const materialIsReal = knownMaterials.some(
+    (m) => m.id === config.materialId || m.name.toLowerCase() === config.materialId.toLowerCase()
+  );
+  if (!materialIsReal) {
+    console.debug(`Skipping price for "${file.name}" — no material selected yet ("${config.materialId}" isn't a real material).`);
+    return null;
+  }
 
   const uploadedFileId = file.url || file.name;
   const result = await calculatePrice({

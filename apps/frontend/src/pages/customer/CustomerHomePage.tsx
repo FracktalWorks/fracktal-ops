@@ -676,12 +676,18 @@ export default function CustomerHomePage() {
   const handlePlaceProjectOrder = async () => {
     if (!currentJob || currentJob.items.length === 0 || isPlacingOrder) return;
 
-    // Check if any items are still calculating or unpriced
-    const unpricedItems = currentJob.items.filter(i => !i.pricing || i.pricing.totalPrice === undefined);
+    // Check if any items are still calculating or unpriced. Also checks
+    // quoteLineId specifically, not just totalPrice — confirm-order's
+    // backend model requires quoteLineId as a real string per item; a
+    // gap here (found live 2026-08-10) let an item with a defined
+    // totalPrice but no quoteLineId slip past this guard, get pushed into
+    // the order payload with quoteLineId: undefined, and 422 the WHOLE
+    // order with no indication which part was the actual problem.
+    const unpricedItems = currentJob.items.filter(i => !i.pricing || i.pricing.totalPrice === undefined || !i.pricing.quoteLineId);
     if (unpricedItems.length > 0) {
       toast({
         title: 'Cannot place order yet',
-        description: 'Please wait for all parts to be calculated.',
+        description: `Please wait for all parts to finish pricing${unpricedItems.length <= 3 ? ` (${unpricedItems.map((i) => i.file.name).join(', ')})` : ''}.`,
         variant: 'destructive',
       });
       return;
