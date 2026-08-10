@@ -461,8 +461,19 @@ re-running everything, including auto-orient, on every toggle).
   from the `QuoteLineItem` created at `/pricing/calculate` time and 400
   unless the score clears `EngineSetting`'s `DFM_MIN_SCORE`, or the caller
   is `internal`/`admin` and supplies an explicit `overrideReason` (a
-  non-staff attempt to override is a 403). The gate is real and
+  non-staff attempt to override is a 403). The gate mechanism is real and
   server-side today.
+  ⚠️→✅ **Second correction, same day, PR #125.** The mechanism above was
+  correct but the score it gated on was silently always `None`:
+  `pricing.py` read `dfm_result.get("score")`, a key
+  `dfm_adapter.py`'s legacy-shape adapter never emits (only
+  `printability_score`, deliberately rescaled to 0.0–1.0). Since both
+  gates treat `dfmScore is None` as "no measurement, don't block," the
+  server-side DFM gate has been enforcing nothing on any real quote since
+  it was believed closed. Fixed: `dfm_score =
+  int(dfm_result.get("printability_score", 0.0) * 100.0)`. Verified via
+  103/103 backend tests; found while reviewing PR #124 for an unrelated
+  reason (D3/P4-2 per-process DFM rules), not by design.
 - Internal portal: read-only display of the pre-computed score/verdict
   (badge, a fail-filter, quote-builder routing for flagged leads) — no live
   DFM call, nothing internal is gated by it.
