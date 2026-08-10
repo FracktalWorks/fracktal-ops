@@ -85,7 +85,7 @@ class TestMaterialQualityResolution(unittest.TestCase):
         mq = resolve_fracktal_material_quality("CF-Nylon", "high", 0.40)
         self.assertEqual(mq.material.canonical_key, "fracktal_cf-nylon_175")
         self.assertEqual(mq.print_temperature, 260.0)
-        self.assertEqual(mq.bed_temperature, 80.0)
+        self.assertEqual(mq.bed_temperature, 90.0)
         self.assertTrue(os.path.isfile(mq.global_quality_path))
         self.assertIsNotNone(mq.material_quality_path)
         self.assertIn("base_fracktal_printer_model_0.4_cf-nylon_high.inst.cfg", mq.material_quality_path)
@@ -93,7 +93,7 @@ class TestMaterialQualityResolution(unittest.TestCase):
     def test_abs_ultra_quality_resolved(self):
         mq = resolve_fracktal_material_quality("ABS", "ultra", 0.25)
         self.assertEqual(mq.print_temperature, 240.0)
-        self.assertEqual(mq.bed_temperature, 95.0)
+        self.assertEqual(mq.bed_temperature, 100.0)
         self.assertTrue(os.path.isfile(mq.material_quality_path))
         self.assertIn("base_fracktal_printer_model_0.25_abs_ultra.inst.cfg", mq.material_quality_path)
 
@@ -203,7 +203,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
         self.assertEqual(cmd.resolved_layer_height_mm, 0.15)
         self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.15")
-        self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "95.0")
+        self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "100.0")
         self.assertIn("base_fracktal_idex_extruder_0.def.json", cmd.extruder_setup.extruders[0].definition_path)
         self.assertIn("base_fracktal_idex_extruder_1.def.json", cmd.extruder_setup.extruders[1].definition_path)
         self.assertTrue(len(cmd.temp_files) >= 3)
@@ -230,7 +230,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertTrue(all(os.path.isfile(f) for f in cmd.temp_files))
         self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
         self.assertEqual(cmd.resolved_layer_height_mm, 0.10)
-        self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "80.0")
+        self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "90.0")
 
     def test_overrides_and_support_flags(self):
         config = SlicerJobConfig(

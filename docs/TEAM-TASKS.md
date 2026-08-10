@@ -362,24 +362,40 @@ close.
 3. [ ] **Tune process parameters with real shop numbers** (D2 → P4-7) —
    blocked on Pavan/finance supplying invoices, machine utilization, and
    measured recoat times so this can be back-tested against 2–3 known
-   past jobs. Build the plumbing now against placeholders. Bundle the
-   PA6/PEEK/ULTEM/ULTEM-9085 material physics profiles into the same PR
-   once Pavan supplies datasheets (4 of 10 live materials have zero real
-   Fracktal-branded physics data and silently slice as PLA today).
+   past jobs. Build the plumbing now against placeholders.
+   **Update, 2026-08-10**: PEEK and ULTEM 9085's material physics data
+   turned out to already exist, real, in the vendored `.xml.fdm_material`
+   library (density/print-temp/bed-temp/cost all present) — they were
+   just never seeded into the DB at all (13 materials live today, not the
+   full 19 the vendored files actually cover). Not added in this pass —
+   whether to add them (and the 5 further Fracktory materials we don't
+   carry at all: `abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`plapluss`) is the
+   existing material-coverage decision below, a catalog call for Pavan,
+   not a data-availability gap anymore. PA6 specifically still has no
+   real Fracktal-branded file under any name.
    **DMLS stays quote-on-request only** until this calibration lands —
    do not wire it to auto-price.
-4. [ ] **DFM engine checks into pricing** (F4.2) — not a today-task, a
+4. [ ] **CPE material, no real data anywhere — Pavan.** The live DB has a
+   "CPE" material row with no corresponding `.xml.fdm_material` file in
+   our vendored tree or the real Fracktory 5.9.13 install — found
+   2026-08-10 while reconciling all materials against real data (every
+   other material got its density/temp/price corrected against real
+   values in the same pass; CPE was deliberately left untouched rather
+   than inventing numbers). Needs a call: source real physics/pricing
+   data for it, or retire the row — worth checking whether it's ever
+   actually been quoted against before deciding.
+5. [ ] **DFM engine checks into pricing** (F4.2) — not a today-task, a
    "watch and raise it" trigger once there's enough real order volume to
    trust the comparison. Don't build speculatively now.
-5. [ ] **Monitoring & observability** — see dedicated section above
+6. [ ] **Monitoring & observability** — see dedicated section above
    (P0-4, structured logging, incident alerting, health checks).
-6. [ ] **Cloud deployment & architecture** — see dedicated section above
+7. [ ] **Cloud deployment & architecture** — see dedicated section above
    (Railway hardening, deploy-architecture review, CI gate, submodule
    pin discipline).
-7. [ ] **Caching & performance** — see dedicated section above
+8. [ ] **Caching & performance** — see dedicated section above
   (`SliceCache` hit-rate measurement, CDN/`Cache-Control`, Redis-if-scaled
   decision).
-8. [ ] **Admin console functional testing** — see Testing section above.
+9. [ ] **Admin console functional testing** — see Testing section above.
 
 ---
 

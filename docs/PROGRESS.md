@@ -9,6 +9,91 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (later) — full material-physics/pricing reconciliation against real Fracktory data, live DB corrected
+
+Follow-up to the same-day Fracktory re-verification above, at the founder's
+explicit request to also check infill/resolution sensitivity and material
+pricing, and to push corrected values into the DB rather than just report
+them.
+
+**Infill sweep (20/40/50/60/80/100%) and quality/resolution sweep
+(Low/Normal/High/Ultra), 2 representative files, both engines.** Infill:
+every point agreed within ±2.5% time, ±0.4% mass — no infill-specific bug.
+Quality/resolution: **first pass showed real divergence at High/Ultra
+(+4.1%/+5.2% time, +2.8%/+3.8% mass)** — traced to a bug in the *test
+script*, not the app: the Fracktory-side comparison hardcoded a 0.4mm
+nozzle for every tier, while our app's real `nozzle_selector.py` correctly
+auto-selects a finer 0.25mm nozzle for High/Ultra (their target layer
+heights fall inside 0.25mm's compatible range, which wins the
+smallest-nozzle tie-break). Once the test script was fixed to mirror the
+same real selection logic, every quality tier agreed within ~1%, same as
+Normal/Low already had.
+
+**Material-physics reconciliation, all materials, not just PLA.** Extracted
+real density/print-temp/bed-temp/cost from every `.xml.fdm_material` file
+in the real Fracktory 5.9.13 install and cross-checked two places:
+
+1. **`apps/slicer-service/material_quality.py`'s hardcoded `FRACKTAL_MATERIALS`
+   registry — every one of the 14 materials had drift** in print and/or bed
+   temperature (PLA 205°C vs. real 190°C; several others 10-50°C off), and
+   3 had real density drift too (ABS 1.05 vs. real 1.1; **HIPS 1.04 vs. real
+   1.24**; **ULTEM 9085 1.34 vs. real 1.1**). Root cause confirmed before
+   fixing: our own *vendored* `.xml.fdm_material` files are byte-identical
+   to Fracktory's real ones (diffed directly, several materials) — the
+   drift was entirely in this hand-transcribed Python dict, not the source
+   data. Corrected all 14 to match; 2 (PVA, BVOH) have no real
+   `heated bed temperature` setting in their own XML at all (both are
+   soluble support materials meant to match whatever build material they're
+   paired with) — left as documented fallbacks, not fabricated. Fixed 4
+   pinned test assertions in `test_cura_command.py` that had encoded the
+   old wrong values. 109/109 slicer-service tests green. Hot-patched into
+   the running `slicer-service` container (`docker cp` + restart) so the
+   sweep re-verification above actually exercised the fix.
+
+2. **`apps/backend/seed_catalog.py`'s material seeding — found reading from
+   the wrong directory entirely.** `_MATERIALS_DIR` still pointed at
+   `apps/slicer-service/profiles/materials/`, a stale pre-PR-123 copy left
+   behind by the resources restructure — still carrying the retired
+   `fracktal_aquatek-bvoh` key instead of the real `fracktal_bvoh`.
+   Repointed at the current real directory
+   (`resources/materials/Fracktal Works/`). Also found and fixed a latent
+   naming-collision bug this exposed: the real material XMLs' `<material>`
+   tag genuinely collapses distinct materials onto the same generic name
+   (all 4 carbon-fiber composites say "Carbon Fiber"; TPU 85A/95A both say
+   "TPU") — since `Material.name` is `@unique`, 3 of 4 CF materials would
+   have silently failed to seed. Replaced the old suffix-only heuristic
+   with a general duplicate-name pass.
+
+3. **Real per-material pricing data found and wired in — previously never
+   read.** Every material XML's `<properties>` block carries real
+   `<cost>`/`<weight>` (e.g. PLA `cost=1800`, `weight=1000` → ₹1.80/g).
+   `seed_catalog.py` now seeds `Material.pricePerGram` from this instead of
+   the flat ₹3.5/g placeholder, for any material with real cost data.
+   **Explicit caveat, not yet confirmed with Pavan/finance**: treated as ₹
+   per gram (matching this project's existing ₹ convention throughout) —
+   the Cura material-XML format itself doesn't encode a currency.
+
+**Live DB corrected the same session** (at the founder's explicit
+instruction, not just prepared for a future seed run): all 12 resolvable
+materials' `density`/`printTemperatureC`/`pricePerGram` updated in place to
+the real values above. One more live bug found and fixed in the same
+pass: the DB's "Aquatek BVOH" row had `slicerMaterialKey="aquatek-bvoh"` —
+a key `material_quality.py`'s real resolver has never recognized (only
+`"bvoh"` and its aliases), meaning **selecting this material in the
+customer/admin UI would have 400'd at slice time**. Fixed to `"bvoh"`.
+**One material deliberately left untouched and flagged, not fixed**: the
+DB's "CPE" row has no real backing data anywhere — no
+`fracktal_cpe_*.xml.fdm_material` exists in our vendored tree or the real
+Fracktory install. Needs Pavan's call: source real data, or retire the row
+(unclear whether it's ever been quoted against).
+
+**Not done, deliberately**: did not add the 5 real Fracktory materials we
+don't carry at all (`abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`plapluss`) — that's
+the existing "material coverage decision" already flagged for Pavan/Reeban
+in `TEAM-TASKS.md`, a product-catalog call, not a data-correction one.
+
+---
+
 ## 2026-08-10 — PR #124 review found a silently-broken DFM gate; real Fracktory-vs-app re-verification closes the H1 print-time question
 
 **PR #124 (Sandhanam) closed in favor of #125.** #124's diff hit GitHub's
