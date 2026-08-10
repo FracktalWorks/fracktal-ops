@@ -117,7 +117,10 @@ _VALID_SEVERITIES = {"info", "warning", "critical"}
 # falls through to `return False` for an unrecognized check name, so a
 # misspelled rule (e.g. "thinwall") looks like it saved fine in the admin
 # console but is dead weight forever, with no error anywhere.
-_VALID_CHECKS = {"thin_wall", "manifold", "overhang", "support_burn", "oversize"}
+_VALID_CHECKS = {
+    "thin_wall", "manifold", "overhang", "support_burn", "oversize",
+    "trapped_volume", "powder_escape", "clearance"
+}
 
 
 def _require_finite(value: float, label: str):

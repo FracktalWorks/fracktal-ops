@@ -69,6 +69,9 @@ class DfmMeasurements(BaseModel):
     manifold: bool = True
     support_burn: float = 0.0
     oversize: bool = False
+    trapped_volume: Optional[float] = 0.0
+    powder_escape: Optional[float] = 999.0
+    clearance: Optional[float] = 999.0
 
 
 class PriceRequest(BaseModel):
@@ -285,8 +288,16 @@ async def calculate_price_endpoint(request: PriceRequest):
         # uploadedFileId/config/dfmMeasurements; a stale `request.geometry`
         # reference here used to raise AttributeError on every real
         # no-machineId call, since PriceRequest was never given that field).
-        upload_bbox = [uploaded_file.boundingBoxX, uploaded_file.boundingBoxY, uploaded_file.boundingBoxZ]
-        if all(v is not None for v in upload_bbox):
+        if (
+            uploaded_file.boundingBoxX is not None
+            and uploaded_file.boundingBoxY is not None
+            and uploaded_file.boundingBoxZ is not None
+        ):
+            upload_bbox = [
+                float(uploaded_file.boundingBoxX),
+                float(uploaded_file.boundingBoxY),
+                float(uploaded_file.boundingBoxZ),
+            ]
             auto_selected = await machine_selection.select_machine(
                 db,
                 bounding_box=upload_bbox,
@@ -391,20 +402,36 @@ async def calculate_price_endpoint(request: PriceRequest):
     except Exception as e:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {e}")
 
-    # 3. Run DFM
+    # 3. Resolve custom DFM thresholds and Run DFM
     from app.services.dfm_engine import analyze_with_dfm_engine
+    from app.services.config import get_config, dfm_rules_for
+    
+    db_config = await get_config()
+    process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
+    mat_id = match.id if match else None
+    proc_id = str(resolved_process["id"]) if resolved_process else None
+    
+    resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
+    
+    overhang_threshold = 45.0
+    thin_wall_limit = 2.0
+    for rule in resolved_rules:
+        if rule["check"] == "overhang" and rule.get("threshold") is not None:
+            overhang_threshold = rule["threshold"]
+        elif rule["check"] == "thin_wall" and rule.get("threshold") is not None:
+            thin_wall_limit = rule["threshold"]
+
     dfm_error = None
     dfm_result = None
     try:
         dfm_result = await analyze_with_dfm_engine(
             content, uploaded_file.originalName, "application/octet-stream",
-            45.0, 2.0, False
+            overhang_threshold, thin_wall_limit, False
         )
     except Exception as e:
         dfm_error = str(e)
     
-    dfm_score = dfm_result.get("score") if dfm_result else None
-    dfm_verdict = dfm_result.get("verdict") if dfm_result else None
+    dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
     
     # Server-Side DFM Gate: Fail if DFM < 30
     if dfm_score is not None and dfm_score < 30:
@@ -426,31 +453,70 @@ async def calculate_price_endpoint(request: PriceRequest):
         payload["resolvedPrecision"] = resolved_precision
     # DB-configured engine settings + process params (cached; falls back to
     # the engine's code defaults if config is empty/unavailable).
-    payload["resolvedConfig"] = await engine_config.get_config()
+    payload["resolvedConfig"] = db_config
 
     # DFM Rules integration
     dfm_charges = []
     dfm_verdict = None
     dfm_violations = []
     
-    if request.dfmMeasurements:
+    has_measurements = (request.dfmMeasurements is not None) or (dfm_result is not None)
+    if has_measurements:
+        manifold_val = True
+        overhang_val = 0.0
+        thin_wall_val = 999.0
+        support_burn_val = 0.0
+        oversize_val = False
+        trapped_volume_val = 0.0
+        powder_escape_val = 999.0
+        clearance_val = 999.0
+        
+        if request.dfmMeasurements:
+            manifold_val = request.dfmMeasurements.manifold
+            overhang_val = request.dfmMeasurements.overhang
+            thin_wall_val = request.dfmMeasurements.thin_wall
+            support_burn_val = request.dfmMeasurements.support_burn
+            oversize_val = request.dfmMeasurements.oversize
+            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
+                trapped_volume_val = request.dfmMeasurements.trapped_volume
+            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
+                powder_escape_val = request.dfmMeasurements.powder_escape
+            if getattr(request.dfmMeasurements, "clearance", None) is not None:
+                clearance_val = request.dfmMeasurements.clearance
+        
+        if dfm_result:
+            if "manifold" in dfm_result:
+                manifold_val = dfm_result["manifold"].get("is_manifold", True)
+            if "overhang" in dfm_result:
+                overhang_val = dfm_result["overhang"].get("overhang_percentage", 0.0)
+            if "thin_wall" in dfm_result:
+                thin_wall_val = dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0)
+            if "cavity" in dfm_result and dfm_result["cavity"]:
+                trapped_volume_val = dfm_result["cavity"].get("total_trapped_volume_mm3", 0.0)
+                openings = dfm_result["cavity"].get("narrow_openings") or []
+                if openings:
+                    powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
+            if "build_volume" in dfm_result and dfm_result["build_volume"]:
+                oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
+        
         measurements_dict = {
-            "overhang": request.dfmMeasurements.overhang,
-            "thin_wall": request.dfmMeasurements.thin_wall,
-            "manifold": not request.dfmMeasurements.manifold, # True means it violates the rule (is not manifold)
-            "support_burn": request.dfmMeasurements.support_burn,
-            "oversize": request.dfmMeasurements.oversize
+            "overhang": overhang_val,
+            "thin_wall": thin_wall_val,
+            "manifold": not manifold_val,
+            "support_burn": support_burn_val,
+            "oversize": oversize_val,
+            "trapped_volume": trapped_volume_val,
+            "powder_escape": powder_escape_val,
+            "clearance": clearance_val
         }
-        process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
-        mat_id = match.id if match else None
         
-        dfm_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
-        dfm_verdict = dfm_result["verdict"]
-        dfm_violations = dfm_result["violations"]
+        policy_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
+        dfm_verdict = policy_result["verdict"]
+        dfm_violations = policy_result["violations"]
         
-        if dfm_result.get("chargeIds"):
+        if policy_result.get("chargeIds"):
             charges = await db.postprocessingcharge.find_many(
-                where={"id": {"in": dfm_result["chargeIds"]}, "isActive": True}
+                where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
             )
             dfm_charges = [c.model_dump() for c in charges]
             
