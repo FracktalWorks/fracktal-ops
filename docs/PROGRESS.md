@@ -9,6 +9,43 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (very very late) — root cause of the "unpriced item" bug: a resumed project's price has no quoteLineId behind it, ever
+
+Direct follow-up to the previous entry's Bug 2 — the founder supplied the
+actual `project_items` DB row for the file the new guard was blocking
+(`strong_universal_wall_hook_vcd`). It had real `unitPrice`/`totalPrice`/
+`dfmScore` data but **no `quoteLineId` field at all** — because
+`ProjectItem` (`schema.prisma`) never has one; it's a lightweight
+autosave snapshot for session-resume/multi-device/lead-routing, not a
+real quote record.
+
+Traced to `CustomerHomePage.tsx`'s project-reload path
+(`applyProjectToJobStore`, fired whenever a saved project is resumed):
+it reconstructs each item's `pricing` object straight from the persisted
+`unitPrice`/`totalPrice` fields — which looks like a complete, ready
+price on screen (matching exactly what the individual part card showed:
+₹794.62, "Confirm" enabled) — but structurally can never carry a
+`quoteLineId`, since the source table never stored one. The stricter
+guard from the previous fix was correctly catching this real gap, not
+misfiring — before that fix, this would have silently reached
+`confirm-order` and 422'd the whole order with no explanation.
+
+**Verified the underlying pricing pipeline itself is fine**: uploaded
+the founder's actual file directly and priced it with a real material via
+a raw request to the live backend — clean `200`, real `quoteLineId`,
+₹779.29. The bug was entirely in the reload path, not the file or the
+slice.
+
+**Fixed properly**: `applyProjectToJobStore` now detects any
+reconstructed item whose `pricing` exists but lacks `quoteLineId` (and
+already has a real slice to price from) and silently triggers a
+background recalculation for it immediately after the project loads —
+the same `calculateItemPricing` path a manual "Recalculate" click uses,
+just proactive instead of making the customer discover the gap at
+checkout. `tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
 ## 2026-08-10 (very late) — two real live bugs found and fixed via the founder's own browser console output
 
 Two customer-flow bugs, both reproduced and root-caused directly from

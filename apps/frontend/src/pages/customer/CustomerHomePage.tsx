@@ -1040,15 +1040,36 @@ export default function CustomerHomePage() {
         }));
 
         // Set the state in job store
+        const dedupedItems = dedupeById(reconstructedItems);
         useCustomerJobStore.setState({
           currentJob: {
             id: activeSessionProjectId,
             status: projData.status || 'configuring',
-            items: dedupeById(reconstructedItems),
+            items: dedupedItems,
             createdAt: new Date(projData.savedAt || new Date()),
             updatedAt: new Date(),
           }
         });
+
+        // A reconstructed item's `pricing` above (line ~1033) is built
+        // straight from ProjectItem's persisted unitPrice/totalPrice — but
+        // ProjectItem has no quoteLineId column at all (it's a lightweight
+        // autosave snapshot for session-resume/lead-routing, not a real
+        // quote record), so this price can look complete on screen while
+        // having nothing usable for checkout. Found live 2026-08-10: a
+        // customer resuming a saved project saw a fully-priced, "Confirm"-
+        // enabled part card that then failed at the project-level Confirm
+        // step because there was no real quoteLineId behind it — correct
+        // per the stricter guard added in that same fix, but a bad
+        // experience requiring a manual "Recalculate" click to notice why.
+        // Silently refresh any such item now, in the background, so a
+        // real quoteLineId is already in place by the time the customer
+        // tries to confirm — same calculation path a manual Recalculate
+        // click would trigger, just proactive instead of reactive.
+        const staleItems = dedupedItems.filter((i) => i.pricing && !i.pricing.quoteLineId && i.file.slicer);
+        for (const item of staleItems) {
+          calculateItemPricing(item.id);
+        }
       };
 
       // 1. If we have the project locally in memory, load it instantly!
