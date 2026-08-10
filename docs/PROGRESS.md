@@ -9,6 +9,157 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-08 through 2026-08-10 — Wave 1 fully merged, pre-handoff live flow testing, CRIT-8/9/10/11/12 all closed, TEAM-TASKS.md restructured
+
+Everything Phase 1 ("the launch gate") had staffed on 2026-08-06 landed
+this window: Sandhanam's P1-1+P1-3 (PR #110), Reeban's slicer integration
+(PR #112 → merged as #123), Aniket's P1-6 (PR #101 → #111 → #117),
+Naveen's P1-8 (PR #107) and P1-7 (PR #109). Once all four were on `main`,
+a live, in-browser walk of the full customer flow against the real merged
+stack surfaced a further round of bugs — none caught by any branch's own
+test suite — all found and fixed in the same window, described below.
+This entry is also the reason `docs/TEAM-TASKS.md` was restructured
+2026-08-10: this much "done" narrative had accumulated directly in that
+file instead of being split out here per the 2026-07-31 convention: this
+entry is that backfill, and going forward `TEAM-TASKS.md` stays
+pending-only again.
+
+**PR #110 (Sandhanam, P1-1+P1-3) — single-slice architecture.** The 3
+issues found auditing the rewrite (double-slicing, a
+`resolved_machine["name"]`-as-`printerId` mismatch, DFM orientation
+dropped before the priced slice) were fixed directly on top of #110's
+already-correct core work (real migration committed this time, DFM
+threshold 30 everywhere, CRIT-8/9 ownership checks, an unprompted
+`MachineMaterial` CRUD + admin page + 4 new material profiles).
+`/calculate` is now the single authoritative slice — it returns its own
+`geometry`/`slicer` stats alongside the price, so `InlinePartCard` no
+longer makes a separate pre-price `slicerAnalyze()` call.
+`resolvedMachine.slicerPrinterId`/`resolvedMaterial.slicerMaterialKey`
+replace display-name fields for the real slicer call. Two more live bugs
+found verifying this end-to-end: `pricing.py`'s own re-slice sent form
+fields `rotationX/Y/Z` where slicer-service's `/analyze` actually expects
+`rotationXDeg/YDeg/ZDeg` — FastAPI silently defaulted the mismatch to
+`0.0`, so **rotation never reached the backend's real slice at all**,
+independent of anything the frontend sent (confirmed live: two rotations
+produced byte-identical output before the fix, correctly diverged after —
+237s/24 layers vs 340s/42 layers for 45°/30°). Separately, machine
+auto-selection was reading `request.geometry.boundingBox`, a field that
+doesn't exist under this PR's request shape — a live `AttributeError` on
+every real no-`machineId` customer quote; now reads the bbox from the
+`UploadedFile`'s own upload-time analysis. Also recovered 9
+`QuoteLineItem` columns + 1 FK that a migration had recorded as applied
+but a flaky pooled connection had silently dropped. Merged.
+
+**PR #112 → #123 (Reeban, slicer integration).** The real blocker
+(`resolve_printer_profile()` only knowing family-level defaults,
+`julia_basic` 500ing) is resolved — `profiles.py` now does full
+per-model resolution across all 18 real printer models, `.def.json`
+inheritance chains are flattened at slice time so CuraEngine never needs
+upstream-definition search paths, and the Docker build fetches CuraEngine
+directly from the Cura 5.9.0 AppImage instead of a committed binary tree.
+Pushed as a fresh PR (#123, #112 closed as superseded) because #112's
+diff deleted the entire committed `bin/squashfs-root/` tree (180K+ lines),
+which timed out mid-checkout. Bugs found and fixed verifying it live
+(none caught by the branch's own 104 tests): `def_json_resolver.py`
+hardcoded `/tmp` (broke on native Windows, switched to
+`tempfile.gettempdir()`); `main.py` raised a raw 500 instead of a clean
+400 on an unknown printerId/materialKey; and a real pricing bug — Twin
+Dragon 600 (the only dual-extruder/IDEX machine) reported
+`filamentGrams: 0` on every successful slice, because CuraEngine reports
+multi-extruder filament volume per-extruder and `geometry.py`'s parser
+only ever read the first line, so any part auto-routed there priced at
+~zero material cost. Fixed to sum every extruder's contribution. Merged.
+
+**CRIT-10/CRIT-11 (BE) — closed.** `DELETE
+/api/customers/orders/{order_id}/items/{item_id}` and `GET
+/api/customers/orders/{order_id}` had zero ownership check — both now
+apply the same rule as CRIT-8/9 (guest order reachable by UUID alone; an
+order linked to a registered user requires that user or staff). Found and
+fixed a real regression this introduced in the same pass:
+`CheckoutPage.tsx`/`OrderPage.tsx` fetched orders via a raw `axios` call
+with no `Authorization` header, so a logged-in customer viewing their own
+(correctly userId-linked, per CRIT-9) order would have been locked out by
+the ownership fix itself — both now send `getAuthHeaders()`.
+
+**`precisionId` UUID crash (BE).** `confirm_order`/`place_order` called
+`find_unique` with a raw, unvalidated `precisionId` — a non-UUID value
+crashed instead of a clean 400. Guarded with a `uuid.UUID(str(...))`
+try/except in both.
+
+**CuraEngine `support_enable` capitalization crash.** A `True`
+(Python-capitalized) value for `support_enable` reached CuraEngine's CLI
+instead of the lowercase `"true"` its JSON-convention boolean parser
+expects, hardening into a real memory-corruption crash
+(`malloc(): unsorted double linked list corrupted`) on a real STL with
+supports enabled — not a clean error. Root-caused the same session; see
+CRIT-12 below for the fuller supports investigation this fed into.
+
+**CRIT-12 (supports crash) — root-caused and fixed, 2026-08-10.**
+`InlinePartCard.tsx` hardcoded `supportEnabled: true` with no UI toggle,
+and any real part with an overhang crashed CuraEngine with heap
+corruption. Stopgapped same-day (2026-08-08) by forcing supports off in
+the UI; root cause found 2026-08-10. **Root cause**:
+`support_z_seam_away_from_model` has a real `default_value: true` in the
+source `fdmprinter.def.json` — not the `roofing_layer_count`-style
+"missing default_value" bug the initial theory suspected. CuraEngine's
+headless engine simply can't resolve this specific
+`settable_per_extruder` setting from the flattened definition file once
+support generation creates its internal support mesh at runtime; it needs
+the value as an explicit `-s` CLI override. Confirmed by direct A/B test:
+identical flattened files/geometry, only difference was passing `-s
+support_z_seam_away_from_model=true` — took it from a guaranteed crash to
+a clean slice. Fixed in `cura_command.py` in both global scope
+(single-extruder machines) and per-extruder scope (`-e0`/`-e1` — the
+dual-extruder Twin Dragon 600 still crashed with only the global override
+present). One dead-end pursued and reverted along the way: swapping the
+vendored `fdmprinter.def.json` for the complete authentic upstream Cura
+file fixed this one setting but broke normal non-support slicing by
+introducing many more unresolved `"value"`-formula settings — reverted
+via `git checkout --` once that regression was confirmed, before landing
+the narrower CLI-override fix instead. Verified live across all 3 real
+machines × 6 material/infill/quality combos, plus a full HTTP round-trip
+through `/analyze` showing real non-zero `supportVolumeMm3`/`supportTimeS`
+— not just "doesn't crash." 3 new regression tests, 109/109 slicer-service
+tests, 101/101 backend tests. `supportEnabled` reverted from the stopgap
+back to `true`. **Still open, smaller scope**: no real customer-facing
+supports on/off toggle exists yet — every quote requests them
+unconditionally.
+
+**Auto machine-selection made visible + honest failure.** The selection
+logic itself (build-volume fit + material temperature compatibility,
+cheapest `costPerHour` among survivors) had been quietly driving pricing
+since PR #118 but was invisible to the customer and silently fell back to
+a flat default rate when nothing fit — pricing a part that literally
+can't be produced on any available machine with no indication why. Fixed
+both: `resolvedMachine` (id/name/buildVolumeMm) now returned from
+`/pricing/calculate` and shown in the customer's price breakdown
+(verified live: PLA → Julia 250, Carbon Fiber's 260°C → Volterra 300
+ALF's 450°C-rated machine, automatically); a new `explain_no_fit()`
+(`machine_selection.py`) replaces the silent fallback with an honest 400
+naming the actual reason (too big vs. too hot vs. no machines configured
+for the process) — verified live by patching a real uploaded file's bbox
+to 900×900×900mm.
+
+**Infra/tooling fixes found along the way**: the Vite dev-server `/api`
+proxy hardcoded `127.0.0.1:8001` instead of reading `VITE_BACKEND_URL`,
+breaking any non-default backend port/host in local dev — now reads it
+via `loadEnv()`. A `seed_admin.py` bootstrap script was added (the DB
+currently has zero admin accounts — nobody can log into admin/internal
+console at all) — env-driven, refuses to run if any admin exists or the
+email is taken. **Not yet run against the live DB** — needs Pavan
+(DB credentials).
+
+**Docs**: `docs/TEAM-TASKS.md` restructured 2026-08-10 — completed-work
+narrative (all of the above, plus everything already logged in this file)
+moved out, remaining content reorganized into a pending-only board with
+an explicit named owner (including Pavan for founder-level items) on
+every item, plus new sections for product functional testing, monitoring/
+observability, cloud deployment architecture, and a caching/performance
+strategy aimed at reducing server costs — none of which existed as
+explicit tracked work before this pass.
+
+---
+
 ## 2026-08-05 (later) — Process made the real top-level admin entity (PR #88); PR #85 fixed+merged; PR #86/#87 reviewed, REQUEST CHANGES on both
 
 **P2-12 structural half, three phases (`feat/process-driven-pricing-engine`, PR #88).** Root-caused why editing a `Process`'s Base Multiplier "did literally nothing": `pricing.py`'s `calculate_price_endpoint` only populated `resolvedProcess` when a `processId` was explicitly passed, and no real caller (customer flow has no process picker) ever passes one — so `Process.multiplier` never reached a real quote. Separately, `AdminEngine.tsx` rendered its 7 tabs from a hardcoded `ProcessFamily`-keyed array with no idea the real `Process` table existed, which is what prompted Pavan's "why isn't Processes structurally under Pricing Engine" question.
