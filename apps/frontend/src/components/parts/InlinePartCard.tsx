@@ -1484,6 +1484,12 @@ export function InlinePartCard({
               {calcResult && (
                 <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
                   <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                  {calcResult.resolvedMachine?.name && (
+                    <div className="flex justify-between text-muted-foreground pb-1 mb-1 border-b border-border/50">
+                      <span>Machine</span>
+                      <span className="font-mono text-foreground" data-testid="resolved-machine-name">{calcResult.resolvedMachine.name}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-muted-foreground">
                     <span>Base Material</span>
                     <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>

@@ -31,6 +31,14 @@ export interface PricingBreakdown {
   }>;
   /** Sum of all additional charges */
   totalCharges?: number;
+  /** Which real machine this price is actually based on (auto-selected by
+   *  build-volume fit + material temperature compatibility, or an
+   *  explicit pick from the internal quote builder). */
+  resolvedMachine?: {
+    id: string;
+    name: string;
+    buildVolumeMm: [number, number, number];
+  };
 }
 
 /** Shape returned by the slicer-service /analyze endpoint */

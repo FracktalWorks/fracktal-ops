@@ -110,6 +110,14 @@ class PriceResponse(BaseModel):
     # diverge (and no way to keep applied rotation in sync between them).
     geometry: Optional[dict] = None
     slicer: Optional[dict] = None
+    # Which real machine (auto-selected or explicit) this price and slice
+    # are actually based on — previously computed and used silently, never
+    # returned, so the customer had no way to know which machine would
+    # produce their part. {"id", "name", "buildVolumeMm"} when a machine
+    # was resolved; None only in the data-quality-gap case (upload-time
+    # geometry incomplete) — a genuine "nothing fits" is now a 400, not a
+    # null here.
+    resolvedMachine: Optional[dict] = None
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -253,9 +261,11 @@ async def calculate_price_endpoint(request: PriceRequest):
                 f"Machine '{machine_match.name}' is a {machine_match.family} machine, not compatible with the {effective_family} process.",
             )
         resolved_machine = {
+            "id":              machine_match.id,
             "name":            machine_match.name,
             "costPerHour":     machine_match.costPerHour,
             "slicerPrinterId": machine_match.slicerPrinterId,
+            "buildVolumeMm":   [machine_match.buildVolumeX, machine_match.buildVolumeY, machine_match.buildVolumeZ],
         }
     else:
         # No machineId supplied — the real customer flow's actual state
@@ -276,7 +286,6 @@ async def calculate_price_endpoint(request: PriceRequest):
         # reference here used to raise AttributeError on every real
         # no-machineId call, since PriceRequest was never given that field).
         upload_bbox = [uploaded_file.boundingBoxX, uploaded_file.boundingBoxY, uploaded_file.boundingBoxZ]
-        auto_selected = None
         if all(v is not None for v in upload_bbox):
             auto_selected = await machine_selection.select_machine(
                 db,
@@ -284,8 +293,28 @@ async def calculate_price_endpoint(request: PriceRequest):
                 process_family=effective_family,
                 material_print_temp_c=match.printTemperatureC if match else None,
             )
-        if auto_selected:
-            resolved_machine = auto_selected
+            if auto_selected:
+                resolved_machine = auto_selected
+            else:
+                # Real geometry known, checked against every available
+                # machine, and genuinely nothing fits — this used to fall
+                # through silently to a flat default rate, quoting a price
+                # for a part that can't actually be produced on anything we
+                # have. machine_selection.py's own docstring says this
+                # should never be a silent fallback; this is where that
+                # promise is actually kept, for the customer flow's real
+                # no-machineId path.
+                reason = await machine_selection.explain_no_fit(
+                    db,
+                    bounding_box=upload_bbox,
+                    process_family=effective_family,
+                    material_print_temp_c=match.printTemperatureC if match else None,
+                )
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
+        # else: bbox genuinely unknown (upload-time analysis incomplete) —
+        # a data-quality gap, not a "doesn't fit" fact, so this falls back
+        # to the flat default rate exactly as before rather than blocking
+        # the quote on missing data.
 
     # Resolve precision against the real DB PrecisionOption record (by UUID,
     # label, or keyword) instead of pricing_engine.py's own hardcoded
@@ -484,4 +513,10 @@ async def calculate_price_endpoint(request: PriceRequest):
     # THIS slice instead of running its own separate one beforehand.
     price_data["geometry"] = slicer_result.get("geometry") or {}
     price_data["slicer"] = slicer_result.get("slicer") or {}
+    if resolved_machine:
+        price_data["resolvedMachine"] = {
+            "id": resolved_machine.get("id"),
+            "name": resolved_machine.get("name"),
+            "buildVolumeMm": resolved_machine.get("buildVolumeMm"),
+        }
     return PriceResponse(**price_data)

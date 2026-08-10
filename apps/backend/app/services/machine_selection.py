@@ -94,4 +94,46 @@ async def select_machine(
         "name": best.name,
         "costPerHour": best.costPerHour,
         "slicerPrinterId": best.slicerPrinterId,
+        "buildVolumeMm": [best.buildVolumeX, best.buildVolumeY, best.buildVolumeZ],
     }
+
+
+async def explain_no_fit(
+    db,
+    bounding_box: list[float],
+    process_family: str,
+    material_print_temp_c: Optional[float] = None,
+) -> str:
+    """
+    Builds a human-readable reason for why select_machine() returned None,
+    by re-checking each available machine of the family and recording
+    which gate it failed. Only called on the "nothing fits" path — never
+    on the hot path — so re-querying is fine.
+
+    Distinguishes "too big for anything we have" from "too hot for
+    anything we have" from "no FDM machines configured at all", since
+    each needs a different fix on the customer's or the shop's side and a
+    generic "no machine fits" message is not actionable for either.
+    """
+    machines = await db.machine.find_many(where={"isAvailable": True, "family": process_family})
+    if not machines:
+        return f"No {process_family.upper()} machines are currently available."
+
+    fits_size = [m for m in machines if _fits_any_orientation(bounding_box, [m.buildVolumeX, m.buildVolumeY, m.buildVolumeZ])]
+    if not fits_size:
+        largest = max(machines, key=lambda m: m.buildVolumeX * m.buildVolumeY * m.buildVolumeZ)
+        return (
+            f"This part doesn't fit in any orientation on our available {process_family.upper()} "
+            f"machines. The largest build volume we have is {largest.name} "
+            f"({largest.buildVolumeX:.0f} x {largest.buildVolumeY:.0f} x {largest.buildVolumeZ:.0f} mm)."
+        )
+
+    if material_print_temp_c is not None:
+        fits_temp = [m for m in fits_size if _is_temp_compatible(material_print_temp_c, m.maxNozzleTempC)]
+        if not fits_temp:
+            return (
+                f"This material requires a print temperature of {material_print_temp_c:.0f}°C, "
+                f"which exceeds every size-compatible machine's rated ceiling."
+            )
+
+    return "No available machine currently satisfies both this part's size and this material's requirements."

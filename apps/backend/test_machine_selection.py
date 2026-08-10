@@ -9,7 +9,7 @@ mock-db test pattern (see test_slicer_cache.py).
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
-from app.services.machine_selection import select_machine, _fits_any_orientation, _is_temp_compatible
+from app.services.machine_selection import select_machine, explain_no_fit, _fits_any_orientation, _is_temp_compatible
 
 
 def make_machine(name, bx, by, bz, cost, max_temp=None, machine_id=None):
@@ -90,11 +90,45 @@ class TestSelectMachine(unittest.IsolatedAsyncioTestCase):
         result = await select_machine(db, [900, 900, 900], "fdm", material_print_temp_c=190.0)
         self.assertIsNone(result)
 
+    async def test_selected_machine_includes_build_volume_for_display(self):
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Julia 250", 250, 250, 300, cost=100.0),
+        ])
+        result = await select_machine(db, [50, 50, 50], "fdm", material_print_temp_c=190.0)
+        self.assertEqual(result["buildVolumeMm"], [250, 250, 300])
+
     async def test_only_available_machines_of_the_matching_family_are_queried(self):
         db = MagicMock()
         db.machine.find_many = AsyncMock(return_value=[])
         await select_machine(db, [50, 50, 50], "sla", material_print_temp_c=None)
         db.machine.find_many.assert_awaited_once_with(where={"isAvailable": True, "family": "sla"})
+
+
+class TestExplainNoFit(unittest.IsolatedAsyncioTestCase):
+    async def test_oversized_part_names_the_largest_available_machine(self):
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Julia 250", 250, 250, 300, cost=100.0),
+            make_machine("Twin Dragon 600", 700, 600, 400, cost=250.0),
+        ])
+        reason = await explain_no_fit(db, [900, 900, 900], "fdm", material_print_temp_c=190.0)
+        self.assertIn("Twin Dragon 600", reason)
+        self.assertIn("doesn't fit", reason)
+
+    async def test_high_temp_material_names_the_temperature_reason(self):
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Julia 250", 250, 250, 300, cost=100.0),
+        ])
+        reason = await explain_no_fit(db, [50, 50, 50], "fdm", material_print_temp_c=999.0)
+        self.assertIn("999", reason)
+
+    async def test_no_machines_at_all_names_the_family(self):
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[])
+        reason = await explain_no_fit(db, [50, 50, 50], "fdm", material_print_temp_c=190.0)
+        self.assertIn("No FDM machines", reason)
 
 
 if __name__ == "__main__":
