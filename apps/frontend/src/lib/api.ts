@@ -286,6 +286,10 @@ export const calculatePrice = async (request: CalculateRequest): Promise<any> =>
     // analyzeFile() used to be the only source of.
     geometry: d.geometry,
     slicer: d.slicer,
+    // Which real machine this price is actually based on (auto-selected
+    // by build-volume fit + material temperature compatibility, or the
+    // internal quote builder's explicit pick) — {id, name, buildVolumeMm}.
+    resolvedMachine: d.resolvedMachine,
   };
 };
 
