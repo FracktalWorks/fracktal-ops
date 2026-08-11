@@ -64,6 +64,7 @@ model Process {
   processParameters     ProcessParameter[]
   dfmRules              DfmRule[]
   postProcessingCharges PostProcessingCharge[]
+  parameterSets         ParameterSet[]
 
   @@map("processes")
 }
@@ -281,10 +282,11 @@ model User {
   company      String?
   role         UserRole  @default(user)
   createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  customer     Customer?
-  orders       Order[]
-  projects     Project[]
+  updatedAt          DateTime            @updatedAt
+  customer           Customer?
+  orders             Order[]
+  projects           Project[]
+  engineConfigAudits EngineConfigAudit[]
 
   @@map("users")
 }
@@ -451,19 +453,6 @@ model QuoteLineItem {
   status           QuoteStatus @default(draft)
   statusUpdatedAt  DateTime?
   statusActorId    String?     @db.Uuid
-
-  // Server-Authoritative snapshot fields
-  geometryHash       String?
-  slicerJson         Json?
-  configJson         Json?
-  engineSnapshotJson Json?
-  engineVersion      String?
-  expiresAt          DateTime?
-  dfmVerdict         String?
-  dfmScore           Int?
-  dfmAnalysisJson    Json?
-
-  orderItems       OrderItem[]
 
   // Server-Authoritative snapshot fields
   geometryHash       String?
@@ -649,4 +638,34 @@ model SliceCache {
   createdAt DateTime @default(now())
 
   @@map("slice_cache")
+}
+
+model ParameterSet {
+  id            String   @id @default(uuid()) @db.Uuid
+  processId     String   @db.Uuid
+  process       Process  @relation(fields: [processId], references: [id])
+  label         String   // e.g., "Normal", "High", "Ultra"
+  layerHeightMm Float
+  speedMmS      Float?   // print speed
+  wallCount     Int      // wall count
+  multiplier    Float    @default(1.0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([processId, label])
+  @@map("parameter_sets")
+}
+
+model EngineConfigAudit {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String?   @db.Uuid
+  user           User?     @relation(fields: [userId], references: [id])
+  action         String    // e.g. "apply" or "update"
+  reason         String?   // e.g. "Q3 margin review"
+  changes        Json      // Array of change records: [{scope, key, oldValue, newValue}]
+  idempotencyKey String?   @unique @db.Uuid
+  createdAt      DateTime  @default(now())
+
+  @@map("engine_config_audits")
 }
