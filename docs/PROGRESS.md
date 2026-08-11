@@ -1,5 +1,48 @@
 # Fracktal OPS — Progress Log
 
+## 2026-08-11 (even later) — extracted PR #126's one other real feature (customer supports toggle) and landed it by hand
+
+Follow-up to the PR #126 review below: besides `ParameterSet`/
+`EngineConfigAudit` (already landed), the branch's commit history had one
+more genuinely clean, valuable, not-yet-on-`main` feature —
+`aea877a9 feat(frontend): add customer-facing supports toggle in part
+config (CRIT-12)`. Confirmed it was real and missing: `main`'s
+`InlinePartCard.tsx` still hardcoded `supportEnabled: true` with the
+comment "There's still no real UI toggle for this" (dated 2026-08-10).
+
+Could not cherry-pick the commit directly — it's based on a version of
+these files from before today's material-catalog and stale-project fixes,
+so applying it verbatim would conflict with or silently undo that work.
+Re-implemented the same feature by hand against current `main` instead:
+`supportEnabled` threaded through `types/customer.ts`'s `JobItemConfig`,
+`InlinePartCardProps`, `CustomerHomePage.tsx`'s prop pass-through, and
+`customerJobStore.ts`'s pricing-call config (mirroring the existing
+rotation-persistence pattern, since this call fires independently of
+`InlinePartCard`'s own Calculate button, same reasoning as rotation's own
+comment there) — plus the actual checkbox UI under the Density step,
+defaulting on (unchanged existing behavior) with a "(Supports)" /
+"(No Supports)" label.
+
+Also brought over the branch's small, isolated Node 22+ `localStorage`
+mock for `test/setup.ts` (harmless, test-only, several stores use
+zustand's `persist` middleware which reads/writes `localStorage` on every
+render).
+
+**Verified live**, not just compiled: drove the real upload → FDM →
+Density flow with Playwright. Screenshot confirmed the checkbox renders
+correctly, defaults checked, and updates the summary label; a scoped
+interaction test confirmed unchecking it actually flips the tracked
+state. `tsc -b` clean, full frontend suite (21 tests) green.
+
+**Deliberately left out of this extraction** (still only in PR #126, not
+on `main`): the `engine_config.py`/`machine_selection.py` cosmetic-only
+diffs (trivial, not worth the risk of touching those files again right
+now) and the `package-lock.json`/`TEAM-TASKS.md` changes (auto-generated
+lockfile noise and a doc rewrite that would conflict with the current
+restructured version, respectively).
+
+---
+
 ## 2026-08-11 (latest) — PR #126 reviewed, not merged (would have dropped 9 real QuoteLineItem columns); ParameterSet/EngineConfigAudit landed safely instead; a second, unrelated undocumented-schema gap found and left alone
 
 Asked to review PR #126 (`fra-ops` → `main`, Sandhanam) and finish its
