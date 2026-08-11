@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles, analyzeDFM } from '@/lib/api';
+import { uploadFiles, analyzeDFM, getAuthHeaders } from '@/lib/api';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import { getMaterialsForProcess, type ProcessId } from '@/lib/processConfig';
@@ -774,11 +774,33 @@ export default function CustomerHomePage() {
         items: itemsPayload,
       };
 
+      // Was missing the Authorization header entirely (raw fetch(), just
+      // Content-Type) — a logged-in customer's own real userId was sent
+      // in the payload above with no token to prove it was actually them,
+      // so the backend correctly rejected it as an unauthenticated guest
+      // trying to claim a real account (401 "Guests cannot link orders to
+      // a user account"). getAuthHeaders() correctly omits Authorization
+      // entirely for a real anonymous guest (userId is undefined for
+      // them too, so the backend's guest-checkout path is unaffected) —
+      // this only fixes the logged-in case. Found live 2026-08-11.
       const res = await fetch(`${BACKEND}/api/customers/confirm-order`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify(payload),
       });
+
+      if (res.status === 401) {
+        // Session token missing/expired for a customer who appears logged
+        // in client-side (stale/cleared token) — send them to log back in
+        // instead of a generic, unactionable "Order Failed" toast.
+        toast({
+          title: 'Please log in to continue',
+          description: 'Your session has expired or you need to sign in to place this order.',
+          variant: 'destructive',
+        });
+        navigate('/login');
+        return;
+      }
 
       if (!res.ok) {
         throw new Error(`Server returned HTTP ${res.status}`);
