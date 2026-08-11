@@ -451,10 +451,29 @@ re-running everything, including auto-orient, on every toggle).
 - Customer portal: DFM score is real (backend-mediated call to apps/dfm)
   and gates the UI (Confirm disabled <50, Get Help promoted). Real
   server-side enforcement exists on the Project/"Get Help" lead-routing
-  snapshot (`projects.py`'s `DFM_LEAD_THRESHOLD`) — but **the actual
-  order-confirmation endpoint (`POST /api/customers/confirm-order`) never
-  checks a DFM score at all**, so the gate is bypassable by calling that
-  endpoint directly. Not yet closed — flagged, not fixed.
+  snapshot (`projects.py`'s `DFM_LEAD_THRESHOLD`).
+  ✅ **Corrected 2026-08-10 — this section was stale, found by a docs-vs-
+  code audit.** It previously claimed `POST /api/customers/confirm-order`
+  "never checks a DFM score at all" and was bypassable. That's no longer
+  true (and per the audit, likely stopped being true once P1-1/P1-3
+  landed 2026-08-08, this note just never got updated): `customer.py`'s
+  `confirm-order`/`checkout` now read the *snapshotted* `quote.dfmScore`
+  from the `QuoteLineItem` created at `/pricing/calculate` time and 400
+  unless the score clears `EngineSetting`'s `DFM_MIN_SCORE`, or the caller
+  is `internal`/`admin` and supplies an explicit `overrideReason` (a
+  non-staff attempt to override is a 403). The gate mechanism is real and
+  server-side today.
+  ⚠️→✅ **Second correction, same day, PR #125.** The mechanism above was
+  correct but the score it gated on was silently always `None`:
+  `pricing.py` read `dfm_result.get("score")`, a key
+  `dfm_adapter.py`'s legacy-shape adapter never emits (only
+  `printability_score`, deliberately rescaled to 0.0–1.0). Since both
+  gates treat `dfmScore is None` as "no measurement, don't block," the
+  server-side DFM gate has been enforcing nothing on any real quote since
+  it was believed closed. Fixed: `dfm_score =
+  int(dfm_result.get("printability_score", 0.0) * 100.0)`. Verified via
+  103/103 backend tests; found while reviewing PR #124 for an unrelated
+  reason (D3/P4-2 per-process DFM rules), not by design.
 - Internal portal: read-only display of the pre-computed score/verdict
   (badge, a fail-filter, quote-builder routing for flagged leads) — no live
   DFM call, nothing internal is gated by it.

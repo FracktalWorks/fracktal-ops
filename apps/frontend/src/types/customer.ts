@@ -74,6 +74,11 @@ export interface JobItemConfig {
   /** Process keyword resolved from the sub-application (e.g. 'FDM', 'SLS') */
   selectedProcessKey: string | null;
   fileUrl?: string;
+  /** Persisted DFM orientation — re-hydrated on remount so the "Applied ✓"
+   *  badge survives navigation without re-computing from DFM data. */
+  rotationXDeg?: number;
+  rotationYDeg?: number;
+  rotationZDeg?: number;
 }
 
 // Mock pricing result

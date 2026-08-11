@@ -23,9 +23,11 @@ import uuid
 import typing
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
+from app.services.money import to_paise
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional
+from prisma.enums import QuoteStatus
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -193,16 +195,20 @@ async def confirm_order(
 
         # Build order data
         order_data: typing.Any = {
-            "orderNumber":    order_number,
-            "status":         "confirmed",
-            "deliveryMethod":  "pickup",
-            "deliveryCost":    0.0,
-            "estimatedDays":   3,
-            "paymentMethod":   "bank_transfer",
-            "subtotal":        subtotal,
-            "taxAmount":       tax_amount,
-            "totalAmount":     total_amount,
-            "projectName":     body.projectName,
+            "orderNumber":       order_number,
+            "status":            "confirmed",
+            "deliveryMethod":    "pickup",
+            "deliveryCost":      0.0,
+            "deliveryCostPaise": 0,
+            "estimatedDays":     3,
+            "paymentMethod":     "bank_transfer",
+            "subtotal":          subtotal,
+            "subtotalPaise":     to_paise(subtotal),
+            "taxAmount":         tax_amount,
+            "taxAmountPaise":    to_paise(tax_amount),
+            "totalAmount":       total_amount,
+            "totalAmountPaise":  to_paise(total_amount),
+            "projectName":       body.projectName,
         }
         # Link project if a valid backend project ID was provided
         if body.projectId:
@@ -263,7 +269,9 @@ async def confirm_order(
             item_data = {
                 "quantity":     qty,
                 "unitPrice":    quote.calculatedPrice,
+                "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
                 "totalPrice":   line_total,
+                "totalPricePaise": to_paise(line_total),
                 "fileName":     quote.geometryHash, # Fallback, ideally get original name from uploaded file
                 "materialName": quote.material.name if quote.material else None,
                 "color":        quote.color,
@@ -290,7 +298,7 @@ async def confirm_order(
 
         # Mark QuoteLineItems as accepted
         for quote, _, _ in validated_quotes:
-            await db.quotelineitem.update(where={"id": quote.id}, data={"status": "accepted"})
+            await db.quotelineitem.update(where={"id": quote.id}, data={"status": QuoteStatus.accepted})
 
         return {
             "message":     "Order confirmed",
@@ -481,11 +489,15 @@ async def place_order(
                     "status":            "placed",
                     "deliveryMethod":    delivery_method_enum,
                     "deliveryCost":      delivery_cost,
+                    "deliveryCostPaise": to_paise(delivery_cost),
                     "estimatedDays":     estimated_days,
                     "paymentMethod":     payment_method_enum,
                     "subtotal":          subtotal,
+                    "subtotalPaise":     to_paise(subtotal),
                     "taxAmount":         tax_amount,
+                    "taxAmountPaise":    to_paise(tax_amount),
                     "totalAmount":       total_amount,
+                    "totalAmountPaise":  to_paise(total_amount),
                     "projectName":       body.projectName,
                     "projectId":         body.projectId,
                 }),
@@ -522,7 +534,9 @@ async def place_order(
                 item_data = {
                     "quantity":     qty,
                     "unitPrice":    quote.calculatedPrice,
+                    "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
                     "totalPrice":   line_total,
+                    "totalPricePaise": to_paise(line_total),
                     "fileName":     quote.geometryHash,
                     "materialName": quote.material.name if quote.material else None,
                     "color":        quote.color,
@@ -547,7 +561,7 @@ async def place_order(
 
             # Mark QuoteLineItems as accepted
             for quote, _, _ in validated_quotes:
-                await db.quotelineitem.update(where={"id": quote.id}, data={"status": "accepted"})
+                await db.quotelineitem.update(where={"id": quote.id}, data={"status": QuoteStatus.accepted})
 
         if not order:
             raise HTTPException(status_code=500, detail="Failed to create or update order")

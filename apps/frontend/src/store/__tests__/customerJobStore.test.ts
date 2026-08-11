@@ -45,7 +45,7 @@ describe('customerJobStore', () => {
 
     expect(currentJob?.items.length).toBe(1);
     expect(currentJob?.items[0].file.name).toBe('bracket.stl');
-    expect(currentJob?.items[0].config.materialId).toBe('1');
+    expect(currentJob?.items[0].config.materialId).toBe('PLA');
     expect(currentJob?.items[0].pricing).toBeUndefined();
   });
 

@@ -49,10 +49,18 @@ class TestDefaults(unittest.TestCase):
         for key in (
             "total_price", "unit_price", "shipping_price", "break_down",
             "margin_price", "marginPercent", "calculatedPrice", "minimumApplied",
+            "total_price_paise", "unit_price_paise", "shipping_price_paise",
+            "margin_price_paise", "calculated_price_paise",
         ):
             self.assertIn(key, result)
-        for key in ("material_cost", "machineTime_price", "support_cost", "post_processing_cost"):
+        for key in ("material_cost", "machineTime_price", "support_cost", "post_processing_cost",
+                    "material_cost_paise", "machineTime_price_paise", "support_cost_paise", "post_processing_cost_paise"):
             self.assertIn(key, result["break_down"])
+        
+        self.assertIsInstance(result["total_price_paise"], int)
+        self.assertIsInstance(result["unit_price_paise"], int)
+        self.assertIsInstance(result["break_down"]["material_cost_paise"], int)
+        self.assertEqual(result["total_price_paise"], round(result["total_price"] * 100))
 
 
 class TestMaterialOverrides(unittest.TestCase):

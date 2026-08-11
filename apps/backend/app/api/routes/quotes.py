@@ -83,13 +83,20 @@ class QuoteLineItemCreate(BaseModel):
     folderPath: Optional[str] = None
     
     materialCost: Optional[float] = None
+    materialCostPaise: Optional[int] = None
     machineTimeCost: Optional[float] = None
+    machineTimeCostPaise: Optional[int] = None
     supportCost: Optional[float] = None
+    supportCostPaise: Optional[int] = None
     laborCost: Optional[float] = None
+    laborCostPaise: Optional[int] = None
     
     calculatedPrice: float = 0.0
+    calculatedPricePaise: Optional[int] = None
     taxAmount: float = 0.0
+    taxAmountPaise: Optional[int] = None
     shippingPrice: float = 150.0
+    shippingPricePaise: Optional[int] = None
     internalNotes: Optional[str] = None
     createdAt: Optional[datetime] = None
     statusUpdatedAt: Optional[datetime] = None
@@ -118,12 +125,19 @@ class QuoteLineItemUpdate(BaseModel):
     shellVolumeMm3: Optional[float] = None
     folderPath: Optional[str] = None
     materialCost: Optional[float] = None
+    materialCostPaise: Optional[int] = None
     machineTimeCost: Optional[float] = None
+    machineTimeCostPaise: Optional[int] = None
     supportCost: Optional[float] = None
+    supportCostPaise: Optional[int] = None
     laborCost: Optional[float] = None
+    laborCostPaise: Optional[int] = None
     calculatedPrice: Optional[float] = None
+    calculatedPricePaise: Optional[int] = None
     taxAmount: Optional[float] = None
+    taxAmountPaise: Optional[int] = None
     shippingPrice: Optional[float] = None
+    shippingPricePaise: Optional[int] = None
     internalNotes: Optional[str] = None
 
 class QuoteLineItemResponse(BaseModel):
@@ -147,12 +161,19 @@ class QuoteLineItemResponse(BaseModel):
     shellVolumeMm3: Optional[float] = None
     folderPath: Optional[str] = None
     materialCost: Optional[float] = None
+    materialCostPaise: Optional[int] = None
     machineTimeCost: Optional[float] = None
+    machineTimeCostPaise: Optional[int] = None
     supportCost: Optional[float] = None
+    supportCostPaise: Optional[int] = None
     laborCost: Optional[float] = None
+    laborCostPaise: Optional[int] = None
     calculatedPrice: float
+    calculatedPricePaise: Optional[int] = None
     taxAmount: float
+    taxAmountPaise: Optional[int] = None
     shippingPrice: float
+    shippingPricePaise: Optional[int] = None
     internalNotes: Optional[str] = None
     createdAt: datetime
     statusUpdatedAt: Optional[datetime] = None

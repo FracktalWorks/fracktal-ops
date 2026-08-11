@@ -24,8 +24,8 @@ from app.services.config import get_config, dfm_rules_for
 # Each check's failure direction. Boolean checks have no threshold — the
 # caller passes the flag already inverted so True always means "this
 # violates the rule" (e.g. pass `not is_manifold`, not `is_manifold`).
-_ABOVE_THRESHOLD_CHECKS = {"overhang", "support_burn"}
-_BELOW_THRESHOLD_CHECKS = {"thin_wall"}
+_ABOVE_THRESHOLD_CHECKS = {"overhang", "support_burn", "trapped_volume"}
+_BELOW_THRESHOLD_CHECKS = {"thin_wall", "powder_escape", "clearance"}
 _BOOLEAN_CHECKS = {"manifold", "oversize"}
 
 _ACTION_SEVERITY = {"pass": 0, "warn": 1, "surcharge": 2, "consult": 3, "block": 4}

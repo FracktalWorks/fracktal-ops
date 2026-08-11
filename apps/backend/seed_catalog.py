@@ -14,23 +14,34 @@ any DB that matters:**
   ceiling: REAL, pulled directly from `FracktalWorks/Fracktory-5` branch
   `Fracktory-5.9` on 2026-08-07 (see docs/SLICER-PRICING-ARCHITECTURE.md
   §3 for the table).
-- Material density, print temp, bed temp: REAL, parsed directly from our
-  own vendored `apps/slicer-service/profiles/materials/*.xml.fdm_material`
-  files (re-synced against the real Fracktory-5 source 2026-08-04 per
-  docs/PROGRESS.md).
+- Material density, print temp: REAL, parsed directly from our own vendored
+  `apps/slicer-service/resources/materials/Fracktal Works/*.xml.fdm_material`
+  files — confirmed byte-identical to the real Fracktory 5.9.13 desktop
+  install (2026-08-10 cross-check, see docs/PROGRESS.md). **Fixed
+  2026-08-10**: this used to point at `apps/slicer-service/profiles/
+  materials/` — a stale, pre-PR-123 copy left behind by the resources
+  restructure (still carrying the old `fracktal_aquatek-bvoh` key instead
+  of the real `fracktal_bvoh`, among other drift) — silently seeding the
+  DB's `slicerMaterialKey` from data slicer-service no longer actually
+  reads at slice time. Repointed at the current real directory.
 - PrecisionOption multipliers: REAL — pulled from the already-restored
   EngineSetting rows (precision_factor_draft/standard/high), not invented.
-- Machine.costPerHour and Material.pricePerGram: **PLACEHOLDERS.** Both
-  are non-nullable in the schema, so a real value has to go in, but no
-  real per-machine/per-material shop economics survived the reset and
-  none exist anywhere else in this repo or in Fracktory-5 (it's a slicing
-  GUI, not a pricing tool). Set to the same value as EngineSetting's own
-  `default_printer_cost_per_hour` (100.0) / `default_rate_per_gram` (3.5)
-  fallback constants — i.e. "we don't know yet, use the system's own
-  documented fallback" — deliberately NOT differentiated per row, so
-  nothing here reads as real tiered pricing until someone (Pavan/finance)
-  actually sets it. Run `uv run python seed_catalog.py --check-placeholders`
-  any time to list every row still sitting on a placeholder rate.
+- Machine.costPerHour: still a **PLACEHOLDER** (100.0/hr) — no real
+  per-machine shop economics exist anywhere in this repo or in
+  Fracktory-5 (it's a slicing GUI, not a pricing/costing tool).
+- Material.pricePerGram: **upgraded 2026-08-10 from a flat placeholder to
+  real per-material spool cost**, parsed from the same vendored XML's
+  `<properties><cost>`/`<weight>` tags (e.g. PLA `cost=1800`,
+  `weight=1000` → ₹1.80/g) — this data exists in every material file and
+  was never read before. **Assumption, not yet confirmed with Pavan/
+  finance**: treated as ₹ per gram, matching this project's existing ₹
+  pricing convention throughout (GST 18%, shipping ₹/kg, etc.) — the Cura
+  material-XML format doesn't itself encode a currency, so if these were
+  entered in a different currency this is wrong and needs correcting.
+  Falls back to the old flat placeholder (3.5) only for a material with
+  no `<cost>` in its XML. Run
+  `uv run python seed_catalog.py --check-placeholders` any time to list
+  every row still sitting on a placeholder rate.
 """
 
 import argparse
@@ -53,16 +64,19 @@ MACHINES = [
     ("Twin Dragon 600", "twin_dragon_600", (700.0, 600.0, 400.0), 0.4, "twin_dragon_600", "base_fracktal_printer", False, None),
 ]
 
-# Real physics, parsed from apps/slicer-service/profiles/materials/fracktal_*.xml.fdm_material
+# Real physics + cost, parsed from apps/slicer-service's current vendored
+# tree — NOT apps/slicer-service/profiles/materials/, a stale pre-PR-123
+# copy that still carries the retired fracktal_aquatek-bvoh key. This is
+# the same directory slicer-service's own materials.py reads at slice time.
 _MATERIALS_DIR = os.path.join(
-    os.path.dirname(__file__), "..", "slicer-service", "profiles", "materials"
+    os.path.dirname(__file__), "..", "slicer-service", "resources", "materials", "Fracktal Works"
 )
 
 
 def _parse_vendored_materials() -> list[dict]:
-    """Extract density/print-temp/bed-temp straight from our own vendored
-    XML profiles — real, already re-synced against Fracktory-5 (2026-08-04),
-    not re-derived here."""
+    """Extract density/print-temp/cost straight from our own vendored XML
+    profiles — real, confirmed byte-identical to the real Fracktory 5.9.13
+    desktop install (2026-08-10 cross-check, docs/PROGRESS.md)."""
     materials = []
     ns = "{http://www.ultimaker.com/material}"
     import xml.etree.ElementTree as ET
@@ -75,6 +89,13 @@ def _parse_vendored_materials() -> list[dict]:
         material_name = name_el.find(f"{ns}material").text if name_el is not None and name_el.find(f"{ns}material") is not None else None
         props = root.find(f"{ns}properties")
         density = props.find(f"{ns}density").text if props is not None and props.find(f"{ns}density") is not None else None
+        weight_el = props.find(f"{ns}weight") if props is not None else None
+        cost_el = props.find(f"{ns}cost") if props is not None else None
+        weight_g = float(weight_el.text) if weight_el is not None else None
+        cost = float(cost_el.text) if cost_el is not None else None
+        # Real per-gram spool cost (₹, per this project's existing pricing
+        # convention — see the module docstring's currency-assumption note).
+        price_per_gram = round(cost / weight_g, 4) if (cost and weight_g) else None
         settings = root.find(f"{ns}settings")
         print_temp = None
         if settings is not None:
@@ -82,21 +103,28 @@ def _parse_vendored_materials() -> list[dict]:
                 if s.get("key") == "print temperature":
                     print_temp = s.text
         key = re.sub(r"^fracktal_|_175$", "", os.path.basename(path).replace(".xml.fdm_material", ""))
-        # The XML <material> tag collapses TPU 85A/95A to the same generic
-        # "TPU" — Material.name is @unique, so whenever the key carries more
-        # detail than the generic tag (e.g. "tpu85a" vs "TPU"), use the key
-        # itself as the display name instead.
-        base = (material_name or "").replace(" ", "").lower()
-        display_name = material_name or key
-        if base and key.lower().replace("-", "") != base and key.lower().replace("-", "").startswith(base):
-            suffix = key.lower().replace("-", "")[len(base):]
-            display_name = f"{material_name} {suffix.upper()}" if suffix else key.upper()
         materials.append({
-            "name": display_name,
+            "name": material_name or key,
             "slicerMaterialKey": key,
             "density": float(density) if density else None,
             "printTemperatureC": float(print_temp) if print_temp else None,
+            "pricePerGram": price_per_gram,
         })
+
+    # The XML <material> tag genuinely collapses multiple distinct materials
+    # onto the same generic name — TPU 85A/95A both say "TPU", and all 4
+    # carbon-fiber composites (cf-abs/cf-nylon/cf-pc/cf-petg) say "Carbon
+    # Fiber". Material.name is @unique, so any duplicate here would silently
+    # drop 3 of these 4 materials from the seed (found 2026-08-10 — this was
+    # a latent bug even before the directory-path fix above, just never
+    # triggered because the CF variants weren't being read at all). Fix:
+    # any name shared by more than one row gets its slicerMaterialKey's own
+    # distinguishing detail appended.
+    from collections import Counter
+    name_counts = Counter(m["name"] for m in materials)
+    for m in materials:
+        if name_counts[m["name"]] > 1:
+            m["name"] = f"{m['name']} ({m['slicerMaterialKey'].upper()})"
     return materials
 
 
@@ -148,7 +176,8 @@ async def main() -> None:
         existing = await db.material.find_unique(where={"name": mat["name"]})
         if existing is None:
             await db.material.create(data={
-                "name": mat["name"], "pricePerGram": PLACEHOLDER_RATE_PER_GRAM,
+                "name": mat["name"],
+                "pricePerGram": mat["pricePerGram"] or PLACEHOLDER_RATE_PER_GRAM,
                 "colors": [], "isActive": True, "density": mat["density"],
                 "family": "fdm", "slicerMaterialKey": mat["slicerMaterialKey"],
                 "printTemperatureC": mat["printTemperatureC"],
@@ -192,9 +221,12 @@ async def main() -> None:
     }
     await db.disconnect()
     print(f"inserted {inserted} new rows; totals: {counts}")
-    print(f"\nReminder: Machine.costPerHour and Material.pricePerGram are placeholders "
-          f"(Rs.{PLACEHOLDER_COST_PER_HOUR}/hr, Rs.{PLACEHOLDER_RATE_PER_GRAM}/g) until real numbers "
-          f"are supplied. Run with --check-placeholders any time to list them.")
+    print(f"\nReminder: Machine.costPerHour is still a placeholder (Rs.{PLACEHOLDER_COST_PER_HOUR}/hr) "
+          f"until real per-machine shop economics are supplied. Material.pricePerGram now seeds from "
+          f"real per-material spool cost (parsed from the vendored XML's <cost>/<weight> tags) where "
+          f"available — confirm the currency assumption with Pavan/finance before trusting it in "
+          f"production (see this file's module docstring). Run with --check-placeholders any time to "
+          f"list rows still sitting on the flat placeholder rate.")
 
 
 if __name__ == "__main__":

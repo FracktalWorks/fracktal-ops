@@ -69,6 +69,9 @@ class DfmMeasurements(BaseModel):
     manifold: bool = True
     support_burn: float = 0.0
     oversize: bool = False
+    trapped_volume: Optional[float] = 0.0
+    powder_escape: Optional[float] = 999.0
+    clearance: Optional[float] = 999.0
 
 
 class PriceRequest(BaseModel):
@@ -79,20 +82,29 @@ class PriceRequest(BaseModel):
 
 class BreakDown(BaseModel):
     material_cost:    float
+    material_cost_paise: Optional[int] = None
     machineTime_price: float
+    machineTime_price_paise: Optional[int] = None
     support_cost:     float
+    support_cost_paise: Optional[int] = None
     post_processing_cost: float
+    post_processing_cost_paise: Optional[int] = None
 
 
 class PriceResponse(BaseModel):
     quoteLineId: str
     total_price:    float
+    total_price_paise: Optional[int] = None
     unit_price:     float
+    unit_price_paise: Optional[int] = None
     shipping_price: float
+    shipping_price_paise: Optional[int] = None
     break_down:     BreakDown
     margin_price:   float
+    margin_price_paise: Optional[int] = None
     marginPercent:  float
     calculatedPrice: float
+    calculated_price_paise: Optional[int] = None
     minimumApplied:  bool
     # Additive, optional — real per-process cost detail (e.g. vacuum casting's
     # mold amortization, SLS's powder refresh) that the generic break_down
@@ -110,6 +122,14 @@ class PriceResponse(BaseModel):
     # diverge (and no way to keep applied rotation in sync between them).
     geometry: Optional[dict] = None
     slicer: Optional[dict] = None
+    # Which real machine (auto-selected or explicit) this price and slice
+    # are actually based on — previously computed and used silently, never
+    # returned, so the customer had no way to know which machine would
+    # produce their part. {"id", "name", "buildVolumeMm"} when a machine
+    # was resolved; None only in the data-quality-gap case (upload-time
+    # geometry incomplete) — a genuine "nothing fits" is now a 400, not a
+    # null here.
+    resolvedMachine: Optional[dict] = None
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -253,9 +273,11 @@ async def calculate_price_endpoint(request: PriceRequest):
                 f"Machine '{machine_match.name}' is a {machine_match.family} machine, not compatible with the {effective_family} process.",
             )
         resolved_machine = {
+            "id":              machine_match.id,
             "name":            machine_match.name,
             "costPerHour":     machine_match.costPerHour,
             "slicerPrinterId": machine_match.slicerPrinterId,
+            "buildVolumeMm":   [machine_match.buildVolumeX, machine_match.buildVolumeY, machine_match.buildVolumeZ],
         }
     else:
         # No machineId supplied — the real customer flow's actual state
@@ -275,17 +297,44 @@ async def calculate_price_endpoint(request: PriceRequest):
         # uploadedFileId/config/dfmMeasurements; a stale `request.geometry`
         # reference here used to raise AttributeError on every real
         # no-machineId call, since PriceRequest was never given that field).
-        upload_bbox = [uploaded_file.boundingBoxX, uploaded_file.boundingBoxY, uploaded_file.boundingBoxZ]
-        auto_selected = None
-        if all(v is not None for v in upload_bbox):
+        if (
+            uploaded_file.boundingBoxX is not None
+            and uploaded_file.boundingBoxY is not None
+            and uploaded_file.boundingBoxZ is not None
+        ):
+            upload_bbox = [
+                float(uploaded_file.boundingBoxX),
+                float(uploaded_file.boundingBoxY),
+                float(uploaded_file.boundingBoxZ),
+            ]
             auto_selected = await machine_selection.select_machine(
                 db,
                 bounding_box=upload_bbox,
                 process_family=effective_family,
                 material_print_temp_c=match.printTemperatureC if match else None,
             )
-        if auto_selected:
-            resolved_machine = auto_selected
+            if auto_selected:
+                resolved_machine = auto_selected
+            else:
+                # Real geometry known, checked against every available
+                # machine, and genuinely nothing fits — this used to fall
+                # through silently to a flat default rate, quoting a price
+                # for a part that can't actually be produced on anything we
+                # have. machine_selection.py's own docstring says this
+                # should never be a silent fallback; this is where that
+                # promise is actually kept, for the customer flow's real
+                # no-machineId path.
+                reason = await machine_selection.explain_no_fit(
+                    db,
+                    bounding_box=upload_bbox,
+                    process_family=effective_family,
+                    material_print_temp_c=match.printTemperatureC if match else None,
+                )
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
+        # else: bbox genuinely unknown (upload-time analysis incomplete) —
+        # a data-quality gap, not a "doesn't fit" fact, so this falls back
+        # to the flat default rate exactly as before rather than blocking
+        # the quote on missing data.
 
     # Resolve precision against the real DB PrecisionOption record (by UUID,
     # label, or keyword) instead of pricing_engine.py's own hardcoded
@@ -362,20 +411,36 @@ async def calculate_price_endpoint(request: PriceRequest):
     except Exception as e:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {e}")
 
-    # 3. Run DFM
+    # 3. Resolve custom DFM thresholds and Run DFM
     from app.services.dfm_engine import analyze_with_dfm_engine
+    from app.services.config import get_config, dfm_rules_for
+    
+    db_config = await get_config()
+    process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
+    mat_id = match.id if match else None
+    proc_id = str(resolved_process["id"]) if resolved_process else None
+    
+    resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
+    
+    overhang_threshold = 45.0
+    thin_wall_limit = 2.0
+    for rule in resolved_rules:
+        if rule["check"] == "overhang" and rule.get("threshold") is not None:
+            overhang_threshold = rule["threshold"]
+        elif rule["check"] == "thin_wall" and rule.get("threshold") is not None:
+            thin_wall_limit = rule["threshold"]
+
     dfm_error = None
     dfm_result = None
     try:
         dfm_result = await analyze_with_dfm_engine(
             content, uploaded_file.originalName, "application/octet-stream",
-            45.0, 2.0, False
+            overhang_threshold, thin_wall_limit, False
         )
     except Exception as e:
         dfm_error = str(e)
     
-    dfm_score = dfm_result.get("score") if dfm_result else None
-    dfm_verdict = dfm_result.get("verdict") if dfm_result else None
+    dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
     
     # Server-Side DFM Gate: Fail if DFM < 30
     if dfm_score is not None and dfm_score < 30:
@@ -397,31 +462,70 @@ async def calculate_price_endpoint(request: PriceRequest):
         payload["resolvedPrecision"] = resolved_precision
     # DB-configured engine settings + process params (cached; falls back to
     # the engine's code defaults if config is empty/unavailable).
-    payload["resolvedConfig"] = await engine_config.get_config()
+    payload["resolvedConfig"] = db_config
 
     # DFM Rules integration
     dfm_charges = []
     dfm_verdict = None
     dfm_violations = []
     
-    if request.dfmMeasurements:
+    has_measurements = (request.dfmMeasurements is not None) or (dfm_result is not None)
+    if has_measurements:
+        manifold_val = True
+        overhang_val = 0.0
+        thin_wall_val = 999.0
+        support_burn_val = 0.0
+        oversize_val = False
+        trapped_volume_val = 0.0
+        powder_escape_val = 999.0
+        clearance_val = 999.0
+        
+        if request.dfmMeasurements:
+            manifold_val = request.dfmMeasurements.manifold
+            overhang_val = request.dfmMeasurements.overhang
+            thin_wall_val = request.dfmMeasurements.thin_wall
+            support_burn_val = request.dfmMeasurements.support_burn
+            oversize_val = request.dfmMeasurements.oversize
+            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
+                trapped_volume_val = request.dfmMeasurements.trapped_volume
+            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
+                powder_escape_val = request.dfmMeasurements.powder_escape
+            if getattr(request.dfmMeasurements, "clearance", None) is not None:
+                clearance_val = request.dfmMeasurements.clearance
+        
+        if dfm_result:
+            if "manifold" in dfm_result:
+                manifold_val = dfm_result["manifold"].get("is_manifold", True)
+            if "overhang" in dfm_result:
+                overhang_val = dfm_result["overhang"].get("overhang_percentage", 0.0)
+            if "thin_wall" in dfm_result:
+                thin_wall_val = dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0)
+            if "cavity" in dfm_result and dfm_result["cavity"]:
+                trapped_volume_val = dfm_result["cavity"].get("total_trapped_volume_mm3", 0.0)
+                openings = dfm_result["cavity"].get("narrow_openings") or []
+                if openings:
+                    powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
+            if "build_volume" in dfm_result and dfm_result["build_volume"]:
+                oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
+        
         measurements_dict = {
-            "overhang": request.dfmMeasurements.overhang,
-            "thin_wall": request.dfmMeasurements.thin_wall,
-            "manifold": not request.dfmMeasurements.manifold, # True means it violates the rule (is not manifold)
-            "support_burn": request.dfmMeasurements.support_burn,
-            "oversize": request.dfmMeasurements.oversize
+            "overhang": overhang_val,
+            "thin_wall": thin_wall_val,
+            "manifold": not manifold_val,
+            "support_burn": support_burn_val,
+            "oversize": oversize_val,
+            "trapped_volume": trapped_volume_val,
+            "powder_escape": powder_escape_val,
+            "clearance": clearance_val
         }
-        process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
-        mat_id = match.id if match else None
         
-        dfm_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
-        dfm_verdict = dfm_result["verdict"]
-        dfm_violations = dfm_result["violations"]
+        policy_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
+        dfm_verdict = policy_result["verdict"]
+        dfm_violations = policy_result["violations"]
         
-        if dfm_result.get("chargeIds"):
+        if policy_result.get("chargeIds"):
             charges = await db.postprocessingcharge.find_many(
-                where={"id": {"in": dfm_result["chargeIds"]}, "isActive": True}
+                where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
             )
             dfm_charges = [c.model_dump() for c in charges]
             
@@ -442,12 +546,19 @@ async def calculate_price_endpoint(request: PriceRequest):
     # 4. Save QuoteLineItem snapshot
     quote_data = {
         "calculatedPrice": price_data["calculatedPrice"],
+        "calculatedPricePaise": price_data.get("calculated_price_paise"),
         "taxAmount": price_data.get("taxAmount", 0.0),
+        "taxAmountPaise": price_data.get("tax_amount_paise"),
         "shippingPrice": price_data["shipping_price"],
+        "shippingPricePaise": price_data.get("shipping_price_paise"),
         "materialCost": price_data["break_down"]["material_cost"],
+        "materialCostPaise": price_data["break_down"].get("material_cost_paise"),
         "machineTimeCost": price_data["break_down"]["machineTime_price"],
+        "machineTimeCostPaise": price_data["break_down"].get("machineTime_price_paise"),
         "supportCost": price_data["break_down"]["support_cost"],
+        "supportCostPaise": price_data["break_down"].get("support_cost_paise"),
         "laborCost": price_data["break_down"]["post_processing_cost"],
+        "laborCostPaise": price_data["break_down"].get("post_processing_cost_paise"),
         "quantity": request.config.quantity,
         "color": None,
         "materialId": match.id if match else None,
@@ -484,4 +595,10 @@ async def calculate_price_endpoint(request: PriceRequest):
     # THIS slice instead of running its own separate one beforehand.
     price_data["geometry"] = slicer_result.get("geometry") or {}
     price_data["slicer"] = slicer_result.get("slicer") or {}
+    if resolved_machine:
+        price_data["resolvedMachine"] = {
+            "id": resolved_machine.get("id"),
+            "name": resolved_machine.get("name"),
+            "buildVolumeMm": resolved_machine.get("buildVolumeMm"),
+        }
     return PriceResponse(**price_data)

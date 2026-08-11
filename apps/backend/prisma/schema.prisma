@@ -358,11 +358,15 @@ model Order {
   status            OrderStatus     @default(confirmed)
   deliveryMethod    DeliveryMethod
   deliveryCost      Float
+  deliveryCostPaise Int?
   estimatedDays     Int
   paymentMethod     PaymentMethod
   subtotal          Float
+  subtotalPaise     Int?
   taxAmount         Float
+  taxAmountPaise    Int?
   totalAmount       Float
+  totalAmountPaise  Int?
   estimatedDelivery DateTime?
   trackingNumber    String?
   notes             String?
@@ -384,7 +388,9 @@ model OrderItem {
   orderId           String  @db.Uuid
   quantity          Int
   unitPrice         Float
+  unitPricePaise    Int?
   totalPrice        Float
+  totalPricePaise   Int?
   folderPath        String?
   fileName          String?
   materialName      String?
@@ -428,13 +434,20 @@ model QuoteLineItem {
   infillVolumeMm3  Float?
   shellVolumeMm3   Float?
   folderPath       String?
-  materialCost     Float?
-  machineTimeCost  Float?
-  supportCost      Float?
-  laborCost        Float?
-  calculatedPrice  Float
-  taxAmount        Float       @default(0)
-  shippingPrice    Float       @default(150)
+  materialCost         Float?
+  materialCostPaise    Int?
+  machineTimeCost      Float?
+  machineTimeCostPaise Int?
+  supportCost          Float?
+  supportCostPaise     Int?
+  laborCost            Float?
+  laborCostPaise       Int?
+  calculatedPrice      Float
+  calculatedPricePaise Int?
+  taxAmount            Float       @default(0)
+  taxAmountPaise       Int?
+  shippingPrice        Float       @default(150)
+  shippingPricePaise   Int?
   internalNotes    String?
   createdAt        DateTime    @default(now())
   customer         Customer?   @relation(fields: [customerId], references: [id])
@@ -546,6 +559,7 @@ model Project {
   customerEmail  String?
   status         ProjectStatus   @default(needs_help)
   totalPrice     Float?
+  totalPricePaise Int?
   notes          String?
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
@@ -570,7 +584,9 @@ model ProjectItem {
   infillPercent       Int?
   quantity            Int       @default(1)
   unitPrice           Float?
+  unitPricePaise      Int?
   totalPrice          Float?
+  totalPricePaise     Int?
   // Captured from analyzeDFM()'s printability_score (0-100) at upload time —
   // previously computed client-side and discarded before reaching the
   // backend. Lets internal staff see manufacturability risk per item, and

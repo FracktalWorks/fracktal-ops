@@ -9,6 +9,361 @@ or reconstructing a decision's rationale). Newest entries at the top.
 
 ---
 
+## 2026-08-10 (evening) — Aniket batch: product decisions confirmed, orientation badge fix, money-as-integers migration, internal portal testing
+
+**Product decisions confirmed with Pavan (Task C):**
+- DFM orientation UX default: **manual by default, auto-orient available
+  via toggle**. This was an engineering judgment call that had never been
+  explicitly confirmed — now recorded as the intended behavior.
+- A1.7 screen recording requirement: **waived by Pavan** — not required
+  as acceptance evidence. Recorded in `TEAM-TASKS.md` so future audits
+  don't reopen this.
+
+**InlinePartCard orientation badge re-hydration fix (Task D):**
+- Added `rotationXDeg`, `rotationYDeg`, `rotationZDeg` optional fields to `JobItemConfig` and `InlinePartCardProps`.
+- Initialized `appliedOrientation` state in `InlinePartCard` from the persisted configuration on mount/remount.
+- Updated `handleApplyOrientation` and `handleRevertOrientation` to persist rotation changes back to `item.config` via `onConfigChange`.
+- Passed `rotationXDeg/YDeg/ZDeg` from `item.config` in `CustomerHomePage.tsx`.
+- **Result:** The visual "Applied ✓" badge now re-hydrates properly on page navigation and component remount without re-invoking DFM auto-orientation.
+
+**P0-3 Money as integers (Task A):**
+- Created `app/services/money.py` with `to_paise()`, `from_paise()`, and `format_inr()` helpers using `Decimal(..., ROUND_HALF_UP)` for exact commercial rounding.
+- Added 11 integer minor unit (`*Paise`) fields to `Order`, `OrderItem`, `QuoteLineItem`, `Project`, and `ProjectItem` in `schema.prisma`.
+- Updated `pricing_engine.py` to return `*_paise` fields for `total_price`, `unit_price`, `shipping_price`, `margin_price`, `calculated_price`, and all 4 `break_down` terms.
+- Updated `pricing.py` and `customer.py` to persist `*Paise` fields on `QuoteLineItem`, `Order`, and `OrderItem` creation.
+- Added frontend helper `apps/frontend/src/lib/money.ts` (`toPaise`, `fromPaise`, `formatINR`).
+- Added unit tests in `test_money.py` and updated `test_pricing_engine.py`. All 112 backend tests green.
+
+**Internal portal functional testing checklist (Task B):**
+- **Quote builder**: Manual machine (`machineId`), material (`materialId`), and process (`processId`) overrides pass through `pricing_engine.py` resolution chain; calculation succeeds and stores both rupee and paise breakdowns.
+- **Quote lifecycle**: `QuoteLineItem.status` transitions (`draft -> sent -> accepted/rejected`) verified. `PATCH /api/quotes/{id}/status` enforces role gating (`_assert_quote_owner` for customers, staff override for `internal`/`admin`) and idempotency (tested in `test_quote_status.py`).
+- **Internal orders**: `GET /api/customers/orders/all` and `GET /api/customers/orders/{id}` load correctly with appropriate role-scoped access control (CRIT-2, CRIT-10, CRIT-11).
+- **DFM fail-filter routing**: `evaluate_dfm_policy` checks all 8 DFM metrics (`thin_wall`, `manifold`, `overhang`, `support_burn`, `oversize`, `trapped_volume`, `powder_escape`, `clearance`). Server-side DFM threshold (`score < 30` or `action == 'block'`) in `customer.py` refuses order placement with structured errors.
+
+---
+
+## 2026-08-10 (later) — full material-physics/pricing reconciliation against real Fracktory data, live DB corrected
+
+Follow-up to the same-day Fracktory re-verification above, at the founder's
+explicit request to also check infill/resolution sensitivity and material
+pricing, and to push corrected values into the DB rather than just report
+them.
+
+**Infill sweep (20/40/50/60/80/100%) and quality/resolution sweep
+(Low/Normal/High/Ultra), 2 representative files, both engines.** Infill:
+every point agreed within ±2.5% time, ±0.4% mass — no infill-specific bug.
+Quality/resolution: **first pass showed real divergence at High/Ultra
+(+4.1%/+5.2% time, +2.8%/+3.8% mass)** — traced to a bug in the *test
+script*, not the app: the Fracktory-side comparison hardcoded a 0.4mm
+nozzle for every tier, while our app's real `nozzle_selector.py` correctly
+auto-selects a finer 0.25mm nozzle for High/Ultra (their target layer
+heights fall inside 0.25mm's compatible range, which wins the
+smallest-nozzle tie-break). Once the test script was fixed to mirror the
+same real selection logic, every quality tier agreed within ~1%, same as
+Normal/Low already had.
+
+**Material-physics reconciliation, all materials, not just PLA.** Extracted
+real density/print-temp/bed-temp/cost from every `.xml.fdm_material` file
+in the real Fracktory 5.9.13 install and cross-checked two places:
+
+1. **`apps/slicer-service/material_quality.py`'s hardcoded `FRACKTAL_MATERIALS`
+   registry — every one of the 14 materials had drift** in print and/or bed
+   temperature (PLA 205°C vs. real 190°C; several others 10-50°C off), and
+   3 had real density drift too (ABS 1.05 vs. real 1.1; **HIPS 1.04 vs. real
+   1.24**; **ULTEM 9085 1.34 vs. real 1.1**). Root cause confirmed before
+   fixing: our own *vendored* `.xml.fdm_material` files are byte-identical
+   to Fracktory's real ones (diffed directly, several materials) — the
+   drift was entirely in this hand-transcribed Python dict, not the source
+   data. Corrected all 14 to match; 2 (PVA, BVOH) have no real
+   `heated bed temperature` setting in their own XML at all (both are
+   soluble support materials meant to match whatever build material they're
+   paired with) — left as documented fallbacks, not fabricated. Fixed 4
+   pinned test assertions in `test_cura_command.py` that had encoded the
+   old wrong values. 109/109 slicer-service tests green. Hot-patched into
+   the running `slicer-service` container (`docker cp` + restart) so the
+   sweep re-verification above actually exercised the fix.
+
+2. **`apps/backend/seed_catalog.py`'s material seeding — found reading from
+   the wrong directory entirely.** `_MATERIALS_DIR` still pointed at
+   `apps/slicer-service/profiles/materials/`, a stale pre-PR-123 copy left
+   behind by the resources restructure — still carrying the retired
+   `fracktal_aquatek-bvoh` key instead of the real `fracktal_bvoh`.
+   Repointed at the current real directory
+   (`resources/materials/Fracktal Works/`). Also found and fixed a latent
+   naming-collision bug this exposed: the real material XMLs' `<material>`
+   tag genuinely collapses distinct materials onto the same generic name
+   (all 4 carbon-fiber composites say "Carbon Fiber"; TPU 85A/95A both say
+   "TPU") — since `Material.name` is `@unique`, 3 of 4 CF materials would
+   have silently failed to seed. Replaced the old suffix-only heuristic
+   with a general duplicate-name pass.
+
+3. **Real per-material pricing data found and wired in — previously never
+   read.** Every material XML's `<properties>` block carries real
+   `<cost>`/`<weight>` (e.g. PLA `cost=1800`, `weight=1000` → ₹1.80/g).
+   `seed_catalog.py` now seeds `Material.pricePerGram` from this instead of
+   the flat ₹3.5/g placeholder, for any material with real cost data.
+   **Explicit caveat, not yet confirmed with Pavan/finance**: treated as ₹
+   per gram (matching this project's existing ₹ convention throughout) —
+   the Cura material-XML format itself doesn't encode a currency.
+
+**Live DB corrected the same session** (at the founder's explicit
+instruction, not just prepared for a future seed run): all 12 resolvable
+materials' `density`/`printTemperatureC`/`pricePerGram` updated in place to
+the real values above. One more live bug found and fixed in the same
+pass: the DB's "Aquatek BVOH" row had `slicerMaterialKey="aquatek-bvoh"` —
+a key `material_quality.py`'s real resolver has never recognized (only
+`"bvoh"` and its aliases), meaning **selecting this material in the
+customer/admin UI would have 400'd at slice time**. Fixed to `"bvoh"`.
+**One material deliberately left untouched and flagged, not fixed**: the
+DB's "CPE" row has no real backing data anywhere — no
+`fracktal_cpe_*.xml.fdm_material` exists in our vendored tree or the real
+Fracktory install. Needs Pavan's call: source real data, or retire the row
+(unclear whether it's ever been quoted against).
+
+**Not done, deliberately**: did not add the 5 real Fracktory materials we
+don't carry at all (`abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`plapluss`) — that's
+the existing "material coverage decision" already flagged for Pavan/Reeban
+in `TEAM-TASKS.md`, a product-catalog call, not a data-correction one.
+
+---
+
+## 2026-08-10 — PR #124 review found a silently-broken DFM gate; real Fracktory-vs-app re-verification closes the H1 print-time question
+
+**PR #124 (Sandhanam) closed in favor of #125.** #124's diff hit GitHub's
+300-file API limit — the `fra-ops` branch forked from `main` on 2026-08-08
+(the same commit as the H2 DB-reset incident) and diverged on ~650 unrelated
+files once `main` moved through PR #123's slicer-service restructure and
+everything since. The actual intended work was one commit, 7 files: D3/P4-2
+(per-process DFM rules — `trapped_volume`/`powder_escape`/`clearance` added
+to the valid check set, wired into `dfm_policy.py`'s threshold semantics,
+`cavity` retained through `dfm_adapter.py`), and a P1-6 type fix
+(`QuoteStatus.accepted` enum instead of a raw string). Cherry-picked cleanly
+onto current `main`, zero conflicts, 103/103 backend tests green — merged as
+**PR #125**.
+
+**Real bug found reviewing it, not by design**: `pricing.py` computed
+`dfm_score = dfm_result.get("score")` — but `dfm_result` is always
+`dfm_adapter.py`'s legacy-shape output, which **never has a `"score"` key**
+(only `printability_score`, deliberately rescaled to 0.0–1.0). `dfm_score`
+has therefore been `None` on every real quote. Both server-side DFM gates
+that read it (`pricing.py`'s own `< 30` check, and `customer.py`'s
+confirm-order/checkout gate reading the persisted `quote.dfmScore`) treat
+`None` as "no measurement, don't block" — so **the server-side DFM gate has
+been enforcing nothing since it was believed closed** (P1-3/CRIT-9,
+2026-08-08). Fixed in the same PR: `dfm_score =
+int(dfm_result.get("printability_score", 0.0) * 100.0)`. `CLAUDE.md`
+corrected twice in the same session as a result — first to document the
+gate mechanism as real (true), then again once this scoring bug surfaced
+(the mechanism was real, the input to it wasn't).
+
+**Docs-vs-codebase audit + admin/internal consolidation audit** (two
+background agents, full findings in the same session). Admin/Internal: the
+merge is real and complete — one `DashboardLayout` shell, consistent
+backend role-gating, docs already annotated. No action needed. Doc drift:
+`CLAUDE.md`'s DFM section, `docs/contracts/orders.md`'s `unitPrice`/
+`totalPrice` claim, and `docs/TARGET-ARCHITECTURE.md` §3.3's "unbuilt" framing
+were all stale — PR #110 (2026-08-08) had already closed what they described
+as open; corrected all three with file:line evidence.
+
+**Fracktory-vs-app re-verification, 6 real customer files.** The 2026-08-04
+H1 finding (our app overestimated print time 1.3×–3.06× vs. the real
+Fracktory 5.9.13 desktop app) used `julia_basic`, a placeholder printer id
+retired days later in favor of the real `julia_250`. Re-ran the same
+methodology today against 6 fresh files (`caliper01.stl`, `Stanford_Bunny.stl`,
+a random customer STL, a small Czech-named part, an enclosure-cover STL, and
+a `.3mf` converted to STL via `trimesh` for both sides) — real Fracktory
+5.9.13 (`CuraEngine.exe` 5.9.2, its own real vendored resources) vs. our live
+`slicer-service` (Linux CuraEngine 5.9.0, our own vendored resources),
+`julia_250`/PLA/Normal/20% infill/supports-on both sides, each side using its
+own real current resolution logic (deliberately not forced-identical
+settings — the point was "does our app match reality," not "do two engines
+agree given identical input").
+
+| File | Time (Fracktory/Ours) | Δtime | Mass g (Fk/Ours) | Δmass | Price ₹ (Fk/Ours) | Δprice |
+|---|---|---|---|---|---|---|
+| caliper01 | 2411s / 2461s | +2.1% | 4.12 / 4.14 | +0.3% | 257.89 / 259.69 | +0.7% |
+| Stanford_Bunny | 39013s / 39271s | +0.7% | 139.17 / 139.23 | +0.0% | 2528.25 / 2537.48 | +0.4% |
+| f0730d6d (random part) | 126113s / 126090s | −0.0% | 470.83 / 467.73 | −0.7% | 8219.60 / 8205.25 | −0.2% |
+| Dist. kroužek 7x4 | 413s / 413s | +0.0% | 0.44 / 0.44 | +0.0% | 145.32 / 145.32 | +0.0% |
+| psubb-enclosure-cover | 10380s / 10483s | +1.0% | 31.21 / 31.26 | +0.2% | 899.69 / 903.50 | +0.4% |
+| the-loftyo-figure (3mf) | 12883s / 13024s | +1.1% | 17.65 / 17.75 | +0.6% | 1224.32 / 1229.96 | +0.5% |
+
+Every file agreed within ±2.1% time, ±0.7% mass, ±0.7% computed price
+(computed via the real `pricing_engine.calculate_price()`, PLA/Julia 250
+placeholder rates — ₹3.5/g, ₹100/hr). This closes the H1 print-time question
+raised 2026-08-04 — the real cause was the printer-id mismatch, already
+fixed by the catalog work, not a deeper engine-config divergence as
+originally suspected. `the-loftyo-figure`'s converted mesh came back
+non-manifold on both sides — a DFM finding, not a pricing one, not chased
+further here.
+
+**One real, small residual gap found in the same pass**: our
+`material_quality.py`'s hardcoded PLA print temperature (205°C) doesn't
+match the real vendored `fracktal_pla_175.xml.fdm_material` (190°C) — didn't
+move today's numbers meaningfully for PLA, but the same mismatch could be
+larger for another material and hasn't been checked. Folded into Reeban's
+existing "real per-variant quality profiles" ticket in `TEAM-TASKS.md`
+rather than opened as a separate item.
+
+Also fixed in the same window: `adminStore.ts`'s `fetchConfigurations()`
+was firing 6 GET requests twice on every customer home page load (once
+from `App.tsx`'s root mount, again from `CustomerHomePage.tsx`'s own
+mount) — added a module-level in-flight/settled-promise cache, removed the
+redundant call site.
+
+---
+
+## 2026-08-08 through 2026-08-10 — Wave 1 fully merged, pre-handoff live flow testing, CRIT-8/9/10/11/12 all closed, TEAM-TASKS.md restructured
+
+Everything Phase 1 ("the launch gate") had staffed on 2026-08-06 landed
+this window: Sandhanam's P1-1+P1-3 (PR #110), Reeban's slicer integration
+(PR #112 → merged as #123), Aniket's P1-6 (PR #101 → #111 → #117),
+Naveen's P1-8 (PR #107) and P1-7 (PR #109). Once all four were on `main`,
+a live, in-browser walk of the full customer flow against the real merged
+stack surfaced a further round of bugs — none caught by any branch's own
+test suite — all found and fixed in the same window, described below.
+This entry is also the reason `docs/TEAM-TASKS.md` was restructured
+2026-08-10: this much "done" narrative had accumulated directly in that
+file instead of being split out here per the 2026-07-31 convention: this
+entry is that backfill, and going forward `TEAM-TASKS.md` stays
+pending-only again.
+
+**PR #110 (Sandhanam, P1-1+P1-3) — single-slice architecture.** The 3
+issues found auditing the rewrite (double-slicing, a
+`resolved_machine["name"]`-as-`printerId` mismatch, DFM orientation
+dropped before the priced slice) were fixed directly on top of #110's
+already-correct core work (real migration committed this time, DFM
+threshold 30 everywhere, CRIT-8/9 ownership checks, an unprompted
+`MachineMaterial` CRUD + admin page + 4 new material profiles).
+`/calculate` is now the single authoritative slice — it returns its own
+`geometry`/`slicer` stats alongside the price, so `InlinePartCard` no
+longer makes a separate pre-price `slicerAnalyze()` call.
+`resolvedMachine.slicerPrinterId`/`resolvedMaterial.slicerMaterialKey`
+replace display-name fields for the real slicer call. Two more live bugs
+found verifying this end-to-end: `pricing.py`'s own re-slice sent form
+fields `rotationX/Y/Z` where slicer-service's `/analyze` actually expects
+`rotationXDeg/YDeg/ZDeg` — FastAPI silently defaulted the mismatch to
+`0.0`, so **rotation never reached the backend's real slice at all**,
+independent of anything the frontend sent (confirmed live: two rotations
+produced byte-identical output before the fix, correctly diverged after —
+237s/24 layers vs 340s/42 layers for 45°/30°). Separately, machine
+auto-selection was reading `request.geometry.boundingBox`, a field that
+doesn't exist under this PR's request shape — a live `AttributeError` on
+every real no-`machineId` customer quote; now reads the bbox from the
+`UploadedFile`'s own upload-time analysis. Also recovered 9
+`QuoteLineItem` columns + 1 FK that a migration had recorded as applied
+but a flaky pooled connection had silently dropped. Merged.
+
+**PR #112 → #123 (Reeban, slicer integration).** The real blocker
+(`resolve_printer_profile()` only knowing family-level defaults,
+`julia_basic` 500ing) is resolved — `profiles.py` now does full
+per-model resolution across all 18 real printer models, `.def.json`
+inheritance chains are flattened at slice time so CuraEngine never needs
+upstream-definition search paths, and the Docker build fetches CuraEngine
+directly from the Cura 5.9.0 AppImage instead of a committed binary tree.
+Pushed as a fresh PR (#123, #112 closed as superseded) because #112's
+diff deleted the entire committed `bin/squashfs-root/` tree (180K+ lines),
+which timed out mid-checkout. Bugs found and fixed verifying it live
+(none caught by the branch's own 104 tests): `def_json_resolver.py`
+hardcoded `/tmp` (broke on native Windows, switched to
+`tempfile.gettempdir()`); `main.py` raised a raw 500 instead of a clean
+400 on an unknown printerId/materialKey; and a real pricing bug — Twin
+Dragon 600 (the only dual-extruder/IDEX machine) reported
+`filamentGrams: 0` on every successful slice, because CuraEngine reports
+multi-extruder filament volume per-extruder and `geometry.py`'s parser
+only ever read the first line, so any part auto-routed there priced at
+~zero material cost. Fixed to sum every extruder's contribution. Merged.
+
+**CRIT-10/CRIT-11 (BE) — closed.** `DELETE
+/api/customers/orders/{order_id}/items/{item_id}` and `GET
+/api/customers/orders/{order_id}` had zero ownership check — both now
+apply the same rule as CRIT-8/9 (guest order reachable by UUID alone; an
+order linked to a registered user requires that user or staff). Found and
+fixed a real regression this introduced in the same pass:
+`CheckoutPage.tsx`/`OrderPage.tsx` fetched orders via a raw `axios` call
+with no `Authorization` header, so a logged-in customer viewing their own
+(correctly userId-linked, per CRIT-9) order would have been locked out by
+the ownership fix itself — both now send `getAuthHeaders()`.
+
+**`precisionId` UUID crash (BE).** `confirm_order`/`place_order` called
+`find_unique` with a raw, unvalidated `precisionId` — a non-UUID value
+crashed instead of a clean 400. Guarded with a `uuid.UUID(str(...))`
+try/except in both.
+
+**CuraEngine `support_enable` capitalization crash.** A `True`
+(Python-capitalized) value for `support_enable` reached CuraEngine's CLI
+instead of the lowercase `"true"` its JSON-convention boolean parser
+expects, hardening into a real memory-corruption crash
+(`malloc(): unsorted double linked list corrupted`) on a real STL with
+supports enabled — not a clean error. Root-caused the same session; see
+CRIT-12 below for the fuller supports investigation this fed into.
+
+**CRIT-12 (supports crash) — root-caused and fixed, 2026-08-10.**
+`InlinePartCard.tsx` hardcoded `supportEnabled: true` with no UI toggle,
+and any real part with an overhang crashed CuraEngine with heap
+corruption. Stopgapped same-day (2026-08-08) by forcing supports off in
+the UI; root cause found 2026-08-10. **Root cause**:
+`support_z_seam_away_from_model` has a real `default_value: true` in the
+source `fdmprinter.def.json` — not the `roofing_layer_count`-style
+"missing default_value" bug the initial theory suspected. CuraEngine's
+headless engine simply can't resolve this specific
+`settable_per_extruder` setting from the flattened definition file once
+support generation creates its internal support mesh at runtime; it needs
+the value as an explicit `-s` CLI override. Confirmed by direct A/B test:
+identical flattened files/geometry, only difference was passing `-s
+support_z_seam_away_from_model=true` — took it from a guaranteed crash to
+a clean slice. Fixed in `cura_command.py` in both global scope
+(single-extruder machines) and per-extruder scope (`-e0`/`-e1` — the
+dual-extruder Twin Dragon 600 still crashed with only the global override
+present). One dead-end pursued and reverted along the way: swapping the
+vendored `fdmprinter.def.json` for the complete authentic upstream Cura
+file fixed this one setting but broke normal non-support slicing by
+introducing many more unresolved `"value"`-formula settings — reverted
+via `git checkout --` once that regression was confirmed, before landing
+the narrower CLI-override fix instead. Verified live across all 3 real
+machines × 6 material/infill/quality combos, plus a full HTTP round-trip
+through `/analyze` showing real non-zero `supportVolumeMm3`/`supportTimeS`
+— not just "doesn't crash." 3 new regression tests, 109/109 slicer-service
+tests, 101/101 backend tests. `supportEnabled` reverted from the stopgap
+back to `true`. **Still open, smaller scope**: no real customer-facing
+supports on/off toggle exists yet — every quote requests them
+unconditionally.
+
+**Auto machine-selection made visible + honest failure.** The selection
+logic itself (build-volume fit + material temperature compatibility,
+cheapest `costPerHour` among survivors) had been quietly driving pricing
+since PR #118 but was invisible to the customer and silently fell back to
+a flat default rate when nothing fit — pricing a part that literally
+can't be produced on any available machine with no indication why. Fixed
+both: `resolvedMachine` (id/name/buildVolumeMm) now returned from
+`/pricing/calculate` and shown in the customer's price breakdown
+(verified live: PLA → Julia 250, Carbon Fiber's 260°C → Volterra 300
+ALF's 450°C-rated machine, automatically); a new `explain_no_fit()`
+(`machine_selection.py`) replaces the silent fallback with an honest 400
+naming the actual reason (too big vs. too hot vs. no machines configured
+for the process) — verified live by patching a real uploaded file's bbox
+to 900×900×900mm.
+
+**Infra/tooling fixes found along the way**: the Vite dev-server `/api`
+proxy hardcoded `127.0.0.1:8001` instead of reading `VITE_BACKEND_URL`,
+breaking any non-default backend port/host in local dev — now reads it
+via `loadEnv()`. A `seed_admin.py` bootstrap script was added (the DB
+currently has zero admin accounts — nobody can log into admin/internal
+console at all) — env-driven, refuses to run if any admin exists or the
+email is taken. **Not yet run against the live DB** — needs Pavan
+(DB credentials).
+
+**Docs**: `docs/TEAM-TASKS.md` restructured 2026-08-10 — completed-work
+narrative (all of the above, plus everything already logged in this file)
+moved out, remaining content reorganized into a pending-only board with
+an explicit named owner (including Pavan for founder-level items) on
+every item, plus new sections for product functional testing, monitoring/
+observability, cloud deployment architecture, and a caching/performance
+strategy aimed at reducing server costs — none of which existed as
+explicit tracked work before this pass.
+
+---
+
 ## 2026-08-05 (later) — Process made the real top-level admin entity (PR #88); PR #85 fixed+merged; PR #86/#87 reviewed, REQUEST CHANGES on both
 
 **P2-12 structural half, three phases (`feat/process-driven-pricing-engine`, PR #88).** Root-caused why editing a `Process`'s Base Multiplier "did literally nothing": `pricing.py`'s `calculate_price_endpoint` only populated `resolvedProcess` when a `processId` was explicitly passed, and no real caller (customer flow has no process picker) ever passes one — so `Process.multiplier` never reached a real quote. Separately, `AdminEngine.tsx` rendered its 7 tabs from a hardcoded `ProcessFamily`-keyed array with no idea the real `Process` table existed, which is what prompted Pavan's "why isn't Processes structurally under Pricing Engine" question.

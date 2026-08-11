@@ -17,6 +17,14 @@ adminApi.interceptors.request.use((config) => {
   return config;
 });
 
+// Module-level (not per-store-instance) dedup: fetchConfigurations is
+// called from both App.tsx's root mount and CustomerHomePage.tsx's own
+// mount, which fired 6 GET requests twice in immediate succession on
+// every customer home page load. Caching the in-flight/settled promise
+// here means every caller within the same SPA session shares one real
+// fetch — a full page reload still gets fresh data (the module re-runs).
+let configsFetchPromise: Promise<void> | null = null;
+
 // ===========================================
 // ADMIN STORE - Configuration management
 // ===========================================
@@ -456,8 +464,9 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
       // Sync Configurations
       fetchConfigurations: async () => {
-        // Run all non-dependent configuration fetches concurrently to speed up load time
-        await Promise.allSettled([
+        if (configsFetchPromise) return configsFetchPromise;
+
+        configsFetchPromise = Promise.allSettled([
           // 1. Fetch Materials
           (async () => {
             const res = await adminApi.get(`${API_BASE_URL}/admin/materials/`);
@@ -471,10 +480,15 @@ export const useAdminStore = create<AdminState & AdminActions>()(
                 description: m.description || undefined,
                 isActive: m.isActive ?? true,
                 family: m.family || 'fdm',
-                marginPercent: m.marginPercent,
-                pricePerArea: m.pricePerArea,
-                startupCostBase: m.startupCostBase,
-                machineCostPerHour: m.machineCostPerHour,
+                marginPercent: m.marginPercent ?? undefined,
+                pricePerArea: m.pricePerArea ?? undefined,
+                startupCostBase: m.startupCostBase ?? undefined,
+                machineCostPerHour: m.machineCostPerHour ?? undefined,
+                // The real apps/slicer-service/apps/dfm material key (e.g.
+                // "cf-nylon") — without this, every real caller fell back to
+                // sending the display name instead, which silently resolves
+                // to PLA physics for any material whose name doesn't happen
+                // to match its key. Found live 2026-08-07.
                 slicerMaterialKey: m.slicerMaterialKey ?? undefined,
               }));
               set({ materials: mapped });
@@ -551,7 +565,9 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               set({ precisionOptions: mapped });
             }
           })().catch(err => console.error("Failed to fetch precision levels from backend:", err))
-        ]);
+        ]).then(() => {});
+
+        return configsFetchPromise;
       },
     }),
     {

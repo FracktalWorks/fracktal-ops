@@ -9,6 +9,7 @@ Computes a detailed price breakdown for a 3D printing job based on:
 """
 
 import math
+from app.services.money import to_paise
 
 # ---------------------------------------------------------------------------
 # Precision (layer height) multipliers — applied to machine + startup cost
@@ -239,20 +240,39 @@ def calculate_price(payload: dict) -> dict:
     gross_weight_kg  = (filament_grams * _setting("shipping_weight_buffer", SHIPPING_WEIGHT_BUFFER) * quantity) / 1000.0
     shipping_price   = max(gross_weight_kg * _setting("shipping_rate_per_kg", SHIPPING_RATE_PER_KG), _setting("shipping_minimum", SHIPPING_MINIMUM))
 
-    # ── Round all monetary values to 2 decimal places ─────────────────────
+    # ── Round all monetary values to 2 decimal places & compute paise ─────
+    total_price_rnd = round(total_price, 2)
+    unit_price_rnd = round(unit_price, 2)
+    shipping_price_rnd = round(shipping_price, 2)
+    material_cost_rnd = round(material_cost, 2)
+    machine_cost_rnd = round(machine_cost, 2)
+    support_cost_rnd = round(support_cost, 2)
+    post_processing_cost_rnd = round(post_processing_cost, 2)
+    margin_value_rnd = round(margin_value, 2)
+    calculated_unit_rnd = round(calculated_unit, 2)
+
     return {
-        "total_price":    round(total_price, 2),
-        "unit_price":     round(unit_price, 2),
-        "shipping_price": round(shipping_price, 2),
+        "total_price":    total_price_rnd,
+        "total_price_paise": to_paise(total_price_rnd),
+        "unit_price":     unit_price_rnd,
+        "unit_price_paise": to_paise(unit_price_rnd),
+        "shipping_price": shipping_price_rnd,
+        "shipping_price_paise": to_paise(shipping_price_rnd),
         "break_down": {
-            "material_cost":    round(material_cost, 2),
-            "machineTime_price": round(machine_cost, 2),
-            "support_cost":     round(support_cost, 2),
-            "post_processing_cost": round(post_processing_cost, 2),
+            "material_cost":    material_cost_rnd,
+            "material_cost_paise": to_paise(material_cost_rnd),
+            "machineTime_price": machine_cost_rnd,
+            "machineTime_price_paise": to_paise(machine_cost_rnd),
+            "support_cost":     support_cost_rnd,
+            "support_cost_paise": to_paise(support_cost_rnd),
+            "post_processing_cost": post_processing_cost_rnd,
+            "post_processing_cost_paise": to_paise(post_processing_cost_rnd),
         },
-        "margin_price":    round(margin_value, 2),
+        "margin_price":    margin_value_rnd,
+        "margin_price_paise": to_paise(margin_value_rnd),
         "marginPercent":   round(margin_pct, 2),
-        "calculatedPrice": round(calculated_unit, 2),
+        "calculatedPrice": calculated_unit_rnd,
+        "calculated_price_paise": to_paise(calculated_unit_rnd),
         "minimumApplied":  minimum_applied,
         "processBreakdown": process_breakdown,
         "dfmVerdict":      payload.get("dfmVerdict"),

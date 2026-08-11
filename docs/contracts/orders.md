@@ -5,17 +5,25 @@
 Projects, sessions, orders, payments. The rule that governs all of it:
 **the client never asserts a price.**
 
-> **[Annotation, `fix/architecture-beta`, 2026-07-31] This entire file is
-> target state — none of `/api/session*`, `/api/orders`, `/api/webhooks/
-> payment`, or `/api/quotes/*` exist yet.** Worth being blunt about how far
-> live code is from "the client never asserts a price": today's real
-> commerce routes (`apps/backend/app/api/routes/customer.py`'s
-> `/confirm-order` and `/checkout`) accept `unitPrice`/`totalPrice` directly
-> in the request body and persist them verbatim — there is no session/
-> `ownerRef` model, no idempotency key anywhere in the backend, and prices
-> are `Float`, not integer paise. This isn't a partially-built version of
-> this contract, it's the exact P0-1 hole this contract exists to close,
-> still fully open.
+> **[Annotation, `fix/architecture-beta`, 2026-07-31, corrected 2026-08-10]
+> This entire file is still target state — none of `/api/session*`,
+> `/api/orders`, `/api/webhooks/payment`, or `/api/quotes/*` exist under
+> those exact shapes yet.** The specific claim this annotation made in
+> July — that live `/confirm-order`/`checkout` accept `unitPrice`/
+> `totalPrice` in the request body and persist them verbatim — **is no
+> longer true, and hadn't been since P1-1/P1-3 landed 2026-08-08 (PR
+> #110); this note just never got updated until a docs-vs-code audit
+> caught it.** The old `CartItemPayload` (raw price fields) is now dead
+> code, referenced nowhere. The real payload
+> (`ConfirmOrderItemPayload` in `customer.py`) carries only
+> `quoteLineId`/`quantity`/`ignoreDfm`/`overrideReason` — the server loads
+> the price from the `QuoteLineItem` snapshot created by
+> `/pricing/calculate`, rejects an expired or already-consumed quote line,
+> and recomputes the order total itself. **Still genuinely missing**, and
+> still the real gap this contract exists to close: no session/`ownerRef`
+> model (guest ownership is still the `ids=` query-param stopgap), no
+> idempotency key anywhere in the backend, and prices are `Float`, not
+> integer paise (P0-3, unstaffed — see `docs/TEAM-TASKS.md`).
 
 ---
 

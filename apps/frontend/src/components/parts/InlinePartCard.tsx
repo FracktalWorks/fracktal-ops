@@ -93,6 +93,12 @@ export interface InlinePartCardProps {
   subApplicationId: string | null;
   selectedProcessKey: string | null;
 
+  // Persisted orientation — re-hydrated on remount so the "Applied ✓"
+  // badge survives navigation without re-computing from DFM data.
+  rotationXDeg?: number;
+  rotationYDeg?: number;
+  rotationZDeg?: number;
+
   // Pricing (may come from store)
   unitPrice?: number;
   totalPrice?: number;
@@ -111,6 +117,9 @@ export interface InlinePartCardProps {
     applicationCategoryId?: string | null;
     subApplicationId?: string | null;
     selectedProcessKey?: string | null;
+    rotationXDeg?: number;
+    rotationYDeg?: number;
+    rotationZDeg?: number;
   }) => void;
   onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
@@ -161,6 +170,9 @@ export function InlinePartCard({
   applicationCategoryId,
   subApplicationId,
   selectedProcessKey,
+  rotationXDeg: propRotationXDeg,
+  rotationYDeg: propRotationYDeg,
+  rotationZDeg: propRotationZDeg,
   unitPrice: propUnitPrice,
   totalPrice: propTotalPrice,
   projectStatus,
@@ -226,7 +238,15 @@ export function InlinePartCard({
 
   // ── C1 DFM Orientation UX State ──────────────────────────────────────────
   const [orientationMode, setOrientationMode] = useState<'auto' | 'manual'>(DEFAULT_ORIENTATION_MODE);
-  const [appliedOrientation, setAppliedOrientation] = useState<[number, number, number] | null>(null);
+  // Re-hydrate from persisted config so the badge survives remount
+  const initialOrientation = useMemo<[number, number, number] | null>(() => {
+    if (propRotationXDeg || propRotationYDeg || propRotationZDeg) {
+      return [propRotationXDeg ?? 0, propRotationYDeg ?? 0, propRotationZDeg ?? 0];
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []); // Empty deps — compute only on initial mount
+  const [appliedOrientation, setAppliedOrientation] = useState<[number, number, number] | null>(initialOrientation);
 
   const bestOrientSource = dfmV2Report?.auto_orient ?? localDfm?.auto_orient;
   const recommendedOrientation: [number, number, number] | null = useMemo(() => {
@@ -263,11 +283,15 @@ export function InlinePartCard({
     if (!target) return;
     setAppliedOrientation(target);
     setCalcResult(null); // Mark price for re-calculation/re-slicing
+    // Persist to config so the badge survives remount
+    onConfigChange({ rotationXDeg: target[0], rotationYDeg: target[1], rotationZDeg: target[2] });
   };
 
   const handleRevertOrientation = () => {
     setAppliedOrientation(null);
     setCalcResult(null); // Mark price for re-calculation/re-slicing
+    // Clear persisted rotation
+    onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined });
   };
 
   const runFullDfmReport = async () => {
@@ -558,6 +582,7 @@ export function InlinePartCard({
     const currentFileUrl = thumbnailUrl || '';
     const alreadyUploaded = currentFileUrl && !currentFileUrl.startsWith('blob:');
     let finalFileUrl = currentFileUrl;
+    let localUploadError = '';
     if (!alreadyUploaded && fileToAnalyze) {
       try {
         const uploadRes = await uploadFiles([fileToAnalyze]);
@@ -567,10 +592,22 @@ export function InlinePartCard({
           // Persist to config.fileUrl and file.url in the store
           onConfigChange({ fileUrl: persistentUrl } as any);
           onFileUploaded?.(persistentUrl);
+        } else {
+           localUploadError = "Upload successful but no URL returned by backend.";
         }
-      } catch (uploadErr) {
+      } catch (uploadErr: any) {
         console.warn('Upload before calculate failed — proceeding without stored URL:', uploadErr);
+        localUploadError = uploadErr?.response?.data?.detail || uploadErr?.message || String(uploadErr);
       }
+    }
+
+    if (finalFileUrl.startsWith('blob:')) {
+      const errMsg = localUploadError 
+        ? `Upload failed: ${localUploadError}`
+        : 'File upload is still in progress. Please wait a few seconds and try again.';
+      setCalcError(errMsg);
+      setIsCalculating(false);
+      return;
     }
 
     setIsCalculating(true);
@@ -617,17 +654,21 @@ export function InlinePartCard({
           rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
           rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
           rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-          // TEMPORARILY forced off (was hardcoded `true`, no UI toggle at
-          // all — every real part with an overhang was silently crashing
-          // the priced slice). Root cause found live 2026-08-08:
-          // def_json_resolver.py's flatten/merge/reconstruct pipeline
-          // drops some settings CuraEngine's support-generation code path
-          // needs (confirmed present in source .def.json files, confirmed
-          // absent from the flattened output) — reproduced with both
-          // CuraEngine 5.5.0 and 5.9.0, so it's our own flattening bug,
-          // not an engine-version issue. Revert to `true` once that's
-          // fixed — see docs/TEAM-TASKS.md for the full writeup.
-          supportEnabled: false,
+          // Re-enabled 2026-08-10 (was force-disabled 2026-08-08 after a
+          // real crash — see CRIT-12 in docs/TEAM-TASKS.md). Root cause:
+          // support_z_seam_away_from_model has a real default_value in
+          // the source .def.json, but CuraEngine's headless support-mesh
+          // resolution couldn't retrieve it from the flattened file alone
+          // once support generation actually ran on real overhang
+          // geometry. Fixed in cura_command.py with an explicit -s
+          // override (both global and per-extruder scope — the
+          // dual-extruder Twin Dragon 600 needed the latter specifically).
+          // Verified live across all 3 real machines, 6 material/infill
+          // combinations, before re-enabling here. There's still no real
+          // UI toggle for this — every quote requests supports
+          // unconditionally, same as before the crash; a customer-facing
+          // on/off control is a separate, smaller ticket.
+          supportEnabled: true,
         },
         dfmMeasurements: localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
@@ -1487,6 +1528,12 @@ export function InlinePartCard({
               {calcResult && (
                 <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
                   <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                  {calcResult.resolvedMachine?.name && (
+                    <div className="flex justify-between text-muted-foreground pb-1 mb-1 border-b border-border/50">
+                      <span>Machine</span>
+                      <span className="font-mono text-foreground" data-testid="resolved-machine-name">{calcResult.resolvedMachine.name}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-muted-foreground">
                     <span>Base Material</span>
                     <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>

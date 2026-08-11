@@ -40,7 +40,7 @@ class StorageService:
                 supabase_client.storage.from_(self.bucket_name).upload(
                     path=filename,
                     file=content,
-                    file_options={"content-type": content_type}
+                    file_options={"content-type": content_type, "upsert": "true"}
                 )
                 logger.info(f"Successfully uploaded {filename} to Supabase storage bucket '{self.bucket_name}'")
                 return True, None
