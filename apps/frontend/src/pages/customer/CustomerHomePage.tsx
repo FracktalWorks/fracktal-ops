@@ -1023,7 +1023,21 @@ export default function CustomerHomePage() {
               dfm,
             },
             config: {
-              materialId: mat?.id || (materials[0]?.id || '1'),
+              // Was `mat?.id || (materials[0]?.id || '1')` — if this
+              // project's saved materialName no longer matches any real
+              // material, that silently substituted an ARBITRARY material
+              // (whichever the admin materials array happened to return
+              // first) instead of leaving the item honestly "needs a
+              // material." Found live 2026-08-10 as the real root cause of
+              // an intermittent, hard-to-pin-down pricing 400/mispricing
+              // bug (same anti-pattern also existed in InlinePartCard.tsx's
+              // wizard, fixed in the same pass — see its processMaterials
+              // comment for the full mechanism). '1' is the genuine "not a
+              // real material yet" sentinel the rest of this file already
+              // uses (see addFilesToJob) — customerJobStore's
+              // materialIsReal guard correctly skips pricing for it rather
+              // than sending a doomed or wrong-material request.
+              materialId: mat?.id || '1',
               color: item.color || 'White',
               infillPercent: item.infillPercent ?? 20,
               infillOptionId: null,

@@ -1,5 +1,87 @@
 # Fracktal OPS — Progress Log
 
+## 2026-08-11 — real root cause of the recurring pricing 400s: the customer material wizard was built against a hardcoded catalog that doesn't match the database
+
+The previous two passes (stale `configsLoaded` race, `quoteLineId` gap) were
+real bugs and correctly fixed, but didn't explain why fresh, never-before-
+seen files (`boomerang.stl`, then repeat failures on both it and
+`laptop-stand.stl`) kept 400ing intermittently even after those fixes
+shipped. Stopped guessing from code reading alone and drove the actual
+customer flow end-to-end with Playwright (headless browser, real upload,
+real UI clicks) against a locally restarted backend + frontend, since
+static analysis and DB-replay had both been exhausted without finding a
+live discrepancy — replaying the exact DB-persisted config for both
+flagged files kept succeeding (200) in isolation, which only made sense if
+the *live* selection process itself was producing something different
+from what ended up persisted.
+
+**Found while reading `InlinePartCard.tsx`'s material-selection handlers
+(lines ~1080-1155, both the "pick a process" default and the material
+`<select>`'s `onChange`)**: the customer-facing wizard renders its material
+list from `apps/frontend/src/lib/processConfig.ts`'s hardcoded
+`FDM_MATERIALS`/`SLA_MATERIALS`/`SLS_MATERIALS`/`MJF_MATERIALS` arrays — a
+UI-only catalog that was never reconciled against the real `Material`
+table. Whichever entry the customer picked, the code tried to resolve it
+to a real database material by exact case-insensitive name match; on any
+miss it silently fell back to `materials[0]?.id` — an arbitrary DB
+material, not the one displayed or selected.
+
+Cross-checked the hardcoded FDM list (15 entries) against the live DB's 13
+active materials: only 5 names actually match (PLA, ABS, PETG, Nylon, PC).
+The other 10 — including plain **"TPU"** (the DB only has "TPU 95A"/
+"TPU 85A", never bare "TPU"), PEEK, both ULTEM variants, and every FR/*
+variant — have zero corresponding database row and were *guaranteed* to
+hit the fallback. Worse: **SLA, SLS, and MJF have zero real materials in
+the database at all** (all 13 active rows are `family: fdm`), so every
+material under those three processes hit the same fallback unconditionally
+— though those actually 400 earlier, on "Unknown process", since only one
+Process row ("FDM") exists at all today.
+
+The fallback's real-world behavior was **non-deterministic by design**:
+`materials[0]` depends on unordered Postgres query results, not a stable
+sort. When the arbitrarily-substituted material happened to still be
+`family: fdm`, the customer was silently charged for the wrong material
+with no error at all. When it happened to land on a different family (or,
+for SLA/SLS/MJF, the process itself didn't resolve), it 400'd. Same two
+files, same customer action, different outcome each retry — exactly the
+symptom reported.
+
+**Fix, structural rather than patched**: `processMaterials` in
+`InlinePartCard.tsx` is now derived directly from the real `materials`
+prop (the live DB-backed array from `useAdminStore`), filtered by
+`family` matching the selected process — not from `processConfig.ts`'s
+catalog. `materialId` is set to the real database id the moment a
+material is picked; there is no name-matching step and no fallback left
+to silently substitute anything. A process with zero real materials
+(SLA/SLS/MJF today) now honestly shows "No materials are configured for
+this process yet" instead of offering 20 materials that were never going
+to price correctly. The same `mat?.id || (materials[0]?.id || '1')`
+anti-pattern also existed in `CustomerHomePage.tsx`'s project-resume
+reconstruction (a second, independent instance of the identical bug) —
+fixed there too: an unresolvable saved material now correctly falls back
+to the real "not a material yet" sentinel (`'1'`, already understood by
+`customerJobStore`'s `materialIsReal` guard) instead of guessing.
+
+**Verified live, not just read**: restarted the backend (found it had
+actually crashed independently, unrelated to this bug — now back up) and
+the frontend dev server, then drove the real upload → pick FDM → select
+material flow with Playwright. Confirmed: (1) the default material
+auto-selected after choosing FDM is now "TPU 95A" — a real material — not
+the old hardcoded "TPU" that never matched anything; (2) the material
+dropdown lists exactly the 13 real database materials (TPU 95A, TPU 85A,
+PVA, PLA, PETG, PC, Nylon, HIPS, CPE, Carbon Fiber, Breakaway, Aquatek
+BVOH, ABS) with zero phantom entries. `tsc -b` clean, full frontend suite
+(21 tests) green.
+
+**Known separate gap, not fixed here**: `slicer-service` (8002) and the
+`dfm` submodule service (8006) were not reachable in this test environment
+during verification (DFM report / slicer estimate both failed in the
+Playwright run) — worth confirming those are actually up wherever real
+customer traffic hits, since this fix only closes the material-selection
+layer; a part still needs a live slice to price at all.
+
+---
+
 **Purpose:** the historical record of completed work, split out of
 `docs/TEAM-TASKS.md` on 2026-07-31 so that doc can stay 100% pending/
 actionable. This file only grows — nothing here needs to stay "current,"
