@@ -84,6 +84,8 @@ export interface InlinePartCardProps {
   precisionOptionId?: string | null;
   precisionOptions?: PrecisionOption[];
   quantity: number;
+  /** Undefined/true = supports on (default); false = customer turned them off. */
+  supportEnabled?: boolean;
 
   // Process / application (from store)
   processes: Array<{ id: string; name: string }>;
@@ -112,6 +114,7 @@ export interface InlinePartCardProps {
     rotationXDeg?: number;
     rotationYDeg?: number;
     rotationZDeg?: number;
+    supportEnabled?: boolean;
   }) => void;
   onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
@@ -158,6 +161,7 @@ export function InlinePartCard({
   precisionOptionId,
   precisionOptions,
   quantity,
+  supportEnabled = true,
   processes,
   applicationCategoryId,
   subApplicationId,
@@ -667,11 +671,10 @@ export function InlinePartCard({
           // override (both global and per-extruder scope — the
           // dual-extruder Twin Dragon 600 needed the latter specifically).
           // Verified live across all 3 real machines, 6 material/infill
-          // combinations, before re-enabling here. There's still no real
-          // UI toggle for this — every quote requests supports
-          // unconditionally, same as before the crash; a customer-facing
-          // on/off control is a separate, smaller ticket.
-          supportEnabled: true,
+          // combinations, before re-enabling here. Real customer-facing
+          // toggle added below (Density step) — was hardcoded true with
+          // no UI control until now.
+          supportEnabled,
         },
         dfmMeasurements: localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
@@ -1292,7 +1295,9 @@ export function InlinePartCard({
                         <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Density</label>
                         <div className="flex items-center gap-1.5">
                           {isDensitySelected && (
-                            <span className="text-xs font-semibold text-primary">{infillPercent}%</span>
+                            <span className="text-xs font-semibold text-primary">
+                              {infillPercent}% {supportEnabled ? '(Supports)' : '(No Supports)'}
+                            </span>
                           )}
                           <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'density' && "rotate-180 text-primary")} />
                         </div>
@@ -1344,6 +1349,24 @@ export function InlinePartCard({
                                 />
                               </div>
                             )}
+                            {/* Real toggle — supportEnabled was hardcoded
+                                true with no UI control until now (see the
+                                Calculate handler's comment above). */}
+                            <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/40 select-none">
+                              <div className="flex flex-col">
+                                <span className="text-[11px] font-semibold text-foreground">Support Structures</span>
+                                <span className="text-[9px] text-muted-foreground">Generate removable support material for overhangs</span>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={supportEnabled}
+                                onChange={(e) => {
+                                  onConfigChange({ supportEnabled: e.target.checked });
+                                  setCalcResult(null);
+                                }}
+                                className="h-3.5 w-3.5 rounded border-border bg-secondary text-primary focus:ring-primary accent-primary cursor-pointer"
+                              />
+                            </div>
                           </div>
                           {renderWizardControls('density')}
                         </>

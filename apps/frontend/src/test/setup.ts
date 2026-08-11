@@ -34,3 +34,39 @@ if (typeof window.URL.revokeObjectURL === "undefined") {
     value: vi.fn(),
   });
 }
+
+// Mock localStorage for Node 22+ compatibility with jsdom — several stores
+// (customerJobStore, adminStore, projectStore) use zustand's `persist`
+// middleware, which reads/writes localStorage on every test render.
+class LocalStorageMock {
+  private store: Record<string, string> = {};
+
+  clear() {
+    this.store = {};
+  }
+
+  getItem(key: string) {
+    return this.store[key] || null;
+  }
+
+  setItem(key: string, value: string) {
+    this.store[key] = String(value);
+  }
+
+  removeItem(key: string) {
+    delete this.store[key];
+  }
+
+  get length() {
+    return Object.keys(this.store).length;
+  }
+
+  key(index: number) {
+    const keys = Object.keys(this.store);
+    return keys[index] || null;
+  }
+}
+
+const mockLS = new LocalStorageMock();
+Object.defineProperty(globalThis, "localStorage", { value: mockLS, writable: true, configurable: true });
+Object.defineProperty(window, "localStorage", { value: mockLS, writable: true, configurable: true });
