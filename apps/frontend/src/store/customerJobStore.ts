@@ -327,7 +327,18 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         try {
           pricing = await calculateRealPricing(item.file, item.config);
         } catch (err) {
-          console.error(`Failed to price "${item.file.name}":`, err);
+          // The AxiosError object alone requires expanding in DevTools to
+          // find the actual reason (response.data.detail) — every prior
+          // investigation of one of these failures needed a live repro
+          // just to learn what pricing.py actually rejected. Print it
+          // directly instead so the real cause is visible in a plain
+          // console line, copy-pasteable without expanding anything.
+          const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+          console.error(
+            `Failed to price "${item.file.name}" (materialId="${item.config.materialId}", processId="${item.config.selectedProcessKey}"): ${
+              detail ? JSON.stringify(detail) : (err as Error)?.message ?? err
+            }`
+          );
           return;
         }
         if (!pricing) return;

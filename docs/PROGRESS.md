@@ -1,5 +1,45 @@
 # Fracktal OPS — Progress Log
 
+## 2026-08-11 (later) — orphaned local project references never self-healed; pricing failures were undiagnosable without a live repro every time
+
+Founder hit a fresh pair of errors during live order-flow testing:
+`GET /api/projects/b23306e0-...` 404, immediately followed by two
+`POST /api/pricing/calculate` 400s for `tooltrace-export (13).stl`. Same
+shape as the previous session's `e22e2c70` incident — a second, different
+project id, same symptom. Confirmed via direct DB query: neither project
+ever existed as a `Project` row, despite being referenced as a real,
+synced project client-side.
+
+**Root cause of the orphaned reference, found by reading `projectStore.ts`
+in full**: `patchBackend` already has self-healing on a 404 — clear the
+stale `backendId`, then call `syncToBackend` to re-create the project.
+`fetchProjectFromBackend` (the function `CustomerHomePage.tsx`'s
+project-load effect actually calls) has the *same* 404 handler but only
+does the first half — clears `backendId`, never re-syncs. Once a
+project's backend reference goes stale (the backend log shows a real
+Postgres connection reset around the relevant timeframe — `Error { kind:
+Io, cause: ConnectionReset }` — consistent with a request landing right
+as a connection dropped), it stayed permanently orphaned: every future
+load hit the same dead reference and 404'd again, forever, with nothing
+to repair it. Fixed by mirroring `patchBackend`'s recovery in
+`fetchProjectFromBackend`'s 404 handler — resolve the local project's own
+id and call `syncToBackend` on it, same as the working path already does.
+
+**Separately, the actual `/pricing/calculate` 400 for this file couldn't
+be pinned down** because the only thing ever logged was the raw
+`AxiosError` object — every prior investigation this pass needed a live
+Playwright repro just to learn what `pricing.py` actually rejected
+(`response.data.detail`). That's now fixed at the source instead of
+worked around again: `customerJobStore.ts`'s `calculateItemPricing`
+catch block prints the real `detail` field directly, plus the item's
+`materialId`/`processId` at the time of the failed call, in one
+plain-text console line — no expanding a collapsed error object required
+next time this happens.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
 ## 2026-08-11 — real root cause of the recurring pricing 400s: the customer material wizard was built against a hardcoded catalog that doesn't match the database
 
 The previous two passes (stale `configsLoaded` race, `quoteLineId` gap) were

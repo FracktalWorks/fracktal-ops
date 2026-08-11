@@ -363,6 +363,21 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           return null;
         } catch (err: any) {
           if (err?.response?.status === 404) {
+            // patchBackend (above) already re-syncs on a 404 to repair a
+            // stale backendId; this handler only cleared it, leaving the
+            // local project permanently orphaned — every future load kept
+            // 404ing the exact same dead reference forever instead of
+            // self-healing. Found live 2026-08-11 (two separate incidents,
+            // different project ids, both traced to a real Postgres
+            // connection reset visible in the backend's own log —
+            // "Error { kind: Io, cause: ConnectionReset }" — a project
+            // whose creation/patch landed right around that drop can end
+            // up referenced locally but never actually persisted). Mirror
+            // patchBackend's recovery: clear the dead id, then re-create
+            // the project from local state instead of just giving up.
+            const localId = localProject?.id ?? (
+              get().projects.find((p) => p.id === idOrBackendId)?.id
+            );
             set((state) => ({
               projects: state.projects.map((p) =>
                 (p.id === idOrBackendId || p.backendId === idOrBackendId)
@@ -370,6 +385,9 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
                   : p
               )
             }));
+            if (localId) {
+              get().syncToBackend(localId);
+            }
           } else {
             console.warn('Failed to fetch project from backend:', err);
           }
