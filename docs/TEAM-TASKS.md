@@ -397,30 +397,29 @@ close.
 
 ## 👤 Sandhanam (@SandhanamK) — pending
 
-0. [ ] **`ParameterSet` schema — adopt the already-spec'd design**
-   (`docs/PRICING-ENGINE-SPEC.md` §4.2). Found 2026-08-10:
-   `PrecisionOption`/`InfillOption` are flat, global tables with zero
-   per-process scoping — every technology (FDM, SLA, SLS, DMLS...) is
-   forced to share one FDM-shaped precision/infill list. Not a new
-   design question, just needs building: a `ParameterSet` table
-   (layer height/speed/wall-count/multiplier, scoped per `Process`),
-   additive only — existing FDM rows/behavior untouched. Full plan
-   (with a migration-safety checklist, given this repo's history with
-   `schema.prisma`) in a private internal artifact — ask for the link.
-   **`EngineConfigAudit`** (who changed what config, when, old→new) is
-   the next highest-value additive table after this one — already
-   flagged in `CLAUDE.md`'s reconciliation note as "non-negotiable once
-   more than one person can change pricing," still missing.
-0.5. [ ] **Payment history schema** — found 2026-08-10 via a live workflow
-   test: zero payment schema exists today (`Order.paymentMethod` is just
-   an enum, no transaction record, no gateway call, `OrderStatus` has no
-   payment-related states at all). Needs a new `Payment` table
-   (orderId/gateway/intentId/eventId-for-webhook-dedup/amount/status) +
-   `pending_payment`/`cancelled`/`refunded` added to `OrderStatus` —
-   additive, per `docs/contracts/orders.md` §5's already-designed shape.
-   Schema/sandbox-integration work can start before Pavan's Razorpay KYC
-   application completes (see P1-4 in Phase 1 Wave 2 above) — don't
-   block on the paperwork.
+0. [x] **`ParameterSet` schema — done 2026-08-11.** Both `ParameterSet`
+   and `EngineConfigAudit` are live in `schema.prisma` and the database.
+   Found while reviewing PR #126 (`fra-ops`): the tables already existed
+   in the shared dev DB, byte-identical to the intended design, from
+   somewhere in that branch's history — just never committed. Reconciled
+   git to match reality (`prisma migrate resolve --applied`) instead of
+   re-running the DDL. Nothing reads/writes either table yet — wiring
+   `ParameterSet` into `pricing_engine.py`'s resolution chain, and
+   `EngineConfigAudit` into `engine_config.py`'s write endpoints, is
+   still open, unassigned follow-up.
+0.5. [ ] **Payment history schema — status upgraded from "not started" to
+   "started, undocumented, needs reconciling."** Found 2026-08-11 while
+   reviewing PR #126: the live dev DB already has a `payments` table, a
+   `PaymentStatus` enum, and integer-paise money columns on
+   `orders`/`order_items`/`project_items`/`projects`/`quote_line_items`
+   — matching this item's own already-designed shape — but **none of it
+   exists in git, on any of this repo's 43 branches** (checked). `payments`
+   has 0 rows; `orders.totalAmountPaise` is null/zero on all 10 real
+   orders — unused scaffolding, not live data, so nothing is at risk, but
+   nobody else can currently reproduce this schema from a clean clone.
+   Needs Sandhanam (or whoever started this) to either finish and commit
+   it properly, or confirm it's abandoned so it can be rolled back —
+   Pavan to check in directly. Left untouched pending that call.
 1. [ ] **Check in on the `backend` branch** (E1.3). ~10-minute
    conversation: ask that branch's author whether its
    `pricing_configurations` table is still relevant now that `Machine`/

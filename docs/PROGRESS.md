@@ -1,5 +1,67 @@
 # Fracktal OPS — Progress Log
 
+## 2026-08-11 (latest) — PR #126 reviewed, not merged (would have dropped 9 real QuoteLineItem columns); ParameterSet/EngineConfigAudit landed safely instead; a second, unrelated undocumented-schema gap found and left alone
+
+Asked to review PR #126 (`fra-ops` → `main`, Sandhanam) and finish its
+pending work. Did not merge it — found real danger before finishing the
+review, not after:
+
+**PR #126 is unsafe to merge as-is.** Its branch history (`fixed-conflict`,
+`fix-all the isuue on pr`, `revert TEAM-TASKS`) shows a series of botched
+rebase attempts. Buried inside the otherwise-legitimate schema commit, its
+`schema.prisma` diff **deletes 9 real, currently-active columns** from
+`QuoteLineItem` — `geometryHash`/`slicerJson`/`configJson`/
+`engineSnapshotJson`/`engineVersion`/`expiresAt`/`dfmVerdict`/`dfmScore`/
+`dfmAnalysisJson` — confirmed present and load-bearing on current `main`
+(`configJson` is what `customer.py`'s order confirmation reads back;
+`dfmScore`/`dfmVerdict` are the server-side DFM checkout gate). The rest
+of the PR also reverts several already-shipped fixes still live on `main`:
+the `resolvedMachine` response field, a crash guard in `customer.py` for a
+real 500 on order confirmation, and richer DFM-measurement handling in
+`pricing.py`. Left the PR open, unmerged, for Sandhanam to rebase properly
+rather than closing it out from under him.
+
+**The one real, valuable, isolable piece — `ParameterSet` +
+`EngineConfigAudit` (his own assigned TEAM-TASKS.md item 0) — landed
+separately and safely.** Re-added both models by hand against current
+`main`'s actual schema (not copied from the PR's diff, which was scoped
+against a divergent branch state). While generating the migration,
+`prisma migrate diff` against the live DB surfaced something much bigger
+than the PR itself: **the live dev database already has both tables**,
+byte-identical in shape to what was just hand-written — meaning this
+exact migration was already run against the shared DB from some point in
+the PR's branch history, just never committed to git. Reconciled instead
+of reapplying: wrote the migration file to match reality, applied it via
+`prisma db execute` (got "already exists" — confirming it), then
+`prisma migrate resolve --applied` to register it in Prisma's tracking
+table without re-running the DDL. `prisma migrate status` now clean,
+`prisma generate` regenerated the client, 86/86 backend tests pass.
+
+**Second, separate, more concerning discovery found via the same diff,
+deliberately NOT touched**: the live database also has a `payments`
+table, a `PaymentStatus` enum, and integer-paise money columns
+(`totalPricePaise` etc.) on `orders`/`order_items`/`project_items`/
+`projects`/`quote_line_items` — **none of which exist in any commit on
+any of this repo's 43 branches** (checked via `git log --all -p` across
+every branch tip and full history — zero matches for "Payment" or
+"Paise" in `schema.prisma` anywhere). Investigated before acting, per the
+founder's explicit call: `payments` has 0 rows, `orders.totalAmountPaise`
+is null/zero on all 10 real orders — unused scaffolding, not live data,
+so the immediate risk is low. Shape matches exactly what `TEAM-TASKS.md`
+already describes as unbuilt (`Sandhanam item 0.5` payment schema,
+`Aniket's P0-3` money-as-integers) — almost certainly one of them
+starting that work directly against the shared dev DB and never
+committing it, not malicious, but a real process gap (this is the second
+undocumented-live-schema incident found this session, after PR #126's
+near-miss). **Left completely untouched** — a full-schema `migrate diff`
+at this point would have proposed dropping all of it, which is exactly
+the trap avoided here by hand-writing the ParameterSet/audit migration
+instead of running the automated diff. Needs the founder to check with
+Aniket/Sandhanam on intent before anyone decides to adopt it into
+`schema.prisma` or roll it back.
+
+---
+
 ## 2026-08-11 (later) — orphaned local project references never self-healed; pricing failures were undiagnosable without a live repro every time
 
 Founder hit a fresh pair of errors during live order-flow testing:
