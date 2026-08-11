@@ -525,9 +525,18 @@ export default function CheckoutPage() {
         }),
       };
 
+      // Same missing-auth-header bug as CustomerHomePage.tsx's confirm-order
+      // call (getAuthHeaders() is already used correctly elsewhere in this
+      // same file — GET/DELETE order calls above — just missed here). An
+      // order created with a real userId (confirm_order, logged-in
+      // customer) requires that same user authenticated to complete
+      // checkout on it; with no Authorization header this always 401'd
+      // regardless of whether the browser was actually logged in. Found
+      // live 2026-08-11.
       const { data: apiOrder } = await axios.post(
         `${BACKEND_URL}/customers/checkout`,
         checkoutPayload,
+        { headers: getAuthHeaders() },
       );
       console.log('Order saved to backend:', apiOrder);
       if (apiOrder?.id) addGuestOrderId(apiOrder.id);

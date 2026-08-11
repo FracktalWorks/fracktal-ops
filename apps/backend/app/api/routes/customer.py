@@ -654,7 +654,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
     try:
         order = await db.order.find_unique(
             where={"id": order_id},
-            include={"customer": True, "items": True},
+            include={"customer": True, "items": True, "quoteLineItems": True},
         )
         if not order:
             raise HTTPException(
@@ -667,6 +667,16 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
         o_dict["placedAt"] = o_dict.get("createdAt")
+        # reviewedByStaff: true only if a staff member has actually acted on
+        # one of this order's linked quote lines (statusActorId set by the
+        # internal accept-transition in quotes.py) - not just true because
+        # the order exists, since confirm_order's own direct customer
+        # checkout also creates/links a QuoteLineItem but never sets this.
+        # Used by the internal UI to warn before "Send to Production" on an
+        # order nobody on staff has actually reanalyzed/requoted yet.
+        o_dict["reviewedByStaff"] = any(
+            q.get("statusActorId") for q in (o_dict.get("quoteLineItems") or [])
+        )
         return o_dict
     except HTTPException:
         raise

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
-  Truck, CreditCard, Clock, CheckCircle, Factory,
+  Truck, CreditCard, Clock, CheckCircle,
   Loader2, AlertCircle, MapPin,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -24,6 +24,7 @@ interface Order {
   totalAmount: number;
   trackingNumber?: string;
   sentToProductionAt?: string | null;
+  reviewedByStaff?: boolean;
   placedAt: string;
   updatedAt: string;
   customer: {
@@ -107,6 +108,19 @@ export default function InternalOrderDetail() {
     if (!id) return;
     if (order?.sentToProductionAt) {
       if (!window.confirm('This order was already sent to production. Send again?')) return;
+    } else if (!order?.reviewedByStaff) {
+      // Soft gate, not a hard block — staff can still choose to send an
+      // unreviewed order (e.g. a simple, trusted repeat customer), but the
+      // default path should be "reanalyze/requote first", not "click
+      // straight to production." reviewedByStaff is true only once someone
+      // has actually acted on this order's quote via the internal Quote
+      // Builder (Approve & Create Quote below), not just because the order
+      // exists.
+      if (!window.confirm(
+        "This order hasn't been reviewed by the internal team yet — nobody has reanalyzed the model or sent a requoted price. " +
+        'Use "Approve & Create Quote" first if you want to check the slice or apply a discount.\n\n' +
+        'Send to production anyway?'
+      )) return;
     }
     try {
       setSending(true);
@@ -190,24 +204,27 @@ export default function InternalOrderDetail() {
         </div>
 
         {/* Status update dropdown */}
+        {/* "Send to Factory" removed — it only ever did the same thing the
+            status dropdown below already does (set status=in_production),
+            just as a redundant shortcut with a confusingly similar name to
+            the real "Send to Production" handoff. One action, one button. */}
         <div className="flex items-center gap-3">
-          {order.status === 'confirmed' && (
-            <button
-              onClick={() => handleStatusUpdate('in_production')}
-              disabled={updating}
-              className="btn-primary"
+          {!order.sentToProductionAt && !order.reviewedByStaff && (
+            <span
+              className="text-[11px] text-amber-600 flex items-center gap-1"
+              title="No staff member has reanalyzed or requoted this order yet"
             >
-              <Factory className="h-4 w-4" />
-              Send to Factory
-            </button>
+              <AlertCircle className="h-3.5 w-3.5" />
+              Not yet reviewed
+            </span>
           )}
           <button
             onClick={handleSendToProduction}
             disabled={sending}
             title={order.sentToProductionAt ? `Sent ${new Date(order.sentToProductionAt).toLocaleString()} — click to resend` : 'Email this order\'s parts + config to the production team'}
             className={cn(
-              'btn-secondary flex items-center gap-2',
-              order.sentToProductionAt && 'text-emerald-600 border-emerald-600/40'
+              'btn-primary flex items-center gap-2',
+              order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700'
             )}
           >
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
@@ -383,7 +400,13 @@ export default function InternalOrderDetail() {
                 })
               )}
             </div>
-            {order.items.length > 0 && order.status === 'placed' && (
+            {/* Opened to 'confirmed' too (was 'placed'-only) — an order
+                created via the customer's own direct "Confirm Order" click
+                starts at 'confirmed' and may never reach 'placed' (that
+                needs a full checkout with delivery/payment), which left no
+                path into internal reanalysis/requoting for it at all.
+                Found live 2026-08-11. */}
+            {order.items.length > 0 && (order.status === 'placed' || order.status === 'confirmed') && (
               <div className="p-4 bg-muted/30 border-t border-border flex justify-end">
                 <button onClick={handleApprove} className="btn-primary">
                   Approve & Create Quote
