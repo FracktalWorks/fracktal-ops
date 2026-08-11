@@ -122,7 +122,20 @@ export interface InlinePartCardProps {
     rotationZDeg?: number;
     supportEnabled?: boolean;
   }) => void;
-  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any) => void;
+  // quoteLineId was missing from this signature entirely — this component's
+  // OWN "Calculate"/"Recalculate" button (the primary path a real customer
+  // uses) got a real quoteLineId back from the backend, showed a fully
+  // "complete" price in its own local state, but never reported that id
+  // upward — so the shared job store's pricing.quoteLineId stayed
+  // permanently undefined for any item priced this way, and "Get Quote for
+  // Entire Project" blocked forever with "Cannot place order yet" even
+  // though the card itself looked ready. Found live 2026-08-11 by
+  // reproducing the exact reported flow end-to-end: the individual card
+  // showed a real ₹ price while the project-level guard still fired.
+  // handlePriceCalculated (CustomerHomePage.tsx) already had a quoteLineId
+  // parameter ready to receive this — nobody had wired either end of the
+  // call to actually send it.
+  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any, quoteLineId?: string) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
   onSlicerAnalyzed?: (slicer: SlicerData) => void;
   /** Called with the persistent Supabase URL once the file has been uploaded */
@@ -742,7 +755,7 @@ export function InlinePartCard({
 
       setCalcResult(pricing);
       hasCalculatedOnceRef.current = true;
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =

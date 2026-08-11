@@ -1461,7 +1461,7 @@ export default function CustomerHomePage() {
                         totalPrice={item.pricing?.totalPrice}
                         onRemove={() => handleRemoveFile(item.file.id)}
                         onConfigChange={(config) => handleConfigChange(item.id, config)}
-                        onPriceCalculated={(u, t, s, d, g) => { handlePriceCalculated(item.id, u, t, s, d, g); }}
+                        onPriceCalculated={(u, t, s, d, g, q) => { handlePriceCalculated(item.id, u, t, s, d, g, q); }}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                         onPlaceOrder={() => {}}
                         onGetHelp={() => handleGetHelp(item.id)}
