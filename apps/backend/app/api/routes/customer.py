@@ -144,170 +144,47 @@ async def confirm_order(
             detail="No items provided. Configure at least one part before confirming.",
         )
 
+    # Any item requesting a DFM override must be staff-authorised, and the
+    # shared helper applies one allow_dfm_override flag to the whole call —
+    # checked once here up front rather than per-item, since confirm_order
+    # only ever sends a homogeneous cart from one caller.
+    any_override_requested = any(item.ignoreDfm for item in body.items)
+    if any_override_requested:
+        if not current_user or current_user.get("role") not in ["internal", "admin"]:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only internal staff can override DFM checks.")
+        override_reasons = [item.overrideReason for item in body.items if item.ignoreDfm and item.overrideReason]
+        if not override_reasons:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "An override reason is required to bypass DFM.")
+
+    if body.userId:
+        if not current_user:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Guests cannot link orders to a user account.")
+        if current_user.get("role") == "customer" and current_user.get("id") != body.userId:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Cannot create an order for a different user.")
+
     try:
-        import time
-        from datetime import datetime, timezone
-        order_number = f"FW-{int(time.time() * 1000):X}"
+        from app.services.orders import create_order_from_quote_lines
 
-        # 1. Validate QuoteLineItems and compute totals
-        subtotal = 0.0
-        validated_quotes = []
-        for item in body.items:
-            quote = await db.quotelineitem.find_unique(where={"id": item.quoteLineId}, include={"material": True, "process": True})
-            if not quote:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, f"Quote '{item.quoteLineId}' not found.")
-            if quote.expiresAt and quote.expiresAt < datetime.now(timezone.utc):
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{item.quoteLineId}' has expired.")
-            # Verify quote hasn't been consumed
-            order_item_check = await db.orderitem.find_first(where={"quoteLineId": item.quoteLineId})
-            if order_item_check:
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{item.quoteLineId}' has already been consumed.")
-                
-            # Server-side DFM gate
-            if quote.dfmScore is not None:
-                from app.services.config import get_config
-                config = await get_config()
-                dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
-                
-                if quote.dfmScore < dfm_threshold:
-                    if item.ignoreDfm:
-                        if not current_user or current_user.get("role") not in ["internal", "admin"]:
-                            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only internal staff can override DFM checks.")
-                        if not item.overrideReason:
-                            raise HTTPException(status.HTTP_400_BAD_REQUEST, "An override reason is required to bypass DFM.")
-                        # Record the override reason
-                        new_note = f"DFM Bypass: {item.overrideReason}"
-                        current_notes = quote.internalNotes or ""
-                        new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
-                        await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
-                    else:
-                        raise HTTPException(
-                            status.HTTP_400_BAD_REQUEST,
-                            f"Quote '{item.quoteLineId}' failed DFM (score {quote.dfmScore} < {dfm_threshold})."
-                        )
-                
-            line_total = quote.calculatedPrice * item.quantity
-            subtotal += line_total
-            validated_quotes.append((quote, item.quantity, line_total))
-
-        tax_amount = round(subtotal * 0.18, 2)
-        total_amount = round(subtotal + tax_amount, 2)
-
-        # Build order data
-        order_data: typing.Any = {
-            "orderNumber":       order_number,
-            "status":            "confirmed",
-            "deliveryMethod":    "pickup",
-            "deliveryCost":      0.0,
-            "deliveryCostPaise": 0,
-            "estimatedDays":     3,
-            "paymentMethod":     "bank_transfer",
-            "subtotal":          subtotal,
-            "subtotalPaise":     to_paise(subtotal),
-            "taxAmount":         tax_amount,
-            "taxAmountPaise":    to_paise(tax_amount),
-            "totalAmount":       total_amount,
-            "totalAmountPaise":  to_paise(total_amount),
-            "projectName":       body.projectName,
-        }
-        # Link project if a valid backend project ID was provided
-        if body.projectId:
-            proj_exists = await db.project.find_unique(where={"id": body.projectId})
-            if proj_exists:
-                order_data["projectId"] = body.projectId
-
-        # Link to logged-in user if provided
-        if body.userId:
-            if not current_user:
-                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Guests cannot link orders to a user account.")
-            if current_user.get("role") == "customer" and current_user.get("id") != body.userId:
-                raise HTTPException(status.HTTP_403_FORBIDDEN, "Cannot create an order for a different user.")
-
-            user_exists = await db.user.find_unique(where={"id": body.userId})
-            if user_exists:
-                order_data["userId"] = body.userId
-                # Also link to their Customer profile if it exists
-                customer = await db.customer.find_first(where={"userId": body.userId})
-                if customer:
-                    order_data["customerId"] = customer.id
-
-        order = await db.order.create(
-            data=order_data,
+        result = await create_order_from_quote_lines(
+            [item.quoteLineId for item in body.items],
+            project_id=body.projectId,
+            user_id=body.userId,
+            project_name=body.projectName,
+            allow_dfm_override=any_override_requested,
+            dfm_override_reason=(
+                next((item.overrideReason for item in body.items if item.ignoreDfm and item.overrideReason), None)
+            ),
         )
-        if not order:
-            raise HTTPException(status_code=500, detail="Failed to create order")
-
-        # Create OrderItems
-        order_items_data = []
-        for quote, qty, line_total in validated_quotes:
-            config = quote.configJson if isinstance(quote.configJson, dict) else {}
-            
-            # Fetch precision label if available. config.precisionId is
-            # whatever the customer flow actually stored on this quote —
-            # InlinePartCard.tsx sends the raw UI keyword ("1"/"2"/"3"),
-            # never a UUID, so find_unique(where={"id": ...}) against a
-            # @db.Uuid column previously raised a raw Prisma UUID-parsing
-            # error here, 500ing every real order confirmation. This is
-            # cosmetic (an order-item display label), not part of the
-            # locked-in price, so a non-UUID value just skips the lookup
-            # rather than crashing the whole confirmation.
-            precision_label = None
-            raw_precision_id = config.get("precisionId")
-            if raw_precision_id:
-                try:
-                    uuid.UUID(str(raw_precision_id))
-                except ValueError:
-                    raw_precision_id = None
-            if raw_precision_id:
-                prec = await db.precisionoption.find_unique(where={"id": raw_precision_id})
-                if prec:
-                    precision_label = prec.label
-
-            # Fetch infill label if available
-            infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
-            
-            item_data = {
-                "quantity":     qty,
-                "unitPrice":    quote.calculatedPrice,
-                "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
-                "totalPrice":   line_total,
-                "totalPricePaise": to_paise(line_total),
-                "fileName":     quote.geometryHash, # Fallback, ideally get original name from uploaded file
-                "materialName": quote.material.name if quote.material else None,
-                "color":        quote.color,
-                "processName":  quote.process.name if quote.process else "FDM",
-                "folderPath":   quote.folderPath,
-                "infillLabel":  infill_label,
-                "precisionLabel": precision_label,
-                "quoteLineId":  quote.id
-            }
-            order_items_data.append(item_data)
-
-
-        order_updated = await db.order.update(
-            where={"id": order.id},
-            data={
-                "items": {
-                    "create": typing.cast(typing.Any, order_items_data)
-                }
-            },
-            include={"items": True, "user": True}
-        )
-        if not order_updated:
-            raise HTTPException(status_code=500, detail="Failed to retrieve order after update")
-
-        # Mark QuoteLineItems as accepted
-        for quote, _, _ in validated_quotes:
-            await db.quotelineitem.update(where={"id": quote.id}, data={"status": QuoteStatus.accepted})
+        order_updated = result["order"]
 
         return {
             "message":     "Order confirmed",
-            "orderId":     order_updated.id,
-            "orderNumber": order_updated.orderNumber,
+            "orderId":     result["orderId"],
+            "orderNumber": result["orderNumber"],
             "status":      "confirmed",
-            "subtotal":    subtotal,
-            "taxAmount":   tax_amount,
-            "totalAmount":  total_amount,
+            "subtotal":    result["subtotal"],
+            "taxAmount":   result["taxAmount"],
+            "totalAmount": result["totalAmount"],
             "items":       [{"id": i.id, "fileName": i.fileName, "quantity": i.quantity, "totalPrice": i.totalPrice} for i in (order_updated.items or [])],
         }
 
@@ -559,9 +436,16 @@ async def place_order(
                 include={"customer": True, "items": True}
             )
 
-            # Mark QuoteLineItems as accepted
+            # Mark QuoteLineItems as accepted and connect them directly to
+            # this order — QuoteLineItem.orderId is a dedicated FK the
+            # schema already had for this, previously never populated here
+            # either (same gap fixed in create_order_from_quote_lines /
+            # confirm_order, found 2026-08-11).
             for quote, _, _ in validated_quotes:
-                await db.quotelineitem.update(where={"id": quote.id}, data={"status": QuoteStatus.accepted})
+                await db.quotelineitem.update(
+                    where={"id": quote.id},
+                    data=typing.cast(typing.Any, {"status": QuoteStatus.accepted, "order": {"connect": {"id": order.id}}}),
+                )
 
         if not order:
             raise HTTPException(status_code=500, detail="Failed to create or update order")
