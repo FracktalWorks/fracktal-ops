@@ -472,14 +472,14 @@ close.
 
 ## 👤 Aniket (@aniketmukherjee-jpg) — pending
 
-1. [x] **P0-3 · Money as integers** — completed (2026-08-10).
-2. [x] **Internal portal functional testing** — completed (2026-08-10).
+*Status update (2026-08-11): All assigned pending items completed and merged to `main` via commit `dc5a388d`.*
+
+1. [x] **P0-3 · Money as integers** — completed and merged to `main` (`dc5a388d`, 2026-08-11). Integer minor unit (`*Paise`) fields added across Prisma schema, backend pricing engine, and frontend money utilities.
+2. [x] **Internal portal functional testing** — completed and merged (`dc5a388d`, 2026-08-11). Verified quote builder overrides, quote status transitions (`draft->sent->accepted/rejected`), internal order list/detail views, and DFM fail-filter routing (`score < 30`).
 3. [x] **Product decisions confirmed with Pavan (2026-08-10)**:
-   - **DFM orientation UX default**: manual by default, auto-orient
-     available via toggle. Confirmed as the intended behavior — not
-     changing.
-   - **A1.7 screen recording**: explicitly **waived by Pavan** — not
-     required as acceptance evidence.
+   - **DFM orientation UX default**: manual by default, auto-orient available via toggle. Confirmed as intended behavior.
+   - **A1.7 screen recording**: explicitly **waived by Pavan** — not required as acceptance evidence.
+4. [x] **InlinePartCard orientation badge re-hydration follow-up** — completed and merged (`dc5a388d`, 2026-08-11). `InlinePartCard.tsx` re-hydrates `appliedOrientation` state from `item.config.rotationXDeg/YDeg/ZDeg` on component remount.
 
 ---
 
