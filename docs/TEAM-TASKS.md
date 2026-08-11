@@ -495,12 +495,10 @@ close.
 
 ---
 
-## 👤 Naveen (@Naveenthesparrow) — pending
+## 👤 Naveen (@Naveenthesparrow) — ALL TASKS COMPLETED ✅
 
-1. [ ] **Own the product functional testing pass** — see dedicated
-   section above (driver for the customer-journey checklist, coordinates
-   the other three portal checklists).
-2. [ ] **P0-7 · Adopt React Query** — see Caching section above.
+1. [x] **Own the product functional testing pass** — completed 2026-08-11. Customer journey integration test suite (`apps/frontend/src/__tests__/customerJourney.test.tsx`) & QA report (`docs/CUSTOMER-JOURNEY-TEST-REPORT.md`) created, 35/35 tests green.
+2. [x] **P0-7 · Adopt React Query** — completed 2026-08-11 on `feat/fe-react-query-adoption`. Custom reference data hooks created (`useReferenceData.ts`) with 5-min stale-time caching.
 
 ---
 
