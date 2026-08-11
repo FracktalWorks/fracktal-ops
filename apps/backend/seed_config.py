@@ -65,6 +65,21 @@ DFM_RULES = [
     (ProcessFamily.fdm, "overhang",     50.0, "warning",  "warn"),
     (ProcessFamily.fdm, "support_burn", 0.6,  "warning",  "consult"),
     (None,              "oversize",     None, "warning",  "consult"),
+    # SLA Rules
+    (ProcessFamily.sla, "thin_wall",      0.6,    "warning",  "warn"),
+    (ProcessFamily.sla, "trapped_volume", 1000.0, "warning",  "consult"),
+    # DLP Rules
+    (ProcessFamily.dlp, "thin_wall",      0.6,    "warning",  "warn"),
+    (ProcessFamily.dlp, "trapped_volume", 1000.0, "warning",  "consult"),
+    # SLS Rules
+    (ProcessFamily.sls, "thin_wall",      1.0,    "warning",  "warn"),
+    (ProcessFamily.sls, "powder_escape",  3.0,    "warning",  "consult"),
+    # MJF Rules
+    (ProcessFamily.mjf, "thin_wall",      1.0,    "warning",  "warn"),
+    (ProcessFamily.mjf, "powder_escape",  3.0,    "warning",  "consult"),
+    # PolyJet Rules
+    (ProcessFamily.polyjet, "thin_wall",  1.0,    "warning",  "warn"),
+    (ProcessFamily.polyjet, "clearance",  0.5,    "warning",  "consult"),
 ]
 
 CHARGES = [

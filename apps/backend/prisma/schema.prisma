@@ -402,6 +402,7 @@ model Order {
   items             OrderItem[]
   quoteLineItems    QuoteLineItem[]
   projectName       String?
+  payments          Payment[]
 
   @@map("orders")
 }
@@ -526,6 +527,10 @@ enum OrderStatus {
   ready
   shipped
   delivered
+  pending_payment
+  paid
+  cancelled
+  refunded
 }
 
 enum DeliveryMethod {
@@ -720,4 +725,26 @@ model EngineConfigAudit {
   createdAt      DateTime  @default(now())
 
   @@map("engine_config_audits")
+}
+
+model Payment {
+  id             String        @id @default(uuid()) @db.Uuid
+  orderId        String        @db.Uuid
+  order          Order         @relation(fields: [orderId], references: [id])
+  gateway        String        // e.g. "razorpay"
+  intentId       String        // gateway intent id / payment link id
+  eventId        String?       @unique // for webhook deduplication
+  amount         Int           // in paise (integer)
+  status         PaymentStatus
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@map("payments")
+}
+
+enum PaymentStatus {
+  pending
+  succeeded
+  failed
+  refunded
 }

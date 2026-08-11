@@ -72,12 +72,14 @@ class DfmMeasurements(BaseModel):
     manifold: bool = True
     support_burn: float = 0.0
     oversize: bool = False
+    trapped_volume: float = 0.0
+    powder_escape: float = 9999.0
+    clearance: float = 9999.0
 
 
 class PriceRequest(BaseModel):
     uploadedFileId: str
     config: JobConfig
-    dfmMeasurements: Optional[DfmMeasurements] = None
     dfmMeasurements: Optional[DfmMeasurements] = None
 
 
@@ -433,18 +435,30 @@ async def calculate_price_endpoint(
     
     overhang_threshold = 45.0
     thin_wall_limit = 2.0
+    trapped_volume_limit = 1000.0
+    powder_escape_limit = 3.0
+    clearance_limit = 0.5
     for rule in resolved_rules:
         if rule["check"] == "overhang" and rule.get("threshold") is not None:
             overhang_threshold = rule["threshold"]
         elif rule["check"] == "thin_wall" and rule.get("threshold") is not None:
             thin_wall_limit = rule["threshold"]
+        elif rule["check"] == "trapped_volume" and rule.get("threshold") is not None:
+            trapped_volume_limit = rule["threshold"]
+        elif rule["check"] == "powder_escape" and rule.get("threshold") is not None:
+            powder_escape_limit = rule["threshold"]
+        elif rule["check"] == "clearance" and rule.get("threshold") is not None:
+            clearance_limit = rule["threshold"]
 
     dfm_error = None
     dfm_result = None
     try:
         dfm_result = await analyze_with_dfm_engine(
             content, uploaded_file.originalName, "application/octet-stream",
-            overhang_threshold, thin_wall_limit, False
+            overhang_threshold, thin_wall_limit, False,
+            trapped_volume_limit=trapped_volume_limit,
+            powder_escape_limit=powder_escape_limit,
+            clearance_limit=clearance_limit
         )
     except Exception as e:
         dfm_error = str(e)
@@ -484,7 +498,10 @@ async def calculate_price_endpoint(
             "thin_wall": request.dfmMeasurements.thin_wall,
             "manifold": not request.dfmMeasurements.manifold, # True means it violates the rule (is not manifold)
             "support_burn": request.dfmMeasurements.support_burn,
-            "oversize": request.dfmMeasurements.oversize
+            "oversize": request.dfmMeasurements.oversize,
+            "trapped_volume": request.dfmMeasurements.trapped_volume,
+            "powder_escape": request.dfmMeasurements.powder_escape,
+            "clearance": request.dfmMeasurements.clearance,
         }
         process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
         mat_id = match.id if match else None
