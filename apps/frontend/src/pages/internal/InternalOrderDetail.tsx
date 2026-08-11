@@ -23,6 +23,7 @@ interface Order {
   taxAmount: number;
   totalAmount: number;
   trackingNumber?: string;
+  sentToProductionAt?: string | null;
   placedAt: string;
   updatedAt: string;
   customer: {
@@ -59,6 +60,7 @@ export default function InternalOrderDetail() {
   const [loading, setLoading]   = useState(true);
   const [error, setError]       = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
+  const [sending, setSending]   = useState(false);
 
   const fetchOrder = async () => {
     if (!id) return;
@@ -98,6 +100,30 @@ export default function InternalOrderDetail() {
       alert(`Failed to update status: ${err.message}`);
     } finally {
       setUpdating(false);
+    }
+  };
+
+  const handleSendToProduction = async () => {
+    if (!id) return;
+    if (order?.sentToProductionAt) {
+      if (!window.confirm('This order was already sent to production. Send again?')) return;
+    }
+    try {
+      setSending(true);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}/send-to-production`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      await fetchOrder();
+      if (!data.sentViaSmtp) {
+        alert(`${data.message}\n\n(No email provider configured yet — this was logged on the backend instead of actually sent. Set SMTP_HOST to enable real delivery.)`);
+      }
+    } catch (err: any) {
+      alert(`Failed to send to production: ${err.message}`);
+    } finally {
+      setSending(false);
     }
   };
 
@@ -175,6 +201,18 @@ export default function InternalOrderDetail() {
               Send to Factory
             </button>
           )}
+          <button
+            onClick={handleSendToProduction}
+            disabled={sending}
+            title={order.sentToProductionAt ? `Sent ${new Date(order.sentToProductionAt).toLocaleString()} — click to resend` : 'Email this order\'s parts + config to the production team'}
+            className={cn(
+              'btn-secondary flex items-center gap-2',
+              order.sentToProductionAt && 'text-emerald-600 border-emerald-600/40'
+            )}
+          >
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+            {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
+          </button>
           <select
             value={order.status}
             onChange={(e) => handleStatusUpdate(e.target.value)}

@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
-from app.api.routes.auth import require_role, get_current_user_optional
+from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
 from prisma.enums import QuoteStatus
 
 router = APIRouter()
@@ -794,6 +794,88 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to update order status: {str(e)}",
         )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/send-to-production
+# ──────────────────────────────────────────────────────────────────────────────
+# The previously-undesigned handoff (TEAM-TASKS.md: "nothing anywhere
+# describes internal staff sending a job's STL + config to Fracktory's
+# actual production side" — confirmed absent from every architecture doc,
+# including TARGET-ARCHITECTURE.md, on a direct re-check 2026-08-11).
+# Founder's call: manual button trigger, email to an admin-configurable
+# recipient (AppSetting "production_handoff_email").
+
+
+@router.post("/orders/{order_id}/send-to-production", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def send_order_to_production(order_id: str, current_user: dict = Depends(get_current_user)):
+    from datetime import datetime
+    from app.api.routes.app_settings import get_app_setting
+    from app.services.email import send_email
+
+    order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+    if not order.items:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "This order has no items to send.")
+
+    recipient = await get_app_setting(
+        "production_handoff_email",
+        default="",
+        description="Recipient for the internal \"Send to Production\" handoff — set this before using the button.",
+    )
+    if not recipient:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "No production handoff recipient configured. Set it under Admin → App Settings (key: production_handoff_email) first.",
+        )
+
+    lines = [
+        f"Order {order.orderNumber} — {len(order.items)} part(s), ready for production.",
+        "",
+        f"Customer: {order.customer.name if order.customer else 'N/A'} ({order.customer.email if order.customer else 'N/A'})",
+        f"Delivery: {order.deliveryMethod}, {order.estimatedDays} day(s)",
+        "",
+        "Parts:",
+    ]
+    for item in order.items:
+        # OrderItem doesn't carry the real STL file directly — it's linked
+        # via quoteLineId -> QuoteLineItem.geometryHash, resolved back to
+        # the real uploaded file's URL here so production has something to
+        # actually open, not just a filename label.
+        file_url = None
+        if item.quoteLineId:
+            quote = await db.quotelineitem.find_unique(where={"id": item.quoteLineId})
+            if quote and quote.geometryHash:
+                uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+                if uploaded:
+                    file_url = uploaded.fileUrl
+
+        lines.append(
+            f"  - {item.fileName or 'unnamed part'} | material: {item.materialName or 'N/A'} | "
+            f"color: {item.color or 'N/A'} | process: {item.processName or 'N/A'} | "
+            f"infill: {item.infillLabel or 'N/A'} | precision: {item.precisionLabel or 'N/A'} | "
+            f"qty: {item.quantity} | file: {file_url or 'not found — check UploadedFile records'}"
+        )
+
+    lines.append("")
+    lines.append(f"Sent by {current_user.get('name') or current_user.get('email') or current_user.get('id')} via Fracktal Quotes.")
+
+    try:
+        sent_via_smtp = send_email(
+            to=recipient,
+            subject=f"[Production] Order {order.orderNumber} ready",
+            body="\n".join(lines),
+        )
+    except Exception as e:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
+
+    updated = await db.order.update(where={"id": order_id}, data={"sentToProductionAt": datetime.utcnow()})
+    return {
+        "message": f"Order sent to {recipient}" if sent_via_smtp else f"SMTP not configured — logged instead of sent (would have gone to {recipient})",
+        "sentViaSmtp": sent_via_smtp,
+        "sentToProductionAt": updated.sentToProductionAt.isoformat() if updated.sentToProductionAt else None,
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
