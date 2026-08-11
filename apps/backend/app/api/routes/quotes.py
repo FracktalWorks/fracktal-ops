@@ -104,6 +104,12 @@ class QuoteLineItemCreate(BaseModel):
 
 class QuoteLineItemStatusUpdate(BaseModel):
     status: str # "accepted" | "rejected"
+    # Only meaningful when status="accepted" and the quote's snapshotted
+    # dfmScore is below EngineSetting's DFM_MIN_SCORE — mirrors
+    # confirm_order's own ignoreDfm/overrideReason pattern. Internal/admin
+    # only; a customer accepting their own quote can't set this (role
+    # checked below, same as confirm_order's staff-only override gate).
+    overrideReason: Optional[str] = None
 
 class QuoteLineItemUpdate(BaseModel):
     customerId: Optional[str] = None
@@ -434,17 +440,53 @@ async def update_quote_status(
             
         if item.status != "sent":
             raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
-            
+
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
-        update_data = {
-            "status": target_status,
-            "statusActorId": actor_id,
-            "statusUpdatedAt": datetime.utcnow()
-        }
-            
-        updated = await db.quotelineitem.update(
+
+        # Accepting a quote used to only flip this status string — no
+        # Order was ever created or linked, unlike what
+        # docs/contracts/orders.md originally described (TEAM-TASKS.md's
+        # "disconnected quote lines" finding, resolved 2026-08-11).
+        # create_order_from_quote_lines does its own status="accepted" +
+        # order-connect update, so it replaces the plain status patch
+        # below for the accept path specifically.
+        if target_status == "accepted":
+            from app.services.orders import create_order_from_quote_lines
+
+            user_id = None
+            if item.customerId:
+                customer = await db.customer.find_unique(where={"id": item.customerId})
+                if customer and customer.userId:
+                    user_id = customer.userId
+
+            allow_override = bool(payload.overrideReason)
+            if allow_override and user_role not in ("internal", "admin"):
+                raise HTTPException(status_code=403, detail="Only internal staff can override DFM checks.")
+
+            await create_order_from_quote_lines(
+                [item_id],
+                project_id=item.projectId,
+                user_id=user_id,
+                allow_dfm_override=allow_override,
+                dfm_override_reason=payload.overrideReason,
+            )
+            await db.quotelineitem.update(
+                where={"id": item_id},
+                data={"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
+            )
+        else:
+            update_data = {
+                "status": target_status,
+                "statusActorId": actor_id,
+                "statusUpdatedAt": datetime.utcnow()
+            }
+            await db.quotelineitem.update(
+                where={"id": item_id},
+                data=typing.cast(typing.Any, update_data),
+            )
+
+        updated = await db.quotelineitem.find_unique(
             where={"id": item_id},
-            data=typing.cast(typing.Any, update_data),
             include={
                 "customer": True, "order": True, "project": True,
                 "material": True, "machine": True, "process": True
