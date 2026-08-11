@@ -214,6 +214,16 @@ export function InternalJobCard({
                 </option>
               ))}
             </select>
+            {/* Staff-only — the backend resolves and returns this on every
+                Calculate/Recalculate whenever "Auto-assign" is selected
+                (build-volume fit + material temperature compatibility);
+                never shown to a customer at all (pricing.py never sends
+                resolvedMachine to a non-staff caller in the first place). */}
+            {!item.config.machineId && item.pricing?.resolvedMachine?.name && (
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Auto-assigned: <span className="font-medium text-foreground">{item.pricing.resolvedMachine.name}</span>
+              </p>
+            )}
           </div>
 
           {/* Support settings */}

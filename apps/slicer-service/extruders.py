@@ -26,12 +26,15 @@ Super Config:
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from nozzle_selector import select_nozzle
+
+logger = logging.getLogger("uvicorn")
 
 
 class ExtruderType(str, Enum):
@@ -395,11 +398,11 @@ def parse_extruder_overrides(def_path: str) -> dict[str, Any]:
     if not os.path.isfile(def_path):
         raise FileNotFoundError(f"Extruder definition file not found: {def_path}")
 
-    print(f"[DEBUG-CHAIN] Reading definition file: {def_path}")
+    logger.debug("[DEBUG-CHAIN] Reading definition file: %s", def_path)
     with open(def_path, "r", encoding="utf-8") as f:
         data = json.load(f)
 
-    print(f"[DEBUG-CHAIN] File declares inherits: {data.get('inherits')}")
+    logger.debug("[DEBUG-CHAIN] File declares inherits: %s", data.get('inherits'))
     overrides = data.get("overrides", {})
     result: dict[str, Any] = {
         "name": data.get("name", "Extruder"),
@@ -435,8 +438,8 @@ def parse_extruder_overrides(def_path: str) -> dict[str, Any]:
         ec_entry = overrides["machine_extruder_end_code"]
         result["end_code"] = str(ec_entry.get("default_value", ec_entry.get("value", "")))
 
-    print(f"[DEBUG-CHAIN] Settings keys extracted from this file: {list(result.keys())}")
-    print(f"[DEBUG-CHAIN] Total merged settings count so far: {len(result)}")
+    logger.debug("[DEBUG-CHAIN] Settings keys extracted from this file: %s", list(result.keys()))
+    logger.debug("[DEBUG-CHAIN] Total merged settings count so far: %d", len(result))
 
     return result
 

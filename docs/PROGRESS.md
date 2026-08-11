@@ -1,5 +1,189 @@
 # Fracktal OPS — Progress Log
 
+## 2026-08-11 (latest) — PR #126 reviewed, not merged (would have dropped 9 real QuoteLineItem columns); ParameterSet/EngineConfigAudit landed safely instead; a second, unrelated undocumented-schema gap found and left alone
+
+Asked to review PR #126 (`fra-ops` → `main`, Sandhanam) and finish its
+pending work. Did not merge it — found real danger before finishing the
+review, not after:
+
+**PR #126 is unsafe to merge as-is.** Its branch history (`fixed-conflict`,
+`fix-all the isuue on pr`, `revert TEAM-TASKS`) shows a series of botched
+rebase attempts. Buried inside the otherwise-legitimate schema commit, its
+`schema.prisma` diff **deletes 9 real, currently-active columns** from
+`QuoteLineItem` — `geometryHash`/`slicerJson`/`configJson`/
+`engineSnapshotJson`/`engineVersion`/`expiresAt`/`dfmVerdict`/`dfmScore`/
+`dfmAnalysisJson` — confirmed present and load-bearing on current `main`
+(`configJson` is what `customer.py`'s order confirmation reads back;
+`dfmScore`/`dfmVerdict` are the server-side DFM checkout gate). The rest
+of the PR also reverts several already-shipped fixes still live on `main`:
+the `resolvedMachine` response field, a crash guard in `customer.py` for a
+real 500 on order confirmation, and richer DFM-measurement handling in
+`pricing.py`. Left the PR open, unmerged, for Sandhanam to rebase properly
+rather than closing it out from under him.
+
+**The one real, valuable, isolable piece — `ParameterSet` +
+`EngineConfigAudit` (his own assigned TEAM-TASKS.md item 0) — landed
+separately and safely.** Re-added both models by hand against current
+`main`'s actual schema (not copied from the PR's diff, which was scoped
+against a divergent branch state). While generating the migration,
+`prisma migrate diff` against the live DB surfaced something much bigger
+than the PR itself: **the live dev database already has both tables**,
+byte-identical in shape to what was just hand-written — meaning this
+exact migration was already run against the shared DB from some point in
+the PR's branch history, just never committed to git. Reconciled instead
+of reapplying: wrote the migration file to match reality, applied it via
+`prisma db execute` (got "already exists" — confirming it), then
+`prisma migrate resolve --applied` to register it in Prisma's tracking
+table without re-running the DDL. `prisma migrate status` now clean,
+`prisma generate` regenerated the client, 86/86 backend tests pass.
+
+**Second, separate, more concerning discovery found via the same diff,
+deliberately NOT touched**: the live database also has a `payments`
+table, a `PaymentStatus` enum, and integer-paise money columns
+(`totalPricePaise` etc.) on `orders`/`order_items`/`project_items`/
+`projects`/`quote_line_items` — **none of which exist in any commit on
+any of this repo's 43 branches** (checked via `git log --all -p` across
+every branch tip and full history — zero matches for "Payment" or
+"Paise" in `schema.prisma` anywhere). Investigated before acting, per the
+founder's explicit call: `payments` has 0 rows, `orders.totalAmountPaise`
+is null/zero on all 10 real orders — unused scaffolding, not live data,
+so the immediate risk is low. Shape matches exactly what `TEAM-TASKS.md`
+already describes as unbuilt (`Sandhanam item 0.5` payment schema,
+`Aniket's P0-3` money-as-integers) — almost certainly one of them
+starting that work directly against the shared dev DB and never
+committing it, not malicious, but a real process gap (this is the second
+undocumented-live-schema incident found this session, after PR #126's
+near-miss). **Left completely untouched** — a full-schema `migrate diff`
+at this point would have proposed dropping all of it, which is exactly
+the trap avoided here by hand-writing the ParameterSet/audit migration
+instead of running the automated diff. Needs the founder to check with
+Aniket/Sandhanam on intent before anyone decides to adopt it into
+`schema.prisma` or roll it back.
+
+---
+
+## 2026-08-11 (later) — orphaned local project references never self-healed; pricing failures were undiagnosable without a live repro every time
+
+Founder hit a fresh pair of errors during live order-flow testing:
+`GET /api/projects/b23306e0-...` 404, immediately followed by two
+`POST /api/pricing/calculate` 400s for `tooltrace-export (13).stl`. Same
+shape as the previous session's `e22e2c70` incident — a second, different
+project id, same symptom. Confirmed via direct DB query: neither project
+ever existed as a `Project` row, despite being referenced as a real,
+synced project client-side.
+
+**Root cause of the orphaned reference, found by reading `projectStore.ts`
+in full**: `patchBackend` already has self-healing on a 404 — clear the
+stale `backendId`, then call `syncToBackend` to re-create the project.
+`fetchProjectFromBackend` (the function `CustomerHomePage.tsx`'s
+project-load effect actually calls) has the *same* 404 handler but only
+does the first half — clears `backendId`, never re-syncs. Once a
+project's backend reference goes stale (the backend log shows a real
+Postgres connection reset around the relevant timeframe — `Error { kind:
+Io, cause: ConnectionReset }` — consistent with a request landing right
+as a connection dropped), it stayed permanently orphaned: every future
+load hit the same dead reference and 404'd again, forever, with nothing
+to repair it. Fixed by mirroring `patchBackend`'s recovery in
+`fetchProjectFromBackend`'s 404 handler — resolve the local project's own
+id and call `syncToBackend` on it, same as the working path already does.
+
+**Separately, the actual `/pricing/calculate` 400 for this file couldn't
+be pinned down** because the only thing ever logged was the raw
+`AxiosError` object — every prior investigation this pass needed a live
+Playwright repro just to learn what `pricing.py` actually rejected
+(`response.data.detail`). That's now fixed at the source instead of
+worked around again: `customerJobStore.ts`'s `calculateItemPricing`
+catch block prints the real `detail` field directly, plus the item's
+`materialId`/`processId` at the time of the failed call, in one
+plain-text console line — no expanding a collapsed error object required
+next time this happens.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
+## 2026-08-11 — real root cause of the recurring pricing 400s: the customer material wizard was built against a hardcoded catalog that doesn't match the database
+
+The previous two passes (stale `configsLoaded` race, `quoteLineId` gap) were
+real bugs and correctly fixed, but didn't explain why fresh, never-before-
+seen files (`boomerang.stl`, then repeat failures on both it and
+`laptop-stand.stl`) kept 400ing intermittently even after those fixes
+shipped. Stopped guessing from code reading alone and drove the actual
+customer flow end-to-end with Playwright (headless browser, real upload,
+real UI clicks) against a locally restarted backend + frontend, since
+static analysis and DB-replay had both been exhausted without finding a
+live discrepancy — replaying the exact DB-persisted config for both
+flagged files kept succeeding (200) in isolation, which only made sense if
+the *live* selection process itself was producing something different
+from what ended up persisted.
+
+**Found while reading `InlinePartCard.tsx`'s material-selection handlers
+(lines ~1080-1155, both the "pick a process" default and the material
+`<select>`'s `onChange`)**: the customer-facing wizard renders its material
+list from `apps/frontend/src/lib/processConfig.ts`'s hardcoded
+`FDM_MATERIALS`/`SLA_MATERIALS`/`SLS_MATERIALS`/`MJF_MATERIALS` arrays — a
+UI-only catalog that was never reconciled against the real `Material`
+table. Whichever entry the customer picked, the code tried to resolve it
+to a real database material by exact case-insensitive name match; on any
+miss it silently fell back to `materials[0]?.id` — an arbitrary DB
+material, not the one displayed or selected.
+
+Cross-checked the hardcoded FDM list (15 entries) against the live DB's 13
+active materials: only 5 names actually match (PLA, ABS, PETG, Nylon, PC).
+The other 10 — including plain **"TPU"** (the DB only has "TPU 95A"/
+"TPU 85A", never bare "TPU"), PEEK, both ULTEM variants, and every FR/*
+variant — have zero corresponding database row and were *guaranteed* to
+hit the fallback. Worse: **SLA, SLS, and MJF have zero real materials in
+the database at all** (all 13 active rows are `family: fdm`), so every
+material under those three processes hit the same fallback unconditionally
+— though those actually 400 earlier, on "Unknown process", since only one
+Process row ("FDM") exists at all today.
+
+The fallback's real-world behavior was **non-deterministic by design**:
+`materials[0]` depends on unordered Postgres query results, not a stable
+sort. When the arbitrarily-substituted material happened to still be
+`family: fdm`, the customer was silently charged for the wrong material
+with no error at all. When it happened to land on a different family (or,
+for SLA/SLS/MJF, the process itself didn't resolve), it 400'd. Same two
+files, same customer action, different outcome each retry — exactly the
+symptom reported.
+
+**Fix, structural rather than patched**: `processMaterials` in
+`InlinePartCard.tsx` is now derived directly from the real `materials`
+prop (the live DB-backed array from `useAdminStore`), filtered by
+`family` matching the selected process — not from `processConfig.ts`'s
+catalog. `materialId` is set to the real database id the moment a
+material is picked; there is no name-matching step and no fallback left
+to silently substitute anything. A process with zero real materials
+(SLA/SLS/MJF today) now honestly shows "No materials are configured for
+this process yet" instead of offering 20 materials that were never going
+to price correctly. The same `mat?.id || (materials[0]?.id || '1')`
+anti-pattern also existed in `CustomerHomePage.tsx`'s project-resume
+reconstruction (a second, independent instance of the identical bug) —
+fixed there too: an unresolvable saved material now correctly falls back
+to the real "not a material yet" sentinel (`'1'`, already understood by
+`customerJobStore`'s `materialIsReal` guard) instead of guessing.
+
+**Verified live, not just read**: restarted the backend (found it had
+actually crashed independently, unrelated to this bug — now back up) and
+the frontend dev server, then drove the real upload → pick FDM → select
+material flow with Playwright. Confirmed: (1) the default material
+auto-selected after choosing FDM is now "TPU 95A" — a real material — not
+the old hardcoded "TPU" that never matched anything; (2) the material
+dropdown lists exactly the 13 real database materials (TPU 95A, TPU 85A,
+PVA, PLA, PETG, PC, Nylon, HIPS, CPE, Carbon Fiber, Breakaway, Aquatek
+BVOH, ABS) with zero phantom entries. `tsc -b` clean, full frontend suite
+(21 tests) green.
+
+**Known separate gap, not fixed here**: `slicer-service` (8002) and the
+`dfm` submodule service (8006) were not reachable in this test environment
+during verification (DFM report / slicer estimate both failed in the
+Playwright run) — worth confirming those are actually up wherever real
+customer traffic hits, since this fix only closes the material-selection
+layer; a part still needs a live slice to price at all.
+
+---
+
 **Purpose:** the historical record of completed work, split out of
 `docs/TEAM-TASKS.md` on 2026-07-31 so that doc can stay 100% pending/
 actionable. This file only grows — nothing here needs to stay "current,"
@@ -39,6 +223,415 @@ or reconstructing a decision's rationale). Newest entries at the top.
 - **Quote lifecycle**: `QuoteLineItem.status` transitions (`draft -> sent -> accepted/rejected`) verified. `PATCH /api/quotes/{id}/status` enforces role gating (`_assert_quote_owner` for customers, staff override for `internal`/`admin`) and idempotency (tested in `test_quote_status.py`).
 - **Internal orders**: `GET /api/customers/orders/all` and `GET /api/customers/orders/{id}` load correctly with appropriate role-scoped access control (CRIT-2, CRIT-10, CRIT-11).
 - **DFM fail-filter routing**: `evaluate_dfm_policy` checks all 8 DFM metrics (`thin_wall`, `manifold`, `overhang`, `support_burn`, `oversize`, `trapped_volume`, `powder_escape`, `clearance`). Server-side DFM threshold (`score < 30` or `action == 'block'`) in `customer.py` refuses order placement with structured errors.
+
+---
+## 2026-08-10 (latest) — laptop-stand.stl 400: a resumed project's material can be reconstructed from a stale localStorage snapshot, not the live backend
+
+Founder reported a fresh `/pricing/calculate` 400 for `laptop-stand.stl`
+right after the previous quoteLineId fix landed. Root-caused by direct
+reproduction rather than guessing:
+
+1. Queried the live DB for this file's `ProjectItem` row directly:
+   `materialName: "PETG"`, `infillPercent: 50`, `unitPrice/totalPrice:
+   1580.29`.
+2. Re-uploaded the actual file and replayed the exact reconstructed
+   config (`materialId=<PETG's real id>`, `precisionId: "2"`,
+   `infillPercent: 50`) against the live backend directly — clean `200`,
+   `total_price: 1580.29`, matching the DB row exactly. So the file, the
+   material, and this project's persisted config are all completely
+   healthy — the 400 the founder saw was not reproducible from the DB's
+   own data.
+3. That meant the browser sent something the current backend didn't
+   recognize even though the reconstruction code (`CustomerHomePage.tsx`'s
+   `applyProjectToJobStore`) looks up the material by name correctly
+   (`materials.find(m => m.name === item.materialName)`). The remaining
+   explanation: `adminStore`'s `materials` list is a `persist`-backed
+   zustand store — on a fresh page load it hydrates synchronously from
+   whatever was last saved to localStorage, which can be **stale**
+   relative to the live DB (materials were in fact edited earlier today,
+   08:35-08:36, in a separate session). The reconstruction effect's guard
+   was `if (materials.length === 0) return` — satisfied immediately by
+   the stale hydrated cache, well before `fetchConfigurations()`'s real
+   network fetch resolves and overwrites it with fresh data. Once
+   `currentJob.id` is set from that first (possibly stale) pass, an
+   early-return a few lines up means the effect never redoes the
+   reconstruction even after fresh materials arrive — so a stale-cache
+   race right after a hard reload can permanently bake a materialId the
+   live backend no longer recognizes into that session's job state.
+
+Fixed at the source rather than patching the symptom: added a
+`configsLoaded` boolean to `adminStore` (`apps/frontend/src/store/
+adminStore.ts`), set `true` only once `fetchConfigurations()`'s real
+network round-trip resolves, and explicitly excluded from the persisted
+snapshot (`partialize`) so it always rehydrates back to `false` on a
+fresh load — `materials.length > 0` can never stand in for "this is
+fresh" again. `CustomerHomePage.tsx`'s project-reconstruction effect now
+gates on `configsLoaded` instead of `materials.length`, and its
+dependency array picks up `configsLoaded` so it correctly waits for the
+real fetch before ever touching a resumed project's material config.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
+## 2026-08-10 (even later) — staff login routing bug + unnecessary admin-only 401 on every page load; confirmed customer signup can't reach staff roles
+
+Founder reported a console 401 on `/api/admin/engine/machine-materials`
+on every page load, and separately noticed `/internal` always redirects to
+`/admin/login` instead of `/internal/login`, asking whether both staff
+login endpoints were still live and whether a customer could self-register
+into a staff role. Investigated all three before writing any fix, per the
+founder's explicit ask to plan before flagging as a server issue.
+
+**401 noise (not a security gap)**: `App.tsx`'s root mount effect calls
+`fetchConfigurations()` unconditionally for every visitor, which included
+a call to `/admin/engine/machine-materials/` — `engine_config.py`'s entire
+router requires `role=="admin"` (real internal pricing economics), so
+every anonymous customer's browser fired a request that could never
+succeed, logged as a `console.error`. Backend was already correctly
+rejecting it. Confirmed `machineMaterials` state is read only by the
+admin-only `AdminMachineMaterials.tsx` page, so the fetch is pointless for
+anyone but a logged-in admin. Fixed: gated behind
+`useAuthStore.getState().user?.role === 'admin'`.
+
+**`/internal` → `/admin/login` (real routing bug)**: `/internal` redirects
+to `/dashboard`, guarded by `ProtectedRoute allowedRoles={["internal",
+"admin"]}`. The guard's unauthenticated branch checked `allowedRoles.
+includes('admin')` first — since the merged dashboard's outer guard always
+allows admin too, every unauthenticated visit landed on `/admin/login`
+regardless of intent, making `/internal/login` unreachable via any
+redirect (only usable if bookmarked directly). Backend's `/internal/login`
+already accepts both `internal` and `admin` roles (`auth.py`'s
+`internal_login`), so it's the correct universal staff landing page; only
+routes that are genuinely admin-exclusive (nested children like
+`/dashboard/materials`, allowedRoles=["admin"] only, no "internal") should
+land on `/admin/login`. Fixed by reordering the check: `internal` before
+`admin`.
+
+**Customer self-registration into staff roles — verified, not a bug**:
+`/api/auth/internal/register` and `/api/auth/admin/register` both require
+an existing admin's JWT (`dependencies=[Depends(require_role(["admin"]))]`,
+`auth.py:254,353`) — a customer or anonymous visitor hitting
+`/internal/register` or `/admin/register` in the browser and submitting
+the form gets a 401/403 every time; no account is ever created. This was
+already correctly enforced (CRIT-7, per `seed_admin.py`'s own docstring),
+not something this pass needed to fix.
+
+**Real remaining gaps, not fixed this pass** (operational/UX, not code bugs):
+the DB still has zero admin accounts (confirmed via this file's
+2026-08-08 entry, still unrun) — `seed_admin.py` is still the founder's
+own step to run for real before `/admin/login` or `/internal/login` can
+work for anyone. And once an admin exists, there is no in-app link to
+`/internal/register`/`/admin/register` anywhere in `DashboardLayout.tsx`'s
+sidebar — adding a teammate is a type-the-URL-while-logged-in workflow
+today, not discoverable from the UI. Worth a small "Team" entry point on
+the Admin Settings page as a fast-follow, not urgent.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
+## 2026-08-10 (very very late) — root cause of the "unpriced item" bug: a resumed project's price has no quoteLineId behind it, ever
+
+Direct follow-up to the previous entry's Bug 2 — the founder supplied the
+actual `project_items` DB row for the file the new guard was blocking
+(`strong_universal_wall_hook_vcd`). It had real `unitPrice`/`totalPrice`/
+`dfmScore` data but **no `quoteLineId` field at all** — because
+`ProjectItem` (`schema.prisma`) never has one; it's a lightweight
+autosave snapshot for session-resume/multi-device/lead-routing, not a
+real quote record.
+
+Traced to `CustomerHomePage.tsx`'s project-reload path
+(`applyProjectToJobStore`, fired whenever a saved project is resumed):
+it reconstructs each item's `pricing` object straight from the persisted
+`unitPrice`/`totalPrice` fields — which looks like a complete, ready
+price on screen (matching exactly what the individual part card showed:
+₹794.62, "Confirm" enabled) — but structurally can never carry a
+`quoteLineId`, since the source table never stored one. The stricter
+guard from the previous fix was correctly catching this real gap, not
+misfiring — before that fix, this would have silently reached
+`confirm-order` and 422'd the whole order with no explanation.
+
+**Verified the underlying pricing pipeline itself is fine**: uploaded
+the founder's actual file directly and priced it with a real material via
+a raw request to the live backend — clean `200`, real `quoteLineId`,
+₹779.29. The bug was entirely in the reload path, not the file or the
+slice.
+
+**Fixed properly**: `applyProjectToJobStore` now detects any
+reconstructed item whose `pricing` exists but lacks `quoteLineId` (and
+already has a real slice to price from) and silently triggers a
+background recalculation for it immediately after the project loads —
+the same `calculateItemPricing` path a manual "Recalculate" click uses,
+just proactive instead of making the customer discover the gap at
+checkout. `tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
+## 2026-08-10 (very late) — two real live bugs found and fixed via the founder's own browser console output
+
+Two customer-flow bugs, both reproduced and root-caused directly from
+console traces pasted live during testing, not from a synthetic
+reproduction.
+
+**Bug 1 — an unselected material silently 400'd `/pricing/calculate`.**
+`customerJobStore.ts`'s `addFilesToJob` defaults every new job item's
+config to `materialId: '1'`/`precisionId: '2'` — long-standing stub
+sentinels used consistently across this file and `CustomerHomePage.tsx`,
+not something to change here. The bug: an unrelated config-sync effect
+(`InlinePartCard.tsx` defaulting `precisionOptionId`) can trigger a real
+recalculation through `calculateRealPricing` before the customer has
+picked an actual material, sending the placeholder `'1'` straight to the
+backend and getting a real `400 Unknown material '1'` — reproduced
+directly via a raw request to the live backend. Fixed: `calculateRealPricing`
+now checks the attempted `materialId` against the real fetched materials
+list (matching by id or name, mirroring `pricing.py`'s own resolution
+exactly) before ever calling the API — skips silently (same "not ready
+yet" shape as the existing `!file.slicer` guard) instead of sending a
+request that was never going to succeed.
+
+**Bug 2 — one unpriced item silently 422'd the whole order.**
+`CustomerHomePage.tsx`'s `handlePlaceProjectOrder` already had a
+pre-flight guard for unpriced items, but it only checked
+`pricing.totalPrice`, not `pricing.quoteLineId` specifically — the exact
+field `confirm-order`'s backend model requires as a non-optional string
+per item. An item stuck in the Bug 1 failure state (or any other
+still-not-really-priced state) could have a defined `totalPrice` from a
+stale/partial object while `quoteLineId` was genuinely undefined, slip
+past the guard, and get pushed into the order payload as
+`quoteLineId: undefined` — 422ing the *entire* multi-item order with no
+indication which part was actually the problem. Fixed: the existing
+guard now also checks `!pricing.quoteLineId`, and both this guard and the
+already-existing DFM-gate guard now name the specific file(s) still
+blocking confirmation in the toast, instead of a generic "wait for
+calculation" message.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
+## 2026-08-10 (night) — slicer-service log review: healthy, but noisy; log noise fixed
+
+Founder pasted a stretch of live `slicer-service` container logs for a
+health check. Every request in the sample returned `200 OK` (including
+`/health`), no tracebacks, no crashes — genuinely healthy. Real, small
+finding: `extruders.py`'s `parse_extruder_overrides()` had 4 unconditional
+`print("[DEBUG-CHAIN] ...")` statements firing on *every* request with no
+log-level gating, plus `slicer.py` logged its `CURA COMMAND` line twice
+(once via `logger.info()`, once via a redundant raw `print()`) — real
+noise/cost in a production log stream, not gated behind any debug flag.
+Fixed: the 4 prints now go through `logger.debug()` (a module-level
+logger was added to `extruders.py`, which had none), and the redundant
+`print()` in `slicer.py` was removed since `logger.info()` right above it
+already logs the identical line. 61/61 affected tests green
+(`test_extruders.py`, `test_cura_command.py`, `test_geometry.py`).
+
+Also checked, per a direct question: is the "send the STL + job details
+to Fracktory's production side by email, one click" feature described
+anywhere in the architecture docs? No — `grep -i "hand-off"` across every
+doc under `docs/` found only a *customer*-facing hand-off (routing a
+customer whose part fails DFM to chat/call/email support —
+`ROADMAP.md` P2-9, `PRICING-ENGINE-SPEC.md` §6.4,
+`contracts/orders.md`'s `request-help`). Nothing describes an
+internal-to-production handoff. This is a real, undesigned operational
+gap, not unimplemented spec — noted precisely as such in
+`docs/TEAM-TASKS.md` rather than left ambiguous.
+
+---
+
+## 2026-08-10 (late) — full order→internal→quote→payment workflow live-tested against the target architecture; schema/payment/scaling plan drafted
+
+At the founder's direct request: ran the actual upload → configure →
+guest checkout → internal reanalysis → quote list → send → accept
+sequence live against the real backend, to check it against what the
+target-architecture docs describe. A temporary admin account
+(`internal-test@fracktal.in`) was created via `seed_admin.py` to test the
+internal side and **deleted immediately after** — the live DB is back to
+zero admin accounts, so `seed_admin.py` is still yours to run with real
+credentials, nothing here consumed that step.
+
+**What's real**: upload → real DFM analysis → real price (margin/machine
+correctly hidden from the customer, verified live — today's earlier fix
+holds up end to end) → guest checkout → a real `Order` with real GST
+(₹214.75 → ₹253.41 at 18%). Internal reanalysis with a staff JWT
+correctly shows `resolvedMachine`/margin now (also verified live).
+
+**What isn't**: `POST /quotes/{id}/send` only flips a status field — no
+email or any notification actually reaches the customer (confirmed: zero
+email/SMTP code exists anywhere in the codebase, matching the
+already-tracked P1-5 gap). `PATCH /quotes/{id}/status` → `accepted` is
+the closest existing analog to "customer approves the price," but it's a
+data state, not a payment — there is no `Payment` model, no
+payment-intent endpoint, no gateway integration at all, and `OrderStatus`
+has no payment-related states (`placed/confirmed/in_production/
+quality_check/ready/shipped/delivered` only). "Email the STL + details to
+Fracktory in one click" doesn't exist in any form — no email
+infrastructure exists to build it on yet.
+
+**A structural finding, not just a missing feature**: every call to
+`/pricing/calculate` creates a brand-new `QuoteLineItem` — never updates
+an existing one. In this test, the customer's checkout and the internal
+reanalysis produced two completely disconnected quote lines for the same
+file. There is no "quote accepted → order automatically created"
+pipeline, contrary to what the older written `orders.md` contract
+describes — the customer still has to separately call checkout with a
+real `quoteLineId`, exactly like the existing direct flow already does.
+
+**Schema investigation**: `Process` itself is already correctly one
+merged table (`family` enum distinguishes technologies) — not the
+problem. The real gap is the opposite direction: `PrecisionOption`/
+`InfillOption` are flat, global tables with zero per-process scoping, so
+every technology is forced to share one FDM-shaped precision/infill list.
+This is already fully spec'd as `ParameterSet` in
+`docs/PRICING-ENGINE-SPEC.md` §4.2 — confirmed as the concrete next step,
+not a new design question.
+
+Full findings, the live API responses, and a proposal-stage plan
+(`ParameterSet` adoption, a `Payment`/`OrderStatus` schema addition, and
+an async-job-queue recommendation grounded in this session's own observed
+20-30+ second synchronous slice times) are in a private internal artifact
+(ask for the link). **Nothing has been applied to `schema.prisma`** — per
+explicit instruction given this repo's history of DB incidents from
+careless migrations (the H2 near-miss, the 2026-08-07 full reset), the
+artifact's final section spells out the exact safe migration procedure
+for whoever picks this work up.
+
+---
+
+## 2026-08-10 (evening) — auto-orientation investigation: not a DFM accuracy problem, a silent price-drop bug
+
+Prompted directly by the founder reporting "auto orientation doesn't seem
+accurate" while live-testing `cassettiera_na_-_cassetto.stl` (the same
+file whose earlier `/pricing/calculate` 400 turned out unrelated — see
+above).
+
+**DFM's own recommendation logic checked out fine.** `apps/dfm/checks/
+orientation.py`'s `auto_orient()` (candidate generation from the largest
+planar faces + a 45° grid fallback, scored on overhang% (50% weight) +
+estimated support volume (20%) + tip-over risk (20%) + a hard
+stability-floor exclusion for any pose that can't physically stand on its
+own) is sound on inspection, and its rotation composition order
+(`Rz @ Ry @ Rx`) matches `slicer.py`'s own `_rotation_matrix_3x3()`
+exactly — no mismatch between what DFM recommends and how the slicer
+applies it. For `cassettiera_na_-_cassetto.stl` specifically, DFM
+correctly recommends **no rotation at all** (0°,0°,0°) — the part is
+already near-optimal as uploaded (0.1% overhang, 91/100 DFM score, 0
+support material needed) — so this file isn't actually a case where
+orientation *should* change anything.
+
+**The real bug: an applied orientation gets silently discarded by a
+second, separate pricing code path.** `InlinePartCard.tsx`'s own
+`handleCalculate()` (fired by its Calculate/Recalculate button) correctly
+threads `appliedOrientation` into the priced slice — this was fixed
+2026-08-08 (see the single-slice-architecture entry earlier in this log).
+But `appliedOrientation` lived **only** in that component's local React
+state, never persisted anywhere else. Every *other* config change
+(material, infill, precision, quantity) fires `onConfigChange` →
+`CustomerHomePage.tsx`'s `handleConfigChange` → `customerJobStore.ts`'s
+`calculateItemPricing`/`calculateRealPricing` — a **completely separate**
+pricing call that never carried rotation fields at all. The moment a
+customer applied DFM's recommended orientation and then touched *any*
+other config field — an entirely normal interaction — the next
+recalculation silently re-priced the as-uploaded, unrotated part, while
+the UI kept showing "Applied [X°, Y°, Z°]" and the 3D viewer kept showing
+the rotated pose. The price actually charged and the pose actually shown
+could diverge with no visible indication anything had gone wrong.
+
+**Fixed at the root**: `appliedOrientation` is now also persisted into
+the shared job-item config (`JobItemConfig.rotationXDeg/YDeg/ZDeg`, new
+fields) whenever it's applied, auto-applied, or reverted — not just kept
+in local state. `customerJobStore.ts`'s `calculateRealPricing()` now
+reads and forwards these fields too, so *either* pricing path — the
+component's own button or the store's config-change-triggered
+recalculation — carries the correct rotation into the real slice.
+**Known smaller follow-up, not fixed here**: `InlinePartCard.tsx` doesn't
+currently read `rotationXDeg/YDeg/ZDeg` back out of incoming props to
+re-hydrate its local "Applied ✓" badge state on a remount — pricing
+correctness survives a remount (it reads from persisted config now), but
+the visual badge could reset until Calculate is clicked again. Not
+chased further given the core bug (wrong price, not just a stale badge)
+is what's fixed.
+
+**Cross-checked `cassettiera_na_-_cassetto.stl` against Fracktory as
+asked**, real DFM data + both engines, `julia_250`/PLA/Normal/20%/
+supports-on, no rotation (matching DFM's own recommendation): Fracktory
+27506s/80.83g/905.93mm³ support vs. ours 27355s/80.14g/905.93mm³ support
+— support volume identical, time/mass within ~1%, consistent with every
+other file checked earlier today.
+
+`tsc -b` clean, full frontend suite (21 tests) green.
+
+---
+
+## 2026-08-10 (latest) — auto machine-selection verified across size/material; margin and resolved machine were leaking to customers, fixed
+
+Two follow-ups to the same-day material reconciliation above, both raised
+directly by the founder reviewing that work.
+
+**Auto machine-selection tested for the first time against real files and
+a real temperature spread.** `machine_selection.select_machine()` called
+directly against the live DB's 3 machines, the 6 files' real bounding
+boxes, and 5 materials (PLA 190°C through ULTEM 9085 410°C). All 6 files
+fit within Julia 250's envelope, so the split observed was purely
+temperature-driven: PLA/ABS → Julia 250 (no rated ceiling, assumed 250°C
+stock default); CF-Nylon/PEEK/ULTEM 9085 → Volterra 300 ALF (real 450°C
+rating, heated chamber). Synthetic bounding boxes exercised the size
+dimension specifically: 280×280×350mm routes to Volterra (too big for
+Julia), 500×500×350mm and 650×550×380mm both route to Twin Dragon 600 (the
+second only fits via the 6-permutation orientation search, not
+axis-aligned — confirmed that search genuinely works, not just the
+axis-aligned fast path), and a combined too-big-and-too-hot case
+(500×500×350mm PEEK) correctly fails closed with `None` rather than
+silently mis-selecting. The existing 900×900×900mm oversize case still
+returns its honest, named-reason 400.
+
+**Real bug found and fixed: margin and the resolved machine were visible
+to any customer who opened devtools, regardless of what the UI rendered.**
+`POST /pricing/calculate` has no auth requirement at all (guest checkout
+has to reach it) — `InlinePartCard.tsx` (the only component that renders
+a customer's price, confirmed by checking every importer) was rendering a
+"Machine" row and a "Margin (X%)" row directly from the raw response, but
+hiding them in that one component would have done nothing to stop a
+customer from reading the real values straight off the network response.
+Fixed at the actual trust boundary: `pricing.py` now takes an optional
+`current_user` (via the existing `get_current_user_optional` pattern,
+same as CRIT-2/10/11's guest-safe ownership checks), and a new
+`_is_staff_caller()` check nulls `margin_price`/`marginPercent`/
+`resolvedMachine` in the response for anyone who isn't an authenticated
+internal/admin caller — including a *logged-in customer account*, not
+just anonymous guests. `PriceResponse`'s Pydantic model and the frontend's
+`PricingBreakdown`/`InternalPricing` types were made honestly
+`Optional`/nullable to match. The customer-facing card's Machine/Margin
+rows were removed outright (dead code for that caller regardless, now
+that the backend guarantees they're always empty) rather than left as
+UI-only hiding.
+
+**The internal side had the opposite gap**: `resolvedMachine` was
+computed and returned on every internal quote-builder calculation but
+never captured or displayed at all — staff had no way to see which
+machine got auto-assigned. Added: `InternalPricing`/`InternalQuoteItem`
+now carry it, and `InternalJobCard.tsx` shows "Auto-assigned: `<machine>`"
+next to its existing manual-override dropdown whenever no explicit
+machine is picked. **Confirmed and fixed, same day**: that manual-override
+dropdown (`item.config.machineId`) genuinely never reached the pricing
+call — `handleCalculate()` sent only `materialId`/`infillPercent`/
+`precisionId`/`quantity`, meaning every internal quote silently
+auto-selected a machine regardless of what staff picked. Confirmed live
+via direct requests against the running local backend: the same file
+priced through `/pricing/calculate` with no `machineId` (auto-selects
+Julia 250, 1583s) vs. an explicit `machineId: "Volterra 300 ALF"`
+(1585s, genuinely different settings applied, not silently ignored).
+Fixed: `handleCalculate()` now forwards `item.config.machineId`
+(`|| undefined` so "Auto-assign" — an empty string — still falls through
+to auto-selection exactly as before).
+
+5 new unit tests for `_is_staff_caller` (`test_pricing_routes.py`), full
+backend suite (103 tests), full frontend suite (21 tests) and `tsc -b` all
+green. Full writeup, the pricing-structure walkthrough (margin/GST/
+shipping), and the machine-selection test matrix are in a private internal
+artifact (ask for the link) — not published for customer or public
+sharing, since it documents the shop's actual markup structure.
+>>>>>>> origin/main
 
 ---
 

@@ -43,11 +43,9 @@ import {
   type ProcessId,
   type ConfigStepKey,
   getProcessDefinition,
-  getMaterialsForProcess,
   getColorsForProcess,
   getStepsForProcess,
   isFDMProcess,
-  getProcessMaterial,
 } from '@/lib/processConfig';
 // NOTE: pricing comes from the server (@/lib/api calculatePrice) — the local
 // '@/lib/pricingEngine' client-side calculator must not be used for customer
@@ -76,7 +74,7 @@ export interface InlinePartCardProps {
   // Configuration
   materialId: string;
   materialName: string;
-  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number; slicerMaterialKey?: string }>;
+  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number; slicerMaterialKey?: string; family?: string }>;
   color: string;
   colors: string[];
   infillPercent: number;
@@ -257,8 +255,17 @@ export function InlinePartCard({
   useEffect(() => {
     if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation) {
       setAppliedOrientation(recommendedOrientation);
+      // Same persistence as handleApplyOrientation below — this effect
+      // sets the local state directly rather than calling that handler,
+      // so it needs its own copy of the config write.
+      onConfigChange({
+        rotationXDeg: recommendedOrientation[0],
+        rotationYDeg: recommendedOrientation[1],
+        rotationZDeg: recommendedOrientation[2],
+      });
       setCalcResult(null); // Mark price for re-calculation/re-slicing
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recommendedOrientation, orientationMode]);
 
   // Previously, applying/reverting an orientation only invalidated the
@@ -282,6 +289,13 @@ export function InlinePartCard({
     const target = orient ?? recommendedOrientation;
     if (!target) return;
     setAppliedOrientation(target);
+    // Persisted into the shared job-item config, not just this component's
+    // local state — customerJobStore.ts's calculateRealPricing() (fired by
+    // every OTHER config change: material/infill/precision/quantity) reads
+    // it from here now too, so a rotation applied once survives whatever
+    // the customer touches next instead of silently reverting to the
+    // as-uploaded pose on the next unrelated recalculation.
+    onConfigChange({ rotationXDeg: target[0], rotationYDeg: target[1], rotationZDeg: target[2] });
     setCalcResult(null); // Mark price for re-calculation/re-slicing
     // Persist to config so the badge survives remount
     onConfigChange({ rotationXDeg: target[0], rotationYDeg: target[1], rotationZDeg: target[2] });
@@ -289,6 +303,7 @@ export function InlinePartCard({
 
   const handleRevertOrientation = () => {
     setAppliedOrientation(null);
+    onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined });
     setCalcResult(null); // Mark price for re-calculation/re-slicing
     // Clear persisted rotation
     onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined });
@@ -372,7 +387,29 @@ export function InlinePartCard({
   // The process definition for the currently selected process
   const activeProcessDef = getProcessDefinition(selectedProcessId);
   const processSteps = getStepsForProcess(selectedProcessId);
-  const processMaterials = getMaterialsForProcess(selectedProcessId);
+  // Real DB-backed materials for this process family — NOT
+  // processConfig.ts's hardcoded FDM/SLA/SLS/MJF_MATERIALS catalogs.
+  // Those catalogs were a UI-only wishlist (e.g. FDM lists 15 materials
+  // like "TPU", "PEEK", "ULTEM 9085") that mostly don't exist as real
+  // Material rows — the DB only has 13 FDM materials today, named
+  // differently ("TPU 95A"/"TPU 85A", no PEEK/ULTEM at all), and SLA/
+  // SLS/MJF have ZERO real materials. Selecting one of the ~10
+  // non-matching FDM options (or ANY material under SLA/SLS/MJF) used
+  // to silently fall back to `materials[0]?.id` — an arbitrary, often
+  // wrong-family material — because the code tried to name-match this
+  // hardcoded list against the real admin materials list and had no
+  // real error path for "no match." That fallback either mispriced
+  // silently (fallback happened to be the same family, no error at
+  // all) or 400'd unpredictably (fallback was a different family),
+  // depending on unordered query results — the exact "same file,
+  // sometimes 200 sometimes 400" pattern found live 2026-08-10 by
+  // reproducing the actual customer flow end-to-end with Playwright.
+  // Sourcing directly from real materials makes this structurally
+  // impossible: materialId IS the real DB id from the moment it's
+  // selected, no name-matching or fallback step exists anymore.
+  const processMaterials = materials
+    .filter((m) => (m.family ?? 'fdm').toLowerCase() === (selectedProcessId ?? '').toLowerCase())
+    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram }));
   const processColors = getColorsForProcess(selectedProcessId);
   const isFDM = isFDMProcess(selectedProcessId);
 
@@ -1097,14 +1134,20 @@ export function InlinePartCard({
                               onClick={() => {
                                 if (!isClickable) return;
                                 setSelectedProcessId(proc.id);
-                                const defaultMat = proc.materials[0]?.id || null;
-                                setSelectedProcessMaterialId(defaultMat);
-                                if (defaultMat) {
-                                  const matName = proc.materials[0]?.name;
-                                  const adminMat = materials.find(m => m.name.toLowerCase() === matName?.toLowerCase());
+                                // Real DB material for this process's family, not
+                                // processConfig.ts's hardcoded catalog — see the
+                                // processMaterials derivation above for why. A
+                                // process with zero real materials (SLA/SLS/MJF
+                                // today) correctly gets no default rather than an
+                                // arbitrary fdm material silently substituted in.
+                                const realDefaultMat = materials.find(
+                                  (m) => (m.family ?? 'fdm').toLowerCase() === proc.id.toLowerCase()
+                                );
+                                setSelectedProcessMaterialId(realDefaultMat?.id ?? null);
+                                if (realDefaultMat) {
                                   onConfigChange({
                                     selectedProcessKey: proc.id,
-                                    materialId: adminMat?.id || materials[0]?.id || 'PLA',
+                                    materialId: realDefaultMat.id,
                                     color: proc.colors[0] || 'White',
                                   });
                                 } else {
@@ -1160,18 +1203,24 @@ export function InlinePartCard({
                       </div>
                       {activeSection === 'material' && (
                         <div className="mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
+                          {processMaterials.length === 0 && (
+                            <p className="text-[11px] text-muted-foreground mb-2">
+                              No materials are configured for {activeProcessDef?.label} yet — please pick a different process or check back soon.
+                            </p>
+                          )}
                           <select
+                            disabled={processMaterials.length === 0}
                             value={selectedProcessMaterialId || ''}
                             onChange={(e) => {
+                              // val IS the real DB material id now — processMaterials
+                              // is derived straight from `materials` (see above), so
+                              // there's no separate hardcoded-id-to-real-id lookup or
+                              // fallback needed anymore.
                               const val = e.target.value;
                               if (val) {
                                 setSelectedProcessMaterialId(val);
-                                const mat = processMaterials.find(m => m.id === val);
-                                if (mat) {
-                                  const adminMat = materials.find(m => m.name.toLowerCase() === mat.name.toLowerCase());
-                                  onConfigChange({ materialId: adminMat?.id || materials[0]?.id || 'PLA' });
-                                  setCalcResult(null);
-                                }
+                                 onConfigChange({ materialId: val });
+                                 setCalcResult(null);
                               }
                             }}
                             className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
@@ -1528,12 +1577,12 @@ export function InlinePartCard({
               {calcResult && (
                 <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
                   <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
-                  {calcResult.resolvedMachine?.name && (
-                    <div className="flex justify-between text-muted-foreground pb-1 mb-1 border-b border-border/50">
-                      <span>Machine</span>
-                      <span className="font-mono text-foreground" data-testid="resolved-machine-name">{calcResult.resolvedMachine.name}</span>
-                    </div>
-                  )}
+                  {/* No "Machine" row here, deliberately — resolvedMachine is
+                      staff-only (the backend never sends it to a customer/guest
+                      caller at all, see pricing.py's _is_staff_caller) and this
+                      component is customer-only (only ever mounted from
+                      CustomerHomePage.tsx). Which machine actually produces a
+                      part is shop-floor detail, not something a customer needs. */}
                   <div className="flex justify-between text-muted-foreground">
                     <span>Base Material</span>
                     <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
@@ -1556,12 +1605,10 @@ export function InlinePartCard({
                       <span className="font-mono text-foreground">₹{calcResult.post_processing_cost.toFixed(2)}</span>
                     </div>
                   )}
-                  {calcResult.margin_price > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>Margin ({calcResult.marginPercent.toFixed(0)}%)</span>
-                      <span className="font-mono text-foreground">₹{calcResult.margin_price.toFixed(2)}</span>
-                    </div>
-                  )}
+                  {/* No "Margin" row here, deliberately — same staff-only
+                      reasoning as the Machine row above. A customer sees the
+                      cost components (material/support/printing/finishing)
+                      and the final price, never the shop's own markup. */}
                   {calcResult.charges?.map((charge, i) => (
                     <div key={i} className="flex justify-between text-muted-foreground">
                       <div className="flex flex-col">

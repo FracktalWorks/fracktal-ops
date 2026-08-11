@@ -1,6 +1,6 @@
 import os
 import httpx
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.api.core.supabase import supabase
@@ -8,6 +8,7 @@ from app.services.pricing_engine import calculate_price
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
+from app.api.routes.auth import get_current_user_optional
 from prisma.enums import ProcessFamily
 from prisma.types import QuoteLineItemCreateInput
 from typing import Optional, cast
@@ -100,9 +101,14 @@ class PriceResponse(BaseModel):
     shipping_price: float
     shipping_price_paise: Optional[int] = None
     break_down:     BreakDown
-    margin_price:   float
+    # Absent (not zero) for a non-staff caller — see calculate_price_endpoint's
+    # staff check below. Margin is the shop's own markup, never sent to a
+    # customer/guest caller regardless of what the frontend chooses to render,
+    # since this endpoint has no auth requirement and a network-inspecting
+    # customer could otherwise read it straight off the response body.
+    margin_price:   Optional[float] = None
     margin_price_paise: Optional[int] = None
-    marginPercent:  float
+    marginPercent:  Optional[float] = None
     calculatedPrice: float
     calculated_price_paise: Optional[int] = None
     minimumApplied:  bool
@@ -123,19 +129,32 @@ class PriceResponse(BaseModel):
     geometry: Optional[dict] = None
     slicer: Optional[dict] = None
     # Which real machine (auto-selected or explicit) this price and slice
-    # are actually based on — previously computed and used silently, never
-    # returned, so the customer had no way to know which machine would
-    # produce their part. {"id", "name", "buildVolumeMm"} when a machine
-    # was resolved; None only in the data-quality-gap case (upload-time
-    # geometry incomplete) — a genuine "nothing fits" is now a 400, not a
-    # null here.
+    # are actually based on. {"id", "name", "buildVolumeMm"} when resolved
+    # AND the caller is staff; None both in the data-quality-gap case
+    # (upload-time geometry incomplete — a genuine "nothing fits" is a 400,
+    # not a null here) and, deliberately, for every non-staff caller — see
+    # calculate_price_endpoint's staff check below. Which machine actually
+    # produces a part is shop-floor/operational detail, not something a
+    # customer needs or should see; internal/admin still gets it, e.g. when
+    # re-running a quote in the internal builder.
     resolvedMachine: Optional[dict] = None
+
+
+def _is_staff_caller(current_user: Optional[dict]) -> bool:
+    """True only for an authenticated internal/admin caller. Anonymous
+    (no token) and an authenticated customer both return False — margin and
+    resolvedMachine are staff-only regardless of whether the caller happens
+    to be logged in as an ordinary customer."""
+    return bool(current_user) and current_user.get("role") in ("internal", "admin")
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
 
 @router.post("/calculate", response_model=PriceResponse)
-async def calculate_price_endpoint(request: PriceRequest):
+async def calculate_price_endpoint(
+    request: PriceRequest,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
     """
     Calculate the price for a 3D-printed part via Server-Authoritative pricing.
     """
@@ -601,4 +620,16 @@ async def calculate_price_endpoint(request: PriceRequest):
             "name": resolved_machine.get("name"),
             "buildVolumeMm": resolved_machine.get("buildVolumeMm"),
         }
+    # Margin and the resolved machine are shop-floor/business detail, not
+    # something a customer needs or should be able to see — this endpoint
+    # has no auth requirement (guest checkout has to reach it), so this is
+    # the only place that can actually enforce it; hiding these two fields
+    # in the frontend alone would still leave them readable in the raw
+    # network response to anyone opening devtools.
+    if not _is_staff_caller(current_user):
+        price_data["margin_price"] = None
+        price_data["margin_price_paise"] = None
+        price_data["marginPercent"] = None
+        price_data["resolvedMachine"] = None
+
     return PriceResponse(**price_data)

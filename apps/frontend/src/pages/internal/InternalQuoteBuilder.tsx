@@ -468,6 +468,15 @@ export default function InternalQuoteBuilder() {
             infillPercent: item.config.infillPercent,
             precisionId: item.config.precisionId,
             quantity: item.config.quantity,
+            // Was missing entirely — the Machine dropdown in
+            // InternalJobCard.tsx sets item.config.machineId, but this call
+            // never forwarded it, so an explicit staff pick had zero effect
+            // on the actual price: every internal quote silently
+            // auto-selected regardless (found + fixed 2026-08-10). Empty
+            // string ("Auto-assign") deliberately becomes undefined, not
+            // "", so pricing.py's `if machine_id:` falls through to
+            // auto-selection exactly like the no-override case.
+            machineId: item.config.machineId || undefined,
           }
         });
         
@@ -482,6 +491,7 @@ export default function InternalQuoteBuilder() {
           },
           margin_price: priceData.margin_price,
           marginPercent: priceData.marginPercent,
+          resolvedMachine: priceData.resolvedMachine,
         });
       }
       

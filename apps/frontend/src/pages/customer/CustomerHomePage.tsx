@@ -86,7 +86,7 @@ export default function CustomerHomePage() {
 
   const jobItems = currentJob?.items || [];
 
-  const { materials, processes, infillOptions, precisionOptions } = useAdminStore();
+  const { materials, processes, infillOptions, precisionOptions, configsLoaded } = useAdminStore();
   const {
     projects,
     addProject,
@@ -676,12 +676,18 @@ export default function CustomerHomePage() {
   const handlePlaceProjectOrder = async () => {
     if (!currentJob || currentJob.items.length === 0 || isPlacingOrder) return;
 
-    // Check if any items are still calculating or unpriced
-    const unpricedItems = currentJob.items.filter(i => !i.pricing || i.pricing.totalPrice === undefined);
+    // Check if any items are still calculating or unpriced. Also checks
+    // quoteLineId specifically, not just totalPrice — confirm-order's
+    // backend model requires quoteLineId as a real string per item; a
+    // gap here (found live 2026-08-10) let an item with a defined
+    // totalPrice but no quoteLineId slip past this guard, get pushed into
+    // the order payload with quoteLineId: undefined, and 422 the WHOLE
+    // order with no indication which part was the actual problem.
+    const unpricedItems = currentJob.items.filter(i => !i.pricing || i.pricing.totalPrice === undefined || !i.pricing.quoteLineId);
     if (unpricedItems.length > 0) {
       toast({
         title: 'Cannot place order yet',
-        description: 'Please wait for all parts to be calculated.',
+        description: `Please wait for all parts to finish pricing${unpricedItems.length <= 3 ? ` (${unpricedItems.map((i) => i.file.name).join(', ')})` : ''}.`,
         variant: 'destructive',
       });
       return;
@@ -930,8 +936,21 @@ export default function CustomerHomePage() {
         return;
       }
 
-      // Wait until materials are loaded from the backend before trying to reconstruct the job
-      if (materials.length === 0) {
+      // Wait until a real fetchConfigurations() round-trip has resolved
+      // this session — NOT just materials.length > 0, which the
+      // zustand `persist` middleware satisfies immediately on page load
+      // from a possibly-stale localStorage snapshot. Reconstructing
+      // against stale materials (e.g. right after a material was
+      // renamed/re-priced in another session) can bake a wrong-but-
+      // plausible materialId into this project's config permanently,
+      // since this effect never re-runs once currentJob.id is set (see
+      // the early-return above). Found live 2026-08-10: a resumed
+      // project's background price-refresh 400'd against the live
+      // backend using exactly this stale-data path. Confirmed by
+      // replaying the DB's real persisted config for the flagged item
+      // against the live backend directly — it succeeds cleanly, so the
+      // mismatch was a client-side staleness race, not a backend issue.
+      if (!configsLoaded) {
         return;
       }
 
@@ -1004,7 +1023,21 @@ export default function CustomerHomePage() {
               dfm,
             },
             config: {
-              materialId: mat?.id || (materials[0]?.id || '1'),
+              // Was `mat?.id || (materials[0]?.id || '1')` — if this
+              // project's saved materialName no longer matches any real
+              // material, that silently substituted an ARBITRARY material
+              // (whichever the admin materials array happened to return
+              // first) instead of leaving the item honestly "needs a
+              // material." Found live 2026-08-10 as the real root cause of
+              // an intermittent, hard-to-pin-down pricing 400/mispricing
+              // bug (same anti-pattern also existed in InlinePartCard.tsx's
+              // wizard, fixed in the same pass — see its processMaterials
+              // comment for the full mechanism). '1' is the genuine "not a
+              // real material yet" sentinel the rest of this file already
+              // uses (see addFilesToJob) — customerJobStore's
+              // materialIsReal guard correctly skips pricing for it rather
+              // than sending a doomed or wrong-material request.
+              materialId: mat?.id || '1',
               color: item.color || 'White',
               infillPercent: item.infillPercent ?? 20,
               infillOptionId: null,
@@ -1034,15 +1067,36 @@ export default function CustomerHomePage() {
         }));
 
         // Set the state in job store
+        const dedupedItems = dedupeById(reconstructedItems);
         useCustomerJobStore.setState({
           currentJob: {
             id: activeSessionProjectId,
             status: projData.status || 'configuring',
-            items: dedupeById(reconstructedItems),
+            items: dedupedItems,
             createdAt: new Date(projData.savedAt || new Date()),
             updatedAt: new Date(),
           }
         });
+
+        // A reconstructed item's `pricing` above (line ~1033) is built
+        // straight from ProjectItem's persisted unitPrice/totalPrice — but
+        // ProjectItem has no quoteLineId column at all (it's a lightweight
+        // autosave snapshot for session-resume/lead-routing, not a real
+        // quote record), so this price can look complete on screen while
+        // having nothing usable for checkout. Found live 2026-08-10: a
+        // customer resuming a saved project saw a fully-priced, "Confirm"-
+        // enabled part card that then failed at the project-level Confirm
+        // step because there was no real quoteLineId behind it — correct
+        // per the stricter guard added in that same fix, but a bad
+        // experience requiring a manual "Recalculate" click to notice why.
+        // Silently refresh any such item now, in the background, so a
+        // real quoteLineId is already in place by the time the customer
+        // tries to confirm — same calculation path a manual Recalculate
+        // click would trigger, just proactive instead of reactive.
+        const staleItems = dedupedItems.filter((i) => i.pricing && !i.pricing.quoteLineId && i.file.slicer);
+        for (const item of staleItems) {
+          calculateItemPricing(item.id);
+        }
       };
 
       // 1. If we have the project locally in memory, load it instantly!
@@ -1072,7 +1126,7 @@ export default function CustomerHomePage() {
     };
 
     loadProjectData();
-  }, [activeSessionProjectId, materials]);
+  }, [activeSessionProjectId, materials, configsLoaded]);
 
   // ── Sync job items with projectStore automatically ───────────
   useEffect(() => {

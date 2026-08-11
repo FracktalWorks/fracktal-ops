@@ -1,22 +1,20 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { useAuthStore } from '@/store/authStore';
+import { Link } from 'react-router-dom';
 import { registerAdminUser } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Mail, Lock, ArrowRight, Loader2, Phone, Shield, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
-export default function AdminRegisterPage() {
-  const navigate = useNavigate();
-  const setCredentials = useAuthStore((state) => state.setCredentials);
+const emptyForm = {
+  name: '',
+  email: '',
+  phone: '',
+  password: '',
+  confirm_password: '',
+};
 
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    password: '',
-    confirm_password: '',
-  });
+export default function AdminRegisterPage() {
+  const [formData, setFormData] = useState(emptyForm);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -39,15 +37,21 @@ export default function AdminRegisterPage() {
     setIsLoading(true);
 
     try {
+      // Same as InternalRegister.tsx: this endpoint requires an
+      // already-authenticated admin's token (backend's
+      // require_role(["admin"])) — it's always "an admin creates an
+      // account for someone else," never self-registration. Deliberately
+      // NOT calling setCredentials with the response: it returns the
+      // newly created account's own token, and logging the acting admin
+      // into that fresh session would silently sign them out of their
+      // own account after creating just one teammate. Found live 2026-08-10.
       const data = await registerAdminUser(formData);
-      setCredentials(data.access_token, data.user);
-      
+
       toast({
-        title: 'Registration Successful',
-        description: `Welcome, ${data.user.name}! Your admin account has been created.`,
+        title: 'Admin account created',
+        description: `${data.user.name} (${data.user.email}) can now log in at /admin/login. Share their password with them separately.`,
       });
-      
-      navigate('/dashboard');
+      setFormData(emptyForm);
     } catch (err: any) {
       toast({
         title: 'Registration Failed',

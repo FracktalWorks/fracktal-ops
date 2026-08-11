@@ -30,6 +30,17 @@ let configsFetchPromise: Promise<void> | null = null;
 // ===========================================
 
 interface AdminState {
+  // True only once a real fetchConfigurations() network round-trip has
+  // resolved this session — NOT the same as materials.length > 0, which
+  // the zustand `persist` middleware satisfies immediately on page load
+  // from a possibly-stale localStorage snapshot (e.g. from before a
+  // material was renamed/edited in another session). Consumers that need
+  // to know "is this data actually fresh, not just non-empty" (like
+  // CustomerHomePage's project-reconstruction effect, which bakes a
+  // materialId into a project permanently) should gate on this instead
+  // of materials.length. Found live 2026-08-10.
+  configsLoaded: boolean;
+
   // Fracktal Materials (DB-backed)
   materials: MaterialOption[];
 
@@ -110,6 +121,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
   persist(
     (set) => ({
       // Initial state with defaults
+      configsLoaded: false,
       materials: [],
       genericMaterials: [],
       infillOptions: [],
@@ -465,113 +477,144 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Sync Configurations
       fetchConfigurations: async () => {
         if (configsFetchPromise) return configsFetchPromise;
+        configsFetchPromise = (async () => {
+        // 1. Fetch Materials
+        try {
+          const res = await adminApi.get(`${API_BASE_URL}/admin/materials/`);
+          if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
+            const mapped = res.data.materials.map((m: any) => ({
+              id: m.id,
+              name: m.name,
+              colors: m.colors || [],
+              pricePerGram: m.pricePerGram,
+              description: m.description || undefined,
+              density: m.density || undefined,
+              family: m.family || 'fdm',
+              marginPercent: m.marginPercent ?? undefined,
+              pricePerArea: m.pricePerArea ?? undefined,
+              startupCostBase: m.startupCostBase ?? undefined,
+              machineCostPerHour: m.machineCostPerHour ?? undefined,
+              // The real apps/slicer-service/apps/dfm material key (e.g.
+              // "cf-nylon") — without this, every real caller fell back to
+              // sending the display name instead, which silently resolves
+              // to PLA physics for any material whose name doesn't happen
+              // to match its key. Found live 2026-08-07.
+              slicerMaterialKey: m.slicerMaterialKey ?? undefined,
+            }));
+            set({ materials: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch materials from backend:", err);
+        }
 
-        configsFetchPromise = Promise.allSettled([
-          // 1. Fetch Materials
-          (async () => {
-            const res = await adminApi.get(`${API_BASE_URL}/admin/materials/`);
-            if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
-              const mapped = res.data.materials.map((m: any) => ({
-                id: m.id,
-                name: m.name,
-                colors: m.colors || [],
-                density: m.density || 1.24,
-                pricePerGram: m.pricePerGram || 3,
-                description: m.description || undefined,
-                isActive: m.isActive ?? true,
-                family: m.family || 'fdm',
-                marginPercent: m.marginPercent ?? undefined,
-                pricePerArea: m.pricePerArea ?? undefined,
-                startupCostBase: m.startupCostBase ?? undefined,
-                machineCostPerHour: m.machineCostPerHour ?? undefined,
-                // The real apps/slicer-service/apps/dfm material key (e.g.
-                // "cf-nylon") — without this, every real caller fell back to
-                // sending the display name instead, which silently resolves
-                // to PLA physics for any material whose name doesn't happen
-                // to match its key. Found live 2026-08-07.
-                slicerMaterialKey: m.slicerMaterialKey ?? undefined,
-              }));
-              set({ materials: mapped });
-            }
-          })().catch(err => console.error("Failed to fetch materials from backend:", err)),
+        // 2. Fetch Machines
+        try {
+          const res = await adminApi.get(`${API_BASE_URL}/admin/machines/`);
+          if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
+            const mapped = res.data.machines.map((m: any) => ({
+              id: m.id,
+              name: m.name,
+              model: m.model,
+              buildVolume: [m.buildVolumeX || 0, m.buildVolumeY || 0, m.buildVolumeZ || 0] as [number, number, number],
+              nozzleDiameter: m.nozzleSizeMm || 0,
+              costPerHour: m.costPerHour || 0,
+              family: m.family || 'fdm',
+              processId: m.processId,
+              isAvailable: m.isAvailable ?? true,
+            }));
+            set({ machines: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch machines from backend:", err);
+        }
 
-          // 2. Fetch Machines
-          (async () => {
-            const res = await adminApi.get(`${API_BASE_URL}/admin/machines/`);
-            if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
-              const mapped = res.data.machines.map((m: any) => ({
-                id: m.id,
-                name: m.name,
-                model: m.model,
-                buildVolume: [m.buildVolumeX || 0, m.buildVolumeY || 0, m.buildVolumeZ || 0] as [number, number, number],
-                nozzleDiameter: m.nozzleSizeMm || 0,
-                costPerHour: m.costPerHour || 0,
-                family: m.family || 'fdm',
-                processId: m.processId,
-                isAvailable: m.isAvailable ?? true,
-              }));
-              set({ machines: mapped });
-            }
-          })().catch(err => console.error("Failed to fetch machines from backend:", err)),
+        // 3. Fetch Processes
+        try {
+          const res = await adminApi.get(`${API_BASE_URL}/admin/processes/`);
+          if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
+            const mapped = res.data.processes.map((pr: any) => ({
+              id: pr.id,
+              name: pr.name,
+              description: pr.description || undefined,
+              family: pr.family || 'fdm',
+              baseMultiplier: pr.multiplier || 1.0,
+              isActive: pr.isActive ?? true,
+            }));
+            set({ processes: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch processes from backend:", err);
+        }
 
-          // 3. Fetch Processes
-          (async () => {
-            const res = await adminApi.get(`${API_BASE_URL}/admin/processes/`);
-            if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
-              const mapped = res.data.processes.map((pr: any) => ({
-                id: pr.id,
-                name: pr.name,
-                description: pr.description || undefined,
-                family: pr.family || 'fdm',
-                baseMultiplier: pr.multiplier || 1.0,
-                isActive: pr.isActive ?? true,
-              }));
-              set({ processes: mapped });
-            }
-          })().catch(err => console.error("Failed to fetch processes from backend:", err)),
-
-          // Fetch Machine Materials
-          (async () => {
+        // Fetch Machine Materials — engine_config.py's entire router is
+        // gated to role==="admin" (real internal pricing economics), and
+        // this state is only ever read by the admin-only
+        // AdminMachineMaterials.tsx page. But fetchConfigurations() itself
+        // runs unconditionally for every visitor (App.tsx's root mount
+        // effect), including anonymous customers — who would 401 on this
+        // exact call every single page load. Skip it entirely for anyone
+        // who isn't a logged-in admin instead of sending a doomed request.
+        // Found live 2026-08-10 (console noise, not a security gap — the
+        // backend was already correctly rejecting it).
+        if (useAuthStore.getState().user?.role === 'admin') {
+          try {
             const res = await adminApi.get(`${API_BASE_URL}/admin/engine/machine-materials/`);
             if (res.data && Array.isArray(res.data.machineMaterials)) {
               set({ machineMaterials: res.data.machineMaterials });
             }
-          })().catch(err => console.error("Failed to fetch machine materials from backend:", err)),
+          } catch (err) {
+            console.error("Failed to fetch machine materials from backend:", err);
+          }
+        }
 
-          // 4. Fetch Infill Options (public endpoint — no auth needed)
-          (async () => {
-            const res = await adminApi.get(`${API_BASE_URL}/infill/`);
-            if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
-              const mapped = res.data.infillOptions.map((o: any) => ({
-                id: o.id,
-                name: o.label,
-                percent: o.percent,
-                description: o.description || undefined,
-              }));
-              set({ infillOptions: mapped });
-            }
-          })().catch(err => console.error("Failed to fetch infill options from backend:", err)),
+        // 4. Fetch Infill Options (public endpoint — no auth needed)
+        try {
+          const res = await adminApi.get(`${API_BASE_URL}/infill/`);
+          if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
+            const mapped = res.data.infillOptions.map((o: any) => ({
+              id: o.id,
+              name: o.label,
+              percent: o.percent,
+              description: o.description || undefined,
+            }));
+            set({ infillOptions: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch infill options from backend:", err);
+        }
 
-          // 5. Fetch Precision Levels (public endpoint — no auth needed)
-          (async () => {
-            const res = await adminApi.get(`${API_BASE_URL}/precision/`);
-            if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
-              const mapped = res.data.precisionLevels.map((o: any) => ({
-                id: o.id,
-                name: o.label,
-                layerHeight: o.layerHeightMm,
-                description: o.description || undefined,
-              }));
-              set({ precisionOptions: mapped });
-            }
-          })().catch(err => console.error("Failed to fetch precision levels from backend:", err))
-        ]).then(() => {});
-
+        // 5. Fetch Precision Levels (public endpoint — no auth needed)
+        try {
+          const res = await adminApi.get(`${API_BASE_URL}/precision/`);
+          if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
+            const mapped = res.data.precisionLevels.map((o: any) => ({
+              id: o.id,
+              name: o.label,
+              layerHeight: o.layerHeightMm,
+              description: o.description || undefined,
+            }));
+            set({ precisionOptions: mapped });
+          }
+        } catch (err) {
+          console.error("Failed to fetch precision levels from backend:", err);
+        }
+        set({ configsLoaded: true });
+        })();
         return configsFetchPromise;
       },
     }),
     {
       name: 'fracktal-admin-store',
+      // configsLoaded must NOT survive a page reload via the persisted
+      // snapshot — it exists specifically to distinguish "fresh fetch
+      // resolved this session" from "materials array happens to be
+      // non-empty" (which persisted state satisfies immediately, before
+      // the real fetch even starts). Excluding it from the persisted
+      // blob means it always rehydrates back to its initial `false`.
+      partialize: (state) => {
+        const { configsLoaded, ...rest } = state;
+        return rest;
+      },
     }
   )
 );

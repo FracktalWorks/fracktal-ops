@@ -64,6 +64,7 @@ model Process {
   processParameters     ProcessParameter[]
   dfmRules              DfmRule[]
   postProcessingCharges PostProcessingCharge[]
+  parameterSets         ParameterSet[]
 
   @@map("processes")
 }
@@ -285,6 +286,7 @@ model User {
   customer     Customer?
   orders       Order[]
   projects     Project[]
+  engineConfigAudits EngineConfigAudit[]
 
   @@map("users")
 }
@@ -651,4 +653,49 @@ model SliceCache {
   createdAt DateTime @default(now())
 
   @@map("slice_cache")
+}
+
+// TEAM-TASKS.md's Sandhanam item 0 ("ParameterSet schema — adopt the
+// already-spec'd design", PRICING-ENGINE-SPEC.md §4.2): PrecisionOption/
+// InfillOption are flat, global tables shared across every process family —
+// every technology (FDM, SLA, SLS, DMLS...) is forced onto one FDM-shaped
+// precision/infill list. ParameterSet is the real per-process quality-tier
+// table (layer height/speed/wall-count/multiplier), scoped per Process.
+// Additive only — no existing FDM rows/behavior touched by this model
+// existing; nothing reads from it yet (wiring it into pricing_engine.py's
+// resolution chain is separate follow-up work, not part of adding the
+// table itself).
+model ParameterSet {
+  id            String   @id @default(uuid()) @db.Uuid
+  processId     String   @db.Uuid
+  process       Process  @relation(fields: [processId], references: [id])
+  label         String // e.g. "Normal", "High", "Ultra"
+  layerHeightMm Float
+  speedMmS      Float?
+  wallCount     Int
+  multiplier    Float    @default(1.0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([processId, label])
+  @@map("parameter_sets")
+}
+
+// CLAUDE.md's reconciliation note: "non-negotiable once more than one
+// person can change pricing" — EngineSetting.updatedAt exists but records
+// no actor or before/after value. userId is nullable (System/seed-script
+// changes have no acting user); idempotencyKey lets a retried write from
+// the same client action de-dupe into one audit row instead of two.
+model EngineConfigAudit {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String?  @db.Uuid
+  user           User?    @relation(fields: [userId], references: [id])
+  action         String // e.g. "apply" or "update"
+  reason         String?
+  changes        Json // [{scope, key, oldValue, newValue}, ...]
+  idempotencyKey String?  @unique @db.Uuid
+  createdAt      DateTime @default(now())
+
+  @@map("engine_config_audits")
 }

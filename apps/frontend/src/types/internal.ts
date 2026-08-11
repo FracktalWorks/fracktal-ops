@@ -44,6 +44,15 @@ export interface InternalPricing {
   };
   margin_price: number;
   marginPercent: number;
+  /** Which real machine this price/slice is actually based on — staff-only
+   *  data the backend only sends to an authenticated internal/admin caller,
+   *  which the internal quote builder always is. Not previously captured
+   *  from calculatePrice()'s response at all. */
+  resolvedMachine?: {
+    id: string;
+    name: string;
+    buildVolumeMm: [number, number, number];
+  } | null;
 }
 
 // Slicer output — same shape as the customer portal's SlicerData (both are

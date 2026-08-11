@@ -15,8 +15,11 @@ export interface PricingBreakdown {
   machineTime_price: number;
   support_cost: number;
   post_processing_cost: number;
-  margin_price: number;
-  marginPercent: number;
+  /** Staff-only (internal/admin JWT) — the backend sends null to any
+   *  customer/guest/anonymous caller, regardless of what a component
+   *  chooses to render, since margin is the shop's own markup. */
+  margin_price: number | null;
+  marginPercent: number | null;
   unit_price: number;
   total_price: number;
   shipping_price: number;
@@ -33,12 +36,13 @@ export interface PricingBreakdown {
   totalCharges?: number;
   /** Which real machine this price is actually based on (auto-selected by
    *  build-volume fit + material temperature compatibility, or an
-   *  explicit pick from the internal quote builder). */
+   *  explicit pick from the internal quote builder). Staff-only, same as
+   *  margin above — null for any customer/guest/anonymous caller. */
   resolvedMachine?: {
     id: string;
     name: string;
     buildVolumeMm: [number, number, number];
-  };
+  } | null;
 }
 
 /** Shape returned by the slicer-service /analyze endpoint */

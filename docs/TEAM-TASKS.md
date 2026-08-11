@@ -218,6 +218,24 @@ configuration** anywhere for the built frontend's static assets.
   (the same one `analysis_cache.py` already optimizes for on the DFM
   side) has an equivalent cheap win on the slicer side beyond what
   `SliceCache`'s exact-match key already covers.
+- [ ] **Async job queue for slicing** · **unassigned, watch-and-raise.**
+  Found 2026-08-10: every slice this session ran synchronously inside the
+  HTTP request — a modest test file took 20-30+ seconds end to end,
+  blocking the FastAPI worker handling it for the full duration. Not
+  urgent at current traffic, but the concrete trigger to watch for:
+  concurrent uploads becoming common, or slices regularly exceeding
+  ~10-15s. Cheapest first step needs no new infrastructure — FastAPI
+  `BackgroundTasks` + a poll endpoint; a real queue (Redis + RQ/Celery)
+  is the right long-term shape once volume justifies the operational
+  cost.
+- [ ] **Confirm whether Railway is actually sleeping the backend on
+  idle** · **Sandhanam**, fold into the existing Railway env-hardening
+  item above. Raised by Pavan 2026-08-10 — not independently verified
+  this session (needs the actual dashboard/plan checked, not guessed).
+  If real: either disable it / move to an always-on tier if traffic
+  justifies it, or add a cheap external uptime ping (hit `/health` every
+  few minutes) as a low-effort mitigation that doesn't require a plan
+  change.
 
 ---
 
@@ -262,6 +280,36 @@ queued behind it, not dropped.
   devices.
 - [ ] **P1-5 · Notifications** 🔒 · **unstaffed.** BE, ~4d. No
   transactional email at all — no order confirmation, no lead alert.
+- [ ] **Send-to-production email handoff — new, not previously tracked,
+  confirmed absent from every architecture doc (not just unbuilt).**
+  Found via a live workflow test 2026-08-10, then explicitly checked
+  against every doc under `docs/` (`grep -i "hand-off"` across all of
+  them): the docs *do* describe a "human hand-off" — but it's a
+  *customer*-facing one, routing a customer whose part failed DFM or is
+  low-confidence to chat/call/email support (`ROADMAP.md` P2-9,
+  `PRICING-ENGINE-SPEC.md` §6.4, `contracts/orders.md`'s
+  `POST /projects/:id/request-help`). Nothing anywhere describes
+  *internal staff* sending a job's STL + config to Fracktory's actual
+  production side. This isn't unimplemented spec — it's a real
+  operational need nobody has designed yet. Needs product scoping from
+  Pavan (who receives it, what details, is it really email or a
+  different mechanism — e.g. a shared drive/folder, a printer-queue
+  system) before this is even a sized ticket. Bundle the scoping
+  conversation with P1-5 above, since both need the same underlying
+  email-sending capability built first regardless of the answer.
+- [ ] **Disconnected quote lines — structural finding, needs a decision**
+  · unassigned. Every call to `/pricing/calculate` creates a brand-new
+  `QuoteLineItem`, never updates an existing one — confirmed live
+  2026-08-10: a customer's own checkout and an internal reanalysis of the
+  identical file produced two unrelated quote-line rows, and "accepting"
+  a quote via `PATCH /quotes/{id}/status` has no relationship to whether
+  an order already exists for that same part. There's no "quote accepted
+  → order automatically created" pipeline, unlike what the older written
+  `docs/contracts/orders.md` describes. Whether this needs fixing (e.g. a
+  real edit-in-place quote flow) or is fine as-is (the direct
+  configure→price→checkout path already works standalone) is a product
+  question, not obviously a bug — flagging for a deliberate call rather
+  than assuming either way.
 
 ---
 
@@ -349,6 +397,29 @@ close.
 
 ## 👤 Sandhanam (@SandhanamK) — pending
 
+0. [x] **`ParameterSet` schema — done 2026-08-11.** Both `ParameterSet`
+   and `EngineConfigAudit` are live in `schema.prisma` and the database.
+   Found while reviewing PR #126 (`fra-ops`): the tables already existed
+   in the shared dev DB, byte-identical to the intended design, from
+   somewhere in that branch's history — just never committed. Reconciled
+   git to match reality (`prisma migrate resolve --applied`) instead of
+   re-running the DDL. Nothing reads/writes either table yet — wiring
+   `ParameterSet` into `pricing_engine.py`'s resolution chain, and
+   `EngineConfigAudit` into `engine_config.py`'s write endpoints, is
+   still open, unassigned follow-up.
+0.5. [ ] **Payment history schema — status upgraded from "not started" to
+   "started, undocumented, needs reconciling."** Found 2026-08-11 while
+   reviewing PR #126: the live dev DB already has a `payments` table, a
+   `PaymentStatus` enum, and integer-paise money columns on
+   `orders`/`order_items`/`project_items`/`projects`/`quote_line_items`
+   — matching this item's own already-designed shape — but **none of it
+   exists in git, on any of this repo's 43 branches** (checked). `payments`
+   has 0 rows; `orders.totalAmountPaise` is null/zero on all 10 real
+   orders — unused scaffolding, not live data, so nothing is at risk, but
+   nobody else can currently reproduce this schema from a clean clone.
+   Needs Sandhanam (or whoever started this) to either finish and commit
+   it properly, or confirm it's abandoned so it can be rolled back —
+   Pavan to check in directly. Left untouched pending that call.
 1. [ ] **Check in on the `backend` branch** (E1.3). ~10-minute
    conversation: ask that branch's author whether its
    `pricing_configurations` table is still relevant now that `Machine`/
@@ -393,8 +464,8 @@ close.
    (Railway hardening, deploy-architecture review, CI gate, submodule
    pin discipline).
 8. [ ] **Caching & performance** — see dedicated section above
-  (`SliceCache` hit-rate measurement, CDN/`Cache-Control`, Redis-if-scaled
-  decision).
+   (`SliceCache` hit-rate measurement, CDN/`Cache-Control`, Redis-if-scaled
+   decision).
 9. [ ] **Admin console functional testing** — see Testing section above.
 
 ---
