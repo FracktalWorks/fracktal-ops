@@ -398,3 +398,35 @@ export const analyzeDFM = async (
   });
   return response.data;
 };
+
+// ── Reference Data APIs (React Query endpoints) ────────────────────────────
+
+export const fetchMaterialsApi = async () => {
+  const response = await apiClient.get('/admin/materials/');
+  return response.data;
+};
+
+export const fetchMachinesApi = async () => {
+  const response = await apiClient.get('/admin/machines/');
+  return response.data;
+};
+
+export const fetchProcessesApi = async () => {
+  const response = await apiClient.get('/admin/processes/');
+  return response.data;
+};
+
+export const fetchInfillOptionsApi = async () => {
+  const response = await apiClient.get('/infill/');
+  return response.data;
+};
+
+export const fetchPrecisionLevelsApi = async () => {
+  const response = await apiClient.get('/precision/');
+  return response.data;
+};
+
+export const fetchMachineMaterialsApi = async () => {
+  const response = await apiClient.get('/admin/engine/machine-materials/');
+  return response.data;
+};

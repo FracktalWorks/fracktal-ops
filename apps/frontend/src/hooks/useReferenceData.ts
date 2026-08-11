@@ -1,0 +1,206 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  fetchMaterialsApi,
+  fetchMachinesApi,
+  fetchProcessesApi,
+  fetchInfillOptionsApi,
+  fetchPrecisionLevelsApi,
+  fetchMachineMaterialsApi,
+} from '@/lib/api';
+import { useAuthStore } from '@/store/authStore';
+import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
+import type { MachineOption, ProcessOption, MachineMaterial } from '@/types/internal';
+
+// ── Query Keys ─────────────────────────────────────────────────────────────
+export const QUERY_KEYS = {
+  materials: ['referenceData', 'materials'] as const,
+  machines: ['referenceData', 'machines'] as const,
+  processes: ['referenceData', 'processes'] as const,
+  infillOptions: ['referenceData', 'infillOptions'] as const,
+  precisionOptions: ['referenceData', 'precisionOptions'] as const,
+  machineMaterials: ['referenceData', 'machineMaterials'] as const,
+};
+
+const DEFAULT_STALE_TIME = 5 * 60 * 1000; // 5 minutes
+
+// ── Materials Hook ─────────────────────────────────────────────────────────
+export function useMaterialsQuery() {
+  return useQuery({
+    queryKey: QUERY_KEYS.materials,
+    queryFn: async () => {
+      const data = await fetchMaterialsApi();
+      if (!data || !Array.isArray(data.materials)) return [];
+      return data.materials.map((m: any): MaterialOption => ({
+        id: m.id,
+        name: m.name,
+        colors: m.colors || [],
+        pricePerGram: m.pricePerGram,
+        description: m.description || undefined,
+        density: m.density || undefined,
+        family: m.family || 'fdm',
+        marginPercent: m.marginPercent ?? undefined,
+        pricePerArea: m.pricePerArea ?? undefined,
+        startupCostBase: m.startupCostBase ?? undefined,
+        machineCostPerHour: m.machineCostPerHour ?? undefined,
+        slicerMaterialKey: m.slicerMaterialKey ?? undefined,
+      }));
+    },
+    staleTime: DEFAULT_STALE_TIME,
+  });
+}
+
+// ── Machines Hook ──────────────────────────────────────────────────────────
+export function useMachinesQuery() {
+  return useQuery({
+    queryKey: QUERY_KEYS.machines,
+    queryFn: async () => {
+      const data = await fetchMachinesApi();
+      if (!data || !Array.isArray(data.machines)) return [];
+      return data.machines.map((m: any): MachineOption => ({
+        id: m.id,
+        name: m.name,
+        model: m.model,
+        buildVolume: [m.buildVolumeX || 0, m.buildVolumeY || 0, m.buildVolumeZ || 0] as [number, number, number],
+        nozzleDiameter: m.nozzleSizeMm || 0,
+        costPerHour: m.costPerHour || 0,
+        family: m.family || 'fdm',
+        processId: m.processId,
+        isAvailable: m.isAvailable ?? true,
+      }));
+    },
+    staleTime: DEFAULT_STALE_TIME,
+  });
+}
+
+// ── Processes Hook ─────────────────────────────────────────────────────────
+export function useProcessesQuery() {
+  return useQuery({
+    queryKey: QUERY_KEYS.processes,
+    queryFn: async () => {
+      const data = await fetchProcessesApi();
+      if (!data || !Array.isArray(data.processes)) return [];
+      return data.processes.map((pr: any): ProcessOption => ({
+        id: pr.id,
+        name: pr.name,
+        description: pr.description || undefined,
+        family: pr.family || 'fdm',
+        baseMultiplier: pr.multiplier || 1.0,
+        isActive: pr.isActive ?? true,
+      }));
+    },
+    staleTime: DEFAULT_STALE_TIME,
+  });
+}
+
+// ── Infill Options Hook ───────────────────────────────────────────────────
+export function useInfillOptionsQuery() {
+  return useQuery({
+    queryKey: QUERY_KEYS.infillOptions,
+    queryFn: async () => {
+      const data = await fetchInfillOptionsApi();
+      if (!data || !Array.isArray(data.infillOptions)) return [];
+      return data.infillOptions.map((o: any): InfillOption => ({
+        id: o.id,
+        name: o.label,
+        percent: o.percent,
+        description: o.description || undefined,
+      }));
+    },
+    staleTime: DEFAULT_STALE_TIME,
+  });
+}
+
+// ── Precision Levels Hook ─────────────────────────────────────────────────
+export function usePrecisionOptionsQuery() {
+  return useQuery({
+    queryKey: QUERY_KEYS.precisionOptions,
+    queryFn: async () => {
+      const data = await fetchPrecisionLevelsApi();
+      if (!data || !Array.isArray(data.precisionLevels)) return [];
+      return data.precisionLevels.map((o: any): PrecisionOption => ({
+        id: o.id,
+        name: o.label,
+        layerHeight: o.layerHeightMm,
+        description: o.description || undefined,
+      }));
+    },
+    staleTime: DEFAULT_STALE_TIME,
+  });
+}
+
+// ── Machine Materials Overrides Hook (Admin Only) ─────────────────────────
+export function useMachineMaterialsQuery() {
+  const user = useAuthStore((state) => state.user);
+  const isAdmin = user?.role === 'admin';
+
+  return useQuery({
+    queryKey: QUERY_KEYS.machineMaterials,
+    queryFn: async () => {
+      const data = await fetchMachineMaterialsApi();
+      if (!data || !Array.isArray(data.machineMaterials)) return [];
+      return data.machineMaterials as MachineMaterial[];
+    },
+    enabled: isAdmin,
+    staleTime: DEFAULT_STALE_TIME,
+  });
+}
+
+// ── Composite Hook for All Reference Data ────────────────────────────────
+export function useAllReferenceData() {
+  const materialsQuery = useMaterialsQuery();
+  const machinesQuery = useMachinesQuery();
+  const processesQuery = useProcessesQuery();
+  const infillOptionsQuery = useInfillOptionsQuery();
+  const precisionOptionsQuery = usePrecisionOptionsQuery();
+  const machineMaterialsQuery = useMachineMaterialsQuery();
+
+  const isLoading =
+    materialsQuery.isLoading ||
+    machinesQuery.isLoading ||
+    processesQuery.isLoading ||
+    infillOptionsQuery.isLoading ||
+    precisionOptionsQuery.isLoading;
+
+  const isError =
+    materialsQuery.isError ||
+    machinesQuery.isError ||
+    processesQuery.isError ||
+    infillOptionsQuery.isError ||
+    precisionOptionsQuery.isError;
+
+  return {
+    materials: materialsQuery.data || [],
+    machines: machinesQuery.data || [],
+    processes: processesQuery.data || [],
+    infillOptions: infillOptionsQuery.data || [],
+    precisionOptions: precisionOptionsQuery.data || [],
+    machineMaterials: machineMaterialsQuery.data || [],
+    isLoading,
+    isError,
+    refetchAll: async () => {
+      await Promise.all([
+        materialsQuery.refetch(),
+        machinesQuery.refetch(),
+        processesQuery.refetch(),
+        infillOptionsQuery.refetch(),
+        precisionOptionsQuery.refetch(),
+        machineMaterialsQuery.refetch(),
+      ]);
+    },
+  };
+}
+
+// ── Invalidation Helper Hook ──────────────────────────────────────────────
+export function useInvalidateReferenceData() {
+  const queryClient = useQueryClient();
+
+  return {
+    invalidateMaterials: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials }),
+    invalidateMachines: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines }),
+    invalidateProcesses: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes }),
+    invalidateInfill: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions }),
+    invalidatePrecision: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions }),
+    invalidateMachineMaterials: () => queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machineMaterials }),
+    invalidateAll: () => queryClient.invalidateQueries({ queryKey: ['referenceData'] }),
+  };
+}
