@@ -98,6 +98,21 @@ model EngineSetting {
   @@map("engine_settings")
 }
 
+// String-valued sibling to EngineSetting (which is Float-only, e.g.
+// "default_margin_percent") — for admin-editable config that isn't a
+// number, starting with the send-to-production handoff's recipient
+// address. Same key/value/description/admin-CRUD shape, deliberately
+// minimal (no min/max — doesn't apply to strings).
+model AppSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique // e.g. "production_handoff_email"
+  value       String
+  description String
+  updatedAt   DateTime @updatedAt
+
+  @@map("app_settings")
+}
+
 model ProcessParameter {
   id            String         @id @default(uuid()) @db.Uuid
   // null = applies to every family (was previously represented by an
@@ -372,6 +387,12 @@ model Order {
   estimatedDelivery DateTime?
   trackingNumber    String?
   notes             String?
+  // Set once internal staff hits "Send to Production" — the previously-
+  // undesigned handoff (TEAM-TASKS.md: "nothing anywhere describes
+  // internal staff sending a job's STL + config to Fracktory's actual
+  // production side"). Null = not sent yet; lets the UI show real state
+  // and stops a double-send from staff clicking twice.
+  sentToProductionAt DateTime?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
   projectId         String?         @db.Uuid
