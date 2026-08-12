@@ -381,6 +381,29 @@ async def calculate_price_endpoint(
                 "multiplier": prec_match.multiplier,
                 "layerHeightMm": prec_match.layerHeightMm,
             }
+        # A ParameterSet scoped to this specific resolved process wins over
+        # the flat, technology-agnostic PrecisionOption above when both
+        # exist for the same label — real per-process quality tiers
+        # (docs/PRICING-ENGINE-SPEC.md) instead of one global precision list
+        # shared across every process. Falls back to the flat match above
+        # (or None) when no ParameterSet has been configured for this
+        # process yet, so this is additive, not a behavior change for any
+        # process without one.
+        if resolved_process and resolved_process.get("id"):
+            param_sets = await db.parameterset.find_many(
+                where={"processId": resolved_process["id"], "isActive": True}
+            )
+            ps_match = next(
+                (p for p in param_sets if p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
+                None,
+            )
+            if ps_match:
+                resolved_precision = {
+                    "id": ps_match.id,
+                    "label": ps_match.label,
+                    "multiplier": ps_match.multiplier,
+                    "layerHeightMm": ps_match.layerHeightMm,
+                }
 
     # 2. Run Slicer — the ONE real slice for this quote (single-slice
     # architecture: this response's geometry/slicer stats are also returned

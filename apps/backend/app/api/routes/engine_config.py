@@ -32,6 +32,24 @@ from prisma.types import (
 router = APIRouter(dependencies=[Depends(require_role(["admin"]))])
 
 
+# ── Audit trail ──────────────────────────────────────────────────────────────
+# Every write below now also records who changed what, from what, to what —
+# closes the gap docs/contracts/admin-config.md §7 calls "non-negotiable once
+# more than one person can change pricing": EngineSetting.updatedAt existed
+# but recorded no actor or before/after value. The EngineConfigAudit table
+# itself has existed since 2026-08-11 (found already-applied on the shared
+# dev DB while reviewing PR #126) but nothing wrote to it until now.
+async def _write_audit(user_id: Optional[str], action: str, changes: list[dict]):
+    if not changes:
+        return
+    from prisma import Json
+    await db.engineconfigaudit.create(data=cast(Any, {
+        "userId": user_id,
+        "action": action,
+        "changes": Json(changes),
+    }))
+
+
 # ── Schemas ──────────────────────────────────────────────────────────────────
 
 class ValueUpdate(BaseModel):
@@ -152,13 +170,16 @@ async def list_settings():
 
 
 @router.patch("/settings/{key}")
-async def update_setting(key: str, body: ValueUpdate):
+async def update_setting(key: str, body: ValueUpdate, current_user: dict = Depends(require_role(["admin"]))):
     row = await db.enginesetting.find_unique(where={"key": key})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown setting '{key}'")
     _check_range(body.value, row.minValue, row.maxValue, key)
     updated = await db.enginesetting.update(where={"key": key}, data={"value": body.value})
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "update", [
+        {"scope": "EngineSetting", "key": key, "oldValue": row.value, "newValue": body.value},
+    ])
     return {"setting": updated}
 
 
@@ -191,7 +212,7 @@ async def _assert_no_duplicate_parameter(process_family: Optional[ProcessFamily]
 
 
 @router.post("/process-parameters", status_code=status.HTTP_201_CREATED)
-async def create_process_parameter(body: ProcessParameterCreate):
+async def create_process_parameter(body: ProcessParameterCreate, current_user: dict = Depends(require_role(["admin"]))):
     family = await _resolve_process_family(body.processId, body.processFamily)
     _require_finite(body.value, body.key)
     if body.minValue is not None:
@@ -203,17 +224,23 @@ async def create_process_parameter(body: ProcessParameterCreate):
     data["processFamily"] = family
     created = await db.processparameter.create(data=data) # type: ignore
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "create", [
+        {"scope": "ProcessParameter", "key": f"{family}.{body.key}", "oldValue": None, "newValue": body.value},
+    ])
     return {"parameter": created}
 
 
 @router.patch("/process-parameters/{param_id}")
-async def update_process_parameter(param_id: str, body: ValueUpdate):
+async def update_process_parameter(param_id: str, body: ValueUpdate, current_user: dict = Depends(require_role(["admin"]))):
     row = await db.processparameter.find_unique(where={"id": param_id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter not found")
     _check_range(body.value, row.minValue, row.maxValue, f"{row.processFamily}.{row.key}")
     updated = await db.processparameter.update(where={"id": param_id}, data={"value": body.value})
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "update", [
+        {"scope": "ProcessParameter", "key": f"{row.processFamily}.{row.key}", "oldValue": row.value, "newValue": body.value},
+    ])
     return {"parameter": updated}
 
 
@@ -245,7 +272,7 @@ async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], pro
 
 
 @router.post("/dfm-rules", status_code=status.HTTP_201_CREATED)
-async def create_dfm_rule(body: DfmRuleCreate):
+async def create_dfm_rule(body: DfmRuleCreate, current_user: dict = Depends(require_role(["admin"]))):
     if body.action not in _VALID_ACTIONS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"action must be one of {sorted(_VALID_ACTIONS)}")
     if body.severity not in _VALID_SEVERITIES:
@@ -269,11 +296,14 @@ async def create_dfm_rule(body: DfmRuleCreate):
         include={"material": True},
     )
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "create", [
+        {"scope": "DfmRule", "key": f"{family}.{body.check}", "oldValue": None, "newValue": {"action": body.action, "threshold": body.threshold}},
+    ])
     return {"rule": created}
 
 
 @router.patch("/dfm-rules/{rule_id}")
-async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
+async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate, current_user: dict = Depends(require_role(["admin"]))):
     row = await db.dfmrule.find_unique(where={"id": rule_id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Rule not found")
@@ -297,6 +327,10 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate):
         await _assert_no_duplicate_rule(row.processFamily, row.processId, row.check, data["materialId"], exclude_id=rule_id)
     updated = await db.dfmrule.update(where={"id": rule_id}, data=typing.cast(typing.Any, data), include={"material": True})
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "update", [
+        {"scope": "DfmRule", "key": f"{row.processFamily}.{row.check}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
+        for field, new_value in data.items()
+    ])
     return {"rule": updated}
 
 
@@ -314,7 +348,7 @@ _VALID_CHARGE_TYPES = {"flat", "per_seam", "per_cm2", "per_hour"}
 
 
 @router.post("/charges", status_code=status.HTTP_201_CREATED)
-async def create_charge(body: ChargeCreate):
+async def create_charge(body: ChargeCreate, current_user: dict = Depends(require_role(["admin"]))):
     if body.trigger not in _VALID_TRIGGERS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"trigger must be one of {sorted(_VALID_TRIGGERS)}")
     if body.chargeType not in _VALID_CHARGE_TYPES:
@@ -328,11 +362,14 @@ async def create_charge(body: ChargeCreate):
     data["processFamily"] = family
     created = await db.postprocessingcharge.create(data=cast(Any, data))
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "create", [
+        {"scope": "PostProcessingCharge", "key": body.name, "oldValue": None, "newValue": body.amount},
+    ])
     return {"charge": created}
 
 
 @router.patch("/charges/{charge_id}")
-async def update_charge(charge_id: str, body: ChargeUpdate):
+async def update_charge(charge_id: str, body: ChargeUpdate, current_user: dict = Depends(require_role(["admin"]))):
     row = await db.postprocessingcharge.find_unique(where={"id": charge_id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Charge not found")
@@ -346,6 +383,10 @@ async def update_charge(charge_id: str, body: ChargeUpdate):
     import typing
     updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=typing.cast(typing.Any, data))
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "update", [
+        {"scope": "PostProcessingCharge", "key": f"{row.name}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
+        for field, new_value in data.items()
+    ])
     return {"charge": updated}
 
 # ── Machine Material Overrides ───────────────────────────────────────────────
@@ -367,17 +408,20 @@ async def list_machine_materials():
     return {"machineMaterials": [r.model_dump() for r in rows]}
 
 @router.post("/machine-materials", status_code=status.HTTP_201_CREATED)
-async def create_machine_material(body: MachineMaterialCreate):
+async def create_machine_material(body: MachineMaterialCreate, current_user: dict = Depends(require_role(["admin"]))):
     existing = await db.machinematerial.find_first(where={"machineId": body.machineId, "materialId": body.materialId})
     if existing:
         raise HTTPException(status.HTTP_409_CONFLICT, "Mapping already exists for this machine and material.")
     data = body.model_dump(exclude_none=True)
     created = await db.machinematerial.create(data=cast(Any, data), include={"machine": True, "material": True})
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "create", [
+        {"scope": "MachineMaterial", "key": f"{body.machineId}.{body.materialId}", "oldValue": None, "newValue": body.costPerHourOverride},
+    ])
     return {"machineMaterial": created.model_dump()}
 
 @router.patch("/machine-materials/{id}")
-async def update_machine_material(id: str, body: MachineMaterialUpdate):
+async def update_machine_material(id: str, body: MachineMaterialUpdate, current_user: dict = Depends(require_role(["admin"]))):
     row = await db.machinematerial.find_unique(where={"id": id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
@@ -388,16 +432,131 @@ async def update_machine_material(id: str, body: MachineMaterialUpdate):
     if not updated:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found during update")
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "update", [
+        {"scope": "MachineMaterial", "key": f"{row.machineId}.{row.materialId}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
+        for field, new_value in data.items()
+    ])
     return {"machineMaterial": updated.model_dump()}
 
 @router.delete("/machine-materials/{id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_machine_material(id: str):
+async def delete_machine_material(id: str, current_user: dict = Depends(require_role(["admin"]))):
     row = await db.machinematerial.find_unique(where={"id": id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
     await db.machinematerial.delete(where={"id": id})
     engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "delete", [
+        {"scope": "MachineMaterial", "key": f"{row.machineId}.{row.materialId}", "oldValue": row.costPerHourOverride, "newValue": None},
+    ])
     return None
+
+# ── Parameter sets (per-process quality tiers) ────────────────────────────────
+# Closes the gap docs/PRICING-ENGINE-SPEC.md's reconciliation note flagged:
+# today's PrecisionOption is a flat, non-technology-scoped stand-in — one
+# global precision list shared across every process, not real per-process
+# quality tiers. ParameterSet has existed in schema.prisma since 2026-08-11
+# but nothing read or wrote it. See pricing.py's precision-resolution block
+# for the read side (a ParameterSet scoped to the resolved process wins over
+# the flat PrecisionOption fallback when both exist for the same label).
+
+class ParameterSetCreate(BaseModel):
+    processId: str
+    label: str
+    layerHeightMm: float
+    speedMmS: Optional[float] = None
+    wallCount: int
+    multiplier: float = 1.0
+
+
+class ParameterSetUpdate(BaseModel):
+    layerHeightMm: Optional[float] = None
+    speedMmS: Optional[float] = None
+    wallCount: Optional[int] = None
+    multiplier: Optional[float] = None
+    isActive: Optional[bool] = None
+
+
+@router.get("/parameter-sets")
+async def list_parameter_sets(processId: Optional[str] = None):
+    where = {"processId": processId} if processId else {}
+    rows = await db.parameterset.find_many(
+        where=cast(Any, where), order=[{"processId": "asc"}, {"label": "asc"}], include={"process": True} # type: ignore
+    )
+    return {"parameterSets": [r.model_dump() for r in rows]}
+
+
+@router.post("/parameter-sets", status_code=status.HTTP_201_CREATED)
+async def create_parameter_set(body: ParameterSetCreate, current_user: dict = Depends(require_role(["admin"]))):
+    process = await db.process.find_unique(where={"id": body.processId})
+    if not process:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown process '{body.processId}'")
+    _require_finite(body.layerHeightMm, "layerHeightMm")
+    if body.layerHeightMm <= 0:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "layerHeightMm must be > 0")
+    _require_finite(body.multiplier, "multiplier")
+    existing = await db.parameterset.find_first(where={"processId": body.processId, "label": body.label})
+    if existing:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"A parameter set '{body.label}' already exists for process '{process.name}' — edit it instead.",
+        )
+    created = await db.parameterset.create(data=cast(Any, body.model_dump()), include={"process": True})
+    engine_config.invalidate()
+    await _write_audit(current_user.get("id"), "create", [
+        {"scope": "ParameterSet", "key": f"{process.name}.{body.label}", "oldValue": None, "newValue": {"layerHeightMm": body.layerHeightMm, "multiplier": body.multiplier}},
+    ])
+    return {"parameterSet": created.model_dump()}
+
+
+@router.patch("/parameter-sets/{param_set_id}")
+async def update_parameter_set(param_set_id: str, body: ParameterSetUpdate, current_user: dict = Depends(require_role(["admin"]))):
+    row = await db.parameterset.find_unique(where={"id": param_set_id}, include={"process": True})
+    if not row:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found")
+    data = body.model_dump(exclude_unset=True)
+    if not data:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
+    if "layerHeightMm" in data:
+        _require_finite(data["layerHeightMm"], "layerHeightMm")
+        if data["layerHeightMm"] <= 0:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "layerHeightMm must be > 0")
+    if "multiplier" in data:
+        _require_finite(data["multiplier"], "multiplier")
+    updated = await db.parameterset.update(where={"id": param_set_id}, data=cast(Any, data), include={"process": True})
+    engine_config.invalidate()
+    process_name = row.process.name if row.process else row.processId
+    await _write_audit(current_user.get("id"), "update", [
+        {"scope": "ParameterSet", "key": f"{process_name}.{row.label}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
+        for field, new_value in data.items()
+    ])
+    return {"parameterSet": updated.model_dump()}
+
+
+@router.delete("/parameter-sets/{param_set_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_parameter_set(param_set_id: str, current_user: dict = Depends(require_role(["admin"]))):
+    row = await db.parameterset.find_unique(where={"id": param_set_id}, include={"process": True})
+    if not row:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found")
+    await db.parameterset.delete(where={"id": param_set_id})
+    engine_config.invalidate()
+    process_name = row.process.name if row.process else row.processId
+    await _write_audit(current_user.get("id"), "delete", [
+        {"scope": "ParameterSet", "key": f"{process_name}.{row.label}", "oldValue": {"layerHeightMm": row.layerHeightMm, "multiplier": row.multiplier}, "newValue": None},
+    ])
+    return None
+
+
+# ── Audit trail (read) ────────────────────────────────────────────────────────
+
+@router.get("/audit")
+async def list_audit_log(limit: int = 100):
+    rows = await db.engineconfigaudit.find_many(
+        order={"createdAt": "desc"},
+        take=min(limit, 500),
+        include={"user": True},
+    )
+    return {"audit": [r.model_dump() for r in rows]}
+
 
 # ── Back-Test (Task D2) ──────────────────────────────────────────────────────
 
