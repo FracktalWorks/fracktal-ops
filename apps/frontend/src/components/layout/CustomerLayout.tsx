@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useAuthStore } from '@/store/authStore';
+import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/api';
 import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { BrandLogo } from '@/components/layout/BrandLogo';
