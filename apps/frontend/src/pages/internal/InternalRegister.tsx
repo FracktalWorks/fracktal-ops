@@ -4,6 +4,7 @@ import { registerInternalUser } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Mail, Lock, ArrowRight, Loader2, Phone, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { BrandLogo } from '@/components/layout/BrandLogo';
 
 const emptyForm = {
   name: '',
@@ -25,31 +26,28 @@ export default function InternalRegister() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
     if (formData.password !== formData.confirm_password) {
       toast({
-        title: 'Validation Error',
-        description: 'Passwords do not match.',
+        title: 'Error',
+        description: 'Passwords do not match',
         variant: 'destructive',
       });
       return;
     }
 
-    setIsLoading(true);
-
     try {
-      // This endpoint requires an already-authenticated admin's token
-      // (backend's require_role(["admin"])) — it's always "an admin
-      // creates an account for someone else," never self-registration.
-      // Deliberately NOT calling setCredentials with the response here:
-      // it returns the newly created teammate's own token, and logging
-      // the acting admin into that fresh session would silently sign
-      // them out of their own account after creating just one teammate.
-      // Found live 2026-08-10.
-      const data = await registerInternalUser(formData);
+      setIsLoading(true);
+      await registerInternalUser({
+        name: formData.name,
+        email: formData.email,
+        phone: formData.phone || undefined,
+        password: formData.password,
+      });
 
       toast({
-        title: 'Internal account created',
-        description: `${data.user.name} (${data.user.email}) can now log in at /internal/login. Share their password with them separately.`,
+        title: 'Success',
+        description: 'Internal account created successfully. Please log in.',
       });
       setFormData(emptyForm);
     } catch (err: any) {
@@ -65,8 +63,11 @@ export default function InternalRegister() {
 
   return (
     <div className="flex min-h-[calc(100vh-64px)] flex-col justify-center py-12 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <h2 className="mt-6 text-center text-3xl font-bold tracking-tight text-foreground">
+      <div className="sm:mx-auto sm:w-full sm:max-w-md text-center flex flex-col items-center">
+        <div className="flex justify-center mb-2">
+          <BrandLogo className="scale-125" />
+        </div>
+        <h2 className="mt-4 text-center text-3xl font-bold tracking-tight text-foreground">
           Create internal account
         </h2>
         <p className="mt-2 text-center text-sm text-muted-foreground">

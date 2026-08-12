@@ -49,14 +49,11 @@ export default function InternalLoginPage() {
     >
       <div className="w-full max-w-md space-y-8">
         {/* Header */}
-        <div className="text-center">
-          <div className="flex justify-center mb-6">
-            <BrandLogo />
+        <div className="text-center flex flex-col items-center">
+          <div className="flex justify-center mb-2">
+            <BrandLogo className="scale-125" />
           </div>
-          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-xl bg-primary/10">
-            <Shield className="h-8 w-8 text-primary" />
-          </div>
-          <h2 className="mt-6 text-3xl font-bold tracking-tight text-foreground">
+          <h2 className="mt-4 text-3xl font-bold tracking-tight text-foreground">
             Team Login
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">

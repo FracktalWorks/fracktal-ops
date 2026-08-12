@@ -4,6 +4,7 @@ import { registerAdminUser } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Mail, Lock, ArrowRight, Loader2, Phone, Shield, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { BrandLogo } from '@/components/layout/BrandLogo';
 
 const emptyForm = {
   name: '',
@@ -71,12 +72,11 @@ export default function AdminRegisterPage() {
     >
       <div className="w-full max-w-md space-y-8">
         {/* Header */}
-        <div className="text-center">
-          <div className="mx-auto flex h-16 w-16 items-center justify-center">
-            <img src="/fracktal-icon.png" alt="Fracktal" className="h-full w-full object-contain block dark:hidden" />
-            <img src="/fracktal-icon-dark.png" alt="Fracktal" className="h-full w-full object-contain hidden dark:block" />
+        <div className="text-center flex flex-col items-center">
+          <div className="flex justify-center mb-2">
+            <BrandLogo className="scale-125" />
           </div>
-          <h2 className="mt-6 text-3xl font-bold tracking-tight text-foreground">
+          <h2 className="mt-4 text-3xl font-bold tracking-tight text-foreground">
             Create Admin Account
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
