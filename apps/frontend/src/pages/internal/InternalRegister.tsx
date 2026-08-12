@@ -54,8 +54,8 @@ export default function InternalRegister() {
       });
 
       toast({
-        title: 'Internal account created',
-        description: `${data.user.name} (${data.user.email}) can now log in at /internal/login. Share their password with them separately.`,
+        title: 'Success',
+        description: 'Internal account created successfully. Please log in.',
       });
       setFormData(emptyForm);
     } catch (err: any) {

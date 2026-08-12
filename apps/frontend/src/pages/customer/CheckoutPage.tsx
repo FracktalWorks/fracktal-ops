@@ -553,6 +553,10 @@ export default function CheckoutPage() {
         updateProject(currentProject.id, { status: 'ordered' });
       }
 
+      // Clear active session project and current job state so returning to instant quote page starts fresh
+      useProjectStore.getState().setActiveSessionProject(null);
+      useCustomerJobStore.getState().clearJob();
+
       // 5. Place order in local store (for UI / order detail page)
       const order = placeOrderWithCheckout({
         customer,

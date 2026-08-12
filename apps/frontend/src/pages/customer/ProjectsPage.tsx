@@ -52,6 +52,14 @@ function ProjectCard({ project }: { project: SavedProject }) {
 
   const handleEditConfig = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (project.status === 'ordered') {
+      toast({
+        title: 'Project Already Ordered',
+        description: 'This project has already been completed and ordered. View order details in Orders.',
+      });
+      navigate('/orders');
+      return;
+    }
     setActiveSessionProject(project.id);
     navigate('/');
   };
