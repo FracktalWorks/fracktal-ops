@@ -131,6 +131,9 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
       // needs to be read from the persisted config here too, not assumed
       // true, now that the customer can actually turn it off.
       supportEnabled: config.supportEnabled !== false,
+      // Same gap as rotation/supportEnabled above — color was never sent
+      // from this auto-recalculate path either (issue #132).
+      color: config.color,
     },
   });
 

@@ -205,6 +205,8 @@ export interface OrderItem {
   color?: string;
   folderPath?: string;
   processName?: string;
+  infillLabel?: string;
+  precisionLabel?: string;
   jobItem?: {
     id: string;
     color?: string;

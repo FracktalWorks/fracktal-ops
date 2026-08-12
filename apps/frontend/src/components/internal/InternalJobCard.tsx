@@ -279,7 +279,7 @@ export function InternalJobCard({
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500">filament</span>
-                    <span className="text-cyan-400">{item.slicerOutput.filamentGrams}g</span>
+                    <span className="text-cyan-400">{item.slicerOutput.filamentGrams.toFixed(1)}g</span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500">layers</span>

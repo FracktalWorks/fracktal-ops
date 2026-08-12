@@ -62,6 +62,13 @@ class JobConfig(BaseModel):
     rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
     rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
     supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
+    # Was entirely absent from this contract -- the customer's selected
+    # color never reached /pricing/calculate at all, so the QuoteLineItem
+    # (and everything downstream: OrderItem, the internal order view) always
+    # got a hardcoded None regardless of what was actually picked. Found
+    # live via issue #132 (color mismatch between what the customer
+    # confirmed and what internal saw after ordering).
+    color: Optional[str] = Field(default=None, description="Selected color")
 
 
 class DfmMeasurements(BaseModel):
@@ -579,7 +586,7 @@ async def calculate_price_endpoint(
         "laborCost": price_data["break_down"]["post_processing_cost"],
         "laborCostPaise": price_data["break_down"].get("post_processing_cost_paise"),
         "quantity": request.config.quantity,
-        "color": None,
+        "color": request.config.color,
         "materialId": match.id if match else None,
         "processId": str(resolved_process["id"]) if resolved_process else None,
         # machine_match is only set on an explicit machineId; an

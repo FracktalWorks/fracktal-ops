@@ -722,6 +722,11 @@ export function InlinePartCard({
           // toggle added below (Density step) — was hardcoded true with
           // no UI control until now.
           supportEnabled,
+          // Was missing from this call entirely — the customer's selected
+          // color never reached the QuoteLineItem/OrderItem the internal
+          // order view reads, so it always showed up as unset there
+          // regardless of what was actually picked (issue #132).
+          color,
         },
         dfmMeasurements: localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
@@ -1540,7 +1545,7 @@ export function InlinePartCard({
                         <div className="flex items-center gap-2 text-muted-foreground">
                           <Scale className="h-4 w-4 shrink-0 opacity-70" />
                           <span className="font-medium">Mass:</span>
-                          <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicer.filamentGrams}g</span>
+                          <span className="text-foreground font-semibold ml-auto font-mono tracking-tight text-[13px]">{slicer.filamentGrams.toFixed(1)}g</span>
                         </div>
                       </div>
                     </div>
