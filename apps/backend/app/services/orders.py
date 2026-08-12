@@ -85,37 +85,74 @@ async def create_order_from_quote_lines(
 
     tax_amount = round(subtotal * 0.18, 2)
     total_amount = round(subtotal + tax_amount, 2)
-    order_number = f"FW-{int(time.time() * 1000):X}"
 
-    order_data: typing.Any = {
-        "orderNumber": order_number,
-        "status": "confirmed",
-        "deliveryMethod": "pickup",
-        "deliveryCost": 0.0,
-        "deliveryCostPaise": 0,
-        "estimatedDays": 3,
-        "paymentMethod": "bank_transfer",
-        "subtotal": subtotal,
-        "subtotalPaise": to_paise(subtotal),
-        "taxAmount": tax_amount,
-        "taxAmountPaise": to_paise(tax_amount),
-        "totalAmount": total_amount,
-        "totalAmountPaise": to_paise(total_amount),
-        "projectName": project_name,
-    }
+    # A single Project (all its files/parts, confirmed together in the UI
+    # as one customer session) was silently fragmenting into multiple
+    # unrelated Order rows in the internal Orders table -- confirmed live
+    # 2026-08-12 against real data: the same projectId showed up on two
+    # separate orders ("test case"/"test case 2"), because this function
+    # unconditionally created a brand-new Order every single call. If the
+    # customer added more parts to the same project and confirmed again
+    # before checking out, that second confirm produced an entirely
+    # separate order internal had no way to associate with the first.
+    # Fix: reuse the existing still-open ('confirmed', not yet checked
+    # out via /checkout -> 'placed') order for this project instead of
+    # creating a new one. Once an order is 'placed' it's a locked,
+    # in-progress transaction -- a further confirm against the same
+    # project is a genuinely new order, not an edit to a finished one.
+    existing_order = None
     if project_id:
-        proj = await db.project.find_unique(where={"id": project_id})
-        if proj:
-            order_data["projectId"] = project_id
-    if user_id:
-        user_exists = await db.user.find_unique(where={"id": user_id})
-        if user_exists:
-            order_data["userId"] = user_id
-            customer = await db.customer.find_first(where={"userId": user_id})
-            if customer:
-                order_data["customerId"] = customer.id
+        existing_order = await db.order.find_first(
+            where={"projectId": project_id, "status": "confirmed"}
+        )
 
-    order = await db.order.create(data=order_data)
+    if existing_order:
+        new_subtotal = existing_order.subtotal + subtotal
+        new_tax = round(new_subtotal * 0.18, 2)
+        new_total = round(new_subtotal + new_tax, 2)
+        order = await db.order.update(
+            where={"id": existing_order.id},
+            data=typing.cast(typing.Any, {
+                "subtotal": new_subtotal,
+                "subtotalPaise": to_paise(new_subtotal),
+                "taxAmount": new_tax,
+                "taxAmountPaise": to_paise(new_tax),
+                "totalAmount": new_total,
+                "totalAmountPaise": to_paise(new_total),
+            }),
+        )
+        subtotal, tax_amount, total_amount = new_subtotal, new_tax, new_total
+    else:
+        order_number = f"FW-{int(time.time() * 1000):X}"
+        order_data: typing.Any = {
+            "orderNumber": order_number,
+            "status": "confirmed",
+            "deliveryMethod": "pickup",
+            "deliveryCost": 0.0,
+            "deliveryCostPaise": 0,
+            "estimatedDays": 3,
+            "paymentMethod": "bank_transfer",
+            "subtotal": subtotal,
+            "subtotalPaise": to_paise(subtotal),
+            "taxAmount": tax_amount,
+            "taxAmountPaise": to_paise(tax_amount),
+            "totalAmount": total_amount,
+            "totalAmountPaise": to_paise(total_amount),
+            "projectName": project_name,
+        }
+        if project_id:
+            proj = await db.project.find_unique(where={"id": project_id})
+            if proj:
+                order_data["projectId"] = project_id
+        if user_id:
+            user_exists = await db.user.find_unique(where={"id": user_id})
+            if user_exists:
+                order_data["userId"] = user_id
+                customer = await db.customer.find_first(where={"userId": user_id})
+                if customer:
+                    order_data["customerId"] = customer.id
+
+        order = await db.order.create(data=order_data)
     if not order:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Failed to create order")
 
