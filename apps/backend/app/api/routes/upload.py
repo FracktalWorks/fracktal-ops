@@ -17,7 +17,7 @@ router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
 ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
-MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB — must match CustomerHomePage.tsx's client-side cap, or large real STLs (dense scan meshes) pass the frontend check and then silently 400 here
+MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal, matching Supabase's real bucket file_size_limit=50000000 exactly) — must match every other cap: dfm.py, apps/slicer-service, apps/dfm, and every frontend client-side cap. Was 100MB until 2026-08-12; that number was never actually deliverable — the Supabase storage bucket itself has always capped uploads well below it, so anything between 50-100MB passed every app-layer check and then 413'd invisibly at the one layer that actually enforced a limit.
 MAX_FILES_PER_UPLOAD = 50
 
 # The live DFM thresholds — apps/dfm's own /analyze defaults (0.4mm) differ

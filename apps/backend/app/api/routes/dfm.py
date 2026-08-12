@@ -20,7 +20,7 @@ from app.services.dfm_engine import analyze_with_dfm_engine
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
-MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB — must match CustomerHomePage.tsx's client-side cap and upload.py
+MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal, matching Supabase's real bucket cap) — see upload.py's matching constant for why
 
 
 @router.post("/analyze")

@@ -206,7 +206,7 @@ export default function DfmCheckPage() {
       if (err?.response?.status === 429) {
         setError("You've hit the rate limit for this tool — try again in a minute.");
       } else if (err?.response?.status === 413) {
-        setError('File is too large (100MB limit).');
+        setError('File is too large (50MB limit).');
       } else {
         setError(err?.response?.data?.detail || 'Analysis failed. Please try a different file.');
       }
@@ -316,7 +316,7 @@ export default function DfmCheckPage() {
           >
             <UploadCloud className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
             <p className="text-foreground font-medium">Drop an STL file here, or click to browse</p>
-            <p className="text-sm text-muted-foreground mt-1">Max 100MB · STL only</p>
+            <p className="text-sm text-muted-foreground mt-1">Max 50MB · STL only</p>
             <input
               ref={inputRef}
               type="file"

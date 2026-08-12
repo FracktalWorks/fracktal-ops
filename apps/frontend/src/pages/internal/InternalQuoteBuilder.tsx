@@ -28,7 +28,7 @@ import { useSearchParams} from 'react-router-dom';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
-const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB — matches CustomerHomePage.tsx/upload.py/dfm.py/apps/dfm/slicer-service
+const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches CustomerHomePage.tsx/upload.py/dfm.py/apps/dfm/slicer-service, all tied to Supabase's real bucket cap
 
 export default function InternalQuoteBuilder() {
   const navigate = useNavigate();
