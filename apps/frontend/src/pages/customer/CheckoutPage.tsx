@@ -539,7 +539,14 @@ export default function CheckoutPage() {
         { headers: getAuthHeaders() },
       );
       console.log('Order saved to backend:', apiOrder);
-      if (apiOrder?.id) addGuestOrderId(apiOrder.id);
+      // customer.py's checkout response returns "orderId", never "id" — this
+      // read the wrong field, so addGuestOrderId's own !orderId guard
+      // silently no-op'd on every real checkout. The order placed fine
+      // server-side (the "Order Placed!" toast below reads orderNumber,
+      // which WAS correct, masking this), it just never got remembered in
+      // this browser's localStorage, so it could never show up in a guest's
+      // own "My Orders" list. Found live 2026-08-12.
+      if (apiOrder?.orderId) addGuestOrderId(apiOrder.orderId);
 
       // 4. Update local project status to 'ordered' immediately for instant UI feedback
       if (currentProject?.id) {
