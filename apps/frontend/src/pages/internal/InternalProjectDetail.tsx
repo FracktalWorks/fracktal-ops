@@ -8,6 +8,8 @@ import {
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -183,12 +185,18 @@ export default function InternalProjectDetail() {
                   No items found in this project.
                 </div>
               ) : (
-                project.items.map((item) => (
-                  <div key={item.id} className="flex items-center gap-4 p-4">
-                    <div className="h-12 w-12 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                      <Package className="h-5 w-5 text-muted-foreground" />
-                    </div>
-                    <div className="flex-1 min-w-0">
+                project.items.map((item) => {
+                  const resolvedUrl = item.fileUrl ? (getCleanModelUrl(item.fileUrl) || item.fileUrl) : undefined;
+                  return (
+                    <div key={item.id} className="flex items-center gap-4 p-4">
+                      <div className="h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center">
+                        {resolvedUrl ? (
+                          <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full object-cover" />
+                        ) : (
+                          <Package className="h-5 w-5 text-muted-foreground" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
                       {item.fileUrl ? (
                         <a href={item.fileUrl} target="_blank" rel="noreferrer" className="font-mono text-sm font-medium text-primary hover:underline truncate inline-block max-w-full">
                           {item.fileName}

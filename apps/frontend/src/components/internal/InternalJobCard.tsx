@@ -16,6 +16,8 @@ import {
   AlertTriangle,
   Loader2,
 } from 'lucide-react';
+import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 interface InternalJobCardProps {
   item: InternalQuoteItem;
@@ -64,9 +66,19 @@ export function InternalJobCard({
       <div className="p-4">
         <div className="flex items-start gap-4">
           {/* Thumbnail */}
-          <div className="h-16 w-16 rounded-lg bg-gradient-to-br from-muted to-muted/50 flex items-center justify-center shrink-0">
-            <Package className="h-7 w-7 text-muted-foreground/50" />
-          </div>
+          {(() => {
+            const rawUrl = item.config.fileUrl || item.file.url;
+            const modelUrl = rawUrl ? (getCleanModelUrl(rawUrl) || rawUrl) : undefined;
+            return (
+              <div className="h-16 w-16 rounded-xl bg-card border border-border overflow-hidden flex items-center justify-center shrink-0 shadow-sm">
+                {modelUrl ? (
+                  <ModelThumbnail modelUrl={modelUrl} className="h-full w-full object-cover" />
+                ) : (
+                  <Package className="h-7 w-7 text-muted-foreground/50" />
+                )}
+              </div>
+            );
+          })()}
 
           {/* Info */}
           <div className="flex-1 min-w-0">
