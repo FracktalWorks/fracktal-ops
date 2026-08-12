@@ -97,7 +97,7 @@ async def get_materials():
 # POST  /  — Create a new material
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def create_material(body: MaterialCreate):
     """
     Create a new material.
@@ -145,7 +145,7 @@ async def create_material(body: MaterialCreate):
 # PATCH  /{material_id}  — Edit a material
 # ──────────────────────────────────────────────
 
-@router.patch("/{material_id}", dependencies=[Depends(require_role(["admin"]))])
+@router.patch("/{material_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def update_material(material_id: str, body: MaterialUpdate):
     """
     Partially update an existing material.
@@ -197,7 +197,7 @@ async def update_material(material_id: str, body: MaterialUpdate):
 # DELETE  /{material_id}  — Delete a material
 # ──────────────────────────────────────────────
 
-@router.delete("/{material_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
+@router.delete("/{material_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def delete_material(material_id: str):
     """Delete a material by its UUID."""
     try:

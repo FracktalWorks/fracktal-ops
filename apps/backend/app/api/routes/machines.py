@@ -85,7 +85,7 @@ async def get_machines():
 # POST  /  — Create a new machine
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def create_machine(body: MachineCreate):
     """Create a new machine record."""
     await _validate_process(body.processId, body.family)
@@ -118,7 +118,7 @@ async def create_machine(body: MachineCreate):
 # PATCH  /{machine_id}  — Update a machine
 # ──────────────────────────────────────────────
 
-@router.patch("/{machine_id}", dependencies=[Depends(require_role(["admin"]))])
+@router.patch("/{machine_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def update_machine(machine_id: str, body: MachineUpdate):
     """Partially update an existing machine."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
@@ -161,7 +161,7 @@ async def update_machine(machine_id: str, body: MachineUpdate):
 # DELETE  /{machine_id}  — Delete a machine
 # ──────────────────────────────────────────────
 
-@router.delete("/{machine_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
+@router.delete("/{machine_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def delete_machine(machine_id: str):
     """Delete a machine by its UUID."""
     try:

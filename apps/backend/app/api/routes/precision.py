@@ -73,7 +73,7 @@ async def get_precision_levels():
 # POST  /  — Create a new precision level
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def create_precision_level(body: PrecisionCreate):
     """
     Create a new precision level.
@@ -115,7 +115,7 @@ async def create_precision_level(body: PrecisionCreate):
 # PATCH  /{precision_id}  — Partially update a precision level
 # ──────────────────────────────────────────────
 
-@router.patch("/{precision_id}", dependencies=[Depends(require_role(["admin"]))])
+@router.patch("/{precision_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def update_precision_level(precision_id: str, body: PrecisionUpdate):
     """
     Partially update an existing precision level.
@@ -184,7 +184,7 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate):
 # DELETE  /{precision_id}  — Delete a precision level
 # ──────────────────────────────────────────────
 
-@router.delete("/{precision_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
+@router.delete("/{precision_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def delete_precision_level(precision_id: str):
     """Delete a precision level by its UUID."""
     try:

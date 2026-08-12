@@ -47,11 +47,16 @@ export const navSections: NavSection[] = [
   {
     label: 'Configuration',
     items: [
-      { icon: Database, label: 'Materials', path: '/dashboard/materials', allowedRoles: ['admin'] },
-      { icon: Gauge, label: 'Infill & Precision', path: '/dashboard/infill', allowedRoles: ['admin'] },
-      { icon: Printer, label: 'Machines', path: '/dashboard/machines', allowedRoles: ['admin'] },
-      { icon: Code2, label: 'Pricing Engine', path: '/dashboard/engine', allowedRoles: ['admin'] },
-      { icon: Settings, label: 'Overrides', path: '/dashboard/machine-materials', allowedRoles: ['admin'] },
+      // Opened to 'internal' 2026-08-12 at the founder's explicit request
+      // (asked twice) — internal staff quoting/reviewing orders need to see
+      // what material/machine/process config is actually driving a price,
+      // not just admin. Settings stays admin-only: JWT/CORS/infra-level
+      // knobs, not pricing config.
+      { icon: Database, label: 'Materials', path: '/dashboard/materials', allowedRoles: ['internal', 'admin'] },
+      { icon: Gauge, label: 'Infill & Precision', path: '/dashboard/infill', allowedRoles: ['internal', 'admin'] },
+      { icon: Printer, label: 'Machines', path: '/dashboard/machines', allowedRoles: ['internal', 'admin'] },
+      { icon: Code2, label: 'Pricing Engine', path: '/dashboard/engine', allowedRoles: ['internal', 'admin'] },
+      { icon: Settings, label: 'Overrides', path: '/dashboard/machine-materials', allowedRoles: ['internal', 'admin'] },
       { icon: Settings, label: 'Settings', path: '/dashboard/settings', allowedRoles: ['admin'] },
     ],
   },
