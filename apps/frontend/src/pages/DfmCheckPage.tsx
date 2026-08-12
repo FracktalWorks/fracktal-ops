@@ -165,6 +165,15 @@ export default function DfmCheckPage() {
   const [dragActive, setDragActive] = useState(false);
   const [selectedCheck, setSelectedCheck] = useState<string | null>(null);
   const [materialKey, setMaterialKey] = useState('');
+  // Mirrors InlinePartCard.tsx's orientation UX (Apply Recommendation / Reset)
+  // so this standalone tool doesn't silently rotate the model with no way to
+  // see the as-uploaded pose or even notice a rotation happened — previously
+  // the viewer just forced the recommended pose whenever improvement > 0,
+  // with the recommendation itself buried as one text line at the bottom of
+  // the Recommendations list, unlike the prominent, actionable orientation
+  // card the customer portal shows. Defaults to true (recommended pose) to
+  // keep this tool's existing default look for a fresh upload.
+  const [showRecommendedPose, setShowRecommendedPose] = useState(true);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const runAnalysis = useCallback(async (selected: File, material: string) => {
@@ -177,6 +186,7 @@ export default function DfmCheckPage() {
     setReport(null);
     setError(null);
     setSelectedCheck(null);
+    setShowRecommendedPose(true);
     setLoading(true);
     try {
       // With no material selected, keep the explicit 2mm/45deg thresholds so
@@ -235,6 +245,20 @@ export default function DfmCheckPage() {
 
   const markers = report && selectedCheck ? getMarkersForCheck(report, selectedCheck) ?? undefined : undefined;
   const highlights = report && selectedCheck ? getFaceHighlightsForCheck(report, selectedCheck) ?? undefined : undefined;
+
+  // Same "genuine improvement only" gate as before — the engine can
+  // recommend a pose that trades worse overhang% for better stability, and
+  // improvement_percent is already clamped to 0 when the pose isn't better.
+  const hasBetterOrientation = !!(
+    report?.auto_orient?.best_orientation && report.auto_orient.improvement_percent > 0
+  );
+  const recommendedRotationDeg: [number, number, number] | undefined = hasBetterOrientation
+    ? [
+        report!.auto_orient!.best_orientation.rotation_x_deg,
+        report!.auto_orient!.best_orientation.rotation_y_deg,
+        report!.auto_orient!.best_orientation.rotation_z_deg,
+      ]
+    : undefined;
 
   return (
     <div className="force-light min-h-screen bg-background">
@@ -317,21 +341,7 @@ export default function DfmCheckPage() {
                 fileUrl={fileUrl || undefined}
                 fileName={file.name}
                 className="w-full h-full"
-                rotationDeg={
-                  // Only rotate the viewer when auto-orient is a genuine
-                  // improvement on overhang -- the engine can legitimately
-                  // recommend a pose that trades worse overhang% for better
-                  // stability (e.g. eliminating a tip-over risk), but a user
-                  // watching the model rotate into a HIGHER-overhang pose
-                  // reasonably reads that as broken, since overhang% is the
-                  // one number they're watching. improvement_percent is
-                  // already clamped to 0 when the pose isn't better.
-                  report?.auto_orient?.best_orientation && report.auto_orient.improvement_percent > 0 ? [
-                    report.auto_orient.best_orientation.rotation_x_deg,
-                    report.auto_orient.best_orientation.rotation_y_deg,
-                    report.auto_orient.best_orientation.rotation_z_deg,
-                  ] : undefined
-                }
+                rotationDeg={showRecommendedPose ? recommendedRotationDeg : undefined}
                 markers={markers}
                 highlights={highlights}
               />
@@ -373,6 +383,44 @@ export default function DfmCheckPage() {
                     <p className={cn('text-5xl font-bold', scoreColor(report.score))}>{report.score}</p>
                     <p className="text-sm text-muted-foreground mt-1">Printability score</p>
                   </div>
+
+                  {hasBetterOrientation && (
+                    <div className="card-industrial p-4 space-y-2.5 border-amber-500/30 bg-amber-500/5">
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-sm font-semibold text-foreground">Print Orientation</p>
+                        <span className="text-xs font-medium text-amber-600">
+                          {report!.auto_orient!.improvement_percent.toFixed(0)}% less overhang if rotated
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Recommended: rotate X={report!.auto_orient!.best_orientation.rotation_x_deg}°,
+                        {' '}Y={report!.auto_orient!.best_orientation.rotation_y_deg}°,
+                        {' '}Z={report!.auto_orient!.best_orientation.rotation_z_deg}°
+                      </p>
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowRecommendedPose(false)}
+                          className={cn(
+                            'px-2.5 py-1 rounded text-xs font-medium transition-colors',
+                            !showRecommendedPose ? 'bg-secondary text-foreground ring-1 ring-inset ring-border' : 'text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          As Uploaded
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowRecommendedPose(true)}
+                          className={cn(
+                            'px-2.5 py-1 rounded text-xs font-medium transition-colors',
+                            showRecommendedPose ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          Recommended
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="card-industrial divide-y divide-border overflow-hidden">
                     {report.checks.map((check) => {
