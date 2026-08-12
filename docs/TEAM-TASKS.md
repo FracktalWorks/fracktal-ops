@@ -487,13 +487,22 @@ close.
 1. [ ] **Own the product functional testing pass** — see dedicated
    section above (driver for the customer-journey checklist, coordinates
    the other three portal checklists). **Status, 2026-08-11**: PR #131
-   adds real unit-test coverage for cart/checkout/DFM-gate logic
-   (mock-data based, not a live-app pass), but per a same-day live E2E
-   audit (`docs/E2E-LIVE-AUDIT-2026-08-11.md`) the actual
-   driving-the-real-app pass this item asks for still hasn't happened,
-   and PR #131's branch predates several real bugs found and fixed live
-   today (checkout auth headers, `quoteLineId` propagation). Still open.
-2. [x] **P0-7 · Adopt React Query** — done, see Caching section above.
+   added `apps/frontend/src/__tests__/customerJourney.test.tsx` and
+   `docs/CUSTOMER-JOURNEY-TEST-REPORT.md` — real, passing unit-test
+   coverage over hand-built mock data (upload/DFM-gate/cart/checkout
+   logic in isolation), merged for that value. That is **not** the same
+   thing as this item, which asks for a live pass driving the actual
+   running app across all four checklists (including the explicitly
+   required cross-device/mobile check, not touched at all). A same-day
+   live E2E audit (`docs/E2E-LIVE-AUDIT-2026-08-11.md`) drove the real
+   app instead and found real gaps the mock-based suite couldn't have
+   caught (precision/supports/orientation not reaching the internal
+   order view). PR #131's branch was also cut before several live
+   checkout bugs were found and fixed the same day (auth headers,
+   `quoteLineId` propagation), so its own report predates them. Still
+   open — needs an actual browser-driven pass, not more unit tests.
+2. [x] **P0-7 · Adopt React Query** — done 2026-08-11 on
+   `feat/fe-react-query-adoption` (`61af6b05`), see Caching section above.
 
 ---
 
