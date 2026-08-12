@@ -116,15 +116,37 @@ export default function InternalQuoteBuilder() {
             });
             
             addItemsToQuote(mappedFiles);
-            
+
             order.items.forEach((item: any) => {
-              const materials = useAdminStore.getState().materials;
+              // item.jobItem is the old, entirely dead Job/JobItem/CartItem
+              // system (see CLAUDE.md's P1 cleanup history) — always
+              // undefined for a real order, so every field below that used
+              // to read from it silently fell back to a wrong default
+              // (materials[0], a hardcoded 20% infill) regardless of what
+              // the customer actually configured. This re-slice re-prices
+              // the order, so a wrong material/infill here means the
+              // internal quote's mass/layers/time/price all genuinely
+              // differ from what the customer saw — found live via issue
+              // #132. Match against the real, denormalized OrderItem
+              // fields instead (materialName/infillLabel/precisionLabel).
+              const { materials, precisionOptions } = useAdminStore.getState();
+              const matchedMaterial = item.materialName
+                ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase())
+                : undefined;
               const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
-              const materialId = item.jobItem?.materialId || defaultMaterialId;
+
+              const infillMatch = typeof item.infillLabel === 'string' ? item.infillLabel.match(/(\d+(?:\.\d+)?)/) : null;
+              const infillPercent = infillMatch ? parseFloat(infillMatch[1]) : 20;
+
+              const matchedPrecision = item.precisionLabel
+                ? precisionOptions.find((p) => p.name.toLowerCase() === item.precisionLabel.toLowerCase())
+                : undefined;
+
               updateItemConfig(item.id, {
-                materialId: materialId,
+                materialId: matchedMaterial?.id || defaultMaterialId,
                 color: item.color || item.jobItem?.color || 'White',
-                infillPercent: item.jobItem?.infillOption?.percent || 20,
+                infillPercent,
+                precisionId: matchedPrecision?.id,
                 quantity: item.quantity,
               });
               calculateItemPricing(item.id);
@@ -477,6 +499,10 @@ export default function InternalQuoteBuilder() {
             // "", so pricing.py's `if machine_id:` falls through to
             // auto-selection exactly like the no-override case.
             machineId: item.config.machineId || undefined,
+            // Was missing here too — this is the "Recalculate All" bulk
+            // path, a separate call site from internalQuoteStore.ts's own
+            // calculateRealInternalPricing (issue #132).
+            color: item.config.color,
           }
         });
         

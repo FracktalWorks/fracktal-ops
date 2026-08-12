@@ -234,6 +234,9 @@ export interface CalculateConfig {
   rotationYDeg?: number;
   rotationZDeg?: number;
   supportEnabled?: boolean;
+  /** Selected color — was missing entirely, so it never reached the
+   * QuoteLineItem/OrderItem the internal order view reads (issue #132). */
+  color?: string;
 }
 
 export interface CalculateRequest {

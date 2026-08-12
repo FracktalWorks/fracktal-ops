@@ -62,6 +62,13 @@ class JobConfig(BaseModel):
     rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
     rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
     supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
+    # Was entirely absent from this contract -- the customer's selected
+    # color never reached /pricing/calculate at all, so the QuoteLineItem
+    # (and everything downstream: OrderItem, the internal order view) always
+    # got a hardcoded None regardless of what was actually picked. Found
+    # live via issue #132 (color mismatch between what the customer
+    # confirmed and what internal saw after ordering).
+    color: Optional[str] = Field(default=None, description="Selected color")
 
 
 class DfmMeasurements(BaseModel):
@@ -374,6 +381,29 @@ async def calculate_price_endpoint(
                 "multiplier": prec_match.multiplier,
                 "layerHeightMm": prec_match.layerHeightMm,
             }
+        # A ParameterSet scoped to this specific resolved process wins over
+        # the flat, technology-agnostic PrecisionOption above when both
+        # exist for the same label — real per-process quality tiers
+        # (docs/PRICING-ENGINE-SPEC.md) instead of one global precision list
+        # shared across every process. Falls back to the flat match above
+        # (or None) when no ParameterSet has been configured for this
+        # process yet, so this is additive, not a behavior change for any
+        # process without one.
+        if resolved_process and resolved_process.get("id"):
+            param_sets = await db.parameterset.find_many(
+                where={"processId": resolved_process["id"], "isActive": True}
+            )
+            ps_match = next(
+                (p for p in param_sets if p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
+                None,
+            )
+            if ps_match:
+                resolved_precision = {
+                    "id": ps_match.id,
+                    "label": ps_match.label,
+                    "multiplier": ps_match.multiplier,
+                    "layerHeightMm": ps_match.layerHeightMm,
+                }
 
     # 2. Run Slicer — the ONE real slice for this quote (single-slice
     # architecture: this response's geometry/slicer stats are also returned
@@ -579,7 +609,18 @@ async def calculate_price_endpoint(
         "laborCost": price_data["break_down"]["post_processing_cost"],
         "laborCostPaise": price_data["break_down"].get("post_processing_cost_paise"),
         "quantity": request.config.quantity,
-        "color": None,
+        "color": request.config.color,
+        # Never set here before -- every real QuoteLineItem's folderPath (and
+        # therefore every OrderItem's, since create_order_from_quote_lines
+        # just copies it forward) was silently None. Internal's "Approve &
+        # Create Quote" / re-Analyze flow reads this to re-fetch the original
+        # file; with it always null, InternalQuoteBuilder.tsx fell back to
+        # uploadedFileId=item.file.name (a bare filename, not a UUID or URL),
+        # which pricing.py's own uuid.UUID(file_id) parse then 400s on, and
+        # handleAnalyzeItem couldn't extract a stored filename at all ("Could
+        # not determine the stored filename from the file URL"). Found live
+        # 2026-08-12 via issue #132's follow-on internal-side symptoms.
+        "folderPath": uploaded_file.fileUrl,
         "materialId": match.id if match else None,
         "processId": str(resolved_process["id"]) if resolved_process else None,
         # machine_match is only set on an explicit machineId; an

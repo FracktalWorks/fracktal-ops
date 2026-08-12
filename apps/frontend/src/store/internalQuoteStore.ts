@@ -134,6 +134,10 @@ const calculateRealInternalPricing = async (
       quantity: config.quantity,
       machineId: config.machineId,
       processId: config.processId,
+      // Was missing from this call — the internal quote builder's own
+      // re-slice never sent color, so it never reached the QuoteLineItem
+      // an internal-flow order snapshots (issue #132).
+      color: config.color,
     },
   });
 

@@ -191,15 +191,14 @@ configuration** anywhere for the built frontend's static assets.
   `CustomerHomePage.tsx`. Cuts 6 redundant requests off every home page
   load immediately, no framework change. Verified: `tsc -b` clean, 21/21
   frontend tests pass.
-- [ ] **P0-7 · Adopt React Query on the frontend, the fuller fix** ·
-  **Naveen** (has the test-infra context already). The dedup fix above
-  is a scoped stopgap on top of the existing Zustand store, not the real
-  ticket — installed, mounted, still zero real `useQuery`/`useMutation`
-  usage anywhere. A real migration gets per-resource `staleTime`/
-  background revalidation/mutation cache invalidation instead of one
-  all-or-nothing fetch-once-per-session blob, and is the pattern the rest
-  of the frontend should converge on. Start with the same reference-data
-  set (materials, machines, processes, precision/infill options).
+- [x] **P0-7 · Adopt React Query on the frontend — done 2026-08-11**
+  (`61af6b05`, pushed directly to `main` by **Naveen**). Real
+  `useQuery`-backed `useReferenceData.ts` hook now covers the reference-data
+  set (materials, machines, processes, precision/infill options), with its
+  own test coverage (`useReferenceData.test.tsx`). The dedup stopgap above
+  is superseded by this for that data set — worth checking whether any
+  other fetch-once-per-session Zustand reads should migrate next, but the
+  ticket itself is closed.
 - [ ] **CDN / `Cache-Control` for the built frontend static assets** ·
   **Sandhanam**, as part of the deployment-architecture review above.
   No CDN or cache-header strategy exists today for the Vite production
@@ -245,7 +244,7 @@ configuration** anywhere for the built frontend's static assets.
   is still `Float`. Cheap now, expensive once `orders` has real volume —
   worth doing before real payments (P1-4) land on top of it.
 - [ ] **P0-4 · Error tracking** — see Monitoring section above (Sandhanam).
-- [ ] **P0-7 · React Query** — see Caching section above (Naveen).
+- [x] **P0-7 · React Query** — done, see Caching section above (Naveen).
 - [ ] **P0-2 · CI correctness gates** — see Cloud Deployment section above
   (Pavan decision → Sandhanam implementation).
 - [ ] **P0-6 remainder** · **Pavan.** Run `prisma db push
@@ -487,8 +486,23 @@ close.
 
 1. [ ] **Own the product functional testing pass** — see dedicated
    section above (driver for the customer-journey checklist, coordinates
-   the other three portal checklists).
-2. [ ] **P0-7 · Adopt React Query** — see Caching section above.
+   the other three portal checklists). **Status, 2026-08-11**: PR #131
+   added `apps/frontend/src/__tests__/customerJourney.test.tsx` and
+   `docs/CUSTOMER-JOURNEY-TEST-REPORT.md` — real, passing unit-test
+   coverage over hand-built mock data (upload/DFM-gate/cart/checkout
+   logic in isolation), merged for that value. That is **not** the same
+   thing as this item, which asks for a live pass driving the actual
+   running app across all four checklists (including the explicitly
+   required cross-device/mobile check, not touched at all). A same-day
+   live E2E audit (`docs/E2E-LIVE-AUDIT-2026-08-11.md`) drove the real
+   app instead and found real gaps the mock-based suite couldn't have
+   caught (precision/supports/orientation not reaching the internal
+   order view). PR #131's branch was also cut before several live
+   checkout bugs were found and fixed the same day (auth headers,
+   `quoteLineId` propagation), so its own report predates them. Still
+   open — needs an actual browser-driven pass, not more unit tests.
+2. [x] **P0-7 · Adopt React Query** — done 2026-08-11 on
+   `feat/fe-react-query-adoption` (`61af6b05`), see Caching section above.
 
 ---
 

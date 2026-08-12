@@ -38,7 +38,15 @@ export default function InternalRegister() {
 
     try {
       setIsLoading(true);
-      await registerInternalUser({
+      // This endpoint requires an already-authenticated admin's token
+      // (backend's require_role(["admin"])) — it's always "an admin
+      // creates an account for someone else," never self-registration.
+      // Deliberately NOT calling setCredentials with the response here:
+      // it returns the newly created teammate's own token, and logging
+      // the acting admin into that fresh session would silently sign
+      // them out of their own account after creating just one teammate.
+      // Found live 2026-08-10.
+      const data = await registerInternalUser({
         name: formData.name,
         email: formData.email,
         phone: formData.phone || undefined,
