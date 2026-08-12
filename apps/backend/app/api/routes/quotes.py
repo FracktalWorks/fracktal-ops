@@ -406,6 +406,42 @@ async def send_quote_line_item(
                 "material": True, "machine": True, "process": True
             }
         )
+
+        # ── Quote-sent email ────────────────────────────────────────────────
+        # Was the other of two real "customer never hears from us" gaps
+        # (order confirmation is customer.py's place_order). A quote can be
+        # raised against either a real Customer (order re-quote) or a
+        # Project lead (needs_help, no Customer row yet) — try both rather
+        # than assuming one. Best-effort: the status transition already
+        # succeeded, an email failure must not undo it.
+        recipient_email = None
+        recipient_name = "there"
+        if updated.customer and updated.customer.email:
+            recipient_email = updated.customer.email
+            recipient_name = updated.customer.name or recipient_name
+        elif updated.project and updated.project.customerEmail:
+            recipient_email = updated.project.customerEmail
+            recipient_name = updated.project.name or recipient_name
+        if recipient_email:
+            try:
+                import os
+                from app.services.email import send_email
+                frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
+                send_email(
+                    to=recipient_email,
+                    subject="Your Fracktal Works quote is ready",
+                    body=(
+                        f"Hi {recipient_name},\n\n"
+                        f"A new quote is ready for you: Rs.{updated.calculatedPrice:.2f}"
+                        f"{' for ' + updated.material.name if updated.material else ''}.\n\n"
+                        f"View it here: {frontend_url}/quote/{updated.id}\n\n"
+                        "— Fracktal Works"
+                    ),
+                )
+            except Exception as e:
+                import logging
+                logging.getLogger("uvicorn").error(f"Quote {item_id} sent, but notification email failed: {e}")
+
         return _serialize_line_item(updated)
     except HTTPException:
         raise

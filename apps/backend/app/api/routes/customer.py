@@ -467,6 +467,34 @@ async def place_order(
                     f"{resolved_project_id} as ordered: {e}"
                 )
 
+        # ── 6. Order-confirmation email ───────────────────────────────────────
+        # Was one of two real "customer never hears from us" gaps (the other
+        # is send_quote_line_item below) — no transactional email existed at
+        # all despite send_email() (built for the production handoff) being
+        # ready to use. Best-effort: an email failure must never roll back an
+        # order that already succeeded — matches the project-status-update
+        # pattern immediately above.
+        if customer.email:
+            try:
+                from app.services.email import send_email
+                send_email(
+                    to=customer.email,
+                    subject=f"Order confirmed — {order.orderNumber}",
+                    body=(
+                        f"Hi {customer.name or 'there'},\n\n"
+                        f"Your order {order.orderNumber} has been placed.\n\n"
+                        f"Subtotal: Rs.{subtotal:.2f}\n"
+                        f"Tax: Rs.{tax_amount:.2f}\n"
+                        f"Delivery: Rs.{delivery_cost:.2f}\n"
+                        f"Total: Rs.{total_amount:.2f}\n\n"
+                        f"Delivery method: {delivery_method_enum}\n\n"
+                        "We'll email you again once this is reviewed and sent to production.\n\n"
+                        "— Fracktal Works"
+                    ),
+                )
+            except Exception as e:
+                logger.error(f"Order {order.orderNumber} placed, but confirmation email failed: {e}")
+
         return {
             "message":     "Order placed successfully",
             "orderId":     order.id,
