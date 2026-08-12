@@ -103,6 +103,15 @@ export function CustomerLayout() {
   };
 
   const handleProjectClick = (projectId: string) => {
+    const proj = projects.find((p) => p.id === projectId);
+    if (proj?.status === 'ordered') {
+      toast({
+        title: 'Project Already Ordered',
+        description: 'This project has already been ordered. View order details in Orders.',
+      });
+      navigate('/orders');
+      return;
+    }
     setActiveSessionProject(projectId);
     setExpandedProjects((prev) => ({
       ...prev,
@@ -112,6 +121,15 @@ export function CustomerLayout() {
   };
 
   const handlePartClick = (projectId: string, partId: string) => {
+    const proj = projects.find((p) => p.id === projectId);
+    if (proj?.status === 'ordered') {
+      toast({
+        title: 'Project Already Ordered',
+        description: 'This project has already been ordered. View order details in Orders.',
+      });
+      navigate('/orders');
+      return;
+    }
     setActiveSessionProject(projectId);
     navigate(`/?selectedItemId=${partId}`);
   };

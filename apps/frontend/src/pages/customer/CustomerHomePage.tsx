@@ -1121,6 +1121,14 @@ export default function CustomerHomePage() {
         }
       };
 
+      // If active project status is already 'ordered', do not load it into quote builder — clear active session so user sees a fresh page!
+      if (localProj?.status === 'ordered') {
+        setActiveSessionProject(null);
+        useCustomerJobStore.getState().clearJob();
+        setIsLoadingProject(false);
+        return;
+      }
+
       // 1. If we have the project locally in memory, load it instantly!
       if (localProj) {
         applyProjectToJobStore(localProj);
@@ -1138,6 +1146,11 @@ export default function CustomerHomePage() {
         }
 
         if (activeProj) {
+          if (activeProj.status === 'ordered') {
+            setActiveSessionProject(null);
+            useCustomerJobStore.getState().clearJob();
+            return;
+          }
           await applyProjectToJobStore(activeProj);
         }
       } catch (err) {
