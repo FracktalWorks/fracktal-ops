@@ -678,6 +678,8 @@ model SliceCache {
   skirtTimeS        Float?
 
   createdAt DateTime @default(now())
+  hitCount  Int      @default(0)
+  lastAccessedAt DateTime @default(now()) @updatedAt
 
   @@map("slice_cache")
 }

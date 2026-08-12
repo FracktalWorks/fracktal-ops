@@ -681,3 +681,60 @@ async def backtest_price(body: BacktestRequest):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to backtest price: {str(e)}",
         )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/admin/engine/slice-cache/metrics — Slice Cache Telemetry
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/slice-cache/metrics")
+async def get_slice_cache_metrics():
+    """
+    Computes and returns telemetry metrics for the SliceCache.
+    """
+    try:
+        # Total cached items (number of records)
+        cached_count = await db.slicecache.count()
+        
+        # Calculate sum of hit counts using raw SQL
+        sum_result = await db.query_raw('SELECT COALESCE(SUM("hitCount"), 0) as total_hits FROM "slice_cache";')
+        total_hits = int(sum_result[0]["total_hits"]) if sum_result else 0
+        
+        # Misses are exactly equal to the number of records (each record represents a miss)
+        total_misses = cached_count
+        
+        total_requests = total_hits + total_misses
+        hit_rate = (total_hits / total_requests * 100.0) if total_requests > 0 else 0.0
+        
+        # Get the top 5 most frequently hit cache entries
+        top_hits = await db.slicecache.find_many(
+            order={"hitCount": "desc"},
+            take=5
+        )
+        
+        # Map top hits to clean response
+        top_entries = []
+        for entry in top_hits:
+            top_entries.append({
+                "id": entry.id,
+                "fileHash": entry.fileHash,
+                "hitCount": entry.hitCount,
+                "lastAccessedAt": entry.lastAccessedAt,
+                "createdAt": entry.createdAt,
+                "config": entry.configJson
+            })
+            
+        return {
+            "cachedCount": cached_count,
+            "totalHits": total_hits,
+            "totalMisses": total_misses,
+            "totalRequests": total_requests,
+            "hitRatePercent": round(hit_rate, 2),
+            "topEntries": top_entries
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch slice cache metrics: {str(e)}",
+        )
+

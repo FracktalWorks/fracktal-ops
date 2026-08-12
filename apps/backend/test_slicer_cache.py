@@ -93,7 +93,7 @@ class TestCacheMissWritesRealValues(unittest.IsolatedAsyncioTestCase):
             mock_db.slicecache.find_unique = AsyncMock(return_value=None)  # cache miss
             mock_db.slicecache.create = AsyncMock()
 
-            result = await analyze_slicer(request=request, file=file)
+            result: dict = await analyze_slicer(request=request, file=file)
 
             # The route's own response to the caller must stay correct
             # (this part was never broken — the bug was cache-write-only).
@@ -178,8 +178,9 @@ class TestCacheHitReturnsRealShape(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.api.routes.slicer.db") as mock_db:
             mock_db.slicecache.find_unique = AsyncMock(return_value=cached_row)
+            mock_db.slicecache.update = AsyncMock()
 
-            result = await analyze_slicer(request=request, file=file)
+            result: dict = await analyze_slicer(request=request, file=file)
 
             self.assertTrue(result["cached"])
             self.assertIn("geometry", result, "a cache hit with no geometry key breaks every downstream caller")
@@ -188,6 +189,10 @@ class TestCacheHitReturnsRealShape(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["geometry"]["boundingBox"], [20.0, 20.0, 20.0])
             self.assertEqual(result["slicer"]["printTimeSeconds"], 3131.0)
             self.assertEqual(result["slicer"]["filamentGrams"], 3.45)
+            mock_db.slicecache.update.assert_awaited_once_with(
+                where={"id": cached_row.id},
+                data={"hitCount": {"increment": 1}}
+            )
 
 
 if __name__ == "__main__":

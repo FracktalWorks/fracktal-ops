@@ -2,7 +2,7 @@ import os
 import hashlib
 import json
 import logging
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 import httpx
 from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File
 from app.api.core.db import db
@@ -16,7 +16,7 @@ logger = logging.getLogger("uvicorn")
 async def analyze_slicer(
     request: Request,
     file: UploadFile = File(...)
-):
+) -> dict[str, Any]:
     """
     Proxy to slicer-service /analyze with caching.
     """
@@ -40,6 +40,13 @@ async def analyze_slicer(
     cached = await db.slicecache.find_unique(where={"cacheKey": cache_key})
     if cached:
         logger.info(f"Slice cache hit for key {cache_key[:8]}...")
+        try:
+            await db.slicecache.update(
+                where={"id": cached.id},
+                data={"hitCount": {"increment": 1}}
+            )
+        except Exception as e:
+            logger.error(f"Failed to update slice cache hit count: {e}")
         # Reconstruct the response in the SAME shape a cache miss returns
         # (AnalyzeResponse{geometry, slicer} — apps/slicer-service/models.py)
         # — a flat, ungeometried shape here previously broke every

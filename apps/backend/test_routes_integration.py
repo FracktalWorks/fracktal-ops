@@ -139,6 +139,53 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             res = await client.post("/api/pricing/calculate", json={})
             self.assertEqual(res.status_code, 422)
 
+    async def test_slice_cache_metrics_requires_admin_auth(self):
+        """Protected admin route must reject unauthenticated requests with 401."""
+        async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+            res = await client.get("/api/admin/engine/slice-cache/metrics")
+            self.assertEqual(res.status_code, 401)
+
+    async def test_slice_cache_metrics_returns_correct_aggregation(self):
+        """Telemetry route must compute correct hitRatePercent and return the aggregations."""
+        from app.api.routes.auth import get_current_user
+        async def mock_get_current_user():
+            return {"role": "admin", "id": "admin-id"}
+            
+        app.dependency_overrides[get_current_user] = mock_get_current_user
+        
+        try:
+            mock_entries = [
+                MagicMock(
+                    id="entry-1",
+                    fileHash="hash-1",
+                    hitCount=5,
+                    lastAccessedAt="2026-08-12T00:00:00Z",
+                    createdAt="2026-08-11T00:00:00Z"
+                )
+            ]
+            mock_entries[0].configJson = {"infillPercent": "20"}
+            
+            with patch("app.api.routes.engine_config.db") as mock_db:
+                mock_db.slicecache.count = AsyncMock(return_value=1)
+                mock_db.query_raw = AsyncMock(return_value=[{"total_hits": 5}])
+                mock_db.slicecache.find_many = AsyncMock(return_value=mock_entries)
+                
+                async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                    res = await client.get("/api/admin/engine/slice-cache/metrics")
+                    self.assertEqual(res.status_code, 200)
+                    data = res.json()
+                    
+                    self.assertEqual(data["cachedCount"], 1)
+                    self.assertEqual(data["totalHits"], 5)
+                    self.assertEqual(data["totalMisses"], 1)
+                    self.assertEqual(data["totalRequests"], 6)
+                    self.assertEqual(data["hitRatePercent"], 83.33)
+                    self.assertEqual(len(data["topEntries"]), 1)
+                    self.assertEqual(data["topEntries"][0]["id"], "entry-1")
+                    self.assertEqual(data["topEntries"][0]["hitCount"], 5)
+        finally:
+            app.dependency_overrides.clear()
+
 
 if __name__ == "__main__":
     unittest.main()
