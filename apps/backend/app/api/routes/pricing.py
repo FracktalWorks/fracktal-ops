@@ -587,6 +587,17 @@ async def calculate_price_endpoint(
         "laborCostPaise": price_data["break_down"].get("post_processing_cost_paise"),
         "quantity": request.config.quantity,
         "color": request.config.color,
+        # Never set here before -- every real QuoteLineItem's folderPath (and
+        # therefore every OrderItem's, since create_order_from_quote_lines
+        # just copies it forward) was silently None. Internal's "Approve &
+        # Create Quote" / re-Analyze flow reads this to re-fetch the original
+        # file; with it always null, InternalQuoteBuilder.tsx fell back to
+        # uploadedFileId=item.file.name (a bare filename, not a UUID or URL),
+        # which pricing.py's own uuid.UUID(file_id) parse then 400s on, and
+        # handleAnalyzeItem couldn't extract a stored filename at all ("Could
+        # not determine the stored filename from the file URL"). Found live
+        # 2026-08-12 via issue #132's follow-on internal-side symptoms.
+        "folderPath": uploaded_file.fileUrl,
         "materialId": match.id if match else None,
         "processId": str(resolved_process["id"]) if resolved_process else None,
         # machine_match is only set on an explicit machineId; an
