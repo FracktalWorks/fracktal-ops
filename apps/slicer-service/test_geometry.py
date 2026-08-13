@@ -19,7 +19,7 @@ import trimesh
 
 from geometry import analyze_geometry, parse_print_statistics
 from materials import load_material, normalize_key, PLA_DEFAULT
-from slicer import slice_object
+from slicer import slice_object, _rotate_stl
 
 
 class TestAnalyzeGeometry(unittest.TestCase):
@@ -368,6 +368,60 @@ class TestSliceObjectSettingScope(unittest.TestCase):
         bed_temp_idx = cmd.index("material_bed_temperature=77.0") - 1
         first_e_idx = self._index(cmd, "-e")
         self.assertLess(bed_temp_idx, first_e_idx)
+
+
+class TestRotateStlRegrounding(unittest.TestCase):
+    """
+    Regression test for a real bug (2026-08-13): _rotate_stl() applied the
+    rotation but never re-grounded the mesh to the bed afterward. Rotating
+    about the mesh's original origin (not its footprint) routinely leaves
+    part or all of the mesh at Z<0 — invisible to CuraEngine, which slices
+    only geometry above the bed plane. Confirmed live on a real customer
+    file: DFM's own recommended orientation [0, 90, 0] put the whole mesh
+    at Z in [-10, 0], and CuraEngine "succeeded" (exit 0) with genuinely
+    empty output — 0 print time, 0 filament, 0 layers — silently, with no
+    error anywhere downstream. Reproduced on both our vendored engine and
+    Fracktory's own real 5.9.2 build, so this was never an engine quirk.
+    """
+
+    def test_rotation_that_would_dip_below_bed_gets_regrounded(self):
+        mesh = trimesh.creation.box(extents=[10.0, 34.46, 36.0])
+        mesh.apply_translation([-mesh.bounds[0][0], -mesh.bounds[0][1], -mesh.bounds[0][2]])
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+
+        try:
+            rotated_path = _rotate_stl(tmp, 0.0, 90.0, 0.0)
+            try:
+                rotated = trimesh.load(rotated_path)
+                min_z = rotated.bounds[0][2]
+                self.assertAlmostEqual(
+                    min_z, 0.0, places=6,
+                    msg="rotated mesh must be re-grounded to Z=0, not left below the bed",
+                )
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
+
+    def test_rotation_preserves_volume(self):
+        mesh = trimesh.creation.box(extents=[10.0, 34.46, 36.0])
+        mesh.apply_translation([-mesh.bounds[0][0], -mesh.bounds[0][1], -mesh.bounds[0][2]])
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+        original_volume = mesh.volume
+
+        try:
+            rotated_path = _rotate_stl(tmp, 0.0, 90.0, 0.0)
+            try:
+                rotated = trimesh.load(rotated_path)
+                self.assertAlmostEqual(rotated.volume, original_volume, places=3)
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
 
 
 if __name__ == "__main__":

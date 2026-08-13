@@ -101,12 +101,30 @@ def _rotate_stl(stl_path: str, rx_deg: float, ry_deg: float, rz_deg: float) -> s
     setting — so that's what this does too. Verified working: rotating a
     20mm test cube 45° about X changed print time 2559s -> 3247s and
     filament 2373mm^3 -> 2801mm^3 (previously identical either way).
+    Re-grounds to the bed after rotating (2026-08-13): the rotation above is
+    applied about the mesh's original coordinate origin, not its footprint,
+    so an arbitrary (rx, ry, rz) routinely leaves the mesh sitting partly or
+    entirely at Z<0 — invisible to CuraEngine, which only slices geometry
+    above the bed plane. Confirmed live: DFM's own recommended orientation
+    for a real customer file (a 10x34x36mm part, applied rotation
+    [0, 90, 0]) put the whole mesh at Z in [-10, 0] post-rotation. CuraEngine
+    (both our vendored 5.5.0 build and Fracktory's real 5.9.2) slices this
+    "successfully" — exit code 0 — but produces genuinely empty G-code: 0
+    print time, 0 filament, 0 layers. Nothing downstream treats that as a
+    failure (pricing.py only checks the HTTP status, not whether the
+    numbers are non-zero), so the customer sees a real "Measured (Slice)"
+    badge and gets charged the minimum-price floor for a slice that never
+    actually happened. Translating the mesh so its lowest point sits at
+    Z=0 (the same convention every un-rotated upload already satisfies)
+    fixes it — verified: the same file/rotation went from 0s/0mm^3 to a
+    real 3738s/8278mm^3 slice once re-grounded.
     """
     import trimesh
     mesh = trimesh.load(stl_path)
     matrix_3x3 = _rotation_matrix_3x3(rx_deg, ry_deg, rz_deg)
     transform_4x4 = [row + [0] for row in matrix_3x3] + [[0, 0, 0, 1]]
     mesh.apply_transform(transform_4x4)
+    mesh.apply_translation([0, 0, -mesh.bounds[0][2]])
 
     fd, rotated_path = tempfile.mkstemp(suffix='.stl')
     os.close(fd)
