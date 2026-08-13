@@ -10,7 +10,7 @@ from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
 from prisma.enums import ProcessFamily
 from prisma.types import QuoteLineItemCreateInput
-from typing import Optional, cast
+from typing import Any, Optional, cast
 from app.api.routes.auth import get_current_user_optional
 
 
@@ -190,7 +190,7 @@ async def calculate_price_endpoint(
     # description text, which used to silently default unrecognized
     # processes to FDM pricing with no error anywhere. A processId that
     # doesn't match any Process row is now a hard 400, not a guess.
-    resolved_process = None
+    resolved_process: Optional[dict[str, Any]] = None
     effective_family: ProcessFamily = ProcessFamily.fdm
     process_ref = request.config.processId
     if process_ref:
@@ -251,7 +251,7 @@ async def calculate_price_endpoint(
             f"Material '{match.name}' is a {match.family} material, not compatible with the {effective_family} process.",
         )
 
-    resolved_material = None
+    resolved_material: Optional[dict[str, Any]] = None
     if match:
         resolved_material = {
             "ratePerGram":        match.pricePerGram,
@@ -267,7 +267,7 @@ async def calculate_price_endpoint(
     # Resolve the machine so machine cost comes from the machine's own
     # economics (Machine.costPerHour per Julia variant), not a material-level
     # constant. Matches by DB id or (case-insensitive) name.
-    resolved_machine = None
+    resolved_machine: Optional[dict[str, Any]] = None
     machine_match = None
     machine_id = request.config.machineId
     if machine_id:
@@ -347,11 +347,21 @@ async def calculate_price_endpoint(
         # to the flat default rate exactly as before rather than blocking
         # the quote on missing data.
 
+    if resolved_machine and match:
+        override = await db.machinematerial.find_first(
+            where={
+                "machineId": resolved_machine["id"],
+                "materialId": match.id,
+            }
+        )
+        if override and override.isActive and override.costPerHourOverride is not None:
+            resolved_machine["costPerHour"] = override.costPerHourOverride
+
     # Resolve precision against the real DB PrecisionOption record (by UUID,
     # label, or keyword) instead of pricing_engine.py's own hardcoded
     # PRECISION_FACTORS fallback — an admin editing a precision's multiplier
     # in Admin previously had zero effect on the actual quote.
-    resolved_precision = None
+    resolved_precision: Optional[dict[str, Any]] = None
     precision_ref = request.config.precisionId
     if precision_ref:
         precisions = await db.precisionoption.find_many(where={"isActive": True})
@@ -514,7 +524,11 @@ async def calculate_price_endpoint(
             charges = await db.postprocessingcharge.find_many(
                 where={"id": {"in": dfm_result["chargeIds"]}, "isActive": True}
             )
-            dfm_charges = [c.model_dump() for c in charges]
+            dfm_charges = []
+            for c in charges:
+                c_dict = c.model_dump()
+                c_dict["label"] = c.name  # Map name to label for frontend compatibility
+                dfm_charges.append(c_dict)
             
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
@@ -578,7 +592,7 @@ async def calculate_price_endpoint(
         "processId": str(resolved_process["id"]) if resolved_process else None,
         # machine_match is only set on an explicit machineId; an
         # auto-selected machine (the real customer-flow path) previously
-        # left this null even though a machine WAS chosen and priced —
+         # left this null even though a machine WAS chosen and priced —
         # the snapshot should reflect what actually determined the price.
         "machineId": machine_match.id if machine_match else (resolved_machine.get("id") if resolved_machine else None),
         "printTimeSeconds": int((slicer_result.get("slicer") or {}).get("printTimeSeconds", 0)),

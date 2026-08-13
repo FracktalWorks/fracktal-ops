@@ -732,7 +732,7 @@ export function InlinePartCard({
 
       setCalcResult(pricing);
       hasCalculatedOnceRef.current = true;
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, analysis.slicer, localDfm, analysis.geometry, pricing.quoteLineId);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
@@ -1707,8 +1707,8 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* DFM<30 warning — Confirm is disabled, Get Help is the live CTA */}
-              {isDfmFail && (
+              {/* DFM Verdict Banners */}
+              {isDfmFail && !calcResult && (
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
                   <p className="text-xs text-red-400">
@@ -1717,16 +1717,81 @@ export function InlinePartCard({
                 </div>
               )}
 
+              {calcResult && (
+                <>
+                  {/* Block Banner */}
+                  {(calcResult.dfmVerdict === 'block' || isDfmFail) && (
+                    <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-red-400 flex-1">
+                        <p className="font-semibold">DFM Auto-Quote Blocked</p>
+                        <p>This design violates manufacturing rules and cannot be auto-quoted.</p>
+                        {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'block').map((v, idx) => (
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' violated (action: block)</p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Consult Banner */}
+                  {calcResult.dfmVerdict === 'consult' && !isDfmFail && (
+                    <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
+                      <HelpCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-400 flex-1">
+                        <p className="font-semibold">Manual Review Required</p>
+                        <p>This design requires manual consulting. Please use <span className="font-semibold">Get Help</span> to submit for review.</p>
+                        {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'consult').map((v, idx) => (
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' (action: consult)</p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Warn / Surcharge Banner */}
+                  {(calcResult.dfmVerdict === 'warn' || calcResult.dfmVerdict === 'surcharge') && !isDfmFail && (
+                    <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-400 flex-1">
+                        <p className="font-semibold">DFM Warnings Present</p>
+                        <p>This design has minor issues but can be printed.</p>
+                        {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'warn' || v.action === 'surcharge').map((v, idx) => (
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' warning triggered{v.action === 'surcharge' ? ' (surcharge applied)' : ''}</p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Split-Plan Notice for Oversized Parts */}
+                  {calcResult.fitReport?.some(v => v.check === 'oversize') && (
+                    <div className="px-4 py-2 bg-blue-500/10 border-t border-blue-500/20 flex items-start gap-2">
+                      <Layers className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-blue-400 flex-1">
+                        <p className="font-semibold">Oversized Part (Split-Plan)</p>
+                        <p>This part exceeds the selected machine's build volume. It will be printed in multiple sections and joined (joining included).</p>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
               {/* Action buttons */}
               <div className="grid grid-cols-2 border-t border-border">
                 {/* Confirm */}
                 <button
                   onClick={onPlaceOrder}
-                  disabled={!calcResult || isDfmFail}
-                  title={isDfmFail ? `DFM score ${dfmScore}/100 is below the 30-point auto-quote threshold — use Get Help instead` : undefined}
+                  disabled={!calcResult || isDfmFail || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
+                  title={
+                    isDfmFail
+                      ? `DFM score ${dfmScore}/100 is below the 30-point auto-quote threshold — use Get Help instead`
+                      : calcResult?.dfmVerdict === 'block'
+                        ? 'DFM auto-quote blocked — please check warnings or use Get Help'
+                        : calcResult?.dfmVerdict === 'consult'
+                          ? 'DFM requires manual review — use Get Help'
+                          : undefined
+                  }
                   className={cn(
                     'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                    calcResult && !isDfmFail
+                    calcResult && !isDfmFail && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                       : 'bg-secondary text-muted-foreground cursor-not-allowed'
                   )}
