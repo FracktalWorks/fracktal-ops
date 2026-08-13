@@ -9,10 +9,13 @@ Strictly excludes generic materials.
 import os
 import re
 import configparser
+import logging
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any
 
 from nozzle_selector import QUALITY_TO_LAYER_HEIGHT
+
+logger = logging.getLogger("uvicorn")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 QUALITY_ROOT_DIR = os.path.join(BASE_DIR, "resources", "quality", "base_fracktal_printer")
@@ -327,9 +330,12 @@ def resolve_fracktal_material_quality(
     # 1. Global Quality Profile
     global_cfg_name = f"base_fracktal_printer_global_{canonical_tier}.inst.cfg"
     global_cfg_path = os.path.join(quality_root, global_cfg_name)
+    logger.info(f"Searching for global quality profile: {global_cfg_path}")
     if not os.path.isfile(global_cfg_path):
+        logger.error(f"Global quality configuration not found: {global_cfg_path}")
         raise FileNotFoundError(f"Global quality configuration not found: {global_cfg_path}")
 
+    logger.info(f"Successfully loaded global quality profile: {global_cfg_path}")
     global_settings = _parse_inst_cfg_values(global_cfg_path)
 
     # 2. Material-Specific Quality Profile
@@ -342,14 +348,21 @@ def resolve_fracktal_material_quality(
     mat_cfg_path = None
     mat_settings: dict[str, str] = {}
 
+    logger.info(f"Searching for material-specific quality directory: {mat_quality_dir}")
     if os.path.isdir(mat_quality_dir):
+        logger.info(f"Found material directory. Searching for suffix '_{canonical_tier}.inst.cfg'...")
         # Search for file matching _{canonical_tier}.inst.cfg
         suffix = f"_{canonical_tier}.inst.cfg"
         for fname in os.listdir(mat_quality_dir):
             if fname.lower().endswith(suffix.lower()):
                 mat_cfg_path = os.path.join(mat_quality_dir, fname)
+                logger.info(f"Successfully matched material-specific quality profile: {mat_cfg_path}")
                 mat_settings = _parse_inst_cfg_values(mat_cfg_path)
                 break
+        if not mat_cfg_path:
+            logger.info(f"No specific '{canonical_tier}' profile found inside {mat_quality_dir}. Falling back to global only.")
+    else:
+        logger.info(f"Material directory does not exist: {mat_quality_dir}. Falling back to global only.")
 
     return ResolvedMaterialQuality(
         material=material,
