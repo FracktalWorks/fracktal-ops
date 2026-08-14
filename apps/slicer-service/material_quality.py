@@ -70,6 +70,8 @@ FRACKTAL_MATERIALS: dict[str, FracktalMaterialMeta] = {
             "fracktal_cf_nylon",
             "fracktal_cf_nylon_175",
             "fracktal-cf-nylon-175",
+            "pa6",
+            "fr/pa6",
         ),
     ),
     "fracktal_petg_175": FracktalMaterialMeta(
@@ -223,6 +225,24 @@ FRACKTAL_MATERIALS: dict[str, FracktalMaterialMeta] = {
             "fracktal_ultem9085",
             "fracktal_ultem_9085",
             "fracktal_ultem_9085_175",
+        ),
+    ),
+    "fracktal_ultem_175": FracktalMaterialMeta(
+        canonical_key="fracktal_ultem_175",
+        display_name="ULTEM (PEI 1010)",
+        dir_name="ULTEM 9085",
+        slug="ultem",
+        default_print_temperature=380.0,
+        default_bed_temperature=140.0,
+        density_g_cm3=1.27,
+        aliases=(
+            "ultem 1010",
+            "ultem1010",
+            "ultem_1010",
+            "pei 1010",
+            "fracktal_ultem",
+            "fracktal_ultem_175",
+            "ultem",
         ),
     ),
 }
