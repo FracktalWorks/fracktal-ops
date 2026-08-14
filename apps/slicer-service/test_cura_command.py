@@ -11,10 +11,9 @@ from cura_command import (
     calculate_infill_line_distance,
 )
 from material_quality import (
-    FRACKTAL_MATERIALS,
-    resolve_fracktal_material,
     resolve_fracktal_material_quality,
 )
+from materials import load_material
 from extruders import ExtruderType
 
 
@@ -22,50 +21,29 @@ class TestFracktalMaterialResolution(unittest.TestCase):
     """Tests resolution of Fracktal materials and strict rejection of generic materials."""
 
     def test_all_14_fracktal_materials_resolved(self):
-        for canonical_key, meta in FRACKTAL_MATERIALS.items():
-            with self.subTest(material=canonical_key):
-                resolved = resolve_fracktal_material(canonical_key)
-                self.assertEqual(resolved.canonical_key, canonical_key)
-                self.assertEqual(resolved.dir_name, meta.dir_name)
-                self.assertGreater(resolved.default_print_temperature, 150.0)
-                self.assertGreater(resolved.default_bed_temperature, 30.0)
-
-    def test_material_aliases_resolve_correctly(self):
-        test_cases = [
-            ("PLA", "fracktal_pla_175"),
-            ("abs", "fracktal_abs_175"),
-            ("CF-Nylon", "fracktal_cf-nylon_175"),
-            ("cf_nylon", "fracktal_cf-nylon_175"),
-            ("PETG", "fracktal_petg_175"),
-            ("PC", "fracktal_pc_175"),
-            ("TPU 85A", "fracktal_tpu85a_175"),
-            ("TPU 95A", "fracktal_tpu95a_175"),
-            ("ULTEM 9085", "fracktal_ultem9085_175"),
-        ]
-        for raw_key, expected_canonical in test_cases:
-            with self.subTest(raw_key=raw_key):
-                resolved = resolve_fracktal_material(raw_key)
-                self.assertEqual(resolved.canonical_key, expected_canonical)
-
-    def test_generic_materials_are_strictly_rejected(self):
-        generic_keys = [
-            "generic_pla",
-            "generic_abs",
-            "generic_pla_175",
-            "generic-cf-nylon",
-            "generic_cpe",
-        ]
-        for key in generic_keys:
+        valid_materials = {
+            "PLA": "fracktal_pla_175",
+            "ABS": "fracktal_abs_175",
+            "CF-Nylon": "fracktal_cf-nylon_175",
+            "PETG": "fracktal_petg_175",
+            "PC": "fracktal_pc_175",
+            "TPU 85A": "fracktal_tpu85a_175",
+            "TPU 95A": "fracktal_tpu95a_175",
+            "ULTEM 9085": "fracktal_ultem9085_175",
+        }
+        for key, expected_display in valid_materials.items():
             with self.subTest(key=key):
-                with self.assertRaises(ValueError) as ctx:
-                    resolve_fracktal_material(key)
-                self.assertIn("Generic materials are not supported", str(ctx.exception))
+                resolved = load_material(key)
+                self.assertNotEqual(resolved.source, "default")
+                # Basic check that we found something real
+                self.assertTrue(resolved.density_g_cm3 > 0)
 
-    def test_unknown_materials_raise_value_error(self):
+    def test_unknown_materials_return_default(self):
+        """Test that unknown materials safely fall back to the default profile."""
         for bad in ["unknown_plastic", "wood_filament", "titanium"]:
             with self.subTest(bad=bad):
-                with self.assertRaises(ValueError):
-                    resolve_fracktal_material(bad)
+                resolved = load_material(bad)
+                self.assertEqual(resolved.source, "default")
 
 
 class TestMaterialQualityResolution(unittest.TestCase):

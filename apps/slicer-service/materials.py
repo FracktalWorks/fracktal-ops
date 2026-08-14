@@ -123,48 +123,57 @@ def normalize_key(raw: str) -> str:
 # a missing-vendor-data gap, not a naming fix, and deliberately left
 # alone rather than fabricated).
 _KEY_ALIASES: dict[str, str] = {
-    "polypropylene": "pp",  # DB material "PolyPropylene" -> generic_pp.xml.fdm_material
-    "tpu": "tpu85a",        # DB material "TPU" -> fracktal_tpu85a_175 (the common durometer),
-                             # instead of falling through to the generic-tier tpu file
+    "polypropylene": "pp",
+    "tpu": "tpu85a",
+    "pa6": "cf-nylon",
+    "fr/pa6": "cf-nylon",
 }
-
-
-def _candidate_files(key: str) -> list[str]:
-    return [
-        f"fracktal_{key}_175.xml.fdm_material",
-        f"generic_{key}_175.xml.fdm_material",
-        f"generic_{key}.xml.fdm_material",
-    ]
-
 
 def load_material(raw_key: str | None) -> MaterialProfile:
     """
-    Resolve a material key to its physical profile. Unknown/None keys return
-    PLA defaults with source='default' so callers can distinguish a real hit.
+    Resolve a material key dynamically by parsing all XML files and matching 
+    <metadata><name><material> or <label>.
     """
     if not raw_key:
         return _with_support_angle_fallback(PLA_DEFAULT)
 
     key = normalize_key(raw_key)
-    # The alias (if any) is tried FIRST, ahead of the literal key's own
-    # candidate tiers — it exists specifically to route to a more specific/
-    # branded file the plain key wouldn't reach on its own (e.g. "tpu"
-    # alone already resolves via its generic-tier candidate, which would
-    # short-circuit before ever trying "tpu85a" if checked second).
-    keys_to_try = []
-    if key in _KEY_ALIASES:
-        keys_to_try.append(_KEY_ALIASES[key])
-    keys_to_try.append(key)
+    lookup_key = _KEY_ALIASES.get(key, key).replace("-", "").replace("_", "").replace(" ", "")
 
-    for lookup_key in keys_to_try:
-        for fname in _candidate_files(lookup_key):
-            for sdir in _MATERIAL_SEARCH_DIRS:
-                path = os.path.join(sdir, fname)
-                if os.path.isfile(path):
-                    try:
+    best_match_path = None
+    best_match_fname = None
+
+    for sdir in _MATERIAL_SEARCH_DIRS:
+        if not os.path.isdir(sdir):
+            continue
+        for fname in os.listdir(sdir):
+            if not fname.endswith(".xml.fdm_material"):
+                continue
+            path = os.path.join(sdir, fname)
+            try:
+                tree = ET.parse(path)
+                root = tree.getroot()
+                
+                mat_el = root.find("m:metadata/m:name/m:material", _NS)
+                mat_text = mat_el.text.strip().lower().replace("-", "").replace("_", "").replace(" ", "") if mat_el is not None and mat_el.text else ""
+                
+                label_el = root.find("m:metadata/m:name/m:label", _NS)
+                label_text = label_el.text.strip().lower().replace("-", "").replace("_", "").replace(" ", "") if label_el is not None and label_el.text else ""
+                
+                if lookup_key == mat_text or lookup_key == label_text:
+                    if lookup_key == label_text:
+                        # Exact label match is the ultimate tie-breaker
                         return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
-                    except Exception:
-                        continue  # malformed file — try the next candidate
+                    # Otherwise, store material match and keep looking
+                    best_match_path = path
+                    best_match_fname = fname
+            except Exception:
+                continue
+
+    if best_match_path and best_match_fname:
+        return _with_support_angle_fallback(_parse_fdm_material(best_match_path, key, best_match_fname))
+    
+    # Fallback if no XML matches
     return _with_support_angle_fallback(PLA_DEFAULT)
 
 
