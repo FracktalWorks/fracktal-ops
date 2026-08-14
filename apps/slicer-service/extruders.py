@@ -28,7 +28,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-from dataclasses import dataclass
+import configparser
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
@@ -53,12 +54,28 @@ class ExtruderTrainConfig:
     definition_path: str
     variant_relative_path: str
     variant_path: str
+    variant_settings: dict[str, str]
     nozzle_size_mm: float
     material_diameter: float
     nozzle_offset_x: float
     nozzle_offset_y: float
     start_code: str
     end_code: str
+
+
+def _parse_variant_settings(file_path: str) -> dict[str, str]:
+    """Parses key-value pairs from the [values] section of a variant .inst.cfg file."""
+    if not os.path.isfile(file_path):
+        return {}
+    cfg = configparser.ConfigParser()
+    cfg.optionxform = str  # Preserve casing of keys
+    try:
+        cfg.read(file_path, encoding="utf-8")
+        if "values" in cfg:
+            return dict(cfg["values"])
+    except Exception:
+        pass
+    return {}
 
 
 @dataclass(frozen=True)
@@ -569,6 +586,9 @@ def resolve_extruder_setup(
 
         # Parse overrides from definition JSON
         parsed_config = parse_extruder_overrides(def_path)
+        
+        # Parse the hardware properties from the chosen variant profile
+        variant_settings = _parse_variant_settings(variant_abs)
 
         train = ExtruderTrainConfig(
             position=idx,
@@ -579,6 +599,7 @@ def resolve_extruder_setup(
             definition_path=os.path.abspath(def_path),
             variant_relative_path=variant_rel,
             variant_path=variant_abs,
+            variant_settings=variant_settings,
             nozzle_size_mm=resolved_nozzle_mm,
             material_diameter=parsed_config["material_diameter"],
             nozzle_offset_x=parsed_config["nozzle_offset_x"],

@@ -27,25 +27,6 @@ _INFILL_PATTERN_MULTIPLIER = {
 }
 _DEFAULT_INFILL_PATTERN = "grid"
 
-# Maps printer ID to the global quality profile directory name.
-# CuraEngine inherits from a parent definition; the quality profiles
-# are stored under the parent's name in /app/profiles/quality/.
-_PRINTER_QUALITY_DIR = {
-    "julia_basic":        "julia_extended",
-    "julia_extended":     "julia_extended",
-    "julia_intermediate": "julia_extended",
-    "julia_advanced":     "julia_extended",
-    "julia_plus":         "julia_extended",
-    "julia_pro_single":   "julia_extended",
-    "julia_pro_dual":     "julia_pro_dual",
-    "snowflake":          "julia_extended",
-    # Interim: these machines have definitions but no dedicated quality dir yet,
-    # so they borrow julia_extended speeds. Print-time accuracy for them improves
-    # only when real per-variant quality profiles are authored (see CLAUDE.md backlog).
-    "twin_dragon_600":    "julia_extended",
-    "volterra_dual":      "julia_pro_dual",
-}
-
 
 def _rotation_matrix_3x3(rx_deg: float, ry_deg: float, rz_deg: float) -> list[list[float]]:
     """
@@ -130,16 +111,6 @@ def _rotate_stl(stl_path: str, rx_deg: float, ry_deg: float, rz_deg: float) -> s
     os.close(fd)
     mesh.export(rotated_path)
     return rotated_path
-
-
-def _quality_profile_path(printer_id: str, quality_type: str) -> str | None:
-    """Return the path to the global quality .inst.cfg for this printer+quality,
-    or None if no matching file exists."""
-    quality_dir = _PRINTER_QUALITY_DIR.get(printer_id)
-    if not quality_dir:
-        return None
-    path = f"/app/resources/quality/{quality_dir}/{quality_type}.inst.cfg"
-    return path if os.path.exists(path) else None
 
 
 def slice_object(stl_path: str, config: dict[str, Any]) -> dict[str, Any]:

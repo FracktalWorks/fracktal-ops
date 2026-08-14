@@ -391,7 +391,7 @@ async def calculate_price_endpoint(
         # process without one.
         if resolved_process and resolved_process.get("id"):
             param_sets = await db.parameterset.find_many(
-                where={"processId": resolved_process["id"], "isActive": True}
+                where={"processId": str(resolved_process["id"]), "isActive": True}
             )
             ps_match = next(
                 (p for p in param_sets if p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
@@ -457,8 +457,12 @@ async def calculate_price_endpoint(
             if slicer_response.status_code != 200:
                 raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {slicer_response.text}")
             slicer_result = slicer_response.json()
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {repr(e)}")
 
     # 3. Resolve custom DFM thresholds and Run DFM
     from app.services.dfm_engine import analyze_with_dfm_engine
