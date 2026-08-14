@@ -320,7 +320,7 @@ export default function CustomerHomePage() {
       return { valid: false, error: `Invalid file type. Accepted: ${ACCEPTED_EXTENSIONS.join(', ')}` };
     }
     if (file.size > MAX_FILE_SIZE) {
-      return { valid: false, error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1024 / 1024}MB` };
+      return { valid: false, error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1000 / 1000}MB` };
     }
     return { valid: true };
   };
@@ -1369,7 +1369,7 @@ export default function CustomerHomePage() {
                   <p className="text-[11px] sm:text-xs text-muted-foreground max-w-2xl mx-auto leading-relaxed font-sans mb-1">
                     Supported file formats: {ACCEPTED_EXTENSIONS.join(', ')}
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
+                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1000 / 1000}MB</p>
                 </div>
 
                 <button

@@ -597,9 +597,24 @@ async def calculate_price_endpoint(
     from datetime import datetime, timedelta
     from prisma import Json
     # 4. Save QuoteLineItem snapshot
+    # QuoteLineItem.calculatedPrice is the ONLY price field this model has --
+    # orders.py's create_order_from_quote_lines multiplies it directly by
+    # quantity for the real order total, and every internal quote view
+    # (InternalDashboard/InternalQuotesList/InternalQuoteDetail) displays it
+    # verbatim. It must be the price the customer was actually quoted.
+    # price_data["calculatedPrice"] is pricing_engine.py's PRE-minimum-floor
+    # value (calculated_unit, before max(calculated_unit, min_unit_price));
+    # price_data["unit_price"] is the real, floor-applied price already
+    # shown correctly on-screen during live configuration. Persisting the
+    # pre-floor value here meant the minimum_unit_price floor was enforced
+    # only for the on-screen number and silently dropped the moment a quote
+    # became a real order -- a customer's part priced below the floor
+    # (e.g. a tiny/quick print) would checkout at the un-floored price.
+    # Found live 2026-08-12 while verifying every EngineSetting actually
+    # affects a real price end-to-end, not assumed from the on-screen total.
     quote_data = {
         "calculatedPrice": price_data["unit_price"],
-        "calculatedPricePaise": price_data.get("calculated_price_paise"),
+        "calculatedPricePaise": price_data.get("unit_price_paise"),
         "taxAmount": price_data.get("taxAmount", 0.0),
         "taxAmountPaise": price_data.get("tax_amount_paise"),
         "shippingPrice": price_data["shipping_price"],
