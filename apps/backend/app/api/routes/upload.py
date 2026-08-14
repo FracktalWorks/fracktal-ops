@@ -90,8 +90,9 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
 
     success, err_msg = storage_service.store_file(unique_filename, content, content_type)
     if not success:
+        status_code = status.HTTP_413_PAYLOAD_TOO_LARGE if (err_msg and ("413" in err_msg or "Payload too large" in err_msg or "maximum allowed size" in err_msg)) else status.HTTP_500_INTERNAL_SERVER_ERROR
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            status_code=status_code,
             detail=f"Failed to store file {file.filename}: {err_msg}"
         )
 
