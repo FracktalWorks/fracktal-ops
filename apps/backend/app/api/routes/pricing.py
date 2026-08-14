@@ -598,7 +598,7 @@ async def calculate_price_endpoint(
     from prisma import Json
     # 4. Save QuoteLineItem snapshot
     quote_data = {
-        "calculatedPrice": price_data["calculatedPrice"],
+        "calculatedPrice": price_data["unit_price"],
         "calculatedPricePaise": price_data.get("calculated_price_paise"),
         "taxAmount": price_data.get("taxAmount", 0.0),
         "taxAmountPaise": price_data.get("tax_amount_paise"),

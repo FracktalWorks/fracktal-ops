@@ -17,7 +17,7 @@ router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
 ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
-MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB — must match CustomerHomePage.tsx's client-side cap, or large real STLs (dense scan meshes) pass the frontend check and then silently 400 here
+MAX_FILE_SIZE = 50 * 1024 * 1024  # 50MB — must match CustomerHomePage.tsx's client-side cap, or large real STLs (dense scan meshes) pass the frontend check and then silently 400 here
 MAX_FILES_PER_UPLOAD = 50
 
 # The live DFM thresholds — apps/dfm's own /analyze defaults (0.4mm) differ
