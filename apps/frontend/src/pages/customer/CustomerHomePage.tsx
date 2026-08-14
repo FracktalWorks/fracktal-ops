@@ -35,7 +35,7 @@ import {
 
 const ACCEPTED_EXTENSIONS = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
-const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
+const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches Supabase's real bucket cap; see upload.py's matching constant
 // Matches InlinePartCard's own isDfmFail threshold (printability_score is
 // 0.0-1.0, scaled to the same 0-100 int used there and by projects.py's
 // DFM_LEAD_THRESHOLD) — kept in sync manually since there is no shared
