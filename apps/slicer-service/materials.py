@@ -200,7 +200,7 @@ def load_material(raw_key: str | None) -> MaterialProfile:
     for sdir in sorted(_MATERIAL_SEARCH_DIRS):
         if not os.path.isdir(sdir):
             continue
-            
+
         files = [f for f in os.listdir(sdir) if f.endswith(".xml.fdm_material")]
         # Sort by length first (shortest wins), then alphabetically for absolute determinism
         for fname in sorted(files, key=lambda x: (len(x), x)):
