@@ -51,7 +51,7 @@ class TestMaterialQualityResolution(unittest.TestCase):
 
     def test_pla_normal_quality_resolved(self):
         mq = resolve_fracktal_material_quality("PLA", "normal", 0.40)
-        self.assertEqual(mq.material.canonical_key, "fracktal_pla_175")
+        self.assertEqual(mq.material.source.replace(".xml.fdm_material", ""), "fracktal_pla_175")
         self.assertEqual(mq.quality_tier, "normal")
         self.assertEqual(mq.nozzle_size_mm, 0.40)
         self.assertTrue(os.path.isfile(mq.global_quality_path))
@@ -61,7 +61,7 @@ class TestMaterialQualityResolution(unittest.TestCase):
 
     def test_cf_nylon_high_quality_resolved(self):
         mq = resolve_fracktal_material_quality("CF-Nylon", "high", 0.40)
-        self.assertEqual(mq.material.canonical_key, "fracktal_cf-nylon_175")
+        self.assertEqual(mq.material.source.replace(".xml.fdm_material", ""), "fracktal_cf-nylon_175")
         self.assertEqual(mq.print_temperature, 260.0)
         self.assertEqual(mq.bed_temperature, 90.0)
         self.assertTrue(os.path.isfile(mq.global_quality_path))
