@@ -18,7 +18,7 @@ from unittest.mock import patch
 import trimesh
 
 from geometry import analyze_geometry, parse_print_statistics
-from materials import load_material, normalize_key, PLA_DEFAULT
+from materials import load_material, normalize_key
 from slicer import slice_object, _rotate_stl
 
 
@@ -316,10 +316,12 @@ class TestMaterialLoader(unittest.TestCase):
         # Loader should resolve the human-typed form too
         self.assertEqual(load_material("CF Nylon").density_g_cm3, 1.14)
 
-    def test_unknown_material_falls_back_to_pla_default(self):
-        m = load_material("unobtainium")
-        self.assertEqual(m.source, "default")
-        self.assertAlmostEqual(m.density_g_cm3, PLA_DEFAULT.density_g_cm3)
+    def test_unknown_material_raises(self):
+        """Unknown materials must error, not silently substitute PLA (2026-08-17
+        — silent fallback was the exact footgun flagged in the PR #136 review:
+        a customer's chosen material would silently mass/price as PLA)."""
+        with self.assertRaises(ValueError):
+            load_material("unobtainium")
 
     def test_none_key_returns_default(self):
         self.assertEqual(load_material(None).source, "default")
