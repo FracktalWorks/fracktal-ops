@@ -33,7 +33,6 @@ from nozzle_selector import (
 from material_quality import (
     ResolvedMaterialQuality,
     resolve_fracktal_material_quality,
-    resolve_fracktal_material,
 )
 from def_json_resolver import generate_flattened_file
 
@@ -219,6 +218,12 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
             pos_flag, "-s", f"material_print_temperature={effective_print_temp}",
             pos_flag, "-s", "roofing_layer_count=1",
         ]
+        
+        # --- Inject Hardware Variant Settings ---
+        for k, v in extruder.variant_settings.items():
+            if k not in ("layer_height_0", "machine_nozzle_size", "machine_nozzle_id"):
+                cmd += [pos_flag, "-s", f"{k}={v}"]
+
         if config.support_enabled:
             # settable_per_extruder — same failure shape as
             # roofing_layer_count above: present with a real default_value
