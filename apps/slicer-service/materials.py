@@ -200,9 +200,10 @@ def load_material(raw_key: str | None) -> MaterialProfile:
     for sdir in sorted(_MATERIAL_SEARCH_DIRS):
         if not os.path.isdir(sdir):
             continue
-        for fname in sorted(os.listdir(sdir)):
-            if not fname.endswith(".xml.fdm_material"):
-                continue
+
+        files = [f for f in os.listdir(sdir) if f.endswith(".xml.fdm_material")]
+        # Sort by length first (shortest wins), then alphabetically for absolute determinism
+        for fname in sorted(files, key=lambda x: (len(x), x)):
             path = os.path.join(sdir, fname)
             try:
                 tree = ET.parse(path)
@@ -231,7 +232,7 @@ def load_material(raw_key: str | None) -> MaterialProfile:
         return _with_support_angle_fallback(_parse_fdm_material(chosen[0], key, chosen[1]))
 
     # Fallback if nothing matches
-    return _with_support_angle_fallback(PLA_DEFAULT)
+    raise ValueError(f"Invalid material id: '{raw_key}'. No matching XML configuration found.")
 
 
 def _with_support_angle_fallback(profile: MaterialProfile) -> MaterialProfile:

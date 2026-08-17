@@ -38,12 +38,14 @@ class TestFracktalMaterialResolution(unittest.TestCase):
                 # Basic check that we found something real
                 self.assertTrue(resolved.density_g_cm3 > 0)
 
-    def test_unknown_materials_return_default(self):
-        """Test that unknown materials safely fall back to the default profile."""
+    def test_unknown_materials_raise(self):
+        """Unknown materials must error, not silently substitute PLA — a
+        customer picking an unrecognized material should get a clean 400,
+        not a slice charged/priced as if they'd picked PLA."""
         for bad in ["unknown_plastic", "wood_filament", "titanium"]:
             with self.subTest(bad=bad):
-                resolved = load_material(bad)
-                self.assertEqual(resolved.source, "default")
+                with self.assertRaises(ValueError):
+                    load_material(bad)
 
 
 class TestMaterialQualityResolution(unittest.TestCase):
@@ -74,6 +76,15 @@ class TestMaterialQualityResolution(unittest.TestCase):
         self.assertEqual(mq.bed_temperature, 100.0)
         self.assertTrue(os.path.isfile(mq.material_quality_path))
         self.assertIn("base_fracktal_printer_model_0.25_abs_ultra.inst.cfg", mq.material_quality_path)
+
+    def test_unknown_material_raises_not_silently_defaults(self):
+        """The unknown-material ValueError from load_material() must propagate
+        through this resolver too (it's the second, less obvious real caller —
+        reached via slicer.py's slice_object -> build_cura_command, not the
+        explicit try/except in main.py's upload handler), so main.py's generic
+        `except ValueError` still turns it into a clean 400 instead of a 500."""
+        with self.assertRaises(ValueError):
+            resolve_fracktal_material_quality("unobtainium", "normal", 0.40)
 
 
 class TestInfillLineDistanceCalculation(unittest.TestCase):

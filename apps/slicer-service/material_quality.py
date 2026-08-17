@@ -90,9 +90,6 @@ def resolve_fracktal_material_quality(
     # 1. Resolve physics dynamically from XML files
     from materials import load_material
     material_profile = load_material(material_key)
-    
-    if material_profile.source == "default":
-        raise ValueError(f"Invalid material id: '{material_key}'. No matching XML configuration found.")
 
     tier_lower = quality_tier.strip().lower()
     from nozzle_selector import _QUALITY_ALIAS
