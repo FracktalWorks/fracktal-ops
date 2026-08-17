@@ -62,6 +62,7 @@ export function DashboardLayout() {
                 key={item.path}
                 to={item.path}
                 end={item.end}
+                title={item.description}
                 className={({ isActive }) =>
                   cn('nav-item group relative', isActive && 'nav-item-active', collapsed && 'justify-center px-2')
                 }
