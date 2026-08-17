@@ -137,6 +137,16 @@ async def confirm_order(
     Create an Order with status='confirmed' and attach OrderItems.
     This is called when the customer clicks "Confirm Order" on the configurator.
     The order stays in 'confirmed' status until the customer completes checkout.
+
+    Delegates to create_order_from_quote_lines (app/services/orders.py) --
+    the same function quotes.py's internal accept-transition uses -- rather
+    than duplicating the creation logic inline. That shared function is
+    where the "reuse the existing still-open order for this project instead
+    of always creating a new one" fix lives (TEAM-TASKS.md, 2026-08-12: a
+    single Project's parts were silently fragmenting into multiple
+    unrelated Order rows). A second inline copy here previously regressed
+    that fix without anyone intending to -- restored 2026-08-17 during a
+    PR review that found the fragmentation bug had come back.
     """
     if not body.items:
         raise HTTPException(
@@ -144,10 +154,6 @@ async def confirm_order(
             detail="No items provided. Configure at least one part before confirming.",
         )
 
-    # Any item requesting a DFM override must be staff-authorised, and the
-    # shared helper applies one allow_dfm_override flag to the whole call —
-    # checked once here up front rather than per-item, since confirm_order
-    # only ever sends a homogeneous cart from one caller.
     any_override_requested = any(item.ignoreDfm for item in body.items)
     if any_override_requested:
         if not current_user or current_user.get("role") not in ["internal", "admin"]:
@@ -246,7 +252,7 @@ async def place_order(
             )
         else:
             customer = await db.customer.create(
-                data={
+                data=typing.cast(typing.Any, {
                     "name":    body.customer.fullName,
                     "email":   body.customer.email,
                     "phone":   body.customer.phone,
@@ -255,7 +261,7 @@ async def place_order(
                     "city":     body.delivery.address.city   if body.delivery.address else None,
                     "state":    body.delivery.address.state  if body.delivery.address else None,
                     "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
-                }
+                })
             )
 
         if not customer:
@@ -350,6 +356,39 @@ async def place_order(
             import time
             order_number = f"FW-{int(time.time() * 1000):X}"
 
+            order_items_data = []
+            if body.cart:
+                for quote, qty, line_total in validated_quotes:
+                    config = quote.configJson if isinstance(quote.configJson, dict) else {}
+                    
+                    # Fetch precision label if available
+                    precision_id = config.get("precisionId")
+                    precision_label = None
+                    if isinstance(precision_id, str):
+                        prec = await db.precisionoption.find_unique(where={"id": precision_id})
+                        if prec:
+                            precision_label = prec.label
+
+                    # Fetch infill label if available
+                    infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
+                    
+                    item_data = {
+                        "quantity":     qty,
+                        "unitPrice":    quote.calculatedPrice,
+                        "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
+                        "totalPrice":   line_total,
+                        "totalPricePaise": to_paise(line_total),
+                        "fileName":     quote.geometryHash,
+                        "materialName": quote.material.name if quote.material else None,
+                        "color":        quote.color,
+                        "processName":  quote.process.name if quote.process else "FDM",
+                        "folderPath":   quote.folderPath,
+                        "infillLabel":  infill_label,
+                        "precisionLabel": precision_label,
+                        "quoteLineId":  quote.id
+                    }
+                    order_items_data.append(item_data)
+
             order = await db.order.create(
                 data=typing.cast(typing.Any, {
                     "orderNumber":       order_number,
@@ -377,63 +416,12 @@ async def place_order(
                     "totalAmountPaise":  to_paise(total_amount),
                     "projectName":       body.projectName,
                     "projectId":         body.projectId,
-                }),
-                include={"customer": True},
-            )
-
-        if not order:
-            raise HTTPException(status_code=500, detail="Failed to create or update order")
-
-        # Create OrderItems for legacy flow
-        if not body.orderId and body.cart:
-            order_items_data = []
-            for quote, qty, line_total in validated_quotes:
-                config = quote.configJson if isinstance(quote.configJson, dict) else {}
-                
-                # Fetch precision label if available — see confirm_order's
-                # identical guard above for why raw config.precisionId
-                # can't be passed straight into a @db.Uuid find_unique.
-                precision_label = None
-                raw_precision_id = config.get("precisionId")
-                if raw_precision_id:
-                    try:
-                        uuid.UUID(str(raw_precision_id))
-                    except ValueError:
-                        raw_precision_id = None
-                if raw_precision_id:
-                    prec = await db.precisionoption.find_unique(where={"id": raw_precision_id})
-                    if prec:
-                        precision_label = prec.label
-
-                # Fetch infill label if available
-                infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
-                
-                item_data = {
-                    "quantity":     qty,
-                    "unitPrice":    quote.calculatedPrice,
-                    "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
-                    "totalPrice":   line_total,
-                    "totalPricePaise": to_paise(line_total),
-                    "fileName":     quote.geometryHash,
-                    "materialName": quote.material.name if quote.material else None,
-                    "color":        quote.color,
-                    "processName":  quote.process.name if quote.process else "FDM",
-                    "folderPath":   quote.folderPath,
-                    "infillLabel":  infill_label,
-                    "precisionLabel": precision_label,
-                    "quoteLineId":  quote.id
-                }
-                order_items_data.append(item_data)
-
-            order = await db.order.update(
-                where={"id": order.id},
-                data={
-                    "trackingNumber": body.notes[:500] if body.notes else None,
+                    "trackingNumber":    body.notes[:500] if body.notes else None,
                     "items": {
-                        "create": typing.cast(typing.Any, order_items_data)
+                        "create": order_items_data
                     }
-                },
-                include={"customer": True, "items": True}
+                }),
+                include={"customer": True, "items": True},
             )
 
             # Mark QuoteLineItems as accepted and connect them directly to
@@ -909,6 +897,9 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
 
     updated = await db.order.update(where={"id": order_id}, data={"sentToProductionAt": datetime.utcnow()})
+    if not updated:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+
     return {
         "message": f"Order sent to {recipient}" if sent_via_smtp else f"SMTP not configured — logged instead of sent (would have gone to {recipient})",
         "sentViaSmtp": sent_via_smtp,
