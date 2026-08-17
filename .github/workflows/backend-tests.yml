@@ -1,0 +1,51 @@
+name: Backend tests
+
+on:
+  pull_request:
+    paths:
+      - 'apps/backend/**'
+      - '.github/workflows/backend-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/backend/**'
+      - '.github/workflows/backend-tests.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: latest
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # These 5 suites are pure/local (no DB connection) — see CLAUDE.md's
+      # Services table. Any test that needs a real Postgres or
+      # slicer-service/DFM connection stays excluded from CI, same
+      # distinction the project already draws. JWT_SECRET_KEY IS required
+      # even for these: auth.py raises RuntimeError at import time if it's
+      # unset (a deliberate startup guard against a hardcoded/guessable
+      # secret), and test_routes_integration.py imports main.py, which
+      # imports auth.py — confirmed live this fails on a fresh checkout
+      # with no local .env (works locally only because a real .env
+      # happens to exist there, which CI never has). Value here is a
+      # throwaway CI-only string, not a real secret.
+      - name: Run test suites
+        env:
+          JWT_SECRET_KEY: ci-test-secret-not-for-production-use
+        run: >
+          uv run python -m unittest
+          test_routes_integration.py
+          test_pricing_engine.py
+          test_dfm_policy.py
+          test_dfm_adapter.py
+          test_slicer_cache.py
