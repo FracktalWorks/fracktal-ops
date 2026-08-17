@@ -8,6 +8,19 @@ import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { MachineOption } from '@/types/internal';
 
+// The real, vendored apps/slicer-service/resources/profiles/*/Definition/
+// printer ids (confirmed against the actual files on disk, not recalled
+// from a proposal doc) — a dropdown, not free text, so this can't silently
+// drift out of sync with what the slicer service actually has.
+const SLICER_PRINTER_IDS = [
+  'julia_200', 'julia_250', 'julia_advanced', 'julia_extended',
+  'julia_intermediate', 'julia_plus', 'julia_pro_dual', 'julia_pro_single',
+  'dragon_400', 'dragon_500', 'dragon_700',
+  'twin_dragon_300', 'twin_dragon_400', 'twin_dragon_600', 'twin_dragon_600x300',
+  'volterra_300_alf', 'volterra_dual',
+  'snowflake',
+];
+
 export default function AdminMachines() {
   const { machines, processes, addMachine, updateMachine, deleteMachine } = useAdminStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -25,6 +38,14 @@ export default function AdminMachines() {
   const [family, setFamily] = useState(PROCESS_FAMILIES[0].value);
   const [processId, setProcessId] = useState('');
   const [isAvailable, setIsAvailable] = useState(true);
+  // Links this row to a real apps/slicer-service printer definition —
+  // without it, every slice for this machine silently falls back to
+  // julia_250's definition regardless of which machine was actually
+  // selected. A dropdown of known real ids, not free text, so this can't
+  // silently drift out of sync with what the slicer service actually has.
+  const [slicerPrinterId, setSlicerPrinterId] = useState('');
+  const [heatedChamber, setHeatedChamber] = useState(false);
+  const [maxNozzleTempC, setMaxNozzleTempC] = useState('');
 
   // Only processes matching the selected family are valid — mirrors the
   // backend's own 400 check (process.family must equal machine.family).
@@ -41,6 +62,9 @@ export default function AdminMachines() {
     setFamily(PROCESS_FAMILIES[0].value);
     setProcessId(processes.find((p) => p.family === PROCESS_FAMILIES[0].value)?.id ?? '');
     setIsAvailable(true);
+    setSlicerPrinterId('');
+    setHeatedChamber(false);
+    setMaxNozzleTempC('');
     setModalMode('add');
     setIsModalOpen(true);
   };
@@ -57,6 +81,9 @@ export default function AdminMachines() {
     setFamily(machine.family);
     setProcessId(machine.processId ?? '');
     setIsAvailable(machine.isAvailable);
+    setSlicerPrinterId(machine.slicerPrinterId ?? '');
+    setHeatedChamber(machine.heatedChamber ?? false);
+    setMaxNozzleTempC(machine.maxNozzleTempC?.toString() ?? '');
     setModalMode('edit');
     setIsModalOpen(true);
   };
@@ -84,6 +111,9 @@ export default function AdminMachines() {
       family,
       processId,
       isAvailable,
+      slicerPrinterId: slicerPrinterId || undefined,
+      heatedChamber,
+      maxNozzleTempC: maxNozzleTempC ? parseFloat(maxNozzleTempC) : undefined,
     };
 
     if (modalMode === 'add') {
@@ -272,6 +302,43 @@ export default function AdminMachines() {
                   Which Process row this machine belongs to — must match the Process Family above.
                   {processesForFamily.length === 0 && ' No processes exist yet for this family; create one under Processes first.'}
                 </p>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-foreground">Slicer Printer ID</label>
+                <select value={slicerPrinterId} onChange={(e) => setSlicerPrinterId(e.target.value)} className="input-field mt-1 w-full">
+                  <option value="">— Not linked (falls back to julia_250) —</option>
+                  {SLICER_PRINTER_IDS.map((id) => (
+                    <option key={id} value={id}>{id}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Which real apps/slicer-service printer definition this machine actually slices with. Left unlinked, every quote for this machine silently uses julia_250's definition regardless of what's selected here.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-3 items-end">
+                <div className="flex items-center gap-2 pb-2">
+                  <input
+                    type="checkbox"
+                    id="heatedChamber"
+                    checked={heatedChamber}
+                    onChange={(e) => setHeatedChamber(e.target.checked)}
+                    className="rounded border-border bg-muted focus:ring-primary"
+                  />
+                  <label htmlFor="heatedChamber" className="text-sm font-medium text-foreground cursor-pointer">
+                    Heated chamber
+                  </label>
+                </div>
+                <div>
+                  <label className="text-sm font-medium text-foreground">Max Nozzle Temp (°C)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    value={maxNozzleTempC}
+                    onChange={(e) => setMaxNozzleTempC(e.target.value)}
+                    className="input-field mt-1 w-full"
+                    placeholder="none"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

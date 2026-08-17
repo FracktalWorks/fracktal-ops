@@ -327,6 +327,15 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             family: machine.family,
             processId: machine.processId,
             isAvailable: machine.isAvailable,
+            slicerPrinterId: machine.slicerPrinterId || undefined,
+            qualityDirName: machine.qualityDirName || undefined,
+            heatedChamber: machine.heatedChamber ?? false,
+            // `||` coerced an admin-entered 0 to undefined on create
+            // (found in review 2026-08-17) -- updateMachine forwards the
+            // value unmodified and the read path already uses `??`, so a
+            // legitimately-entered 0 survived an edit but silently
+            // vanished on the initial create, an input-dependent bug.
+            maxNozzleTempC: machine.maxNozzleTempC ?? undefined,
           });
         } catch (err) {
           console.error("Failed to add machine in backend:", err);
@@ -346,6 +355,10 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             family: updates.family,
             processId: updates.processId,
             isAvailable: updates.isAvailable,
+            slicerPrinterId: updates.slicerPrinterId,
+            qualityDirName: updates.qualityDirName,
+            heatedChamber: updates.heatedChamber,
+            maxNozzleTempC: updates.maxNozzleTempC,
           });
         } catch (err) {
           console.error("Failed to update machine in backend:", err);
@@ -521,6 +534,10 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               family: m.family || 'fdm',
               processId: m.processId,
               isAvailable: m.isAvailable ?? true,
+              slicerPrinterId: m.slicerPrinterId ?? undefined,
+              qualityDirName: m.qualityDirName ?? undefined,
+              heatedChamber: m.heatedChamber ?? false,
+              maxNozzleTempC: m.maxNozzleTempC ?? undefined,
             }));
             set({ machines: mapped });
           }

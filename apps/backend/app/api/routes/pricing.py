@@ -439,6 +439,21 @@ async def calculate_price_endpoint(
         (resolved_material.get("slicerMaterialKey") if resolved_material else None)
         or (resolved_material["label"] if resolved_material else "PLA")
     )
+    # qualityType was never sent alongside layerHeight — slicer-service's
+    # main.py defaults it to "normal" (main.py:48), so every real quote
+    # got its correct numeric layer height (0.3/0.2/0.12mm from the DB
+    # PrecisionOption) but was internally validated/nozzle-selected as if
+    # it were always a "normal"-tier job, regardless of whether the
+    # customer picked Draft or High. Same 3-bucket mapping the frontend
+    # already uses (InlinePartCard/InternalQuoteBuilder) for consistency —
+    # "low" is nozzle_selector.py's canonical tier name (its _QUALITY_ALIAS
+    # also accepts "draft" as a synonym, but this avoids the extra hop).
+    resolved_layer_height = resolved_precision["layerHeightMm"] if resolved_precision else 0.2
+    resolved_quality_type = (
+        "high" if resolved_layer_height < 0.15
+        else "low" if resolved_layer_height > 0.25
+        else "normal"
+    )
     try:
         async with httpx.AsyncClient() as client:
             files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
@@ -446,7 +461,8 @@ async def calculate_price_endpoint(
                 "printerId": resolved_printer_id,
                 "materialKey": resolved_material_key,
                 "infillPercent": str(request.config.infillPercent),
-                "layerHeight": str(resolved_precision["layerHeightMm"] if resolved_precision else 0.2),
+                "layerHeight": str(resolved_layer_height),
+                "qualityType": resolved_quality_type,
                 # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
                 # main.py declares its Form params with that exact name
                 # (see AnalyzeParams in api.ts, which sends both names

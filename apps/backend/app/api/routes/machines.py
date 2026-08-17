@@ -29,6 +29,18 @@ class MachineCreate(BaseModel):
     # be linked to a process of a different technology.
     processId: str
     isAvailable: bool = True
+    # Links this row to a real apps/slicer-service printer definition id
+    # ("julia_250" / "volterra_300_alf" / "twin_dragon_600"). Was on the
+    # schema since H2 but had no create/update path anywhere — pricing.py's
+    # resolved_machine already reads it correctly (both the explicit-
+    # machineId and auto-select paths), it just had nothing to read: no
+    # admin field ever wrote it, so every machine silently fell back to
+    # julia_250's real printer definition regardless of which one was
+    # actually selected. See docs/TEAM-TASKS.md's 2026-08-14 entry.
+    slicerPrinterId: Optional[str] = None
+    qualityDirName: Optional[str] = None
+    heatedChamber: bool = False
+    maxNozzleTempC: Optional[float] = None
 
 
 class MachineUpdate(BaseModel):
@@ -42,6 +54,10 @@ class MachineUpdate(BaseModel):
     family: Optional[ProcessFamily] = None
     processId: Optional[str] = None
     isAvailable: Optional[bool] = None
+    slicerPrinterId: Optional[str] = None
+    qualityDirName: Optional[str] = None
+    heatedChamber: Optional[bool] = None
+    maxNozzleTempC: Optional[float] = None
 
 
 async def _validate_process(process_id: str, family: ProcessFamily) -> None:
@@ -102,6 +118,10 @@ async def create_machine(body: MachineCreate):
                 "family": body.family,
                 "processId": body.processId,
                 "isAvailable": body.isAvailable,
+                "slicerPrinterId": body.slicerPrinterId,
+                "qualityDirName": body.qualityDirName,
+                "heatedChamber": body.heatedChamber,
+                "maxNozzleTempC": body.maxNozzleTempC,
             }
         )
         return {"message": "Machine created successfully", "machine": machine}
