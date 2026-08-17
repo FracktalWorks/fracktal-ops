@@ -18,7 +18,6 @@ from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
 from app.services.pricing_engine import calculate_price
-from app.services.pricing_engine import calculate_price
 from prisma.enums import ProcessFamily
 from prisma.types import (
     ProcessParameterWhereInput,
@@ -320,14 +319,13 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate, current_user: dict 
         _require_finite(data["threshold"], "threshold")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
-    import typing
     if "materialId" in data:
         if data["materialId"]:
             material = await db.material.find_unique(where={"id": data["materialId"]})
             if not material:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{data['materialId']}'")
         await _assert_no_duplicate_rule(row.processFamily, row.processId, row.check, data["materialId"], exclude_id=rule_id)
-    updated = await db.dfmrule.update(where={"id": rule_id}, data=typing.cast(typing.Any, data), include={"material": True})
+    updated = await db.dfmrule.update(where={"id": rule_id}, data=cast(Any, data), include={"material": True})
     engine_config.invalidate()
     await _write_audit(current_user.get("id"), "update", [
         {"scope": "DfmRule", "key": f"{row.processFamily}.{row.check}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
@@ -382,8 +380,7 @@ async def update_charge(charge_id: str, body: ChargeUpdate, current_user: dict =
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "amount must be >= 0")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
-    import typing
-    updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=typing.cast(typing.Any, data))
+    updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=cast(Any, data))
     engine_config.invalidate()
     await _write_audit(current_user.get("id"), "update", [
         {"scope": "PostProcessingCharge", "key": f"{row.name}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
@@ -525,6 +522,8 @@ async def update_parameter_set(param_set_id: str, body: ParameterSetUpdate, curr
     if "multiplier" in data:
         _require_finite(data["multiplier"], "multiplier")
     updated = await db.parameterset.update(where={"id": param_set_id}, data=cast(Any, data), include={"process": True})
+    if not updated:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found during update")
     engine_config.invalidate()
     process_name = row.process.name if row.process else row.processId
     await _write_audit(current_user.get("id"), "update", [
@@ -618,7 +617,6 @@ async def backtest_price(body: BacktestRequest):
         "isManifold": file_data.isManifold if (file_data and file_data.isManifold) else False
     }
 
-
     slicer = {
         "printTimeSeconds": matched_qli.printTimeSeconds or 0.0,
         "filamentGrams": matched_qli.filamentGrams or 0.0,
@@ -683,3 +681,60 @@ async def backtest_price(body: BacktestRequest):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to backtest price: {str(e)}",
         )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/admin/engine/slice-cache/metrics — Slice Cache Telemetry
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/slice-cache/metrics")
+async def get_slice_cache_metrics():
+    """
+    Computes and returns telemetry metrics for the SliceCache.
+    """
+    try:
+        # Total cached items (number of records)
+        cached_count = await db.slicecache.count()
+        
+        # Calculate sum of hit counts using raw SQL
+        sum_result = await db.query_raw('SELECT COALESCE(SUM("hitCount"), 0) as total_hits FROM "slice_cache";')
+        total_hits = int(sum_result[0]["total_hits"]) if sum_result else 0
+        
+        # Misses are exactly equal to the number of records (each record represents a miss)
+        total_misses = cached_count
+        
+        total_requests = total_hits + total_misses
+        hit_rate = (total_hits / total_requests * 100.0) if total_requests > 0 else 0.0
+        
+        # Get the top 5 most frequently hit cache entries
+        top_hits = await db.slicecache.find_many(
+            order={"hitCount": "desc"},
+            take=5
+        )
+        
+        # Map top hits to clean response
+        top_entries = []
+        for entry in top_hits:
+            top_entries.append({
+                "id": entry.id,
+                "fileHash": entry.fileHash,
+                "hitCount": entry.hitCount,
+                "lastAccessedAt": entry.lastAccessedAt,
+                "createdAt": entry.createdAt,
+                "config": entry.configJson
+            })
+            
+        return {
+            "cachedCount": cached_count,
+            "totalHits": total_hits,
+            "totalMisses": total_misses,
+            "totalRequests": total_requests,
+            "hitRatePercent": round(hit_rate, 2),
+            "topEntries": top_entries
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch slice cache metrics: {str(e)}",
+        )
+

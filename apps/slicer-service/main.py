@@ -9,8 +9,6 @@ from geometry import analyze_geometry, parse_print_statistics
 from materials import load_material
 from profiles import resolve_printer_profile
 
-from material_quality import resolve_fracktal_material
-
 app = FastAPI()
 
 logger = logging.getLogger("uvicorn")
@@ -64,18 +62,19 @@ async def analyze_file(
     try:
         resolved_profile = resolve_printer_profile(printerId)
 
-        # Validate and resolve Fracktal material physical profile (density, temperatures)
+        # Validate and resolve Fracktal material physical profile dynamically from XML
         raw_mat_key = materialKey or "fracktal_pla_175"
-        fracktal_mat = resolve_fracktal_material(raw_mat_key)
+        material_profile = load_material(raw_mat_key)
+        if material_profile.source == "default" and "pla" not in raw_mat_key.lower():
+            raise ValueError(f"Invalid material id: '{raw_mat_key}'. No matching XML configuration found.")
+            
     except (ValueError, FileNotFoundError) as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    # Load per-material setting overrides (speed, cooling, etc.) from XML if available
-    legacy_mat = load_material(fracktal_mat.slug)
-    mat_extra_settings = legacy_mat.extra_settings if legacy_mat else {}
+    mat_extra_settings = material_profile.extra_settings
 
     effective_nozzle = nozzleSizeMm if (nozzleSizeMm and nozzleSizeMm > 0) else None
-    effective_density = materialDensity if (materialDensity and materialDensity > 0) else fracktal_mat.density_g_cm3
+    effective_density = materialDensity if (materialDensity and materialDensity > 0) else material_profile.density_g_cm3
 
     fd, temp_path = tempfile.mkstemp(suffix=".stl")
     try:
@@ -92,13 +91,13 @@ async def analyze_file(
         config = {
             "printerId": resolved_profile.definition_filename.replace(".def.json", ""),
             "printerProfile": resolved_profile,
-            "materialKey": fracktal_mat.canonical_key,
+            "materialKey": raw_mat_key,
             "infillPercent": infillPercent,
             "layerHeight": layerHeight,
             "qualityType": qualityType,
             "supportEnabled": supportEnabled,
-            "printTemperature": fracktal_mat.default_print_temperature,
-            "bedTemperature": fracktal_mat.default_bed_temperature,
+            "printTemperature": material_profile.print_temperature_c or 205.0,
+            "bedTemperature": material_profile.bed_temperature_c or 60.0,
             "materialSettings": mat_extra_settings,
             "nozzleSizeMm": effective_nozzle,
             "rotationXDeg": rotationXDeg,

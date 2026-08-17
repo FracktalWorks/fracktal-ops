@@ -137,3 +137,4 @@ async def explain_no_fit(
             )
 
     return "No available machine currently satisfies both this part's size and this material's requirements."
+

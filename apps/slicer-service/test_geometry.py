@@ -324,6 +324,39 @@ class TestMaterialLoader(unittest.TestCase):
     def test_none_key_returns_default(self):
         self.assertEqual(load_material(None).source, "default")
 
+    def test_real_fracktal_branded_files_win_over_generic(self):
+        """Regression test: content-only matching (no filename check) sent
+        petg/pc/hips/pva/bvoh to the generic file even though a real
+        Fracktal-branded file exists for each — their <material> XML tag
+        doesn't textually match the DB's own slicerMaterialKey (e.g.
+        cf-nylon's <material> reads "Carbon Fiber"), and several have no
+        <label> tag at all. Filename-stem matching must be checked before
+        falling back to XML-content matching."""
+        for key, expected_source in [
+            ("petg", "fracktal_petg_175.xml.fdm_material"),
+            ("pc", "fracktal_pc_175.xml.fdm_material"),
+            ("hips", "fracktal_hips_175.xml.fdm_material"),
+            ("pva", "fracktal_pva_175.xml.fdm_material"),
+            ("bvoh", "fracktal_bvoh_175.xml.fdm_material"),
+        ]:
+            with self.subTest(key=key):
+                self.assertEqual(load_material(key).source, expected_source)
+
+    def test_nylon_does_not_resolve_to_pellet_variant(self):
+        """Regression test: both fracktal_nylon_175 (standard 1.75mm
+        filament) and fracktal_nylon_pellet (large-format pellet extruder
+        stock) share the same <material>Nylon</material> XML tag —
+        content-only matching picked whichever the filesystem happened to
+        list, which was the pellet file. "nylon" must resolve to the
+        standard filament file."""
+        self.assertEqual(load_material("nylon").source, "fracktal_nylon_175.xml.fdm_material")
+
+    def test_full_canonical_key_still_resolves(self):
+        """slicer.py's own default materialKey is the full canonical stem
+        ("fracktal_pla_175"), not the short form ("pla") — both shapes
+        must resolve to the same file."""
+        self.assertEqual(load_material("fracktal_pla_175").source, "fracktal_pla_175.xml.fdm_material")
+
 
 class TestSliceObjectSettingScope(unittest.TestCase):
     """

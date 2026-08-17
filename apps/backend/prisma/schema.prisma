@@ -296,11 +296,11 @@ model User {
   phone        String?
   company      String?
   role         UserRole  @default(user)
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  customer     Customer?
-  orders       Order[]
-  projects     Project[]
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  customer           Customer?
+  orders             Order[]
+  projects           Project[]
   engineConfigAudits EngineConfigAudit[]
 
   @@map("users")
@@ -402,6 +402,7 @@ model Order {
   items             OrderItem[]
   quoteLineItems    QuoteLineItem[]
   projectName       String?
+  payments          Payment[]
 
   @@map("orders")
 }
@@ -487,6 +488,7 @@ model QuoteLineItem {
   status           QuoteStatus @default(draft)
   statusUpdatedAt  DateTime?
   statusActorId    String?     @db.Uuid
+
   // Server-Authoritative snapshot fields
   geometryHash       String?
   slicerJson         Json?
@@ -525,6 +527,10 @@ enum OrderStatus {
   ready
   shipped
   delivered
+  pending_payment
+  paid
+  cancelled
+  refunded
 }
 
 enum DeliveryMethod {
@@ -672,6 +678,8 @@ model SliceCache {
   skirtTimeS        Float?
 
   createdAt DateTime @default(now())
+  hitCount  Int      @default(0)
+  lastAccessedAt DateTime @default(now()) @updatedAt
 
   @@map("slice_cache")
 }
@@ -690,10 +698,10 @@ model ParameterSet {
   id            String   @id @default(uuid()) @db.Uuid
   processId     String   @db.Uuid
   process       Process  @relation(fields: [processId], references: [id])
-  label         String // e.g. "Normal", "High", "Ultra"
+  label         String   // e.g., "Normal", "High", "Ultra"
   layerHeightMm Float
-  speedMmS      Float?
-  wallCount     Int
+  speedMmS      Float?   // print speed
+  wallCount     Int      // wall count
   multiplier    Float    @default(1.0)
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
@@ -709,14 +717,36 @@ model ParameterSet {
 // changes have no acting user); idempotencyKey lets a retried write from
 // the same client action de-dupe into one audit row instead of two.
 model EngineConfigAudit {
-  id             String   @id @default(uuid()) @db.Uuid
-  userId         String?  @db.Uuid
-  user           User?    @relation(fields: [userId], references: [id])
-  action         String // e.g. "apply" or "update"
-  reason         String?
-  changes        Json // [{scope, key, oldValue, newValue}, ...]
-  idempotencyKey String?  @unique @db.Uuid
-  createdAt      DateTime @default(now())
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String?   @db.Uuid
+  user           User?     @relation(fields: [userId], references: [id])
+  action         String    // e.g., "apply" or "update"
+  reason         String?   // e.g., "Q3 margin review"
+  changes        Json      // Array of change records: [{scope, key, oldValue, newValue}]
+  idempotencyKey String?   @unique @db.Uuid
+  createdAt      DateTime  @default(now())
 
   @@map("engine_config_audits")
+}
+
+model Payment {
+  id             String        @id @default(uuid()) @db.Uuid
+  orderId        String        @db.Uuid
+  order          Order         @relation(fields: [orderId], references: [id])
+  gateway        String        // e.g. "razorpay"
+  intentId       String        // gateway intent id / payment link id
+  eventId        String?       @unique // for webhook deduplication
+  amount         Int           // in paise (integer)
+  status         PaymentStatus
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@map("payments")
+}
+
+enum PaymentStatus {
+  pending
+  succeeded
+  failed
+  refunded
 }

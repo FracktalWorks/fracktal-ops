@@ -32,6 +32,12 @@ export interface PricingBreakdown {
     description?: string;
     amount: number;
   }>;
+  fitReport?: Array<{
+    check: string;
+    action: string;
+    severity: number;
+    threshold?: number;
+  }>;
   /** Sum of all additional charges */
   totalCharges?: number;
   /** Which real machine this price is actually based on (auto-selected by

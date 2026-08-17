@@ -33,7 +33,6 @@ from nozzle_selector import (
 from material_quality import (
     ResolvedMaterialQuality,
     resolve_fracktal_material_quality,
-    resolve_fracktal_material,
 )
 from def_json_resolver import generate_flattened_file
 
