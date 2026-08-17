@@ -670,7 +670,11 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
     try:
         order = await db.order.find_unique(
             where={"id": order_id},
-            include={"customer": True, "items": True, "quoteLineItems": True},
+            include={
+                "customer": True,
+                "items": {"include": {"quoteLine": True}},
+                "quoteLineItems": True,
+            },
         )
         if not order:
             raise HTTPException(
@@ -683,6 +687,18 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
         o_dict["placedAt"] = o_dict.get("createdAt")
+        # Surface the CUSTOMER's original orientation (from the linked
+        # QuoteLineItem.configJson, if any) directly on each order item so
+        # internal's re-analyze can reproduce the same slice instead of
+        # always re-slicing in the raw upload orientation. Flattened onto
+        # the item rather than left nested in quoteLine.configJson so the
+        # frontend doesn't need to know that internal shape.
+        for item_dict in (o_dict.get("items") or []):
+            quote_line = item_dict.get("quoteLine")
+            cfg = (quote_line or {}).get("configJson") or {}
+            item_dict["rotationXDeg"] = cfg.get("rotationXDeg")
+            item_dict["rotationYDeg"] = cfg.get("rotationYDeg")
+            item_dict["rotationZDeg"] = cfg.get("rotationZDeg")
         # reviewedByStaff: true only if a staff member has actually acted on
         # one of this order's linked quote lines (statusActorId set by the
         # internal accept-transition in quotes.py) - not just true because

@@ -250,8 +250,16 @@ async def list_quote_line_items(
 # GET /api/quotes/{item_id}
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/{item_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
-async def get_quote_line_item(item_id: str):
+@router.get("/{item_id}", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
+async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_current_user)):
+    """
+    Customer access added 2026-08-14: this is the real destination of the
+    "Your Fracktal Works quote is ready" email's link (/quote/{id} on the
+    frontend) -- previously staff-only, so a customer clicking that link
+    could never actually load their own quote (403), a dead end for the
+    exact flow the email exists to support. Same ownership check as the
+    PATCH .../status endpoint below, not a new trust boundary.
+    """
     try:
         item = await db.quotelineitem.find_unique(
             where={"id": item_id},
@@ -266,7 +274,18 @@ async def get_quote_line_item(item_id: str):
         )
         if not item:
             raise HTTPException(status_code=404, detail="Item not found")
-        return _serialize_line_item(item)
+        is_customer = bool(current_user and current_user.get("role") == "customer")
+        if is_customer:
+            await _assert_quote_owner(item, current_user)
+            # Found in review 2026-08-17: ownership was checked but status
+            # never was, so a customer who obtained a still-draft quote's id
+            # (e.g. linked to an Order they already own, before staff ever
+            # calls /send) could view full pricing/cost data before the
+            # item had been reviewed or formally sent -- a draft was never
+            # meant to be a customer-visible state at all.
+            if item.status == "draft":
+                raise HTTPException(status_code=404, detail="Item not found")
+        return _serialize_line_item(item, for_customer=is_customer)
     except HTTPException:
         raise
     except Exception as e:
@@ -472,7 +491,7 @@ async def update_quote_status(
             raise HTTPException(status_code=400, detail="Invalid status. Must be accepted or rejected")
             
         if item.status == target_status:
-            return _serialize_line_item(item) # idempotent
+            return _serialize_line_item(item, for_customer=(user_role == "customer")) # idempotent
             
         if item.status != "sent":
             raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
@@ -528,17 +547,37 @@ async def update_quote_status(
                 "material": True, "machine": True, "process": True
             }
         )
-        return _serialize_line_item(updated)
+        return _serialize_line_item(updated, for_customer=(user_role == "customer"))
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-def _serialize_line_item(item):
+# Fields never meant to leave the internal portal -- cost-breakdown
+# components (reveal margin once compared against calculatedPrice, the
+# price the customer is actually shown), staff notes, the actor who last
+# touched the item, and the raw internal snapshots/DFM payload. Found
+# 2026-08-17: get_quote_line_item's customer branch (added 2026-08-14 to
+# let a customer open their own quote-sent email link) only gated *access
+# to the row*, not *which fields came back* -- _serialize_line_item did
+# `dict(item)`, a verbatim dump of every column, for every caller.
+_CUSTOMER_HIDDEN_FIELDS = (
+    "materialCost", "materialCostPaise",
+    "machineTimeCost", "machineTimeCostPaise",
+    "supportCost", "supportCostPaise",
+    "laborCost", "laborCostPaise",
+    "internalNotes",
+    "statusActorId",
+    "configJson", "slicerJson", "engineSnapshotJson", "dfmAnalysisJson",
+    "geometryHash",
+)
+
+
+def _serialize_line_item(item, for_customer: bool = False):
     if not item:
         return None
     d = dict(item)
-    
+
     # Format ISO strings
     if getattr(item, "createdAt", None):
         d["createdAt"] = item.createdAt.isoformat()
@@ -577,5 +616,14 @@ def _serialize_line_item(item):
             "id": item.machine.id,
             "name": item.machine.name,
         }
-        
+
+    if for_customer:
+        for field in _CUSTOMER_HIDDEN_FIELDS:
+            d.pop(field, None)
+        # Which machine actually produces the part is shop-floor/operational
+        # detail, not something a customer needs or should see -- same
+        # principle pricing.py's PriceResponse.resolvedMachine already
+        # applies to the live quote-calculation response.
+        d.pop("machine", None)
+
     return d

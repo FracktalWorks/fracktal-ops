@@ -148,6 +148,12 @@ export default function InternalQuoteBuilder() {
                 infillPercent,
                 precisionId: matchedPrecision?.id,
                 quantity: item.quantity,
+                // The customer's original applied orientation, if any —
+                // threaded into re-analyze below so it reproduces the same
+                // slice instead of always using the raw upload orientation.
+                rotationXDeg: item.rotationXDeg ?? undefined,
+                rotationYDeg: item.rotationYDeg ?? undefined,
+                rotationZDeg: item.rotationZDeg ?? undefined,
               });
               calculateItemPricing(item.id);
             });
@@ -301,7 +307,13 @@ export default function InternalQuoteBuilder() {
       const layerHeight = selectedPrecision?.layerHeight ?? 0.2;
       const qualityType = layerHeight < 0.15 ? 'high' : layerHeight > 0.25 ? 'draft' : 'normal';
 
-      // Call slicer API
+      // Call slicer API — threads the customer's original applied
+      // orientation (if any) through, so re-analyze reproduces the same
+      // slice rather than always using the raw upload orientation. See
+      // docs/TEAM-TASKS.md's 2026-08-13 entry: orientation alone can
+      // change print time several-fold or send it to zero, so silently
+      // dropping it here made re-analyzed prices diverge from what the
+      // customer actually saw for reasons unrelated to the model itself.
       const result = await analyzeFile({
         file,
         infillPercent: item.config.infillPercent,
@@ -309,6 +321,9 @@ export default function InternalQuoteBuilder() {
         qualityType,
         materialKey: selectedMaterial?.name,
         nozzleSizeMm: selectedMachine?.nozzleDiameter,
+        rotationXDeg: item.config.rotationXDeg,
+        rotationYDeg: item.config.rotationYDeg,
+        rotationZDeg: item.config.rotationZDeg,
       });
 
       // Update item with real geometry
@@ -375,12 +390,19 @@ export default function InternalQuoteBuilder() {
     
     // No fallback string. Let backend handle the missing customerId.
     
-    // Map current items to the new QuoteLineItem schema
+    // Map current items to the new QuoteLineItem schema. Always create as
+    // 'draft' here, even when the caller wants 'sent' — POST /api/quotes/
+    // is a plain create with no side effects (no email, no statusActorId),
+    // and /api/quotes/{id}/send is the only endpoint that actually notifies
+    // the customer and records who sent it. Creating rows pre-marked "sent"
+    // used to skip that endpoint entirely, so no customer was ever emailed
+    // and reviewedByStaff (customer.py:705, derived from statusActorId)
+    // could never become true. See docs/TEAM-TASKS.md's 2026-08-13 entry.
     const payload = currentInternalQuote.items.map(i => ({
       customerId: customerId,
       orderId: orderId || undefined,
       projectId: projectId || undefined,
-      status,
+      status: 'draft',
       quantity: i.config.quantity,
       folderPath: i.file.url,
       materialId: i.config.materialId || undefined,
@@ -416,18 +438,42 @@ export default function InternalQuoteBuilder() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
 
-    // A "sent" quote against a Project means the lead has been formally
-    // quoted — auto-flip its status so it drops out of the internal team's
-    // needs-review queue without a second manual click.
-    if (status === 'sent' && projectId) {
-      try {
-        await fetch(`${BACKEND}/api/projects/${projectId}`, {
-          method: 'PATCH',
-          headers: getAuthHeaders(),
-          body: JSON.stringify({ status: 'quoted' }),
-        });
-      } catch (err) {
-        console.warn('Quote sent, but failed to auto-flip project status to quoted:', err);
+    if (status === 'sent') {
+      const createdIds: string[] = (data.items || []).map((it: any) => it.id).filter(Boolean);
+      // Fire the real per-item send (email + statusActorId) for every line
+      // just created. Best-effort per item — one failing send shouldn't
+      // stop the rest, but every failure is surfaced, not swallowed, since
+      // this is the exact call that was previously skipped entirely.
+      const sendFailures: string[] = [];
+      for (const id of createdIds) {
+        try {
+          const sendRes = await fetch(`${BACKEND}/api/quotes/${id}/send`, {
+            method: 'POST',
+            headers: getAuthHeaders(),
+          });
+          if (!sendRes.ok) sendFailures.push(id);
+        } catch {
+          sendFailures.push(id);
+        }
+      }
+      if (sendFailures.length > 0) {
+        console.error(`Quote saved, but ${sendFailures.length}/${createdIds.length} item(s) failed to send:`, sendFailures);
+        alert(`Saved, but ${sendFailures.length} of ${createdIds.length} part(s) failed to send to the customer. Check the quote list and resend those.`);
+      }
+
+      // A "sent" quote against a Project means the lead has been formally
+      // quoted — auto-flip its status so it drops out of the internal team's
+      // needs-review queue without a second manual click.
+      if (projectId) {
+        try {
+          await fetch(`${BACKEND}/api/projects/${projectId}`, {
+            method: 'PATCH',
+            headers: getAuthHeaders(),
+            body: JSON.stringify({ status: 'quoted' }),
+          });
+        } catch (err) {
+          console.warn('Quote sent, but failed to auto-flip project status to quoted:', err);
+        }
       }
     }
 
@@ -541,10 +587,19 @@ export default function InternalQuoteBuilder() {
     };
   }, { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 });
 
+  // Only safe to edit directly when there's exactly one part — with
+  // multiple parts, the field shows a SUM across items, but there is no
+  // correct way to know which part(s) an edited total should redistribute
+  // into. This used to silently dump the entire delta onto items[0] only,
+  // corrupting whichever part happened to be first while the on-screen
+  // total looked right. See docs/TEAM-TASKS.md's 2026-08-13 entry.
+  const canEditAggregateBreakdown = (currentInternalQuote?.items.length ?? 0) === 1;
+
   const handleUpdateBreakdown = (key: keyof InternalPricing['breakdown'], valStr: string) => {
     const newTotalValue = parseFloat(valStr);
     if (isNaN(newTotalValue) || !currentInternalQuote || currentInternalQuote.items.length === 0) return;
-    
+    if (!canEditAggregateBreakdown) return;
+
     const currentTotal = aggregateBreakdown?.[key] || 0;
     const diff = newTotalValue - currentTotal;
     if (diff === 0) return;
@@ -862,6 +917,11 @@ export default function InternalQuoteBuilder() {
                 {/* Cost Breakdown */}
                 <div className="space-y-3 pb-3 border-b border-border">
                   <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Cost Breakdown</h3>
+                  {!canEditAggregateBreakdown && (
+                    <p className="text-[11px] text-muted-foreground -mt-1 mb-1">
+                      Sum across {currentInternalQuote.items.length} parts — edit costs per-part below, not here.
+                    </p>
+                  )}
                   {[
                     { label: 'Material Cost',   key: 'material_cost'    as const },
                     { label: 'Machine Time',    key: 'machineTime_price' as const },
@@ -875,9 +935,11 @@ export default function InternalQuoteBuilder() {
                         <input
                           type="number"
                           step="0.01"
-                          className="input-field w-20 py-1 px-2 h-7 text-right font-mono"
+                          className="input-field w-20 py-1 px-2 h-7 text-right font-mono disabled:opacity-60 disabled:cursor-not-allowed"
                           defaultValue={aggregateBreakdown?.[key]?.toFixed(2) || '0.00'}
                           onBlur={(e) => handleUpdateBreakdown(key, e.target.value)}
+                          disabled={!canEditAggregateBreakdown}
+                          title={!canEditAggregateBreakdown ? 'Sum across multiple parts — edit per-part instead' : undefined}
                           key={`${key}-${aggregateBreakdown?.[key]}`} // Re-render when value changes
                         />
                       </div>
