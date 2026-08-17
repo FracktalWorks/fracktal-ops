@@ -123,48 +123,114 @@ def normalize_key(raw: str) -> str:
 # a missing-vendor-data gap, not a naming fix, and deliberately left
 # alone rather than fabricated).
 _KEY_ALIASES: dict[str, str] = {
-    "polypropylene": "pp",  # DB material "PolyPropylene" -> generic_pp.xml.fdm_material
-    "tpu": "tpu85a",        # DB material "TPU" -> fracktal_tpu85a_175 (the common durometer),
-                             # instead of falling through to the generic-tier tpu file
+    "polypropylene": "pp",
+    "tpu": "tpu85a",
+    "pa6": "cf-nylon",
+    "fr/pa6": "cf-nylon",
 }
 
-
-def _candidate_files(key: str) -> list[str]:
-    return [
-        f"fracktal_{key}_175.xml.fdm_material",
-        f"generic_{key}_175.xml.fdm_material",
-        f"generic_{key}.xml.fdm_material",
-    ]
+def _normalize_text(s: str | None) -> str:
+    return s.strip().lower().replace("-", "").replace("_", "").replace(" ", "") if s else ""
 
 
 def load_material(raw_key: str | None) -> MaterialProfile:
     """
-    Resolve a material key to its physical profile. Unknown/None keys return
-    PLA defaults with source='default' so callers can distinguish a real hit.
+    Resolve a material key by filename convention first, falling back to
+    parsing <metadata><name><material>/<label> out of the XML itself.
+
+    Filename-stem matching restored 2026-08-17 after finding this PR's
+    XML-content-only matching silently broke most of the real catalog:
+    12 of the real Fracktal-branded files (verified live) have no <label>
+    tag at all, and several -- petg, pc, hips, pva, bvoh, cpe -- have a
+    <material> tag that doesn't textually match their own DB
+    slicerMaterialKey either (e.g. cf-nylon's <material> reads "Carbon
+    Fiber", which normalizes to "carbonfiber", not "cfnylon"). Content-
+    matching alone sent every one of those to either PLA defaults or,
+    worse, a wrong-but-plausible file — "nylon" resolved to
+    fracktal_nylon_pellet.xml.fdm_material (a large-format pellet
+    variant) because both files' <material> tag says "Nylon" and nothing
+    disambiguated them. The filename itself is the actual authoritative,
+    deliberately-authored key (fracktal_{key}_175.xml.fdm_material) --
+    restoring it as the first, strongest check fixes all of the above
+    without discarding this PR's real win: XML-content matching remains
+    as a fallback for keys/aliases that don't map to an exact filename.
     """
     if not raw_key:
         return _with_support_angle_fallback(PLA_DEFAULT)
 
     key = normalize_key(raw_key)
-    # The alias (if any) is tried FIRST, ahead of the literal key's own
-    # candidate tiers — it exists specifically to route to a more specific/
-    # branded file the plain key wouldn't reach on its own (e.g. "tpu"
-    # alone already resolves via its generic-tier candidate, which would
-    # short-circuit before ever trying "tpu85a" if checked second).
-    keys_to_try = []
-    if key in _KEY_ALIASES:
-        keys_to_try.append(_KEY_ALIASES[key])
-    keys_to_try.append(key)
+    aliased_key = _KEY_ALIASES.get(key, key)
+    lookup_key = _normalize_text(aliased_key)
 
-    for lookup_key in keys_to_try:
-        for fname in _candidate_files(lookup_key):
-            for sdir in _MATERIAL_SEARCH_DIRS:
-                path = os.path.join(sdir, fname)
-                if os.path.isfile(path):
-                    try:
-                        return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
-                    except Exception:
-                        continue  # malformed file — try the next candidate
+    # Tier 1: exact filename-stem match, e.g. "cf-nylon" ->
+    # fracktal_cf-nylon_175.xml.fdm_material / generic_cf-nylon_175... /
+    # generic_cf-nylon.xml.fdm_material — the same 3 patterns the old
+    # (pre-dynamic-scan) resolver used, since they're still how every
+    # real file is actually named. Also try the RAW key completely
+    # unwrapped (`{raw_key}.xml.fdm_material`, not the hyphen-normalized
+    # aliased_key — normalize_key() turns "_" into "-", which would
+    # otherwise turn "fracktal_pla_175" into a filename nothing on disk
+    # matches) — slicer.py's own default materialKey is the full
+    # canonical stem "fracktal_pla_175", not "pla", so a caller can
+    # legitimately pass either shape.
+    candidate_fnames = [
+        f"fracktal_{aliased_key}_175.xml.fdm_material",
+        f"generic_{aliased_key}_175.xml.fdm_material",
+        f"generic_{aliased_key}.xml.fdm_material",
+        f"{raw_key.strip()}.xml.fdm_material",
+    ]
+    for fname in candidate_fnames:
+        for sdir in _MATERIAL_SEARCH_DIRS:
+            path = os.path.join(sdir, fname)
+            if os.path.isfile(path):
+                try:
+                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
+                except Exception:
+                    continue  # malformed file — try the next candidate
+
+    # Tier 2: exact <label> or <material> tag match, scanning every XML.
+    # Prefer a Fracktal-branded file over a generic one when only the
+    # <material> tag matches (multiple real files share the same
+    # <material> value — "Carbon Fiber" appears in 4 files, "TPU"/"PLA"/
+    # "ABS" in 3 each); walk in sorted order so ties resolve the same way
+    # on every filesystem, not whichever os.listdir() happened to list last.
+    best_branded_match: tuple[str, str] | None = None
+    best_generic_match: tuple[str, str] | None = None
+
+    for sdir in sorted(_MATERIAL_SEARCH_DIRS):
+        if not os.path.isdir(sdir):
+            continue
+        for fname in sorted(os.listdir(sdir)):
+            if not fname.endswith(".xml.fdm_material"):
+                continue
+            path = os.path.join(sdir, fname)
+            try:
+                tree = ET.parse(path)
+                root = tree.getroot()
+
+                mat_el = root.find("m:metadata/m:name/m:material", _NS)
+                mat_text = _normalize_text(mat_el.text if mat_el is not None else None)
+
+                label_el = root.find("m:metadata/m:name/m:label", _NS)
+                label_text = _normalize_text(label_el.text if label_el is not None else None)
+
+                if lookup_key == label_text:
+                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
+                if lookup_key == mat_text:
+                    is_generic = fname.lower().startswith("generic")
+                    if is_generic:
+                        if best_generic_match is None:
+                            best_generic_match = (path, fname)
+                    elif best_branded_match is None:
+                        best_branded_match = (path, fname)
+            except Exception:
+                continue
+
+    chosen = best_branded_match or best_generic_match
+    if chosen:
+        return _with_support_angle_fallback(_parse_fdm_material(chosen[0], key, chosen[1]))
+
+    # Fallback if nothing matches
     return _with_support_angle_fallback(PLA_DEFAULT)
 
 
