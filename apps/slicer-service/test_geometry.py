@@ -456,6 +456,35 @@ class TestRotateStlRegrounding(unittest.TestCase):
         finally:
             os.remove(tmp)
 
+    def test_rotation_that_would_go_negative_on_x_or_y_gets_regrounded(self):
+        """Regression test for a real bug found 2026-08-17: the original
+        fix above only re-grounded Z. fdmprinter.def.json's own
+        machine_center_is_zero defaults to false (the bed origin is a
+        corner, not its center), so the printable region requires X,Y >= 0
+        too -- the identical constraint the Z fix was written for. A pure
+        rx=90 rotation (no Y or Z component at all) reproduces the same
+        "exit 0, empty G-code" failure on the Y axis instead of Z, which
+        the Z-only fix left completely unguarded."""
+        mesh = trimesh.creation.box(extents=[10.0, 34.46, 36.0])
+        mesh.apply_translation([-mesh.bounds[0][0], -mesh.bounds[0][1], -mesh.bounds[0][2]])
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+
+        try:
+            rotated_path = _rotate_stl(tmp, 90.0, 0.0, 0.0)
+            try:
+                rotated = trimesh.load(rotated_path)
+                for axis, name in enumerate("XYZ"):
+                    self.assertGreaterEqual(
+                        rotated.bounds[0][axis], -1e-6,
+                        msg=f"rotated mesh must be re-grounded on {name}, not left negative",
+                    )
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
+
 
 if __name__ == "__main__":
     unittest.main()

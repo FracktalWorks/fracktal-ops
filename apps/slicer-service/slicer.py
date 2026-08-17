@@ -99,13 +99,23 @@ def _rotate_stl(stl_path: str, rx_deg: float, ry_deg: float, rz_deg: float) -> s
     Z=0 (the same convention every un-rotated upload already satisfies)
     fixes it — verified: the same file/rotation went from 0s/0mm^3 to a
     real 3738s/8278mm^3 slice once re-grounded.
+    Extended to X/Y (2026-08-17): the original fix only translated Z, but
+    fdmprinter.def.json's own `machine_center_is_zero` defaults to false
+    (resources/process/FDM/fdmprinter.def.json:264) — the origin is a bed
+    *corner*, not its center, so the printable region is X,Y in
+    [0, machine_width/depth], the identical "must be non-negative"
+    constraint the Z fix already handles. A rotation whose bounding-box
+    minimum lands at negative X or Y (e.g. one that swaps Y into Z's old
+    role) reproduces the exact same "exit 0, empty G-code" failure on a
+    different axis, unguarded by the Z-only translation. Re-grounding all
+    three axes is the general form of the same fix, not a new one.
     """
     import trimesh
     mesh = trimesh.load(stl_path)
     matrix_3x3 = _rotation_matrix_3x3(rx_deg, ry_deg, rz_deg)
     transform_4x4 = [row + [0] for row in matrix_3x3] + [[0, 0, 0, 1]]
     mesh.apply_transform(transform_4x4)
-    mesh.apply_translation([0, 0, -mesh.bounds[0][2]])
+    mesh.apply_translation(-mesh.bounds[0])
 
     fd, rotated_path = tempfile.mkstemp(suffix='.stl')
     os.close(fd)
