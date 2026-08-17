@@ -438,7 +438,36 @@ interface CachedModelData {
   };
   transform: ModelTransform;
 }
+// Bounded LRU (2026-08-17): this cache had no size cap and no disposal —
+// every STL a session ever viewed stayed resident (as a real THREE.
+// BufferGeometry, often millions of triangles for real customer files)
+// for the lifetime of the tab. A long internal-portal session paging
+// through many quotes, or a customer toggling between several uploaded
+// parts, grew browser memory without bound. Map preserves insertion
+// order, so re-inserting an entry on cache hit (delete + set) doubles as
+// "mark most-recently-used" — the oldest entry is always the first key.
+const MODEL_CACHE_MAX_ENTRIES = 8;
 const modelCache = new Map<string, CachedModelData>();
+
+function cacheModel(key: string, data: CachedModelData) {
+  if (modelCache.size >= MODEL_CACHE_MAX_ENTRIES) {
+    const oldestKey = modelCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      modelCache.get(oldestKey)?.geometry.dispose();
+      modelCache.delete(oldestKey);
+    }
+  }
+  modelCache.set(key, data);
+}
+
+function touchModelCache(key: string): CachedModelData | undefined {
+  const cached = modelCache.get(key);
+  if (cached) {
+    modelCache.delete(key);
+    modelCache.set(key, cached);
+  }
+  return cached;
+}
 
 export interface ModelViewerProps {
   className?: string;
@@ -502,7 +531,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
 
     // Check global cache for instant, zero-delay loading
     if (modelCache.has(cleanUrl)) {
-      const cached = modelCache.get(cleanUrl)!;
+      const cached = touchModelCache(cleanUrl)!;
       // Evict stale cache entries from before the volumeCm3/transform fields existed
       if (cached.stats && 'volumeCm3' in cached.stats && cached.transform) {
         setGeometry(cached.geometry);
@@ -511,6 +540,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         setIsLoading(false);
         return;
       } else {
+        cached.geometry.dispose();
         modelCache.delete(cleanUrl);
       }
     }
@@ -562,7 +592,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         const loadedTransform: ModelTransform = { scale, preScaleCenter };
 
         // Save to global cache — keyed by cleanUrl, matching the has()/get() checks above.
-        modelCache.set(cleanUrl, {
+        cacheModel(cleanUrl, {
           geometry: loadedGeometry,
           stats: stats,
           transform: loadedTransform,
