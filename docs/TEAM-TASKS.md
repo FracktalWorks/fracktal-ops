@@ -555,6 +555,19 @@ production.
   to be added to the `FracktalWorks/DFM-Engine` repo directly (it's a
   separate repo, pinned by SHA here, not something committed from this
   side) — drafted, not yet pushed there.
+  **Correction, 2026-08-18**: these workflows had never actually run
+  before today (added 2026-08-14, first real push containing `apps/**`
+  changes since was 2026-08-18) — both backend and frontend jobs failed
+  on that first real run. Backend: `test_routes_integration.py` needs a
+  generated `prisma` client, which doesn't exist on a fresh checkout
+  (works locally only because every dev machine already has it cached) —
+  fixed by adding a `prisma generate` step. Frontend: `npm ci` failed
+  under CI's Node 20 (npm ~10.8.2) with "Missing esbuild@0.28.2 from lock
+  file" while succeeding locally under npm 11.13.0 — a real
+  npm-major-version lockfile-consistency difference, reproduced locally
+  with `npx npm@10 ci` and fixed by regenerating the lock with `npx
+  npm@10 install` (matching CI's actual npm major). Both jobs verified
+  green on `main` after the fix.
   **Still open, needs Pavan**: this reports status on every PR but can't
   yet *block* a merge — the current GitHub plan 403s on requiring green
   CI before merge (`Upgrade to GitHub Pro or make this repository
