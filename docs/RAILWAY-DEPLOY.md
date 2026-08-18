@@ -1,17 +1,24 @@
 # Railway Deploy — Fresh Setup / Cleanup Runbook
 
 For the `OPS` person driving the Railway dashboard. Target: `backend`,
-`slicer-service`, `dfm`, and `frontend`, each as their own Railway service
-in one project. **As of 2026-08-04, `backend`/`slicer-service`/`frontend`
-no longer deploy via GitHub Actions** — `.github/workflows/deploy-
-{backend,slicer,frontend}.yml` (test + auto-deploy on push) were removed;
-see `docs/PROGRESS.md` for why. Each service now deploys however Railway's
-own dashboard is configured for it (its native GitHub-push auto-deploy, or
-a manual `railway up` — confirm which with whoever owns the Railway
-project, this doc doesn't assume one). `.github/workflows/claude.yml` and
-`claude-pr-review.yml` (the Claude Code GitHub integration/review bot)
-are unaffected. **`dfm` moved to its own repo** (`FracktalWorks/DFM-Engine`)
-— it's an independently versioned/deployed service now, decoupled from
+`slicer-service`, and `dfm`, each as their own Railway service in one
+project. **`frontend` deploys separately, on Cloudflare Pages, not
+Railway** (decided 2026-08-18 for a low-cost test-mode deploy — a plain
+static SPA costs nothing to host at the edge and doesn't need Railway
+compute; see `docs/CLOUDFLARE-PAGES-DEPLOY.md` for its own runbook,
+which references the public Railway URLs this doc produces). `apps/
+frontend/railway.json`/`Dockerfile` are left in the repo in case Railway
+hosting for frontend is ever revisited, but this doc no longer deploys
+them. **As of 2026-08-04, `backend`/`slicer-service` no longer deploy via
+GitHub Actions** — `.github/workflows/deploy-{backend,slicer,frontend}.yml`
+(test + auto-deploy on push) were removed; see `docs/PROGRESS.md` for why.
+Each service now deploys however Railway's own dashboard is configured
+for it (its native GitHub-push auto-deploy, or a manual `railway up` —
+confirm which with whoever owns the Railway project, this doc doesn't
+assume one). `.github/workflows/claude.yml` and `claude-pr-review.yml`
+(the Claude Code GitHub integration/review bot) are unaffected. **`dfm`
+moved to its own repo** (`FracktalWorks/DFM-Engine`) — it's an
+independently versioned/deployed service now, decoupled from
 `fracktal-ops` at the code level (HTTP + JSON wire shape only, same as
 before the move), so it deploys from its own `deploy.yml` in that repo
 instead of a path-filtered workflow here.
@@ -58,35 +65,32 @@ env var worth keeping (a real `DATABASE_URL`/`DIRECT_URL` you don't want
 to re-type), then delete every existing service via Settings → Danger
 Zone and start the four below from scratch.
 
-## 2. Deploy order matters — backend/slicer/dfm first, frontend last
+## 2. Deploy order — backend/slicer/dfm, then wire frontend separately
 
-`frontend` needs the other three's **public** URLs baked into its build
-(see §3), so it has to go last. `backend` needs `frontend`'s public URL
-for `CORS_ALLOWED_ORIGINS`, so that one env var gets set in a second pass
-after frontend exists. Nothing else is circular. Order:
+Deploy these three in any order between themselves (none need each
+other's URLs at build time):
 
-1. Create + deploy `backend`, `slicer-service`, `dfm` (any order between
-   these three — they don't need each other's URLs at build time).
+1. Create + deploy `backend`, `slicer-service`, `dfm`.
 2. Note each service's public Railway domain (Settings → Networking →
    Public Networking, or the auto-generated `*.up.railway.app` domain).
-3. Create + deploy `frontend`, with `VITE_API_URL`/`VITE_SLICER_API`/
-   `VITE_DFM_API` set to those public domains from step 2 (build-time —
-   see §3).
-4. Go back to `backend`, set `CORS_ALLOWED_ORIGINS` to frontend's public
-   domain, redeploy (or it picks it up on next restart).
+3. Hand those three public domains to `docs/CLOUDFLARE-PAGES-DEPLOY.md`'s
+   own steps to deploy `frontend` there — it needs them baked in as
+   `VITE_*` build-time vars (same requirement Railway would have had,
+   just on a different platform).
+4. Once frontend has a real Cloudflare Pages domain, come back here and
+   set `backend`'s `CORS_ALLOWED_ORIGINS` to it, redeploy.
 
-For each of the four:
+For each of the three:
 
 | | Source repo | Root Directory | Dockerfile Path | Health check |
 |---|---|---|---|---|
 | backend | `fracktal-ops` | `apps/backend` | `Dockerfile` | `GET /` |
 | slicer-service | `fracktal-ops` | `apps/slicer-service` | `dockerfile` | `GET /health` |
 | dfm | `FracktalWorks/DFM-Engine` | `/` (repo root) | `Dockerfile` | `GET /health` |
-| frontend | `fracktal-ops` | `apps/frontend` | `Dockerfile` | `GET /` |
 
-Connect `backend`/`slicer-service`/`frontend` to this (`fracktal-ops`) repo,
-`dfm` to the separate `FracktalWorks/DFM-Engine` repo — same branch (`main`)
-in both cases — and let Railway auto-detect the `railway.json` in each
+Connect `backend`/`slicer-service` to this (`fracktal-ops`) repo, `dfm` to
+the separate `FracktalWorks/DFM-Engine` repo — same branch (`main`) in
+both cases — and let Railway auto-detect the `railway.json` in each
 service's root directory; don't hand-set build settings that duplicate
 what's already in the file.
 
@@ -95,10 +99,13 @@ what's already in the file.
 **backend** (see `apps/backend/.env.example`):
 - `DATABASE_URL`, `DIRECT_URL` — Supabase pooler/direct connection strings
 - `JWT_SECRET_KEY` — generate fresh, don't reuse local dev's
-- `CORS_ALLOWED_ORIGINS` — the deployed frontend's public origin (set in
-  §2 step 4, after frontend exists — not localhost)
+- `CORS_ALLOWED_ORIGINS` — the deployed frontend's Cloudflare Pages origin
+  (set in §2 step 4, after frontend exists — not localhost)
 - `SLICER_SERVICE_URL` — internal address of the slicer-service deploy (see §4)
 - `DFM_SERVICE_URL` — internal address of the dfm deploy (see §4)
+- Razorpay/SMTP vars — see `docs/CLOUDFLARE-PAGES-DEPLOY.md`, which covers
+  the payments/email wiring added alongside this split since it also
+  touches frontend's own build-time vars.
 
 **slicer-service**: no required env vars beyond what Railway injects
 automatically (`$PORT`). Confirm the built image includes `materials.py`
@@ -109,28 +116,11 @@ caused a live bug — see `CLAUDE.md` P1 item 5's history).
 
 **dfm**: no required env vars beyond `$PORT`.
 
-**frontend** (see `apps/frontend/.env.example`) — **these are build-time,
-not runtime**. Vite bakes `VITE_*` into the static JS bundle when the
-Docker image is built, so they must be set as this service's Variables
-*before* the first deploy, and the service must be **redeployed** (not
-just restarted) any time one changes:
-- `VITE_API_URL` = `https://<backend public domain>/api`
-- `VITE_BACKEND_URL` = `https://<backend public domain>`
-- `VITE_SLICER_API` = `https://<slicer-service public domain>`
-- `VITE_DFM_API` = `https://<dfm public domain>`
-
-**Important**: these must be the **public** Railway domains, not private
-`.railway.internal` ones — the browser calls slicer-service and dfm
-*directly* (`src/lib/api.ts`'s `slicerClient`/`dfmClient`), not through
-backend, so it needs addresses reachable from the public internet.
-Private networking (§4) only works service-to-service *inside* Railway.
-
-**frontend networking**: the container serves via nginx on a fixed port
-8080 (it doesn't read Railway's `$PORT` — that's a deliberate choice
-since nginx isn't trivial to template safely; see `apps/frontend/nginx.conf`).
-In the frontend service's Settings → Networking, set the target port to
-`8080` explicitly (Railway supports fixed target ports for services that
-don't dynamically bind `$PORT`).
+**frontend no longer deploys on Railway** — see
+`docs/CLOUDFLARE-PAGES-DEPLOY.md` for its build-time `VITE_*` vars and
+its own build/hosting setup. `apps/frontend/railway.json`/`Dockerfile`/
+`nginx.conf` are unused by this doc now but left in the repo as a valid
+fallback if Railway hosting for frontend is ever revisited.
 
 ## 4. Wiring backend → slicer-service / dfm
 
@@ -158,22 +148,24 @@ local `.env` on the team.
 
 ## 6. Verify
 
-1. Each service's `/health` (or `/` for backend/frontend) returns 200 from
-   its own Railway domain.
+1. Each service's `/health` (or `/` for backend) returns 200 from its own
+   Railway domain.
 2. From `apps/backend` locally, with `.env` pointed at the *staging*
    `DATABASE_URL`/`DIRECT_URL`: `uv run python ../../scripts/smoke.py`
    against the staging URLs (temporarily edit the `BACKEND`/`SLICER`/`DFM`
    constants at the top of `scripts/smoke.py`, or export equivalent env
    vars if you'd rather not edit the file) — full 20-check pass = staging
    is genuinely working end to end, not just "service is up."
-3. Open the deployed frontend URL in a browser, open DevTools → Network,
-   and actually walk the upload → configure → Calculate → order journey
-   (same as `docs/SMOKE-TEST.md` Layer 2) — confirms the baked-in
-   `VITE_*` URLs are correct and CORS is actually working from a real
-   browser origin, which `scripts/smoke.py` can't catch (it doesn't send
-   an `Origin` header the way a browser does).
+3. Complete `docs/CLOUDFLARE-PAGES-DEPLOY.md`'s own deploy + verify steps
+   for `frontend`, then open the deployed frontend URL in a browser, open
+   DevTools → Network, and actually walk the upload → configure →
+   Calculate → order journey (same as `docs/SMOKE-TEST.md` Layer 2) —
+   confirms the baked-in `VITE_*` URLs are correct and CORS is actually
+   working from a real browser origin, which `scripts/smoke.py` can't
+   catch (it doesn't send an `Origin` header the way a browser does).
 4. Push a trivial change to any `apps/<service>/**` (`backend`/
-   `slicer-service`/`frontend`) on a branch and open a PR in `fracktal-ops`
-   — confirm that service's `deploy-*.yml` test/typecheck job runs (it now
-   gates every PR, not just deploys). For `dfm`, do the same in the
-   separate `FracktalWorks/DFM-Engine` repo against its `deploy.yml`.
+   `slicer-service`) on a branch and open a PR in `fracktal-ops` — confirm
+   that service's CI workflow runs (it now gates every PR, not just
+   deploys). For `dfm`, do the same in the separate
+   `FracktalWorks/DFM-Engine` repo against its own workflow. For
+   `frontend`, see `docs/CLOUDFLARE-PAGES-DEPLOY.md`'s own verify step.

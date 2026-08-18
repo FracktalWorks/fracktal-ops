@@ -592,6 +592,21 @@ production.
 
 ## ☁️ Cloud deployment & architecture
 
+**Platform decision, 2026-08-18**: for the initial test-mode deploy
+(internal QA, not real customer traffic), `frontend` deploys on
+**Cloudflare Pages** (free static hosting, no cold start) rather than
+Railway — `backend`/`slicer-service`/`dfm` stay on **Railway** (chosen
+over Render's genuinely-free tier specifically for real private
+networking and no fixed memory ceiling, given `dfm`'s documented OOM
+risk on large meshes, G-3 below). Two runbooks now exist:
+`docs/RAILWAY-DEPLOY.md` (backend/slicer-service/dfm — frontend section
+removed, was previously a 4th Railway service) and
+`docs/CLOUDFLARE-PAGES-DEPLOY.md` (frontend only, references the Railway
+URLs the first doc produces). Neither has been executed yet — writing
+the docs was this session's contribution, actual account creation +
+deploy still needs Railway dashboard access (see the item below) and a
+Cloudflare account.
+
 - [ ] **Railway env hardening (E3.1–E3.5)** · **Sandhanam.** Fresh
   `JWT_SECRET_KEY`, scoped `CORS_ALLOWED_ORIGINS`, `SLICER_SERVICE_URL`/
   `DFM_SERVICE_URL` set correctly for the real deployed hostnames, a first
