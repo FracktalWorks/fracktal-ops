@@ -130,8 +130,41 @@ endpoint. `in_production` **is** live and staff-settable via a plain
 statuses can follow any other, including going straight to
 `in_production` with nothing paid. This is the P1-4 gap already flagged
 below as unstaffed/blocked on Razorpay KYC — this sweep just confirms the
-current state is genuinely zero, not partially built. — *unassigned,
-blocked on Razorpay KYC (Pavan)*
+current state is genuinely zero, not partially built.
+✅ **Test-mode integration built 2026-08-18** (`b0fdfa24`) — a full
+Razorpay TEST-mode flow now exists end to end, deliberately scoped to
+route around the KYC wait rather than depend on it: `app/services/
+payments.py` (payment-intent creation, webhook signature verification,
+event-id dedup, idempotent `pending_payment → paid` transition),
+`POST /api/orders/{id}/payment-intent` + `POST /api/webhooks/payment`,
+`place_order` now creates the `Order` at `pending_payment` for card/upi
+(bank_transfer/pay_later unchanged), the 4 dead `OrderStatus` values are
+unlocked in `update_order_status`, and `CheckoutPage.tsx` opens
+Razorpay's Checkout.js widget and polls for webhook confirmation before
+declaring success. Same code ships to production later — swapping
+`RAZORPAY_KEY_ID`/`_KEY_SECRET`/`_WEBHOOK_SECRET` from test to live
+values is the only change needed once KYC clears. 99/99 backend tests
+green (10 new, fully mocked), routes verified live to fail cleanly
+(`503`, not a crash) with no credentials configured.
+**Still blocked, needs Pavan**: real GST/place-of-supply tax logic
+(kept as the existing hardcoded flat 18%), invoice PDF generation, "pay
+later" admin-flag gating, and — separately — **actual test-mode Razorpay
+API keys** (free signup, no KYC required for test mode specifically) to
+exercise the live checkout-to-paid flow for real; the code is finished
+but unexercised beyond the mocked test suite. Real production KYC-gated
+live-mode keys remain blocked exactly as before. — *unassigned*
+
+**🟢 SMTP — code was already complete, just never configured.**
+`app/services/email.py`'s `send_email()` has a full real-send path (3
+real call sites: quote-sent, order-confirmation, send-to-production) with
+a safe log-only fallback — the only gap was that no `.env` existed in
+`apps/backend` at all, so every send silently fell back to log-only.
+**This is a credentials task, not a code task — need someone to sign up
+for a free Mailtrap Email Sandbox** (instant, no KYC, gives a fake inbox
+that captures sends without delivering to real recipients — mailtrap.io
+→ Email Testing → default inbox → SMTP Settings) and hand over the
+Host/Port/Username/Password so `apps/backend/.env`'s `SMTP_*` values can
+actually be filled in. — *unassigned, blocked on Mailtrap signup*
 
 **🟠 P1 — guest checkout → real account is a permanent orphan, confirmed
 live.** Full guest flow (upload → project → price → confirm-order →
