@@ -364,13 +364,21 @@ machine — scoped separately, not started here.
   Verified live end-to-end: real owner GET → 200, no-auth GET → 401,
   a different real customer GET → 403, approve → real `Order` created
   (confirmed `orderId` populated on the response). 86/86 backend tests
-  green. **Known limitation, not fixed here — tracked under P1-2**:
-  the ownership check depends on `Customer.userId`, which no live write
-  path ever sets today (see the Customer/User identity finding
-  elsewhere in this doc) — until that's fixed, most real customers will
-  still hit a 403 here despite being the genuine owner. The live test
-  above only passed because I manually linked `Customer.userId` to
-  simulate the post-P1-2 state.
+  green.
+  ✅ **Limitation fully closed 2026-08-18** (`fd848f2f`) — the ownership
+  check no longer depends on `Customer.userId` at all. Per the founder's
+  direction, `User`/`Customer` are now deliberately decoupled (no FK
+  between them); `_assert_quote_owner` matches by
+  `current_user.email == Customer.email` (case-insensitive) instead,
+  computed at check time rather than stored. `Customer.userId` and the
+  `User.customer` relation were removed from the schema entirely
+  (migration `20260818085304`, 0/9 rows had ever been populated, zero
+  data loss). Live-verified for real this time, no manual linking:
+  registered a real customer account, staff sent a quote to a `Customer`
+  row sharing that email, and the customer's own JWT alone got `200` on
+  both the view and the approve (with a real `Order` created) — the exact
+  scenario this note used to say required faking. 89/89 backend tests
+  green.
 - [ ] **Quote email is a bare status ping, not an invoice.** No PDF, no
   itemized breakdown, no payment link/request — just "a new quote is
   ready, here's a link." Needs a real invoice generation step and a
@@ -734,6 +742,14 @@ queued behind it, not dropped.
   ~5d. Today's mechanism is the `ids=` query-param stopgap from CRIT-2 —
   works, but doesn't survive a cleared localStorage or work across
   devices.
+  **Narrower sub-gap closed 2026-08-18** (`fd848f2f`): the specific
+  `Customer.userId`-dependent quote-ownership bug (real customers 403'd
+  on their own quotes) is fixed, via email-matching instead of a stored
+  relation — see the Quote/order lifecycle section above. The bigger
+  thing this ticket is actually about — a real `ownerRef`/session-cookie
+  model spanning `Project`/`QuoteLine`/`Order` so a guest's work survives
+  a cleared localStorage or a different device, per
+  `docs/TARGET-ARCHITECTURE.md` §4 — is still fully open.
 - [ ] **P1-5 · Notifications** 🔒 · **unstaffed.** BE, ~4d. No
   transactional email at all — no order confirmation, no lead alert.
 - [ ] **Send-to-production email handoff — new, not previously tracked,
