@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
 import { useAdminStore } from '@/store/adminStore';
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import type { AnalyzedFile } from '@/types/customer';
 import type { InternalPricing } from '@/types/internal';
@@ -349,7 +349,7 @@ export default function InternalQuoteBuilder() {
     if (!currentInternalQuote) return null;
     
     // Use the logged-in user's ID from authStore as the createdById
-    const authUser = useAuthStore.getState().user;
+    const authUser = useStaffAuthStore.getState().user;
     let createdById = authUser?.id || '';
 
     // Fallback: fetch first internal user if not authenticated

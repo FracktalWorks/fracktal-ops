@@ -1,6 +1,19 @@
 import axios from 'axios';
-import { useAuthStore } from '@/store/authStore';
+import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
+
+// Customer and staff (internal+admin) portals live on separate URL
+// prefixes (see App.tsx's router) and now carry separate, independently-
+// persisted auth sessions (store/authStore.ts) so one portal's login in
+// one tab can't silently hijack another portal's session in another tab.
+// Every caller in this file goes through apiClient/getAuthHeaders rather
+// than reading a store directly, so resolving "which session" by the
+// current route here is the one place that needs to know the distinction
+// -- callers elsewhere don't need to change.
+function _activeAuthToken(): string | null {
+  const isStaffRoute = /^\/(dashboard|internal|admin)(\/|$)/.test(window.location.pathname);
+  return isStaffRoute ? useStaffAuthStore.getState().token : useCustomerAuthStore.getState().token;
+}
 
 // ── Base URLs ──────────────────────────────────────────────────────────────
 // Backend: use env var or relative /api (proxied by Vite or same origin in prod)
@@ -22,7 +35,7 @@ const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
 apiClient.interceptors.request.use((config) => {
-  const token = useAuthStore.getState().token;
+  const token = _activeAuthToken();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -31,7 +44,7 @@ apiClient.interceptors.request.use((config) => {
 
 // ── Auth Headers helper (for raw fetch() calls) ───────────────────────────
 export const getAuthHeaders = (): Record<string, string> => {
-  const token = useAuthStore.getState().token;
+  const token = _activeAuthToken();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;

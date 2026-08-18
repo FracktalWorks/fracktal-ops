@@ -3,14 +3,19 @@ import { persist } from 'zustand/middleware';
 import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
 import type { MachineOption, ProcessOption, MachineMaterial } from '@/types/internal';
 import axios from 'axios';
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
 
-// Create an axios instance that attaches auth headers
+// Create an axios instance that attaches auth headers. This instance is
+// used both for public reference-data reads (materials/machines/etc,
+// called from both portals, no auth required by the backend either way)
+// and admin CRUD writes (staff-only, only ever called from /dashboard/*
+// pages) -- always attaching the staff session's token is correct for
+// both cases.
 const adminApi = axios.create({ baseURL: API_BASE_URL });
 adminApi.interceptors.request.use((config) => {
-  const token = useAuthStore.getState().token;
+  const token = useStaffAuthStore.getState().token;
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -573,7 +578,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // who isn't a logged-in admin instead of sending a doomed request.
         // Found live 2026-08-10 (console noise, not a security gap — the
         // backend was already correctly rejecting it).
-        if (useAuthStore.getState().user?.role === 'admin') {
+        if (useStaffAuthStore.getState().user?.role === 'admin') {
           try {
             const res = await adminApi.get(`${API_BASE_URL}/admin/engine/machine-materials/`);
             if (res.data && Array.isArray(res.data.machineMaterials)) {

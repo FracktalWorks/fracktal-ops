@@ -718,8 +718,8 @@ export default function CustomerHomePage() {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
       // Get logged-in user ID if available
-      const { useAuthStore } = await import('@/store/authStore');
-      const userId = useAuthStore.getState().user?.id || undefined;
+      const { useCustomerAuthStore } = await import('@/store/authStore');
+      const userId = useCustomerAuthStore.getState().user?.id || undefined;
 
       const store = useCustomerJobStore.getState();
       

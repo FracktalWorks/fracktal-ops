@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 import { loginInternalUser } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2, Shield, Eye, EyeOff } from 'lucide-react';
@@ -9,7 +9,7 @@ import { BrandLogo } from '@/components/layout/BrandLogo';
 
 export default function InternalLoginPage() {
   const navigate = useNavigate();
-  const setCredentials = useAuthStore((state) => state.setCredentials);
+  const setCredentials = useStaffAuthStore((state) => state.setCredentials);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');

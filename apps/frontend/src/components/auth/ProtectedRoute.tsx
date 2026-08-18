@@ -1,5 +1,5 @@
 import { Navigate, Outlet } from 'react-router-dom';
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 
 interface ProtectedRouteProps {
   allowedRoles: string[];
@@ -12,7 +12,11 @@ interface ProtectedRouteProps {
  * Redirects users without the correct role to their home portal.
  */
 export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) {
-  const { isAuthenticated, user } = useAuthStore();
+  // Every call site in App.tsx guards a /dashboard, /internal, or /admin
+  // route (allowedRoles is always ["internal","admin"] or ["admin"]) --
+  // this component only ever guards the staff portal, never customer
+  // routes, so it reads the staff-scoped session unconditionally.
+  const { isAuthenticated, user } = useStaffAuthStore();
 
   // Not authenticated → redirect to appropriate login.
   // Check 'internal' first: /internal/login's backend accepts BOTH
