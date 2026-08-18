@@ -365,9 +365,10 @@ export default function InternalOrderDetail() {
                   const fileName = item.fileName || item.jobItem?.file?.originalName || `Item ${item.id.slice(0, 6)}`;
                   const material = item.materialName || item.jobItem?.material?.name;
                   const color    = item.color || item.jobItem?.color;
-                  const process  = item.processName || item.jobItem?.processName || 'FDM';
-                  const infill   = item.jobItem?.infillOption?.percent;
-                  const url      = item.folderPath || item.jobItem?.file?.url;
+                  const process   = item.processName || item.jobItem?.processName || 'FDM';
+                  const infill    = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}%` : undefined);
+                  const precision = item.precisionLabel;
+                  const url       = item.folderPath || item.jobItem?.file?.url;
 
                   return (
                     <div key={item.id} className="flex items-center gap-4 p-4">
@@ -385,7 +386,7 @@ export default function InternalOrderDetail() {
                           </p>
                         )}
                         <p className="text-xs text-muted-foreground">
-                          {[process, material, color, infill != null ? `${infill}% infill` : null]
+                          {[process, material, color, precision, infill ? `${infill} infill` : null]
                             .filter(Boolean).join(' • ')}
                         </p>
                       </div>

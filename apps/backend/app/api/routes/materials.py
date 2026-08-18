@@ -114,7 +114,7 @@ async def create_material(body: MaterialCreate):
         material = await db.material.create(
             data=typing.cast(typing.Any, {
                 "name": body.name,
-                "colors": json.dumps(body.colors),
+                "colors": body.colors,
                 "density": body.density,
                 "pricePerGram": body.pricePerGram,
                 "description": body.description,
@@ -154,9 +154,13 @@ async def update_material(material_id: str, body: MaterialUpdate):
     - **colors** accepts a full replacement list e.g. ["White", "Black", "Red"]
     - All other fields are optional
     """
-    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
-    if 'colors' in update_data:
-        update_data['colors'] = json.dumps(update_data['colors'])
+    # exclude_none=True previously stripped an explicit `null` (e.g.
+    # {"marginPercent": null} to clear a per-material override back to
+    # "use the global default") before it ever reached update_data,
+    # so a legitimate clear-the-override request always 400'd with
+    # "No fields provided to update." exclude_unset alone still omits
+    # fields the caller didn't send at all, which is what PATCH needs.
+    update_data = body.model_dump(exclude_unset=True)
 
     if not update_data:
         raise HTTPException(
