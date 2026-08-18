@@ -222,19 +222,28 @@ deviation ~0.03% time / ~0.01% volume, single largest outlier 1.05%
 (`strong_universal_wall_hook_vcd | pla | high | 15%`), nowhere near the
 10% bar that would warrant investigation. `the-loftyo-figure.3mf` isn't a
 slicing gap — it's the separately-reported `.3mf` rejection above.
-**Genuinely not reached: `obj_1_Ninja Pen Holder` (68MB)** — its slice was
-still retrying when the agent was told to stop rather than keep polling
-indefinitely; PETG was also never tested (CF-Nylon was, covering the one
-genuinely different-physics material). Vendored `fdmprinter.def.json` is
+`obj_1_Ninja Pen Holder` (67.2MB) also isn't a slicing-accuracy gap:
+ground truth sliced it fine (Fracktory's `CuraEngine.exe` has no size
+cap), but our own `slicer-service` correctly rejected it with
+`413 "File exceeds the 50MB limit."` — `MAX_UPLOAD_BYTES` is an
+intentional cap matching the documented Supabase bucket limit, not a bug.
+Real, separate implication worth flagging on its own: **a legitimate
+67.2MB customer file can never be quoted through the real pipeline at
+all**, capped size or not — whether that's the right ceiling for a
+manufacturing quoting tool is a product question, not something this
+sweep should resolve unilaterally. The only genuinely untested gap left
+is **PETG** (CF-Nylon was tested, covering the one materially-different
+engineering-material physics profile). Vendored `fdmprinter.def.json` is
 also missing 4 real CuraEngine settings present in Fracktory's copy
 (`max_volumetric_flow_rate`, `machine_visual_print_speed`,
 `machine_max_print_speed`, `strengthen_tree_support` — confirmed via
 direct grep, zero matches on our side), with `julia_250.def.json` itself
 setting overrides for two of them that have no base declaration to attach
 to. Behavioral impact unconfirmed — none of the measured combos happened
-to stress a flow-rate-limited scenario. **Finishing the 68MB file +
-PETG is what's left** — folds into the "Slicer/DFM correctness
-spot-check" line below.
+to stress a flow-rate-limited scenario. **A PETG pass is what's left on
+the accuracy side** — folds into the "Slicer/DFM correctness spot-check"
+line below; the 50MB cap question is a separate product decision (see
+above), not a testing gap.
 
 ---
 
@@ -462,9 +471,9 @@ incidentally.
   **Mostly covered by the 2026-08-18 QA sweep above** (material/infill/
   precision/orientation/machine sensitivity confirmed live on real files;
   Fracktory-ground-truth comparison completed 68/~128 planned combos
-  across 6 of 8 files, all under 1.1% divergence — only the 68MB file and
-  PETG are still genuinely open, see that section's "partial coverage"
-  note).
+  across 6 of 8 files, all under 1.1% divergence — the 68MB file hit an
+  intentional 50MB upload cap, not a slicing gap; only PETG is still
+  genuinely untested, see that section's "partial coverage" note).
 - [ ] **Payment/checkout edge cases** — deferred until P1-4 is staffed
   (Wave 2, unassigned below); flagged here so it isn't forgotten once
   that work starts. **Confirmed by the 2026-08-18 QA sweep: currently 0%
