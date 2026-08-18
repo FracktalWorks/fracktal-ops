@@ -1,0 +1,11 @@
+-- User and Customer are deliberately decoupled: Customer.userId existed
+-- to link a guest Customer record to a real logged-in User, but no live
+-- write path ever populated it (0/9 rows had it set, confirmed before
+-- this migration). The two real readers of this field (quotes.py's
+-- quote-ownership check, orders.py's customerId backfill) have been
+-- reworked to match by email instead -- Customer becomes a pure
+-- business/billing record with no stored relation to User.
+-- Dropping the column also drops its FK constraint (customers_userId_fkey)
+-- and its unique index automatically (standard Postgres DROP COLUMN
+-- behavior). Zero data loss -- the column had no non-null values.
+ALTER TABLE "customers" DROP COLUMN "userId";

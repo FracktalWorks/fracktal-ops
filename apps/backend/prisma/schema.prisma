@@ -298,7 +298,6 @@ model User {
   role         UserRole  @default(user)
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
-  customer           Customer?
   orders             Order[]
   projects           Project[]
   engineConfigAudits EngineConfigAudit[]
@@ -306,9 +305,18 @@ model User {
   @@map("users")
 }
 
+// Deliberately decoupled from User -- no FK relation. Customer is a
+// business/billing record (name/address/phone for guest checkout and
+// invoicing); a logged-in User's ownership of a Customer-linked quote or
+// order is matched by email at authorization-check time instead (see
+// quotes.py's _assert_quote_owner and orders.py's
+// create_order_from_quote_lines), never via a stored relation. The old
+// Customer.userId FK existed but was never populated by any live write
+// path -- removed 2026-08-18 rather than fixed, since nothing legitimate
+// depended on the relation once the two real readers were reworked to
+// use email matching.
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
-  userId         String?         @unique @db.Uuid
   name           String
   email          String          @unique
   phone          String?
@@ -320,7 +328,6 @@ model Customer {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   orders         Order[]
-  user           User?           @relation(fields: [userId], references: [id])
   quoteLineItems QuoteLineItem[]
 
   @@map("customers")

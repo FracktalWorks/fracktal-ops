@@ -22,11 +22,17 @@ def is_valid_uuid(val: str) -> bool:
     except ValueError:
         return False
 
-# Ownership helper — raise 403 unless current_user (JWT sub) owns this quote via Customer.userId or Project.userId
+# Ownership helper — raise 403 unless current_user owns this quote via a
+# Customer-email match or Project.userId. User and Customer are
+# deliberately decoupled (no FK between them, see schema.prisma) — a
+# customer-owned QuoteLineItem is matched by comparing the caller's JWT
+# email against the linked Customer's email at check time, rather than
+# through a stored relation.
 async def _assert_quote_owner(item, current_user):
     """
     item: the QuoteLineItem row returned from db
-    current_user: dict-like, expects current_user.get("sub") -> User.id and current_user.get("role")
+    current_user: dict-like, expects current_user.get("id")/("sub") -> User.id,
+    current_user.get("email"), and current_user.get("role")
     Raises HTTPException(403) if the caller is not the owner.
     """
     jwt_sub = None
@@ -38,10 +44,11 @@ async def _assert_quote_owner(item, current_user):
     if not jwt_sub:
         raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
-    # If QuoteLineItem references a Customer, check Customer.userId
+    # If QuoteLineItem references a Customer, match by email (case-insensitive)
     if getattr(item, "customerId", None):
         customer = await db.customer.find_unique(where={"id": item.customerId})
-        if customer and customer.userId and str(customer.userId) == jwt_sub:
+        caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
+        if customer and customer.email and caller_email and customer.email.strip().lower() == caller_email:
             return
         raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
@@ -508,11 +515,14 @@ async def update_quote_status(
         if target_status == "accepted":
             from app.services.orders import create_order_from_quote_lines
 
-            user_id = None
-            if item.customerId:
-                customer = await db.customer.find_unique(where={"id": item.customerId})
-                if customer and customer.userId:
-                    user_id = customer.userId
+            # No relation between Customer and User to hop through — when
+            # the customer themself is accepting, their own JWT id is
+            # already the right user_id. When staff accepts on a
+            # customer's behalf there's no reliable JWT-derived customer
+            # identity to use, so this stays None (matches the previous
+            # de facto behavior, since Customer.userId was never
+            # populated in practice either).
+            user_id = current_user.get("id") if user_role == "customer" and current_user else None
 
             allow_override = bool(payload.overrideReason)
             if allow_override and user_role not in ("internal", "admin"):

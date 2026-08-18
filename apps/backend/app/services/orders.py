@@ -148,7 +148,10 @@ async def create_order_from_quote_lines(
             user_exists = await db.user.find_unique(where={"id": user_id})
             if user_exists:
                 order_data["userId"] = user_id
-                customer = await db.customer.find_first(where={"userId": user_id})
+                # No relation between Customer and User -- match by email
+                # instead (both User.email and Customer.email are unique
+                # and always populated, unlike the old Customer.userId FK).
+                customer = await db.customer.find_first(where={"email": user_exists.email})
                 if customer:
                     order_data["customerId"] = customer.id
 
