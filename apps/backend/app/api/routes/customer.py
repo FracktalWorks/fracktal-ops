@@ -320,12 +320,18 @@ async def place_order(
         # ── 4. Map enums ──────────────────────────────────────────────────────
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
+        # card/upi go through Razorpay -- the order starts pending_payment
+        # and only advances to paid via the webhook (payments.py). Bank
+        # transfer/pay later stay on the existing manual-confirmation
+        # flow, created at "placed" exactly as before this change.
+        from app.services.payments import is_gateway_method
+        initial_order_status = "pending_payment" if is_gateway_method(payment_method_enum) else "placed"
 
         # ── 5. Update existing confirmed order or create new ──────────────────
         if body.orderId:
             # Update confirmed order → order_placed
             update_data: typing.Any = {
-                "status":         "placed",
+                "status":         initial_order_status,
                 "customerId":     customer.id,
                 "deliveryMethod": delivery_method_enum,
                 "deliveryCost":   delivery_cost,
@@ -402,7 +408,7 @@ async def place_order(
                     # (as opposed to the confirm-order flow, which does
                     # set it) was invisible to its own owner.
                     "userId":            current_user["id"] if current_user else None,
-                    "status":            "placed",
+                    "status":            initial_order_status,
                     "deliveryMethod":    delivery_method_enum,
                     "deliveryCost":      delivery_cost,
                     "deliveryCostPaise": to_paise(delivery_cost),
@@ -803,13 +809,24 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
 # ──────────────────────────────────────────────────────────────────────────────
 
 class OrderStatusUpdate(BaseModel):
-    status: str   # placed | confirmed | in_production | quality_check | ready | shipped | delivered
+    status: str   # placed | confirmed | in_production | quality_check | ready | shipped | delivered | pending_payment | paid | cancelled | refunded
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def update_order_status(order_id: str, body: OrderStatusUpdate):
-    """Update the status of an order (called by internal ops team)."""
-    valid_statuses = {"placed", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"}
+    """Update the status of an order (called by internal ops team).
+
+    pending_payment/paid/cancelled/refunded added 2026-08-18 alongside the
+    Razorpay test-mode integration -- paid is normally set automatically
+    by the payment webhook (see app/services/payments.py), but staff need
+    a manual override path here too (a webhook that never arrives, a
+    bank-transfer payment confirmed by hand, a cancellation/refund) --
+    same no-precondition looseness the other statuses already have.
+    """
+    valid_statuses = {
+        "placed", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered",
+        "pending_payment", "paid", "cancelled", "refunded",
+    }
     if body.status not in valid_statuses:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

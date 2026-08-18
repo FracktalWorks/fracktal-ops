@@ -60,3 +60,4 @@ jobs:
           test_dfm_policy.py
           test_dfm_adapter.py
           test_slicer_cache.py
+          test_payments.py
