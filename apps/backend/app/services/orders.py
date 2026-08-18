@@ -197,11 +197,30 @@ async def create_order_from_quote_lines(
             }
         )
 
-    order_updated = await db.order.update(
-        where={"id": order.id},
-        data={"items": {"create": typing.cast(typing.Any, order_items_data)}},
-        include={"items": True, "user": True},
-    )
+    # OrderItem.quoteLineId is @unique (added 2026-08-18, closing a real
+    # race: two concurrent accept calls on the same QuoteLineItem used to
+    # both pass the already_consumed check above -- a read-then-branch
+    # with no lock -- and each create a separate real Order billing the
+    # same part). The DB constraint is the actual backstop; this just
+    # turns the loser's failure into a clean 409 instead of a raw 500.
+    # Known residual gap, not fixed here: if the losing request's Order
+    # was newly created (not reused via existing_order above), that Order
+    # row is left behind with zero items -- a harmless orphan, not a
+    # double-billing, but a real follow-up would wrap the whole function
+    # in a transaction rather than relying on this narrower catch.
+    try:
+        order_updated = await db.order.update(
+            where={"id": order.id},
+            data={"items": {"create": typing.cast(typing.Any, order_items_data)}},
+            include={"items": True, "user": True},
+        )
+    except Exception as e:
+        if "Unique constraint" in str(e) and "quoteLineId" in str(e):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "One or more of these quotes were already accepted by a concurrent request.",
+            )
+        raise
     if not order_updated:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Failed to retrieve order after update")
 
