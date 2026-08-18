@@ -91,7 +91,7 @@ async def analyze_with_dfm_engine(
         "thinWallLimit": str(thin_wall_limit),
         "autoOrient": str(auto_orient),
         "powderEscapeLimit": str(powder_escape_limit) if powder_escape_limit is not None else None,
-        "materialKey": material_key,
+        "trappedVolumeLimit": str(trapped_volume_limit) if trapped_volume_limit is not None else None,
     }
     # Filter out None values
     data = {k: v for k, v in data.items() if v is not None}
