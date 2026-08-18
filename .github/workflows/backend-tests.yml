@@ -28,6 +28,17 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      # test_routes_integration.py imports main.py -> app.api.core.db, which
+      # imports the generated `prisma` client package — that package doesn't
+      # exist until `prisma generate` has run at least once. Works locally
+      # only because every dev machine already has it generated from earlier
+      # `uv sync`/`prisma generate` runs; a fresh CI checkout has nothing
+      # cached, confirmed by this repo's own first-ever CI run failing with
+      # "The Client hasn't been generated yet." No DATABASE_URL needed for
+      # this — `generate` only needs schema.prisma, not a live connection.
+      - name: Generate Prisma client
+        run: uv run prisma generate
+
       # These 5 suites are pure/local (no DB connection) — see CLAUDE.md's
       # Services table. Any test that needs a real Postgres or
       # slicer-service/DFM connection stays excluded from CI, same
