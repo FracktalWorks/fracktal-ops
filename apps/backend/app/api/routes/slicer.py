@@ -41,7 +41,7 @@ async def analyze_slicer(
     # Check cache
     cached = await db.slicecache.find_unique(where={"cacheKey": cache_key})
     if cached:
-        logger.info(f"Slice cache hit for key {cache_key[:8]}...")
+        logger.info(f"[METRIC] slice_cache_hit | key={cache_key[:8]}")
         try:
             await db.slicecache.update(
                 where={"id": cached.id},
@@ -81,7 +81,7 @@ async def analyze_slicer(
         }
         
     # Cache miss: proxy to slicer-service
-    logger.info(f"Slice cache miss for key {cache_key[:8]}... Forwarding to slicer-service")
+    logger.info(f"[METRIC] slice_cache_miss | key={cache_key[:8]}")
     slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{slicer_url}/analyze"
 

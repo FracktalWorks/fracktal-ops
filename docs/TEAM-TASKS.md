@@ -705,7 +705,7 @@ CuraEngine binary (not just the API wrapper) and end-to-end through the
 live `/analyze` HTTP endpoint.
 
 **Concrete next steps, in priority order:**
-- [ ] **Measure `SliceCache` hit rate** · **Sandhanam.** No instrumentation
+- [x] **Measure `SliceCache` hit rate** · **Sandhanam.** No instrumentation
   exists today to know if this cache is actually earning its keep in
   practice — add a simple hit/miss counter (log line or metric) before
   deciding whether it needs tuning (e.g., a looser cache key that
