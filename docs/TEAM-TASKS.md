@@ -66,6 +66,169 @@ review (this one was).
 
 ---
 
+## 🔴 End-to-end QA sweep — critical bugs found 2026-08-18 (5-agent product validation + independent verifier)
+
+First deliberate, structured QA pass across the full stack (the kind
+"Product functional testing" below has been waiting on an owner for) —
+5 agents each covering a domain (slicer ground-truth vs. the real
+Fracktory 5.9.13 install, DFM→pricing rotation pass-through, customer
+param persistence, order lifecycle/payments, admin config→price
+backtest), then a 6th verifier agent independently re-derived the 8
+highest-stakes claims straight from the live code/services rather than
+trusting the first agents' prose — **no hallucination found on any
+checked claim.** Investigation-only, per this sweep's own ground rules —
+nothing below is fixed yet, each needs an owner. Two of the agents were
+interrupted by session limits/environment resets mid-run, so coverage is
+real but partial where noted — flagged per item, not glossed over.
+
+**🔴 P0 — double-order race condition on quote acceptance, confirmed by
+code trace (live reproduction blocked only because the backend process
+had stopped between sessions, not because it doesn't happen).**
+`quotes.py::update_quote_status` reads `item.status` and branches with no
+row lock; `orders.py::create_order_from_quote_lines`'s "already consumed"
+guard (`db.orderitem.find_first(where={"quoteLineId": quote_id})`) runs
+*before* the actual `OrderItem` insert, much later in the same function —
+a textbook TOCTOU gap. Nothing at the schema level backstops it either:
+`OrderItem.quoteLineId` has no `@unique` constraint. First agent through
+this actually reproduced it live with two genuinely concurrent
+`PATCH .../status {"accepted"}` calls (`threading.Barrier`-synced) on one
+`QuoteLineItem` — both returned `200`, both created a real, separate
+`Order` + `OrderItem` billing the same part at the same price, and the
+quote line's own `orderId` FK only ever points at one of the two,
+orphaning the other. Needs a transaction + a unique constraint on
+`OrderItem.quoteLineId`, or equivalent locking, before this can be
+trusted with real concurrent staff/customer usage. — *unassigned*
+
+**🔴 P0 — payments are 0% implemented; "in production" status has zero
+gating including no payment check.** Repo-wide grep for
+`razorpay|Razorpay|RAZORPAY` hits only docs and a schema comment — zero
+lines of real integration code anywhere, no webhook route, `Payment`
+table exists but `db.payment` is never referenced. `OrderStatus`'s
+payment-related enum values (`pending_payment`/`paid`/`cancelled`/
+`refunded`) are dead — `update_order_status`'s `valid_statuses` set
+structurally excludes all four, so they're unreachable through any live
+endpoint. `in_production` **is** live and staff-settable via a plain
+`<select>` dropdown with no precondition of any kind — any of the 7 live
+statuses can follow any other, including going straight to
+`in_production` with nothing paid. This is the P1-4 gap already flagged
+below as unstaffed/blocked on Razorpay KYC — this sweep just confirms the
+current state is genuinely zero, not partially built. — *unassigned,
+blocked on Razorpay KYC (Pavan)*
+
+**🟠 P1 — guest checkout → real account is a permanent orphan, confirmed
+live.** Full guest flow (upload → project → price → confirm-order →
+checkout, zero auth header) works end-to-end and produces a real,
+correctly-priced order — verified live. But `Customer.userId` (the schema
+field that exists specifically to link a guest `Customer` row to a real
+`User`) is never written anywhere — `auth.py`'s register/login/
+internal_login/admin_login never reference `db.customer` at all. Live-
+tested the exact scenario: registered a new account with the identical
+email used at guest checkout — `GET /api/customers/orders/all` for that
+new account returns zero orders. The guest's `Order`/`Project`/`Customer`
+rows stay permanently disconnected from any account created later, even
+with a matching email. — *unassigned*
+
+**🟠 P1 — `InternalOrderDetail.tsx` reads a dead field, so staff can't see
+a customer's selected infill% or precision tier when preparing a real
+print.** `orders.py::create_order_from_quote_lines` correctly derives and
+persists `infillLabel`/`precisionLabel` on `OrderItem`, but
+`InternalOrderDetail.tsx:369` reads `item.jobItem?.infillOption?.percent`
+instead — `jobItem` is the legacy `Job`/`JobItem` relation CLAUDE.md's own
+P1 backlog already documents as dead/unused by the live app, so this is
+always `undefined` and the infill% never renders, for every real order.
+`precisionLabel` isn't read at all on this screen. Backend/DB side is
+fully correct; this is a frontend-only fix (read `item.infillLabel` /
+`item.precisionLabel` instead). — *unassigned, should be a quick fix*
+
+**🟠 P1 — two real admin-API bugs found during the pricing backtest
+(otherwise a clean pass — see below).** (1) `PATCH /api/admin/materials/
+{id}` can never clear a per-material override back to "no override": a
+`null` value for `marginPercent`/`pricePerArea`/`startupCostBase`/
+`machineCostPerHour` gets stripped by `exclude_none=True` before the
+"empty body" check fires, so the request 400s instead of unsetting the
+field — the only way to revert an override today is a direct DB write.
+(2) `POST /api/admin/materials/` (material *creation*) reproducibly 500s:
+`materials.py`'s create handler does `"colors": json.dumps(body.colors)`
+against a schema column typed `colors String[]` (native Postgres array,
+not a JSON string) — a structural type mismatch, not a typo (the
+GET/PATCH response paths both have defensive `json.loads()` calls that
+only make sense if `colors` were stored as a string, confirming this was
+written against a stale assumption about the schema). Every live
+material's `colors` was seeded directly into the DB, which is the only
+reason this has gone uncaught — **no material has ever been successfully
+created through the real admin UI.** — *unassigned*
+
+**🟡 P2 — DFM's recommended orientation is wired correctly but opt-in,
+not automatic.** Live-verified the full pipeline is real: applying a DFM
+recommendation produces a genuinely different, correctly-directional
+price (a forced 90° rotation on `boomerang.stl` jumped price +21% from
+new overhang/support; DFM's actual recommendation on
+`strong_universal_wall_hook_vcd.stl` correctly nudged price down,
+matching DFM's own small predicted improvement). But
+`orientationUtils.ts`'s `DEFAULT_ORIENTATION_MODE = 'manual'` means a
+customer who never notices the recommendation card and clicks "Apply"
+still prices at rotation `(0,0,0)` regardless of what DFM found — a
+product/UX decision (one constant flips it to auto-apply), not a wiring
+bug. Worth a deliberate call on whether this should default to `'auto'`.
+— *unassigned, product decision needed*
+
+**🟡 P2 — `.3mf` accepted at upload, always fails at pricing.** Both
+the customer and internal file pickers list `.3mf` as accepted, and
+`upload.py` stores it successfully — but `slicer-service`'s `/analyze`
+hard-rejects anything that isn't `.stl` (`400 "Only STL files are
+supported"`), which `pricing.py`'s `/calculate` turns into an
+unconditional `500`. A customer can upload a `.3mf` and believe it
+worked; it can never be priced. Also: `upload.py`'s DFM step silently
+returns `(None, None)` on the same rejection with no error surfaced at
+all (worse than the slicer path, which does report `analysisError`). —
+*unassigned*
+
+**🟢 Doc correction, no action needed** — `slicer.py`'s own comment (and
+CLAUDE.md/this doc citing it) says our vendored CuraEngine is 5.5.0; the
+live container actually reports `5.9.0` (Fracktory 5.9.13's real
+installed engine is `5.9.2`) — confirmed by directly running both
+binaries, twice, by two different agents. The comment is stale; someone
+upgraded the vendored binary at some point without updating it. This is
+good news, not a gap — a 2-patch-version delta is a much smaller
+divergence risk than the documented 4-minor-version one, and matches what
+was actually measured (see below).
+
+**🟢 Reassurance — the core pricing pipeline checked out clean.** Live-
+verified, down to the literal CuraEngine CLI invocation: material,
+infill%, precision/quality tier, color, machine/printer selection
+(including IDEX dual-extruder routing and auto-select), and quantity all
+genuinely reach the real slice and persist correctly end to end — this
+directly re-confirms `f43d99c4`'s `Machine.slicerPrinterId`/
+`Precision.qualityType` fix holds live, not just in the diff. Separately,
+all 5 admin pricing knobs tested (`default_margin_percent`,
+`minimum_unit_price` floor, a `Material.marginPercent` override, a
+`Process.multiplier`, and a `ProcessParameter` on a temporary SLA
+scaffold) moved the live price by exactly the formula-predicted amount on
+the very next request — zero cache-staleness observed anywhere.
+`default_margin_percent` re-confirmed healthy at 25% (the 2026-08-17
+incident above stayed fixed).
+
+**⚠️ Partial coverage, not full — flagging honestly rather than
+overclaiming.** The slicer ground-truth agent was interrupted twice
+(session limit, then a scratch-directory reset) and only completed 11 of
+a planned ~128 material/infill/quality combos, all on one small file
+(`boomerang.stl`, PLA+ABS only — CF-Nylon/PETG and all 7 other test files
+including the 68MB one were never reached). What *was* measured showed
+under 0.03% divergence from a real Fracktory 5.9.13 CuraEngine.exe slice on
+every combo — genuinely reassuring, but not a substitute for the wider
+sweep. Vendored `fdmprinter.def.json` is also missing 4 real CuraEngine
+settings present in Fracktory's copy (`max_volumetric_flow_rate`,
+`machine_visual_print_speed`, `machine_max_print_speed`,
+`strengthen_tree_support` — confirmed via direct grep, zero matches on
+our side), with `julia_250.def.json` itself setting overrides for two of
+them that have no base declaration to attach to. Behavioral impact
+unconfirmed — none of the measured combos happened to stress a
+flow-rate-limited scenario. **Re-running the full matrix (all 8 files,
+all 4 materials) is still open** — folds into the "Slicer/DFM correctness
+spot-check" line below.
+
+---
+
 ## 🔴 Quote/order lifecycle — critical bugs found 2026-08-13 (Pavan's live 3-file quote test)
 
 Found by tracing a real internal quote-builder session end to end, not
@@ -287,9 +450,18 @@ incidentally.
   plus a handful of real customer-shaped files (not synthetic cubes) end
   to end through `/pricing/calculate`, confirming price sensitivity to
   material/infill/precision/orientation all still holds post-merge.
+  **Partially covered by the 2026-08-18 QA sweep above** (material/infill/
+  precision/orientation/machine sensitivity confirmed live on real files;
+  Fracktory-ground-truth comparison only completed 11/~128 planned combos,
+  1 of 8 files, 2 of 4 materials — the rest is still open, see that
+  section's "partial coverage" note).
 - [ ] **Payment/checkout edge cases** — deferred until P1-4 is staffed
   (Wave 2, unassigned below); flagged here so it isn't forgotten once
-  that work starts.
+  that work starts. **Confirmed by the 2026-08-18 QA sweep: currently 0%
+  implemented** (no Razorpay code anywhere, `Payment` table never
+  written, payment-related `OrderStatus` values unreachable through any
+  live endpoint) — not partially built, genuinely nothing to edge-case
+  test yet.
 - [ ] **Write down what "done" means for this pass** · **Pavan** — a
   short acceptance checklist (what must work, in what browsers/devices,
   before this is considered launch-ready) so the four checklists above
