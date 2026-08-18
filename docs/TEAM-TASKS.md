@@ -97,7 +97,16 @@ this actually reproduced it live with two genuinely concurrent
 quote line's own `orderId` FK only ever points at one of the two,
 orphaning the other. Needs a transaction + a unique constraint on
 `OrderItem.quoteLineId`, or equivalent locking, before this can be
-trusted with real concurrent staff/customer usage. — *unassigned*
+trusted with real concurrent staff/customer usage.
+**Status, 2026-08-18**: confirmed zero existing duplicate `quoteLineId`
+rows in the live table (safe to add the constraint), `schema.prisma`
+edited to add `@unique` — **migration not yet run**, blocked pending
+explicit go-ahead to run `prisma migrate dev` against the shared live
+dev DB (a schema change to a shared database is exactly the kind of
+action worth a deliberate yes, not an autonomous one). The schema edit
+is sitting uncommitted locally until the migration actually runs, per
+this repo's own rule that a schema change always ships with its
+migration, never bare. — *unassigned, migration awaiting go-ahead*
 
 **🔴 P0 — payments are 0% implemented; "in production" status has zero
 gating including no payment check.** Repo-wide grep for
@@ -138,7 +147,8 @@ P1 backlog already documents as dead/unused by the live app, so this is
 always `undefined` and the infill% never renders, for every real order.
 `precisionLabel` isn't read at all on this screen. Backend/DB side is
 fully correct; this is a frontend-only fix (read `item.infillLabel` /
-`item.precisionLabel` instead). — *unassigned, should be a quick fix*
+`item.precisionLabel` instead). ✅ **Fixed 2026-08-18** (`9b805a80`) —
+`tsc -b` clean.
 
 **🟠 P1 — two real admin-API bugs found during the pricing backtest
 (otherwise a clean pass — see below).** (1) `PATCH /api/admin/materials/
@@ -156,7 +166,11 @@ only make sense if `colors` were stored as a string, confirming this was
 written against a stale assumption about the schema). Every live
 material's `colors` was seeded directly into the DB, which is the only
 reason this has gone uncaught — **no material has ever been successfully
-created through the real admin UI.** — *unassigned*
+created through the real admin UI.** ✅ **Both fixed 2026-08-18**
+(`9b805a80`) — live-verified against the real backend: create now
+returns `201` with `colors` correctly typed as a list; clearing
+`marginPercent` now returns `200` instead of `400`. 88/88 backend tests
+still green.
 
 **🟡 P2 — DFM's recommended orientation is wired correctly but opt-in,
 not automatic.** Live-verified the full pipeline is real: applying a DFM
