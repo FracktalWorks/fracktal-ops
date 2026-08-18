@@ -98,15 +98,24 @@ quote line's own `orderId` FK only ever points at one of the two,
 orphaning the other. Needs a transaction + a unique constraint on
 `OrderItem.quoteLineId`, or equivalent locking, before this can be
 trusted with real concurrent staff/customer usage.
-**Status, 2026-08-18**: confirmed zero existing duplicate `quoteLineId`
-rows in the live table (safe to add the constraint), `schema.prisma`
-edited to add `@unique` — **migration not yet run**, blocked pending
-explicit go-ahead to run `prisma migrate dev` against the shared live
-dev DB (a schema change to a shared database is exactly the kind of
-action worth a deliberate yes, not an autonomous one). The schema edit
-is sitting uncommitted locally until the migration actually runs, per
-this repo's own rule that a schema change always ships with its
-migration, never bare. — *unassigned, migration awaiting go-ahead*
+✅ **Fixed 2026-08-18** (`5246a515`). `OrderItem.quoteLineId` is now
+`@unique` — migrated via the create-only-file + `migrate deploy` pattern
+(not `migrate dev`, which refuses to run non-interactively anyway and is
+the exact command implicated in the 2026-08-07 full-reset incident above;
+`deploy` only applies pending forward migrations, never diffs/resets).
+Verified zero existing duplicates before migrating, row count unchanged
+after (purely additive). `orders.py` now catches the resulting
+`UniqueViolationError` and returns a clean `409` instead of a raw `500`.
+Live-verified end to end with the same concurrent-request repro shape
+that found this bug: one request succeeded with a real order, the other
+got `409`, DB confirms exactly one `OrderItem`/`Order` exists for the
+quote afterward. 88/88 backend tests green.
+**Known residual gap, not fixed in this pass**: `customer.py`'s
+`place_order`/`checkout` "legacy flow" has its own separate inline copy
+of the same check-then-create logic instead of delegating to
+`create_order_from_quote_lines` — the DB constraint still protects it (a
+race there 500s instead of duplicating), but it won't get the same clean
+`409` until that path is refactored to use the shared function too.
 
 **🔴 P0 — payments are 0% implemented; "in production" status has zero
 gating including no payment check.** Repo-wide grep for
