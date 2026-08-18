@@ -29,6 +29,29 @@ A handful of items throughout still need a founder call or credential
 secret) — each is flagged inline where it comes up rather than collected
 in one place, so it doesn't block picking up everything else.
 
+**🔴 Real bug, found and fixed 2026-08-18 — one shared auth session hijacked
+across browser tabs/portals.** Found by Pavan live: a guest completed
+checkout in one tab, staff logged into the internal dashboard in a second
+tab and approved the quote, and the first tab's customer view silently
+became the staff dashboard — the approved quote never showed up under
+"my orders" because that tab's session had been hijacked to the staff
+account. Root cause: a single Zustand store (`store/authStore.ts`)
+persisted the JWT to one `localStorage` key (`'fracktal-auth'`), shared
+identically by the customer portal, internal portal, and admin dashboard
+— `localStorage` is shared across every tab of the same origin, so
+logging into any one portal in one tab silently overwrote the exact key
+every other open tab was reading from, and `ProtectedRoute.tsx` (which
+reads the store fresh on every render) then bounced the customer tab
+straight into `/dashboard` the moment it next checked auth state. Fixed
+(`725bc36`): two independently-persisted stores (`useCustomerAuthStore`/
+`useStaffAuthStore`, distinct `localStorage` keys), 16 files updated to
+read the correct one, the two shared HTTP-helper call sites
+(`lib/api.ts`'s `apiClient`/`getAuthHeaders`) resolve by URL prefix so
+callers elsewhere didn't need to change. `tsc -b` clean, 38/38 frontend
+tests green. **Still needs a live two-tab browser re-test of the exact
+original repro to fully close out** — not yet done as of this fix
+landing.
+
 **🔴 Real incident, found and fixed 2026-08-17 — `default_margin_percent`
 sat at 0% in the live DB for ~5 days.** Every real quote from
 2026-08-12 12:41 onward was priced at bare cost (material + machine time
