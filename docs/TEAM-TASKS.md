@@ -210,21 +210,30 @@ incident above stayed fixed).
 
 **⚠️ Partial coverage, not full — flagging honestly rather than
 overclaiming.** The slicer ground-truth agent was interrupted twice
-(session limit, then a scratch-directory reset) and only completed 11 of
-a planned ~128 material/infill/quality combos, all on one small file
-(`boomerang.stl`, PLA+ABS only — CF-Nylon/PETG and all 7 other test files
-including the 68MB one were never reached). What *was* measured showed
-under 0.03% divergence from a real Fracktory 5.9.13 CuraEngine.exe slice on
-every combo — genuinely reassuring, but not a substitute for the wider
-sweep. Vendored `fdmprinter.def.json` is also missing 4 real CuraEngine
-settings present in Fracktory's copy (`max_volumetric_flow_rate`,
-`machine_visual_print_speed`, `machine_max_print_speed`,
-`strengthen_tree_support` — confirmed via direct grep, zero matches on
-our side), with `julia_250.def.json` itself setting overrides for two of
-them that have no base declaration to attach to. Behavioral impact
-unconfirmed — none of the measured combos happened to stress a
-flow-rate-limited scenario. **Re-running the full matrix (all 8 files,
-all 4 materials) is still open** — folds into the "Slicer/DFM correctness
+(session limit, then a scratch-directory reset) but ultimately completed
+**68 of a planned ~128 material/infill/quality combos, across 6 of the 8
+test files** (full 16-combo matrix on `boomerang`,
+`psubb-pruned-enclosure-cover`, `psubb-enclosure-part-2`,
+`strong_universal_wall_hook_vcd`; a reduced 2-combo matrix on
+`Stanford_Bunny` and `tooltrace-export`, covering PLA and CF-Nylon).
+**Every one of the 68 completed combos stayed under a real Fracktory
+5.9.13 CuraEngine.exe ground-truth slice by less than 1.1%** — mean
+deviation ~0.03% time / ~0.01% volume, single largest outlier 1.05%
+(`strong_universal_wall_hook_vcd | pla | high | 15%`), nowhere near the
+10% bar that would warrant investigation. `the-loftyo-figure.3mf` isn't a
+slicing gap — it's the separately-reported `.3mf` rejection above.
+**Genuinely not reached: `obj_1_Ninja Pen Holder` (68MB)** — its slice was
+still retrying when the agent was told to stop rather than keep polling
+indefinitely; PETG was also never tested (CF-Nylon was, covering the one
+genuinely different-physics material). Vendored `fdmprinter.def.json` is
+also missing 4 real CuraEngine settings present in Fracktory's copy
+(`max_volumetric_flow_rate`, `machine_visual_print_speed`,
+`machine_max_print_speed`, `strengthen_tree_support` — confirmed via
+direct grep, zero matches on our side), with `julia_250.def.json` itself
+setting overrides for two of them that have no base declaration to attach
+to. Behavioral impact unconfirmed — none of the measured combos happened
+to stress a flow-rate-limited scenario. **Finishing the 68MB file +
+PETG is what's left** — folds into the "Slicer/DFM correctness
 spot-check" line below.
 
 ---
@@ -450,11 +459,12 @@ incidentally.
   plus a handful of real customer-shaped files (not synthetic cubes) end
   to end through `/pricing/calculate`, confirming price sensitivity to
   material/infill/precision/orientation all still holds post-merge.
-  **Partially covered by the 2026-08-18 QA sweep above** (material/infill/
+  **Mostly covered by the 2026-08-18 QA sweep above** (material/infill/
   precision/orientation/machine sensitivity confirmed live on real files;
-  Fracktory-ground-truth comparison only completed 11/~128 planned combos,
-  1 of 8 files, 2 of 4 materials — the rest is still open, see that
-  section's "partial coverage" note).
+  Fracktory-ground-truth comparison completed 68/~128 planned combos
+  across 6 of 8 files, all under 1.1% divergence — only the 68MB file and
+  PETG are still genuinely open, see that section's "partial coverage"
+  note).
 - [ ] **Payment/checkout edge cases** — deferred until P1-4 is staffed
   (Wave 2, unassigned below); flagged here so it isn't forgotten once
   that work starts. **Confirmed by the 2026-08-18 QA sweep: currently 0%
