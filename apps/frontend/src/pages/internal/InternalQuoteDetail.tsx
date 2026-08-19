@@ -1,13 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   FileText, User, Building2, Mail,
   ArrowLeft, Package, IndianRupee,
   Loader2, AlertCircle
 } from "lucide-react";
-import { getAuthHeaders, sendQuote } from "@/lib/api";
-
-const BACKEND = import.meta.env.VITE_BACKEND_URL || "http://localhost:8001";
+import { sendQuote } from "@/lib/api";
+import { useQuoteDetailQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
 
 interface QuoteItem {
   id: string;
@@ -43,39 +42,20 @@ export default function InternalQuoteDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  const [item, setItem] = useState<QuoteItem | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data, isLoading: loading, error: queryError } = useQuoteDetailQuery(id);
+  const item = (data || null) as QuoteItem | null;
+  const error = queryError ? (queryError as Error).message || "Failed to load quote item" : null;
   const [sending, setSending] = useState(false);
-
-  const fetchQuoteItem = async () => {
-    if (!id) return;
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await fetch(`${BACKEND}/api/quotes/${id}`, {
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setItem(data);
-    } catch (err: any) {
-      setError(err.message || "Failed to load quote item");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchQuoteItem();
-  }, [id]);
+  const { invalidateQuote, invalidateQuotes } = useInvalidateInternalData();
 
   const handleSend = async () => {
     if (!item?.id) return;
     try {
       setSending(true);
       await sendQuote(item.id);
-      await fetchQuoteItem(); // reload to get updated status
+      // Refetch this item (status changed) and the list it appears in.
+      invalidateQuote(item.id);
+      invalidateQuotes();
     } catch (err: any) {
       alert(`Failed to send quote: ${err.message || 'Unknown error'}`);
     } finally {

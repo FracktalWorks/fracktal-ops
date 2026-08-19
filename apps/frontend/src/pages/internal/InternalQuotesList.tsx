@@ -1,11 +1,8 @@
-import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FileText, Plus, ArrowRight, AlertCircle } from 'lucide-react';
-import { getAuthHeaders } from '@/lib/api';
+import { useQuotesQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
-
-const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 interface QuoteItem {
   id: string;
@@ -20,28 +17,11 @@ interface QuoteItem {
 }
 
 export default function InternalQuotesList() {
-  const [quotes, setQuotes] = useState<QuoteItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const fetchQuotes = async () => {
-      try {
-        setLoading(true);
-        const res = await fetch(`${BACKEND}/api/quotes/?limit=200`, {
-          headers: getAuthHeaders(),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        setQuotes(data.quotes || []);
-      } catch (err: any) {
-        setError(err.message || 'Failed to load quote items');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchQuotes();
-  }, []);
+  // Shares its cache with InternalDashboard (same query key) — see
+  // useInternalData.ts.
+  const { data, isLoading: loading, error: queryError } = useQuotesQuery();
+  const quotes = (data || []) as QuoteItem[];
+  const error = queryError ? (queryError as Error).message || 'Failed to load quote items' : null;
 
   const quoteNumber = (q: QuoteItem) => `QI-${q.id.slice(0, 8).toUpperCase()}`;
 

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
 import { useAdminStore } from '@/store/adminStore';
@@ -23,6 +23,7 @@ import {
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/api';
+import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -51,10 +52,22 @@ export default function InternalQuoteBuilder() {
   } = useInternalQuoteStore();
 
   const { machines, processes } = useAdminStore();
+  const { invalidateQuotes, invalidateProjects, invalidateOrders } = useInvalidateInternalData();
 
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
   const projectId = searchParams.get('projectId');
+
+  // Reentrancy guard for saveQuoteToBackend — POST /api/quotes/ has no
+  // idempotency (a straight `create` per item, no existing-row check), and
+  // neither the top-bar nor sidebar Save/Send buttons were wired to a
+  // disabled state, so a double-click (or clicking both button pairs,
+  // which are simultaneously visible) fired two full unguarded calls and
+  // created duplicate QuoteLineItem rows for the same order. A ref (not
+  // state) so the check is synchronous even within the same click's event
+  // tick, before a re-render could disable the buttons. Found live
+  // 2026-08-19.
+  const isSavingRef = useRef(false);
 
   const [isLoadingOrder, setIsLoadingOrder] = useState(false);
   const [showAddLineItem, setShowAddLineItem] = useState(false);
@@ -407,7 +420,18 @@ export default function InternalQuoteBuilder() {
 
   const saveQuoteToBackend = async (status: string) => {
     if (!currentInternalQuote) return null;
-    
+    if (isSavingRef.current) return null;
+    isSavingRef.current = true;
+    try {
+      return await saveQuoteToBackendImpl(status);
+    } finally {
+      isSavingRef.current = false;
+    }
+  };
+
+  const saveQuoteToBackendImpl = async (status: string) => {
+    if (!currentInternalQuote) return null;
+
     // Use the logged-in user's ID from authStore as the createdById
     const authUser = useStaffAuthStore.getState().user;
     let createdById = authUser?.id || '';
@@ -497,6 +521,11 @@ export default function InternalQuoteBuilder() {
 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    // These new/updated quotes should show up immediately on
+    // /dashboard/quotes (navigated to below) and /dashboard, not wait out
+    // useQuotesQuery's 30s staleTime — see useInternalData.ts.
+    invalidateQuotes();
+    if (orderId) invalidateOrders();
 
     if (status === 'sent') {
       const createdIds: string[] = (data.items || []).map((it: any) => it.id).filter(Boolean);
@@ -531,6 +560,7 @@ export default function InternalQuoteBuilder() {
             headers: getAuthHeaders(),
             body: JSON.stringify({ status: 'quoted' }),
           });
+          invalidateProjects();
         } catch (err) {
           console.warn('Quote sent, but failed to auto-flip project status to quoted:', err);
         }
@@ -716,11 +746,11 @@ export default function InternalQuoteBuilder() {
           </div>
         </div>
         <div className="flex gap-3">
-          <button onClick={handleSaveDraft} className="btn-secondary">
+          <button onClick={handleSaveDraft} disabled={isCalculating} className="btn-secondary">
             <Save className="h-4 w-4" />
             Save Draft
           </button>
-          <button onClick={handleSend} className="btn-primary group">
+          <button onClick={handleSend} disabled={isCalculating} className="btn-primary group">
             <Send className="h-4 w-4" />
             Send to Customer
             <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
@@ -1115,16 +1145,16 @@ export default function InternalQuoteBuilder() {
                   </>
                 )}
               </button>
-              <button 
-                onClick={handleSend} 
-                disabled={currentInternalQuote.items.some(i => !i.slicerOutput)}
+              <button
+                onClick={handleSend}
+                disabled={isCalculating || currentInternalQuote.items.some(i => !i.slicerOutput)}
                 className="w-full btn-primary"
                 title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
               >
                 <Send className="h-4 w-4 mr-2" />
                 Save & Send to Customer
               </button>
-              <button onClick={handleSaveDraft} className="w-full btn-secondary">
+              <button onClick={handleSaveDraft} disabled={isCalculating} className="w-full btn-secondary">
                 <Save className="h-4 w-4 mr-2" />
                 Save as Draft
               </button>

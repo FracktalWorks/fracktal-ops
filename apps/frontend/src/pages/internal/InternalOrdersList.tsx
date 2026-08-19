@@ -1,14 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Package, Filter, AlertCircle } from 'lucide-react';
-import { getAuthHeaders } from '@/lib/api';
+import { useOrdersQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { StatCard } from '@/components/dashboard/StatCard';
 import type { OrderItem } from '@/types/internal';
-
-const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 interface Order {
   id: string;
@@ -43,29 +41,12 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export default function InternalOrdersList() {
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Shares its cache with InternalDashboard (same query key) — see
+  // useInternalData.ts.
+  const { data, isLoading: loading, error: queryError } = useOrdersQuery();
+  const orders = (data || []) as Order[];
+  const error = queryError ? (queryError as Error).message || 'Failed to load orders' : null;
   const [statusFilter, setStatusFilter] = useState<string>('all');
-
-  useEffect(() => {
-    const fetchOrders = async () => {
-      try {
-        setLoading(true);
-        const res = await fetch(`${BACKEND}/api/customers/orders/all?limit=200`, {
-          headers: getAuthHeaders(),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        setOrders(data.orders || []);
-      } catch (err: any) {
-        setError(err.message || 'Failed to load orders');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchOrders();
-  }, []);
 
   const statusesPresent = useMemo(
     () => Array.from(new Set(orders.map((o) => o.status))),

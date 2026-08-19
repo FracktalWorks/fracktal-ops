@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   FolderKanban, ArrowLeft, Mail, Package,
@@ -8,6 +8,7 @@ import {
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { useProjectDetailQuery, useInvalidateInternalData } from '@/hooks/useInternalData';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -49,30 +50,11 @@ export default function InternalProjectDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  const [project, setProject] = useState<Project | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError]     = useState<string | null>(null);
+  const { data, isLoading: loading, error: queryError } = useProjectDetailQuery(id);
+  const project = (data || null) as Project | null;
+  const error = queryError ? (queryError as Error).message || 'Failed to load project' : null;
   const [updating, setUpdating] = useState(false);
-
-  const fetchProject = async () => {
-    if (!id) return;
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await fetch(`${BACKEND}/api/projects/${id}`, {
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setProject(data.project);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load project');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { fetchProject(); }, [id]);
+  const { invalidateProject, invalidateProjects } = useInvalidateInternalData();
 
   const handleStatusUpdate = async (newStatus: string) => {
     if (!id) return;
@@ -87,7 +69,8 @@ export default function InternalProjectDetail() {
         const data = await res.json();
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
-      await fetchProject();
+      invalidateProject(id);
+      invalidateProjects();
     } catch (err: any) {
       alert(`Failed to update status: ${err.message}`);
     } finally {

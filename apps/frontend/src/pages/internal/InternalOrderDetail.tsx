@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
@@ -8,6 +8,7 @@ import {
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { useOrderDetailQuery, useInvalidateInternalData } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -57,31 +58,18 @@ export default function InternalOrderDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  const [order, setOrder]       = useState<Order | null>(null);
-  const [loading, setLoading]   = useState(true);
-  const [error, setError]       = useState<string | null>(null);
+  const { data, isLoading: loading, error: queryError } = useOrderDetailQuery(id);
+  const order = (data || null) as Order | null;
+  const error = queryError ? (queryError as Error).message || 'Failed to load order' : null;
   const [updating, setUpdating] = useState(false);
   const [sending, setSending]   = useState(false);
+  const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
-  const fetchOrder = async () => {
+  const refetchOrder = () => {
     if (!id) return;
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await fetch(`${BACKEND}/api/customers/orders/${id}`, {
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setOrder(data);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load order');
-    } finally {
-      setLoading(false);
-    }
+    invalidateOrder(id);
+    invalidateOrders();
   };
-
-  useEffect(() => { fetchOrder(); }, [id]);
 
   const handleStatusUpdate = async (newStatus: string) => {
     if (!id) return;
@@ -96,7 +84,7 @@ export default function InternalOrderDetail() {
         const data = await res.json();
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
-      await fetchOrder();
+      refetchOrder();
     } catch (err: any) {
       alert(`Failed to update status: ${err.message}`);
     } finally {
@@ -130,7 +118,7 @@ export default function InternalOrderDetail() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      await fetchOrder();
+      refetchOrder();
       if (!data.sentViaSmtp) {
         alert(`${data.message}\n\n(No email provider configured yet — this was logged on the backend instead of actually sent. Set SMTP_HOST to enable real delivery.)`);
       }

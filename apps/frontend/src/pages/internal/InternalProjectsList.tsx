@@ -1,13 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FolderKanban, AlertCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAuthHeaders } from '@/lib/api';
+import { useProjectsQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { StatusBadge } from '@/components/shared/StatusBadge';
-
-const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 interface ProjectItem {
   id: string;
@@ -42,29 +40,10 @@ const statusLabels: Record<string, string> = {
 };
 
 export default function InternalProjectsList() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data, isLoading: loading, error: queryError } = useProjectsQuery();
+  const projects = (data || []) as Project[];
+  const error = queryError ? (queryError as Error).message || 'Failed to load projects' : null;
   const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
-
-  useEffect(() => {
-    const fetchProjects = async () => {
-      try {
-        setLoading(true);
-        const res = await fetch(`${BACKEND}/api/projects/`, {
-          headers: getAuthHeaders(),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        setProjects(data.projects || []);
-      } catch (err: any) {
-        setError(err.message || 'Failed to load projects');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchProjects();
-  }, []);
 
   const visible = needsReviewOnly ? projects.filter((p) => p.items.some((i) => i.dfmVerdict === 'fail')) : projects;
 
