@@ -748,6 +748,82 @@ CDN/cache tuning, Redis.
 
 ---
 
+## 🧭 Post-deployment bug bash — team assignments
+
+**Trigger: once the Render + Cloudflare Pages deploy from the section
+above is live and passes its own verify steps.** This is deliberately
+scoped to the deployed *test-mode* instance (internal QA, no real
+Razorpay live-mode traffic) — not a production launch bug bash, since
+this deploy isn't production yet. Purpose: everyone drives the real
+deployed app (not localhost — a real network hop, real Render cold
+starts, real Cloudflare edge caching) in their own domain, files a real
+GitHub issue for anything found (matching the standard Reeban already
+set with #140 — specific, evidence-backed, with a proposed fix if one's
+obvious), and either fixes it directly or hands it to whoever owns that
+area below. Don't fix silently without an issue — the point of this pass
+is to leave a paper trail of what broke and why, not just a working app.
+
+**How to file a finding:** `gh issue create` (or the GitHub UI) — title
+prefixed with the affected service in brackets (`[Backend]`,
+`[Frontend]`, `[Slicer-Service]`, `[DFM]`, `[Deploy]`), a clear repro
+against the *deployed* URL (not localhost), and expected vs. actual
+behavior. Tag `@Pavan` if it's severe enough to block continued testing
+(data loss, security, payment double-charge — anything in that class);
+otherwise it queues normally.
+
+**Assignments** (building on each person's existing domain from the
+per-person sections below — this isn't new ownership, it's "go stress
+your own area on the real deployed thing"):
+
+- [ ] **Reeban** — `slicer-service` + `dfm` end to end against the
+  deployed URLs: real files through `/analyze` and DFM checks, confirm
+  the material/quality/rotation pipeline behaves the same as it did in
+  this session's localhost ground-truth comparisons (`TEAM-TASKS.md`'s
+  QA sweep section above) once a real network hop and Render's actual
+  container resources are in the loop — this is also the natural place
+  to close the loop on issue #140 (intent profiles / `<machine>` blocks
+  / inheritance order) against the real deployed service, not just
+  local. Watch specifically for `dfm`'s documented 512MB OOM risk (G-3)
+  on any real large/complex customer file.
+- [ ] **Sandhanam** — the deploy itself: confirm every env var actually
+  took effect on the deployed services (not just "set in the dashboard"
+  — a real response proving it, same discipline as the slicer
+  `materials.py` file-presence check already in the deploy doc), CORS
+  genuinely works from the real Cloudflare Pages origin, the Razorpay
+  webhook fires and is reachable, SMTP (once Mailtrap creds land) sends
+  a real email, and the latency-test item from the checklist above.
+  Owns triaging anything infra/deploy-shaped that others find.
+- [ ] **Naveen** — drives the full customer-journey checklist (already
+  his P1-8/E4 ownership) against the *deployed* frontend specifically —
+  the version of this task that's been open since the "Product
+  functional testing" section above, now finally testable against a
+  real URL instead of localhost. Cross-device/mobile viewport check
+  included, same as that item always required.
+- [ ] **Aniket** — re-run his already-completed internal portal checklist
+  (quote builder, status transitions, order views, DFM fail-filter
+  routing) against the deployed staff dashboard specifically — confirm
+  nothing that worked on localhost silently broke crossing a real
+  network boundary (auth headers, CORS, the cross-tab session-store fix
+  from 2026-08-18 under real multi-tab conditions this time, not just
+  `tsc`/unit tests).
+- [ ] **Pavan** — the two things only founder-level access can verify:
+  a real Razorpay test-mode payment end to end (card + UPI, using
+  Razorpay's own published test numbers) through the deployed checkout,
+  and admin console CRUD against the real deployed backend + real
+  Supabase instance (materials/machines/pricing engine tabs). Also the
+  designated tie-breaker for any issue filed as severe enough to pause
+  testing.
+
+**Explicitly out of scope for this pass** (already-known, already-tracked
+gaps — don't re-file these as "new" findings, they're already itemized
+elsewhere in this doc): the guest→account-linkage permanent-orphan gap,
+GST/tax being a hardcoded flat 18%, the missing P1-2 session/`ownerRef`
+redesign, `dfm`'s process-family-awareness gap. Findings from *this*
+bug bash should be things that are new, or things that only surface once
+the app is genuinely deployed (not reachable by localhost testing alone).
+
+---
+
 ## ⚡ Caching & performance strategy — reducing server cost, improving response speed
 
 Grounded in what actually exists today (checked directly, not assumed):
