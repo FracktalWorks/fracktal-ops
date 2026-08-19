@@ -91,7 +91,18 @@ async def analyze_slicer(
             resp = await client.post(analyze_url, files=files_data, data=data)
             if resp.status_code != 200:
                 logger.error(f"Slicer service error: {resp.status_code} {resp.text}")
-                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service failed: {resp.text}")
+                # A real error from slicer-service itself (FastAPI) is JSON
+                # with a "detail" field. A platform-level failure (Render's
+                # own 502 proxy page while the service is restarting) is a
+                # full HTML document instead -- previously passed straight
+                # through as the error message, dumping a wall of raw HTML
+                # + base64 font data into the customer-facing UI. Found live
+                # 2026-08-19 during a real slicer-service restart.
+                try:
+                    detail = resp.json().get("detail") or resp.text
+                except ValueError:
+                    detail = f"Slicer service is temporarily unavailable (HTTP {resp.status_code}). Please try again in a moment."
+                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service failed: {detail}")
                 
             slicer_result = resp.json()
     except Exception as e:

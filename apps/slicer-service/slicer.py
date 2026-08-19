@@ -180,7 +180,29 @@ def slice_object(stl_path: str, config: dict[str, Any]) -> dict[str, Any]:
         generated = build_cura_command(job_config)
         logger.info(f"CURA COMMAND: {generated.command_line}")
 
-        result = subprocess.run(generated.args, capture_output=True, text=True)
+        # No timeout previously -- a CuraEngine hang on a pathological
+        # geometry (e.g. a degenerate mesh from STEP tessellation) blocked
+        # this call forever. Since slicing runs synchronously in the
+        # request path, that didn't just fail one request: it starved the
+        # whole service, including /health, until Render's platform-level
+        # health check gave up and force-restarted the container --
+        # a full outage for every other customer's request in flight
+        # during that window. Found live 2026-08-19: slicer-service logs
+        # showed a ~9-minute gap with zero log lines (not even /health)
+        # immediately followed by a fresh "Started server process", while
+        # Render's own memory metrics stayed flat at ~71MB the whole time
+        # (ruling out OOM) -- a hung subprocess, not a crash, explains
+        # both the silence and the eventual forced restart.
+        try:
+            result = subprocess.run(generated.args, capture_output=True, text=True, timeout=180)
+        except subprocess.TimeoutExpired:
+            if os.path.exists(gcode_path):
+                os.remove(gcode_path)
+            raise HTTPException(
+                status_code=504,
+                detail=f"CuraEngine did not finish within 180s -- the model is likely too complex or the geometry has a "
+                       f"problem (e.g. degenerate faces from format conversion). Command: {generated.command_line}"
+            )
 
         if result.returncode != 0:
             if os.path.exists(gcode_path):

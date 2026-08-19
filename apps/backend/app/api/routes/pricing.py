@@ -480,7 +480,18 @@ async def calculate_price_endpoint(
             }
             slicer_response = await client.post(analyze_url, files=files_data, data=slicer_data, timeout=300.0)
             if slicer_response.status_code != 200:
-                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {slicer_response.text}")
+                # A real slicer-service error is JSON with a "detail" field.
+                # A platform-level failure (Render's own 502 proxy page
+                # while the service restarts) is a full HTML document
+                # instead -- previously passed straight through, dumping a
+                # wall of raw HTML + base64 font data into the
+                # customer-facing UI as the error message. Found live
+                # 2026-08-19 during a real slicer-service restart.
+                try:
+                    detail = slicer_response.json().get("detail") or slicer_response.text
+                except ValueError:
+                    detail = f"Slicer service is temporarily unavailable (HTTP {slicer_response.status_code}). Please try again in a moment."
+                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {detail}")
             slicer_result = slicer_response.json()
     except HTTPException:
         raise

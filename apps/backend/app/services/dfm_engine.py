@@ -59,6 +59,16 @@ async def analyze_with_dfm_engine(
         raise RuntimeError(f"DFM service unreachable: {e}")
 
     if response.status_code != 200:
-        raise RuntimeError(f"DFM service returned {response.status_code}: {response.text}")
+        # A real DFM-Engine error is JSON with a "detail" field. A
+        # platform-level failure (a proxy's own HTML error page while the
+        # service restarts) is a full HTML document instead -- previously
+        # passed straight through as the exception message. Same class of
+        # bug fixed the same day in pricing.py/slicer.py's slicer-service
+        # error handling.
+        try:
+            detail = response.json().get("detail") or response.text
+        except ValueError:
+            detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
+        raise RuntimeError(f"DFM service returned {response.status_code}: {detail}")
 
     return adapt_dfm_response_to_legacy_shape(response.json())
