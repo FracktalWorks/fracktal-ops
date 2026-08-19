@@ -367,11 +367,30 @@ async def place_order(
                 for quote, qty, line_total in validated_quotes:
                     config = quote.configJson if isinstance(quote.configJson, dict) else {}
                     
-                    # Fetch precision label if available
+                    # Fetch precision label if available. PrecisionOption.id
+                    # is a native Postgres @db.Uuid column (schema.prisma)
+                    # but precisionId in a quote's stored configJson can
+                    # legitimately be a keyword like "standard" rather than
+                    # a UUID -- pricing.py's own precision resolution
+                    # deliberately accepts "UUID, label, or keyword" (see
+                    # its comment a few files over). A raw find_unique(id=...)
+                    # with a non-UUID string crashes the query at the
+                    # Postgres driver level (500, not a clean 404) instead
+                    # of just not matching. Mirrors pricing.py's safe
+                    # find_many + Python match instead. Found live
+                    # 2026-08-19 verifying checkout end-to-end against the
+                    # real deploy -- any real customer whose quote used a
+                    # keyword precisionId (the normal case) hit this.
                     precision_id = config.get("precisionId")
                     precision_label = None
-                    if isinstance(precision_id, str):
-                        prec = await db.precisionoption.find_unique(where={"id": precision_id})
+                    if isinstance(precision_id, str) and precision_id:
+                        precisions = await db.precisionoption.find_many(where={"isActive": True})
+                        prec = next(
+                            (p for p in precisions
+                             if p.id == precision_id or p.label.lower() == precision_id.lower()
+                             or precision_id.lower() in p.label.lower()),
+                            None,
+                        )
                         if prec:
                             precision_label = prec.label
 
