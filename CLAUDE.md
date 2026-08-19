@@ -57,7 +57,8 @@ repo — `fracktal-ops` only pins a commit SHA, it doesn't own the code.
 - `apps/backend`/`apps/frontend` only hold the consumer-side integration
   (`apps/backend/app/services/dfm_*.py`, `routes/dfm.py`) and env vars
   pointing at wherever it's deployed (`DFM_SERVICE_URL` for backend,
-`VITE_DFM_API` for frontend — see `docs/RAILWAY-DEPLOY.md`).
+`VITE_DFM_API` for frontend — see `docs/RENDER-DEPLOY.md`/
+`docs/CLOUDFLARE-PAGES-DEPLOY.md`).
 
 Never `rtk` a `uv run` command — rtk is a standalone binary, not a uv-managed
 tool; the hook already guards this but don't hand-type `rtk uv ...` either.

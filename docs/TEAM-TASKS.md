@@ -25,9 +25,10 @@ three portals, (2) monitoring/observability so failures are visible
 instead of silent, (3) cloud deployment hardening, (4) the
 caching/performance pass, (5) everything else below in the order listed.
 A handful of items throughout still need a founder call or credential
-(DB access, Razorpay KYC, real pricing numbers, Railway access, a GitHub
-secret) — each is flagged inline where it comes up rather than collected
-in one place, so it doesn't block picking up everything else.
+(DB access, Razorpay KYC, real pricing numbers, Render's GitHub App
+authorization, a GitHub secret) — each is flagged inline where it comes
+up rather than collected in one place, so it doesn't block picking up
+everything else.
 
 **🔴 Real bug, found and fixed 2026-08-18 — one shared auth session hijacked
 across browser tabs/portals.** Found by Pavan live: a guest completed
@@ -586,7 +587,7 @@ poking the live app — none of it would have surfaced on its own in
 production.
 
 - [ ] **P0-4 · Error tracking (Sentry or equivalent)** · **Sandhanam**,
-  bundled with Railway env hardening below (same infra-ownership area).
+  bundled with deploy env hardening below (same infra-ownership area).
   Wire into all 4 services (frontend, backend, slicer-service, DFM). At
   minimum: unhandled exceptions, and the specific failure classes this
   session hit repeatedly — CuraEngine subprocess non-zero exit, malformed
@@ -621,36 +622,40 @@ production.
 networking, no fixed memory ceiling), but Railway's free trial credit
 ran out before that could happen — creating anything new there now
 requires committing to the $5/mo Hobby floor immediately. Switched to
-**Render's free tier** instead to keep this a genuinely $0 deploy;
-`docs/RAILWAY-DEPLOY.md` stays in the repo as a documented fallback if
-Railway billing ever gets sorted. Real tradeoffs accepted for this
-test-mode deploy: fixed 512MB RAM per service (a genuine risk for `dfm`
-specifically, see `RENDER-DEPLOY.md` §1 / G-3 below), no private
-networking, sleep after 15 min idle.
+**Render's free tier** instead to keep this a genuinely $0 deploy.
+**2026-08-19**: all Railway-specific config removed from the repo
+(`apps/*/railway.json`, `docs/RAILWAY-DEPLOY.md`) — Render is the actual
+deploy target now, not a fallback among options; revisit from scratch if
+Railway billing ever gets sorted rather than trying to resurrect the
+deleted doc. Real tradeoffs accepted for this test-mode deploy: fixed
+512MB RAM per service (a genuine risk for `dfm` specifically, see
+`RENDER-DEPLOY.md` §1 / G-3 below), no private networking, sleep after
+15 min idle.
 
-Three runbooks now exist: `docs/RENDER-DEPLOY.md` (backend/
-slicer-service/dfm, current plan), `docs/RAILWAY-DEPLOY.md` (same three,
-fallback if Railway billing resumes), `docs/CLOUDFLARE-PAGES-DEPLOY.md`
-(frontend, works with either backend platform). Execution in progress as
-of this note: Render + Cloudflare CLIs installed, Render login
-completed, Cloudflare login pending, Render's GitHub App authorization
-for the two private repos (`fracktal-ops`, `FracktalWorks/DFM-Engine`)
-in progress.
+Two runbooks now exist: `docs/RENDER-DEPLOY.md` (backend/slicer-service/
+dfm) and `docs/CLOUDFLARE-PAGES-DEPLOY.md` (frontend). Execution in
+progress as of this note: Render + Cloudflare CLIs installed and
+authenticated, Render's GitHub App authorization for the two private
+repos (`fracktal-ops`, `FracktalWorks/DFM-Engine`) in progress.
+**`apps/dfm`'s own `railway.json`** (inside the separate `DFM-Engine`
+repo, not this one) was deliberately left untouched — that's a different
+repo with its own ownership; flag to whoever owns that repo if it should
+go too, not something to delete unilaterally from here.
 
 **Pre-deploy checklist, compiled 2026-08-18** — genuinely blocking vs.
 safe-to-defer for this specific test-mode deploy, so it isn't confused
 with the full production launch checklist elsewhere in this doc:
 
 *Blocking (do before or during the deploy itself):*
-- [ ] **Rotate the Supabase `service_role` key** — flagged twice already
-  (`RAILWAY-DEPLOY.md` §0/§5, E3.4) as compromised/transited a chat.
-  Do this before wiring any Supabase credential into a new deploy target.
-- [ ] **Railway env hardening** (see the item directly below) — this
+- [ ] **Rotate the Supabase `service_role` key** — flagged as
+  compromised/transited a chat (E3.4). Do this before wiring any
+  Supabase credential into a new deploy target.
+- [ ] **Deploy env hardening** (see the item directly below) — this
   *is* the deploy itself, not a separate follow-up: fresh
   `JWT_SECRET_KEY`, real `CORS_ALLOWED_ORIGINS`/`SLICER_SERVICE_URL`/
   `DFM_SERVICE_URL`, `seed_config.py` against the target DB.
 - [ ] **Confirm the `DFM-Engine` submodule pin is current, not stale**
-  before connecting Railway to it — `git -C apps/dfm log -1` locally vs.
+  before connecting Render to it — `git -C apps/dfm log -1` locally vs.
   what's actually pinned in `fracktal-ops`'s `.gitmodules`/git index;
   bump-and-commit if they've drifted (see submodule mechanics in
   `CLAUDE.md`).
@@ -659,14 +664,14 @@ with the full production launch checklist elsewhere in this doc:
   a real slice runs synchronously inside the HTTP request and a modest
   file already takes 20-30+ seconds *on localhost* (`TEAM-TASKS.md`'s own
   "Async job queue for slicing" note below); a real network hop
-  (frontend on Cloudflare's edge → backend/slicer-service/dfm on
-  Railway, wherever their region is) adds real latency on top of that,
-  and nothing has measured what the actual end-to-end wall-clock time
-  for a real customer flow becomes once the services aren't all on one
-  machine anymore. Do a real timed pass (upload → DFM check → Calculate
-  → checkout) against the deployed URLs before treating this as
+  (frontend on Cloudflare's edge → backend/slicer-service/dfm on Render,
+  wherever their region is) adds real latency on top of that, and
+  nothing has measured what the actual end-to-end wall-clock time for a
+  real customer flow becomes once the services aren't all on one machine
+  anymore. Do a real timed pass (upload → DFM check → Calculate →
+  checkout) against the deployed URLs before treating this as
   representative of anything, and specifically watch whether any step
-  gets close to a proxy/gateway timeout ceiling (Cloudflare/Railway both
+  gets close to a proxy/gateway timeout ceiling (Cloudflare/Render both
   have their own request-timeout defaults, not yet checked against this
   app's slowest real path).
 
@@ -686,21 +691,26 @@ re-litigating here:* real GST/tax logic, the full P1-2 session/`ownerRef`
 redesign, payments live-mode/KYC, the estimator service (P2-1/2/3),
 CDN/cache tuning, Redis.
 
-- [ ] **Railway env hardening (E3.1–E3.5)** · **Sandhanam.** Fresh
+- [ ] **Deploy env hardening (E3.1–E3.5)** · **Sandhanam.** Fresh
   `JWT_SECRET_KEY`, scoped `CORS_ALLOWED_ORIGINS`, `SLICER_SERVICE_URL`/
-  `DFM_SERVICE_URL` set correctly for the real deployed hostnames, a first
-  real staging deploy, run `seed_config.py` against it, run
+  `DFM_SERVICE_URL` set correctly for the real deployed hostnames (Render
+  `.onrender.com` domains, not Railway's — see `docs/RENDER-DEPLOY.md`),
+  a first real staging deploy, run `seed_config.py` against it, run
   `scripts/smoke.py` against staging and confirm green, and confirm the
   slicer image's `materials.py`/nozzle-size fixes actually survived into
-  the deployed image (check a live response, don't assume). Depends on
-  Pavan granting Railway dashboard access first.
+  the deployed image (check a live response, don't assume). Render
+  access already set up this session (CLI installed + authenticated);
+  GitHub App authorization for the two private repos still pending.
 - [ ] **Deployment architecture review** · **Sandhanam + Pavan.** Today's
-  shape: `docker-compose.yml` wires backend+slicer-service only (frontend
-  and DFM deploy independently, DFM as a submodule with its own  
-  `railway.json`). Confirm this is the intended production topology
-  (4 independently-deployed services, no shared orchestration layer) or
-  whether a real staging/production separation and a documented rollback
-  procedure is needed before real traffic — neither currently exists.
+  shape: `docker-compose.yml` wires backend+slicer-service only for local
+  dev (frontend and DFM deploy independently — DFM as a submodule
+  pinned to `FracktalWorks/DFM-Engine`, its own repo/Dockerfile, deployed
+  to Render alongside backend/slicer-service per `docs/RENDER-DEPLOY.md`,
+  not bundled into this repo's own deploy). Confirm this is the intended
+  production topology (4 independently-deployed services, no shared
+  orchestration layer) or whether a real staging/production separation
+  and a documented rollback procedure is needed before real traffic —
+  neither currently exists.
 - [x] **CI test gate** (P0-2), the actionable half · unassigned, picked
   up 2026-08-14. Added `.github/workflows/{backend,slicer-service,
   frontend}-tests.yml` — path-filtered (only runs when that app's own
@@ -819,14 +829,13 @@ configuration** anywhere for the built frontend's static assets.
   `BackgroundTasks` + a poll endpoint; a real queue (Redis + RQ/Celery)
   is the right long-term shape once volume justifies the operational
   cost.
-- [ ] **Confirm whether Railway is actually sleeping the backend on
-  idle** · **Sandhanam**, fold into the existing Railway env-hardening
-  item above. Raised by Pavan 2026-08-10 — not independently verified
-  this session (needs the actual dashboard/plan checked, not guessed).
-  If real: either disable it / move to an always-on tier if traffic
-  justifies it, or add a cheap external uptime ping (hit `/health` every
-  few minutes) as a low-effort mitigation that doesn't require a plan
-  change.
+- [x] **Confirm whether the deploy platform sleeps the backend on idle**
+  · **Sandhanam** — resolved by the 2026-08-19 platform switch: Render's
+  free tier sleeps after 15 min idle by design (documented in
+  `RENDER-DEPLOY.md`, not something to verify, a known constraint of the
+  tier). If this becomes a real QA annoyance, the mitigation is already
+  written down in `RENDER-DEPLOY.md`'s upgrade path (Render Starter,
+  $7/mo, same 512MB but no sleep) rather than an uptime-ping workaround.
 
 ---
 
@@ -1060,7 +1069,7 @@ close.
 6. [ ] **Monitoring & observability** — see dedicated section above
    (P0-4, structured logging, incident alerting, health checks).
 7. [ ] **Cloud deployment & architecture** — see dedicated section above
-   (Railway hardening, deploy-architecture review, CI gate, submodule
+   (deploy env hardening, deploy-architecture review, CI gate, submodule
    pin discipline).
 8. [ ] **Caching & performance** — see dedicated section above
    (`SliceCache` hit-rate measurement, CDN/`Cache-Control`, Redis-if-scaled
@@ -1114,7 +1123,7 @@ close.
 | 1 | Real pricing numbers (materials/machines/process params/datasheets) | Pavan |
 | 2 | Product functional testing (4 checklists) | Naveen (driver) + Aniket + Sandhanam + Reeban |
 | 2 | Monitoring/observability (Sentry, structured logs, incident alerts) | Sandhanam |
-| 2 | Railway env hardening + deploy-architecture review | Sandhanam (needs Pavan's access grant) |
+| 2 | Deploy env hardening + deploy-architecture review | Sandhanam |
 | 3 | React Query adoption | Naveen |
 | 3 | CDN/Cache-Control for frontend build | Sandhanam |
 | 3 | `SliceCache` hit-rate measurement | Sandhanam |
@@ -1134,9 +1143,9 @@ Pavan: seed_admin.py run ──► unblocks admin-console functional testing (Sa
 Pavan: real pricing numbers ──► unblocks Sandhanam's D2/P4-7 tuning
                              ──► unblocks Reeban's material-coverage decision follow-through
 
-Pavan: Railway access grant ──► unblocks Sandhanam's env hardening
-                             ──► unblocks deploy-architecture review
-                             ──► unblocks Sentry/monitoring wiring (same infra area)
+Render GitHub App authorization ──► unblocks Sandhanam's deploy env hardening
+                                 ──► unblocks deploy-architecture review
+                                 ──► unblocks Sentry/monitoring wiring (same infra area)
 
 Pavan: Razorpay KYC application ──► runs independently, in parallel with everything else,
                                      unblocks P1-4 from a business (not engineering) standpoint

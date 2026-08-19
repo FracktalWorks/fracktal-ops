@@ -5,30 +5,29 @@ For the person driving the Render dashboard. Target: `backend`,
 `frontend` deploys separately, on Cloudflare Pages — see
 `docs/CLOUDFLARE-PAGES-DEPLOY.md`.
 
-**Why Render over Railway** (revisited 2026-08-19): Railway was the
-original pick for real private networking and no fixed memory ceiling,
-but its free trial credit is exhausted — creating anything new on
-Railway now requires committing to the Hobby plan's $5/mo floor
-immediately. Render's free tier stays genuinely $0. The real tradeoffs
-(fixed 512MB RAM per service, no private networking between services,
-sleep after 15 min idle) are accepted for this test-mode/internal-QA
-deploy — see the risk callouts below and the upgrade path at the end.
-`docs/RAILWAY-DEPLOY.md` stays in the repo as a documented fallback if
-Railway billing is ever sorted out later; nothing here removes it.
+**Why Render** (decided 2026-08-19): Railway was the original pick for
+real private networking and no fixed memory ceiling, but its free trial
+credit ran out — creating anything new on Railway now requires
+committing to the Hobby plan's $5/mo floor immediately. Render's free
+tier stays genuinely $0. The real tradeoffs (fixed 512MB RAM per
+service, no private networking between services, sleep after 15 min
+idle) are accepted for this test-mode/internal-QA deploy — see the risk
+callouts below and the upgrade path at the end. The Railway-specific
+config this repo briefly had (`apps/*/railway.json`,
+`docs/RAILWAY-DEPLOY.md`) has been removed — Render is the deploy target
+now, not a fallback among options.
 
 ## 0. Before touching anything
 
-Same starting point as the Railway doc: **nothing has been deployed
-anywhere yet**. Postgres and file storage are already hosted on Supabase
-(credentials in `apps/backend/.env`) — this deploy points at that
-existing instance.
+**Nothing has been deployed anywhere yet.** Postgres and file storage
+are already hosted on Supabase (credentials in `apps/backend/.env`) —
+this deploy points at that existing instance.
 
 **Rotate the Supabase `service_role` key before wiring it into anything**
 (in progress as of this doc's writing — confirmed live that
 `apps/backend/.env`'s `SUPABASE_KEY` genuinely decodes to a `service_role`
-JWT, not the `anon` key `.env.example` describes; flagged as compromised
-in `docs/RAILWAY-DEPLOY.md` §5). Use the freshly-rotated value here, not
-the old one.
+JWT, not the `anon` key `.env.example` describes, and has been flagged as
+compromised). Use the freshly-rotated value here, not the old one.
 
 ## 1. Real limits, stated plainly (not wishful)
 
@@ -164,9 +163,6 @@ a real target to receive from.
   one workspace).
 - `backend` cold starts becoming a real QA annoyance: Render **Starter**
   ($7/mo, same 512MB but no sleep).
-- If Railway billing ever gets sorted: `docs/RAILWAY-DEPLOY.md` is still
-  fully valid and gets real private networking + no fixed memory ceiling
-  back.
 - If real customer traffic ever starts: this whole doc is a test-mode
   deploy, not production — revisit GST/tax logic (currently hardcoded
   flat 18%, `RISKS-AND-GOTCHAS.md` G-14) and Razorpay live-mode keys
