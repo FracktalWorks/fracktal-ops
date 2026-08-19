@@ -542,14 +542,14 @@ incidentally.
   machine/material override), quote lifecycle status transitions
   (draft→sent→accepted/rejected, his own P1-6 work), internal order list
   and detail views, DFM fail-filter routing.
-- [ ] **Admin console checklist** · **Sandhanam** — blocked on Pavan
-  running `seed_admin.py` against the live DB first (the database
-  currently has **zero admin accounts**, nobody can log into
-  `/admin/login` or `/internal/login` at all; script exists at
-  `apps/backend/seed_admin.py`, env-driven, just needs real DB
-  credentials — flag this dependency to him, don't silently wait).
-  Materials/Machines/Processes CRUD, Pricing Engine tabs (4), Engine
-  Config edits reflected in a real next quote, `MachineMaterial` CRUD.
+- [ ] **Admin console checklist** · **Sandhanam.**
+  **Correction, 2026-08-18**: the "zero admin accounts" blocker below is
+  stale — live DB check confirms 1 real `admin` and 1 real `internal`
+  user already exist, so `/admin/login`/`/internal/login` are reachable
+  today; `seed_admin.py` is no longer a hard blocker for starting this
+  checklist. Materials/Machines/Processes CRUD, Pricing Engine tabs (4),
+  Engine Config edits reflected in a real next quote, `MachineMaterial`
+  CRUD.
 - [ ] **Slicer/DFM correctness spot-check** · **Reeban.** Re-run the
   6-config × 3-machine support/no-support matrix that verified CRIT-12,
   plus a handful of real customer-shaped files (not synthetic cubes) end
@@ -629,6 +629,55 @@ URLs the first doc produces). Neither has been executed yet — writing
 the docs was this session's contribution, actual account creation +
 deploy still needs Railway dashboard access (see the item below) and a
 Cloudflare account.
+
+**Pre-deploy checklist, compiled 2026-08-18** — genuinely blocking vs.
+safe-to-defer for this specific test-mode deploy, so it isn't confused
+with the full production launch checklist elsewhere in this doc:
+
+*Blocking (do before or during the deploy itself):*
+- [ ] **Rotate the Supabase `service_role` key** — flagged twice already
+  (`RAILWAY-DEPLOY.md` §0/§5, E3.4) as compromised/transited a chat.
+  Do this before wiring any Supabase credential into a new deploy target.
+- [ ] **Railway env hardening** (see the item directly below) — this
+  *is* the deploy itself, not a separate follow-up: fresh
+  `JWT_SECRET_KEY`, real `CORS_ALLOWED_ORIGINS`/`SLICER_SERVICE_URL`/
+  `DFM_SERVICE_URL`, `seed_config.py` against the target DB.
+- [ ] **Confirm the `DFM-Engine` submodule pin is current, not stale**
+  before connecting Railway to it — `git -C apps/dfm log -1` locally vs.
+  what's actually pinned in `fracktal-ops`'s `.gitmodules`/git index;
+  bump-and-commit if they've drifted (see submodule mechanics in
+  `CLAUDE.md`).
+- [ ] **Latency/performance test against the real deployed services, not
+  localhost — genuinely untracked anywhere until now.** The known risk:
+  a real slice runs synchronously inside the HTTP request and a modest
+  file already takes 20-30+ seconds *on localhost* (`TEAM-TASKS.md`'s own
+  "Async job queue for slicing" note below); a real network hop
+  (frontend on Cloudflare's edge → backend/slicer-service/dfm on
+  Railway, wherever their region is) adds real latency on top of that,
+  and nothing has measured what the actual end-to-end wall-clock time
+  for a real customer flow becomes once the services aren't all on one
+  machine anymore. Do a real timed pass (upload → DFM check → Calculate
+  → checkout) against the deployed URLs before treating this as
+  representative of anything, and specifically watch whether any step
+  gets close to a proxy/gateway timeout ceiling (Cloudflare/Railway both
+  have their own request-timeout defaults, not yet checked against this
+  app's slowest real path).
+
+*Recommended, not blocking (do soon after, in parallel with QA starting):*
+- [ ] Error tracking (Sentry) — helps debug whatever QA finds, worth
+  having on from day one of real deployed testing rather than added
+  reactively.
+- [ ] SMTP test credentials (Mailtrap) — see the SMTP item above; QA can
+  proceed without it (emails just log instead of sending) but real email
+  confirmation is a better test of the actual customer experience.
+- [ ] Razorpay test-mode keys — needed to actually exercise the payment
+  flow built this session; checkout still works without them (falls
+  back to bank_transfer/pay_later paths), just can't test card/UPI.
+
+*Explicitly deferred, already documented as such elsewhere — not
+re-litigating here:* real GST/tax logic, the full P1-2 session/`ownerRef`
+redesign, payments live-mode/KYC, the estimator service (P2-1/2/3),
+CDN/cache tuning, Redis.
 
 - [ ] **Railway env hardening (E3.1–E3.5)** · **Sandhanam.** Fresh
   `JWT_SECRET_KEY`, scoped `CORS_ALLOWED_ORIGINS`, `SLICER_SERVICE_URL`/
