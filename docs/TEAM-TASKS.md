@@ -729,6 +729,42 @@ round first, not started preemptively).
   (`process_models.py`) but has no process data on the deployed DB yet;
   ties into backlog #21 (auto process/machine selection) whenever
   multi-process launches for real.
+- [x] **Slicer-service reliability incidents** · found + partially fixed
+  live 2026-08-19. Two distinct real incidents during the post-deploy bug
+  bash, both causing a full slicer-service outage (not just the one
+  triggering request — the whole service went unresponsive, including
+  `/health`, until Render force-restarted the container):
+  1. `subprocess.run()` calling CuraEngine had **no timeout at all**
+     (`apps/slicer-service/slicer.py`) — a hang on a pathological geometry
+     blocked the single-worker service indefinitely. **Fixed**: 180s
+     timeout, clean 504 on expiry instead of an indefinite hang (commit
+     `c52190ca`). Also fixed the same day: `pricing.py`/`slicer.py`/
+     `dfm_engine.py` were passing a failed HTTP response's raw body
+     straight through as the error message — fine for a real JSON error,
+     but a platform-level 502 (Render's own proxy page) dumped megabytes
+     of raw HTML + base64 font data into the customer-facing UI. All three
+     now parse for a real `detail` field first.
+  2. **A second, different incident happened *after* that fix deployed** —
+     a genuine memory spike (Render's metrics: ~72MB → 139MB, likely
+     undercounted given 1-minute sampling granularity) during an actual
+     CuraEngine slice, crashing the container in ~74s — well under the new
+     180s timeout, confirming this is a **real memory-pressure crash on
+     Render's free 512MB tier**, not a hang, and not something the timeout
+     fix addresses. Same risk category `RISKS-AND-GOTCHAS.md`'s G-3
+     documents for the DFM service (undersized free tier vs. real part
+     complexity) — now confirmed to also apply to slicer-service, not just
+     DFM. **Decision, Pavan, 2026-08-19: accept this risk for now during
+     test-mode QA** (free, auto-recovers in well under a minute) rather
+     than upgrade to Render Standard ($25/mo, 2GB) or build a pre-slice
+     complexity/triangle-count safeguard. Revisit if this becomes frequent
+     enough to disrupt real QA testing — the upgrade path is documented in
+     `docs/RENDER-DEPLOY.md`'s own escalation section.
+  Also fixed the same day: `InlinePartCard.tsx`'s "Slicer Estimates
+  Unavailable / Only STL files support full slicer estimates" message
+  fires for ANY upload-time slicer failure (this incident included), not
+  specifically non-STL formats — it was confidently blaming file format
+  for what was actually a service crash. Reworded to describe what's
+  actually known (commit `8cb48e47`).
 - [ ] **Deployment architecture review** · **Sandhanam + Pavan.** Today's
   shape: `docker-compose.yml` wires backend+slicer-service only for local
   dev (frontend and DFM deploy independently — DFM as a submodule
