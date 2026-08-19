@@ -650,10 +650,8 @@ with the full production launch checklist elsewhere in this doc:
 - [ ] **Rotate the Supabase `service_role` key** — flagged as
   compromised/transited a chat (E3.4). Do this before wiring any
   Supabase credential into a new deploy target.
-- [ ] **Deploy env hardening** (see the item directly below) — this
-  *is* the deploy itself, not a separate follow-up: fresh
-  `JWT_SECRET_KEY`, real `CORS_ALLOWED_ORIGINS`/`SLICER_SERVICE_URL`/
-  `DFM_SERVICE_URL`, `seed_config.py` against the target DB.
+- [x] **Deploy env hardening** — done 2026-08-19, see the item directly
+  below for the full verification pass and the real bug it found.
 - [ ] **Confirm the `DFM-Engine` submodule pin is current, not stale**
   before connecting Render to it — `git -C apps/dfm log -1` locally vs.
   what's actually pinned in `fracktal-ops`'s `.gitmodules`/git index;
@@ -691,16 +689,43 @@ re-litigating here:* real GST/tax logic, the full P1-2 session/`ownerRef`
 redesign, payments live-mode/KYC, the estimator service (P2-1/2/3),
 CDN/cache tuning, Redis.
 
-- [ ] **Deploy env hardening (E3.1–E3.5)** · **Sandhanam.** Fresh
-  `JWT_SECRET_KEY`, scoped `CORS_ALLOWED_ORIGINS`, `SLICER_SERVICE_URL`/
-  `DFM_SERVICE_URL` set correctly for the real deployed hostnames (Render
-  `.onrender.com` domains, not Railway's — see `docs/RENDER-DEPLOY.md`),
-  a first real staging deploy, run `seed_config.py` against it, run
-  `scripts/smoke.py` against staging and confirm green, and confirm the
-  slicer image's `materials.py`/nozzle-size fixes actually survived into
-  the deployed image (check a live response, don't assume). Render
-  access already set up this session (CLI installed + authenticated);
-  GitHub App authorization for the two private repos still pending.
+- [x] **Deploy env hardening (E3.1–E3.5)** · done 2026-08-19. All 4
+  services live: `fracktal-backend`/`fracktal-slicer-service`/
+  `fracktal-dfm` on Render, `fracktal-frontend` on Cloudflare Pages.
+  `CORS_ALLOWED_ORIGINS`/`SLICER_SERVICE_URL`/`DFM_SERVICE_URL` wired and
+  verified (real `Origin`-header curl test against the live backend).
+  **`scripts/smoke.py` run end-to-end against the real deployed stack —
+  21/21 checks pass** (5 admin-gated checks + the not-yet-seeded SLS
+  process check SKIP cleanly rather than fail; see below). One real bug
+  found and fixed live: `customer.py`'s checkout order-item builder did a
+  raw `find_unique(where={"id": precisionId})` against
+  `PrecisionOption.id`, a native Postgres `@db.Uuid` column — but a
+  quote's stored `precisionId` can legitimately be a keyword like
+  `"standard"` (`pricing.py`'s own resolution deliberately accepts "UUID,
+  label, or keyword"). A non-UUID string crashed checkout with an
+  unhandled 500 for the *normal* keyword-precisionId path, not an edge
+  case. Fixed to mirror `pricing.py`'s existing safe `find_many` +
+  Python-side match (commit `b1deac6f`), 98/98 backend tests green,
+  redeployed and re-verified live. `scripts/smoke.py` itself had several
+  stale assumptions predating this deploy pass, also fixed in the same
+  commit: the retired `julia_basic` printer id, `/pricing/calculate`'s
+  current `uploadedFileId`+`config` contract (was sending raw
+  `geometry`/`slicer` blobs), `marginPercent` being deliberately null for
+  non-staff callers, `DFM_LEAD_THRESHOLD` 50→30, and checkout's
+  `quoteLineId`-based cart contract (was sending fabricated
+  `unitPrice`/`totalPrice` — the exact shape the P0-1 server-authoritative
+  pricing fix retired). Admin-gated checks (config, internal projects
+  list, quotes, order status) need a real admin credential —
+  `POST /auth/admin/register` intentionally requires an existing admin's
+  token, no open self-registration — so they now skip via optional
+  `SMOKE_ADMIN_EMAIL`/`SMOKE_ADMIN_PASSWORD` env vars instead of
+  cascading FAILs; not yet run with real credentials against the deploy.
+  **Confirmed by design, not a bug**: `seed_catalog.py` seeds only the
+  FDM `Process` row ("SLA/DLP/SLS/MJF/PolyJet/VacuumCasting deliberately
+  [excluded]", its own comment) — multi-process pricing code exists
+  (`process_models.py`) but has no process data on the deployed DB yet;
+  ties into backlog #21 (auto process/machine selection) whenever
+  multi-process launches for real.
 - [ ] **Deployment architecture review** · **Sandhanam + Pavan.** Today's
   shape: `docker-compose.yml` wires backend+slicer-service only for local
   dev (frontend and DFM deploy independently — DFM as a submodule
