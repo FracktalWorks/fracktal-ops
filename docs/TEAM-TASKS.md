@@ -687,7 +687,10 @@ with the full production launch checklist elsewhere in this doc:
 *Explicitly deferred, already documented as such elsewhere — not
 re-litigating here:* real GST/tax logic, the full P1-2 session/`ownerRef`
 redesign, payments live-mode/KYC, the estimator service (P2-1/2/3),
-CDN/cache tuning, Redis.
+CDN/cache tuning, Redis, and the **Render → AWS production migration**
+(planned, not started — see `docs/AWS-MIGRATION-PLAN.md`; explicitly
+gated on this test-mode deploy proving stable through a full bug-bash
+round first, not started preemptively).
 
 - [x] **Deploy env hardening (E3.1–E3.5)** · done 2026-08-19. All 4
   services live: `fracktal-backend`/`fracktal-slicer-service`/

@@ -120,6 +120,7 @@ SMOKE-TEST.md            2-minute end-to-end verification
 PR-REVIEW-RUBRIC.md      what reviewers check
 RENDER-DEPLOY.md         backend/slicer-service/dfm deployment
 CLOUDFLARE-PAGES-DEPLOY.md  frontend deployment
+AWS-MIGRATION-PLAN.md    planned Render→AWS production migration (not started)
 ```
 
 ---
