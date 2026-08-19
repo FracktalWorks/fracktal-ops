@@ -1310,3 +1310,376 @@ Naveen: React Query adoption ──► reduces redundant reference-data GETs (ma
 Reeban: split-plan for oversize parts ──► needed before Phase 3's larger multi-process
                                            pricing work can assume every part fits one machine
 ```
+
+---
+
+## 🔍 Full-codebase audit — 2026-08-19
+
+Five agents ran in parallel (backend, frontend, slicer-service, DFM, and a
+cross-cutting docs/architecture pass), each reading the relevant docs
+first, then auditing actual code for tradeoffs, scaling issues, latency
+issues, bugs, and engineering-principle violations **not already tracked
+elsewhere in this file or in `RISKS-AND-GOTCHAS.md`**. Triggered by the
+same day's real slicer-service/DFM production crashes — the two services
+already known to have crashed got the deepest, most targeted passes.
+Not yet triaged into the priority table above; pick items up by area,
+most severe first within each. File:line references are from the
+2026-08-19 audit pass — re-verify before acting, code moves.
+
+### apps/backend
+
+- [ ] **High/bug** `create_dfm_rule` computes the resolved `processFamily`
+  but the actual `.create()` call re-derives a fresh `model_dump()` from
+  the request body instead of using it — any DFM rule created with a
+  `processId` but no explicit `processFamily` silently saves as
+  `processFamily=None`, which `dfm_rules_for()` treats as the global
+  catch-all, so the rule applies to every process instead of the one
+  it was scoped to. `app/api/routes/engine_config.py:293-298` — compare
+  the correct pattern in `create_process_parameter` two functions above.
+- [ ] **High/bug (concurrency)** Lost-update race on `Order.subtotal`:
+  `create_order_from_quote_lines` does an unguarded read-modify-write
+  (`new_subtotal = existing_order.subtotal + subtotal`, then a separate
+  `update()`) with no transaction/row lock — two concurrent confirms for
+  the same project (double-click, or the guest-adds-more-parts flow)
+  silently drop one addition, no error anywhere.
+  `app/services/orders.py:103-124`.
+- [ ] **High/bug+engineering-principle** The DFM pass/fail threshold is
+  hardcoded as a literal in `pricing.py`'s `/calculate` gate and as a
+  module constant in `projects.py`, but correctly read from
+  `EngineSetting.DFM_MIN_SCORE` in `orders.py`/`customer.py`'s checkout
+  path. All four agree only because the seeded default is 30 — editing
+  `DFM_MIN_SCORE` via the admin console (which is fully supported) makes
+  quote calculation and project-routing silently diverge from what
+  checkout actually enforces. `app/api/routes/pricing.py:546-548`,
+  `app/api/routes/projects.py:18` vs. `app/services/orders.py:64-79`.
+- [ ] **High/scaling** `storage_service.py` and `pricing.py`'s direct
+  Supabase download both use the **synchronous** `supabase-py` client
+  with no `await`/threadpool offload — since uvicorn runs a single
+  process, every upload and every price calculation blocks the entire
+  event loop for the full network transfer of an up-to-50MB file,
+  stalling unrelated customers' requests. `app/services/storage_service.py:40-71`,
+  `app/api/routes/pricing.py:186-191`.
+- [ ] **High/scaling** Zero `@@index` on any foreign-key/lookup column in
+  the whole schema (`Order.projectId/userId`, `QuoteLineItem.customerId/
+  orderId/projectId`, `UploadedFile.geometryHash`, `Payment.orderId`,
+  etc.) — invisible at current volume, becomes full sequential scans on
+  every order/checkout as tables grow. `prisma/schema.prisma`.
+- [ ] **High/latency** The slicer and DFM calls inside `/pricing/calculate`
+  are independent (DFM analyzes the same raw bytes, doesn't depend on the
+  slicer's response) but run as two sequential `await`s instead of
+  `asyncio.gather` — `upload.py`'s equivalent pair already does this
+  correctly. Roughly doubles wall-clock latency on the single most
+  latency-sensitive customer-facing endpoint. `app/api/routes/pricing.py:432-544`.
+- [ ] **Medium/bug** `GET /api/admin/engine/dfm-rules?processId=` computes
+  its `where` filter and never passes it to `find_many()` — always
+  returns every rule for every process regardless of the query param.
+  `app/api/routes/engine_config.py:250-257`.
+- [ ] **Medium/bug (auth gap/info exposure)** Every admin CRUD router's
+  `GET /` list endpoint requires no auth (only POST/PATCH/DELETE are
+  role-gated) — `machines.py` leaks every machine's `costPerHour`,
+  `materials.py`'s admin list leaks `marginPercent`/`pricePerArea`/
+  `startupCostBase`/`machineCostPerHour` for every material, and its
+  *public* catalog endpoint (meant only for the customer-facing dropdown)
+  returns the same unredacted fields to anonymous visitors too — the
+  redaction pattern `pricing.py`'s `PriceResponse` already applies for
+  non-staff callers was never applied here.
+  `materials.py:18-34,78-93`, `machines.py:84-97`, `processes.py:39-51`,
+  `infill.py:55-56`, `precision.py:57-58`.
+- [ ] **Medium/bug** `remove_item_from_order` recomputes `subtotal`/
+  `taxAmount`/`totalAmount` but never their `*Paise` counterparts —
+  `create_payment_intent` reads `totalAmountPaise` first, so a Razorpay
+  intent can be created for the stale pre-removal amount while the
+  displayed float total is correct and lower. `app/api/routes/customer.py:826-844`.
+- [ ] **Medium/latency** Synchronous SMTP (`smtplib`) and the sync
+  Razorpay SDK are both called with no `await`/offload from inside async
+  route handlers — a slow/unreachable SMTP server or Razorpay API call
+  blocks every other in-flight request for up to the timeout.
+  `app/services/email.py:57-63`, `app/services/payments.py:62`.
+- [ ] **Medium/engineering-principle+scaling** The same "resolve by id,
+  label, or keyword" matching logic (fetch-all-then-Python-filter) is
+  copy-pasted independently in `pricing.py` (5×), `customer.py`, and
+  `orders.py` instead of shared — real scaling cost on the pricing hot
+  path once these tables grow past a handful of rows.
+  `app/api/routes/pricing.py:211,244,288,381,402`.
+- [ ] **Medium/tradeoff+latency** The DFM engine is called twice per
+  upload-to-quote lifecycle (upload preview, then price-calculate) with
+  the full file re-transmitted both times — neither call takes advantage
+  of `apps/dfm`'s own SHA-256-keyed analysis cache built for exactly this.
+  `app/api/routes/upload.py:56-70` vs. `app/api/routes/pricing.py:503-544`.
+- [ ] **Medium/bug (security, new gap not in G-22)** No rate limiting or
+  lockout on `/api/auth/login`, `/internal/login`, or `/admin/login` —
+  the one surface where a brute-forced account directly controls pricing
+  config. `app/api/routes/auth.py:213-444`.
+- [ ] **Low/tradeoff** `get_current_user` does a full DB round-trip on
+  every authenticated request purely to re-derive fields already in the
+  JWT (apart from `phone`/`company`). `app/api/routes/auth.py:85`.
+
+### apps/frontend
+
+- [ ] **High/tradeoff+scaling** The entire `useReferenceData.ts`
+  react-query layer (`useMaterialsQuery`/`useMachinesQuery`/
+  `useProcessesQuery`/`useInfillOptionsQuery`/`usePrecisionOptionsQuery`/
+  `useAllReferenceData`/`useMachineMaterialsQuery`) has **zero real
+  consumers** — every page still reads the same data via `adminStore`'s
+  independent fetch + near-duplicate field-mapping + localStorage
+  persistence. A fix landed in one path has to be manually re-applied to
+  the other. This is exactly the item already listed above as "Naveen:
+  React Query adoption" — the hook layer was built but never wired in.
+  `src/hooks/useReferenceData.ts` vs. `src/store/adminStore.ts:495-519`.
+- [ ] **High/bug** `CheckoutItemThumbnail` is defined as a nested function
+  inside `CheckoutPage`'s render body — a new component type on every
+  render, so every keystroke in the checkout form unmounts/remounts every
+  item thumbnail (re-resolving blob URLs/IndexedDB, tearing down and
+  reinitializing each embedded WebGL canvas). `src/pages/customer/CheckoutPage.tsx:212-317,738`.
+- [ ] **High/bug** Applying or reverting a DFM auto-orient recommendation
+  can fire up to three independent, unguarded real `/pricing/calculate`
+  slice calls for one click — `handleApplyOrientation`/
+  `handleRevertOrientation` each call `onConfigChange` twice with
+  identical args (literal copy-paste), and a separate `useEffect` on
+  `appliedOrientation` change fires a third, independent
+  `calculatePrice()` call. No in-flight dedup anywhere in the chain —
+  directly the G-19 idempotency gap. `src/components/parts/InlinePartCard.tsx:297-326,574`,
+  `src/store/customerJobStore.ts:315-345`.
+- [ ] **High/scaling** `internalQuoteStore`'s `internalQuotes`/
+  `internalOrders` arrays are read by nothing (the list pages moved to
+  `useInternalData.ts`'s react-query hooks) but still grow on every
+  `createQuote()` call and persist to `localStorage` unbounded.
+  `src/store/internalQuoteStore.ts:170-203,727-731`.
+- [ ] **High/bug+engineering-principle** No React ErrorBoundary exists
+  anywhere in the app — a render exception in the 3D viewer (arbitrary
+  user-uploaded geometry) or elsewhere takes the whole SPA to a blank
+  white screen with no recovery, including on the public unauthenticated
+  `/dfm-check` surface.
+- [ ] **Medium/scaling (confirmed live, not stale)** `npm run build`
+  still produces a single 1,837KB JS chunk (499KB gzip) — zero
+  code-splitting anywhere in the router, so the public `/dfm-check` tool
+  and login pages ship the entire admin console + three.js on first
+  load. `src/App.tsx:19-56`.
+- [ ] **Medium/latency** No Web Worker anywhere in the codebase —
+  per-triangle surface-area/volume math in `stlAnalyzer.ts`/
+  `ModelViewer.tsx` runs synchronously on the main thread with heavy
+  per-triangle object allocation, guaranteed to freeze the UI on large
+  files per G-3's own stated ~2M-triangle ceiling.
+  `src/lib/stlAnalyzer.ts:104-129`, `src/components/quote/ModelViewer.tsx:560-568`.
+- [ ] **Medium/bug** `ModelViewer`'s STL-load effect has no cancellation
+  guard keyed to `fileUrl` — a slower stale load's callback can overwrite
+  a newer, faster load's geometry/state if the file changes quickly,
+  silently showing the wrong model. `src/components/quote/ModelViewer.tsx:523-612`.
+- [ ] **Medium/engineering-principle** Hardcoded 18% GST duplicated in 4
+  frontend locations on top of the backend's own hardcode (G-14) — the
+  documented compliance fix now needs 5 coordinated edits instead of 1.
+  `customerJobStore.ts:488,527`, `internalQuoteStore.ts:612`,
+  `CheckoutPage.tsx:371`.
+- [ ] **Medium/engineering-principle** At least four different
+  backend-calling patterns coexist (the shared `apiClient`, ad hoc
+  `axios.create()` instances re-implementing the same auth interceptor
+  by hand, raw `axios.*` with manually-attached headers, raw `fetch()`
+  with manually-attached headers), plus `VITE_BACKEND_URL ||
+  'http://localhost:8001'` copy-pasted across 12+ files instead of
+  living once — the exact failure mode `vite.config.ts` already
+  documents having happened once (an env-var slip breaking half the
+  app's requests).
+- [ ] **Low-medium/bug** `URL.createObjectURL` blob URLs created with no
+  matching `revokeObjectURL` in either call site — leaks on every
+  recompute/remount (compounded by the `CheckoutItemThumbnail` finding
+  above). `InlinePartCard.tsx:516-524`, `CheckoutPage.tsx:220-224,240`.
+- [ ] **Low/doc-staleness** `apps/frontend/.backup_design/` — 176KB of
+  committed, unused duplicate page/layout code, added the day *after*
+  CLAUDE.md's documented P2 dead-code cleanup and never swept up since.
+
+### apps/slicer-service
+
+- [ ] **High/tradeoff (likely root cause of today's memory crash)** The
+  `-v` (verbose) CuraEngine flag combined with `subprocess.run(...,
+  capture_output=True, text=True)` fully materializes CuraEngine's entire
+  verbose per-layer stdout as a Python string before returning — for a
+  complex mesh this can be many MB, consumed on top of CuraEngine's own
+  subprocess memory, inside the same budget Render already reported
+  exceeding 512MB on. No `ulimit`/`setrlimit`/cgroup bound on the child
+  process either. `cura_command.py:196`, `slicer.py:197`.
+- [ ] **High/tradeoff** Single uvicorn worker (no `--workers` in the
+  Dockerfile) with zero uses of `run_in_threadpool`/`asyncio.to_thread`
+  anywhere — the synchronous `subprocess.run()` call blocks the *entire*
+  process, including `/health`, for the full slice duration. The 180s
+  timeout added earlier bounds duration but not the architecture: any
+  legitimately slow (not hung) slice near that ceiling still reproduces
+  the exact "/health goes dark" signature that triggers Render's forced
+  restart. `main.py:107`, `slicer.py:197`, `Dockerfile:83`.
+- [ ] **Medium-high/scaling** No concurrency limit anywhere — fixing the
+  blocking-event-loop finding above the natural way (wrap in a
+  threadpool) without also adding a `max_concurrent_slices` guard would
+  unlock unbounded parallel CuraEngine processes, multiplying the exact
+  per-slice memory footprint that already caused the observed OOM.
+- [ ] **Medium-high/tradeoff** Every cleanup path lives in `try/finally`,
+  which never runs on a hard crash (SIGKILL/OOM — the exact failure mode
+  already observed) — repeated crashes leak the uploaded STL, rotated-STL
+  copy, flattened printer/extruder temp defs, and gcode temp file per
+  crashed request, accumulating disk debris between restarts.
+  `main.py:135-140`, `slicer.py:221-234`, `cura_command.py:183-190`.
+- [ ] **Medium/bug** A "successful" (exit 0) slice with effectively empty
+  geometry is still accepted and priced — the team already fixed one
+  specific trigger (a rotated mesh landing outside the printable region),
+  but there's no general post-slice sanity check on
+  `printTimeSeconds`/`filamentVolumeMm3`, so any other future cause of
+  CuraEngine "succeeding" on near-zero geometry reproduces the same
+  silent minimum-price-floor result. `main.py:123`.
+- [ ] **Medium/latency+engineering-principle** `def_json_resolver.py`'s
+  full inheritance-merge (printer + every extruder def) is redone from
+  scratch on every `/analyze` call even though the source files are
+  static — only the raw per-file JSON parse is cached
+  (`@lru_cache(maxsize=8)`), not the much heavier merge/reconstruct
+  step. `material_quality.py` already diagnosed and fixed the identical
+  problem on a sibling module (`@lru_cache(maxsize=256)`, ~93ms/call
+  measured) — the fix was never applied here.
+- [ ] **Medium/latency+engineering-principle** `_rotate_stl` re-parses the
+  STL from scratch via its own independent `trimesh.load()` instead of
+  reusing the mesh `analyze_geometry` already loaded moments earlier in
+  the same request. `slicer.py:113-114`.
+- [ ] **Low/bug (latent)** A physically-correct per-infill-pattern
+  multiplier table exists (`slicer.py:16-28`) but is referenced nowhere
+  — `calculate_infill_line_distance` hardcodes the grid-only multiplier
+  unconditionally. Currently inert (no caller passes `infillPattern`
+  through yet) but will silently compute wrong mass/time for any
+  non-grid pattern the moment pattern selection is wired through.
+- [ ] **Low/bug (latent, conditional)** G-code extrusion parsing assumes
+  absolute-E mode (`M82`) with no check for a possible `M83`
+  (relative-extrusion) directive — currently benign only because no
+  vendored profile is known to set it. `geometry.py:217-237`.
+- [ ] **Low/doc-staleness** The slicer-service skill's nozzle-resolution
+  description ("regex-parsed from `preferred_variant_name`") no longer
+  matches the code, which now resolves nozzle size via a quality-tier/
+  layer-height compatibility matrix and direct `.inst.cfg` filename
+  matching.
+
+### apps/dfm
+
+- [ ] **High/bug** Trapped Cavities severity is still raw-count-based
+  (`min(1.0, 0.4 + 0.1 * (cavity_count - 1))`) — the exact bug class the
+  hardening pass fixed for Mesh Integrity and Trapped Overhang, but
+  missed here. One cavity costs 16 of Structural's 40 points regardless
+  of volume relative to the part; 7+ cavities saturate the entire
+  category. A large sound part with several small deliberate/incidental
+  sealed voids scores identically to a badly broken one. `scoring.py:165`.
+- [ ] **High/scaling (likely major contributor to today's OOM)**
+  Auto-orient's candidate loop evaluates up to ~43 candidate rotations
+  (1 identity + 6 planar + 36 grid fallback), and each candidate is a
+  fresh `mesh.copy()` that pays a **full fresh ray-intersection index
+  build** (trimesh's `.ray` is a per-object cached property that doesn't
+  survive `.copy()`) — multiplying G-3's per-analysis memory risk by up
+  to ~42× in a single request whenever `autoOrient=true` (the normal
+  default flow). `checks/orientation.py:160-194`.
+- [ ] **High/bug+tradeoff** Every check endpoint is `async def` but calls
+  fully synchronous, CPU-bound geometry functions directly — Starlette
+  does not threadpool-offload sync work called from an async handler, so
+  the single-worker process (no `--workers` in the Dockerfile) blocks
+  entirely, including `/health`, for the full analysis duration. No
+  code-level time/memory ceiling exists on a single analysis at all — a
+  legitimately slow analysis can trigger the same forced-restart
+  signature as an OOM. `main.py:101-186`, `Dockerfile:24`.
+- [ ] **Medium-high/engineering-principle+scaling** `cavity.py`'s
+  boundary-loop walk (used by `check_cavity_access`, which runs
+  unconditionally on every upload) has no pathological-mesh safety
+  valve — `mesh_integrity.py` and `sharp_corners.py` both added an
+  identical `max_..._for_..._grouping = 20_000` cap to their structurally
+  identical walks after finding this exact cost problem; `cavity.py`
+  never got the equivalent cap, and unlike the other two it isn't gated
+  behind any prior condition. `checks/cavity.py:137-180`.
+- [ ] **Medium/bug+scaling** The analysis cache has no in-flight/stampede
+  protection — two near-simultaneous uploads of the same file both pass
+  the cache-miss check (real `await file.read()` I/O yields the event
+  loop between them) before either finishes, so both independently pay
+  the full expensive analysis instead of the second reusing the first's
+  result. `analysis_cache.py:64-91`, `main.py:72-93`.
+- [ ] **Medium/tradeoff** The `DFM_INTERNAL_KEY` exemption (used by every
+  real backend call, i.e. all live customer/internal traffic) skips the
+  per-IP rate limit entirely with nothing else bounding concurrent
+  expensive analyses from that trusted caller — combined with the
+  findings above, a burst of real customer uploads has no throttle at
+  all on the traffic source that's actually live in the paid quoting
+  flow. `rate_limit.py:58-59`.
+- [ ] **Medium/doc-staleness (actively misleading for debugging)**
+  `analysis_cache.py`'s own docstring and `HOW_IT_WORKS.md` §2 both claim
+  auto-orient makes real network calls to slicer-service — directly
+  contradicted by `orientation.py`'s own docstring and `HOW_IT_WORKS.md`
+  §3.9 ("geometry-only, no slicer call"). Not cosmetic: someone debugging
+  a memory/latency issue using the stale claim would look for a
+  network/slicer-service angle that doesn't exist in this process, missing
+  the real cost driver (the ~42× ray-index rebuild above).
+- [ ] **Low/tradeoff+doc-staleness** The rate limiter's core
+  single-replica safety assumption is documented as resting on
+  `railway.json`'s `numReplicas: 1` — that file doesn't exist in this
+  repo checkout at all (post-Railway-cleanup). The assumption isn't
+  version-controlled or verifiable from code anymore; a replica-count
+  change made only via the Render dashboard would silently invalidate
+  the "global enough" per-IP limit with no code-level signal.
+  `rate_limit.py:6-9`.
+
+### Cross-cutting / docs / architecture
+
+- [ ] **High/security-compliance** `docs/RENDER-DEPLOY.md` §0 requires
+  rotating the Supabase `service_role` key (flagged as compromised)
+  *before* wiring it into any new deploy target. `TEAM-TASKS.md`'s own
+  pre-deploy checklist still lists this as blocking and unchecked, but
+  the same file's "Deploy env hardening" entry confirms all 4 services
+  are already live with `DATABASE_URL` wired. No entry anywhere confirms
+  the rotation happened first. **Needs a direct answer from Pavan**, not
+  just a doc fix.
+- [ ] **High/cross-service-architecture** No circuit breaker, bulkhead,
+  or retry/backoff on any backend→slicer-service or backend→DFM call —
+  just a per-request timeout (120-300s). This isn't theoretical: it's
+  the exact mechanism that turned today's slicer-service/DFM crashes
+  into backend-visible failures, since any in-flight `/pricing/calculate`
+  or `/api/dfm/analyze` call during either outage window hangs for up to
+  the full timeout instead of failing fast.
+- [ ] **High/doc-staleness** `docs/AUDIT-2026-07-30.md` — ranked as the
+  #1 required read in `START-HERE.md` — is stale on 4 of its own P0
+  findings (client-supplied prices, cosmetic DFM gate, no payment
+  capture, no migration history) with zero fix annotations, unlike
+  `RISKS-AND-GOTCHAS.md`/`TARGET-ARCHITECTURE.md` which both correctly
+  mark these as resolved inline. A reader following the prescribed
+  order forms an actively wrong picture of current risk.
+- [ ] **High/contradiction** `docs/WORKFLOW.md` (marked "refreshed
+  2026-07-31, should be reliable now" in CLAUDE.md) still states the DFM
+  gate is UI-only and directly bypassable — directly contradicted by
+  CLAUDE.md's own record of the gate being fixed and independently
+  re-verified twice (2026-08-08, 2026-08-10).
+- [ ] **Medium/scaling** `docs/RISKS-AND-GOTCHAS.md` G-22's rate-limiting/
+  backpressure requirement is explicitly called non-deferrable ("required
+  in Phase 1"), but `apps/backend`'s DFM proxy and upload endpoints remain
+  unthrottled by design — no longer hypothetical, since the same class of
+  unbounded-concurrent-load resource exhaustion already crashed
+  slicer-service and DFM today from organic QA testing, not an attacker.
+- [ ] **Medium/scaling** G-3's own "Required" section (triangle-count
+  ceiling + decimation + concurrency cap) remains a pure paper
+  requirement — the only real safeguard anywhere is a flat 50MB
+  byte-size cap. The 2026-08-19 "accept the risk for now" decision
+  (recorded above) is a decision to ship without the one mitigation the
+  risk doc calls non-optional — worth revisiting given how quickly it
+  fired twice in one day.
+- [ ] **Medium/contradiction** CLAUDE.md's PRICING-ENGINE-SPEC
+  reconciliation (dated 2026-08-08) still claims `ParameterSet` and
+  `EngineConfigAudit` don't exist in the schema — both were added
+  2026-08-11 per TEAM-TASKS's own record. The functional gap CLAUDE.md
+  is really describing (nothing reads/writes either table yet) is still
+  real; only the schema-existence claim is wrong.
+- [ ] **Medium/cross-service-architecture** No cross-service
+  observability (no request-ID correlation, no error tracking anywhere
+  across all 4 services) — already cost real debugging time today, when
+  the DFM outage surfaced as a confusing CORS error that took direct
+  investigation to correctly attribute.
+- [ ] **Medium/doc-staleness** `docs/PRICING-ENGINE-SPEC.md`'s stated
+  launch scope (FDM + SLA/SLS/MJF/DMLS "at launch") contradicts
+  `TEAM-TASKS.md`'s own Phase 3/4 deferral of all non-FDM pricing and the
+  actual deployed DB, which deliberately seeds only FDM.
+  `seed_catalog.py`'s own comment confirms this is by design.
+- [ ] **Medium/cross-service-architecture** Four independently-deployed
+  free/low-tier services with no staging environment, no private
+  networking, and no documented rollback procedure — already flagged as
+  an open item in this file, but empirically stress-tested within the
+  first day of real deployment (3 outage incidents same day). Worth
+  re-prioritizing given how fast it was validated as fragile.
+- [ ] **Low/cross-service-architecture** No documented backup/
+  disaster-recovery story for the single Supabase instance backing all
+  data and file storage across all 4 services — listed only as a
+  target-state item in `TARGET-ARCHITECTURE.md`, not in this file's live
+  backlog, despite real (test-mode) traffic now flowing.
