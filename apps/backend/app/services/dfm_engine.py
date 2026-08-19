@@ -29,6 +29,9 @@ async def analyze_with_dfm_engine(
     thin_wall_limit: float = 2.0,
     auto_orient: bool = True,
     timeout: float = 120.0,
+    trapped_volume_limit: float = 1000.0,
+    powder_escape_limit: float = 3.0,
+    clearance_limit: float = 0.5,
 ) -> dict:
     """Calls apps/dfm's /analyze with the internal-key exemption and
     returns the adapted, legacy-shaped result. Always raises RuntimeError
@@ -40,7 +43,11 @@ async def analyze_with_dfm_engine(
         "overhangThreshold": str(overhang_threshold),
         "thinWallLimit": str(thin_wall_limit),
         "autoOrient": str(auto_orient),
+        "clearanceLimit": str(clearance_limit) if clearance_limit is not None else None,
+        "powderEscapeLimit": str(powder_escape_limit) if powder_escape_limit is not None else None,
     }
+    # Filter out None values
+    data = {k: v for k, v in data.items() if v is not None}
     headers = {"X-Internal-Key": os.environ.get("DFM_INTERNAL_KEY", "")}
 
     try:

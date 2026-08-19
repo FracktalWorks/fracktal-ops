@@ -137,6 +137,16 @@ async def confirm_order(
     Create an Order with status='confirmed' and attach OrderItems.
     This is called when the customer clicks "Confirm Order" on the configurator.
     The order stays in 'confirmed' status until the customer completes checkout.
+
+    Delegates to create_order_from_quote_lines (app/services/orders.py) --
+    the same function quotes.py's internal accept-transition uses -- rather
+    than duplicating the creation logic inline. That shared function is
+    where the "reuse the existing still-open order for this project instead
+    of always creating a new one" fix lives (TEAM-TASKS.md, 2026-08-12: a
+    single Project's parts were silently fragmenting into multiple
+    unrelated Order rows). A second inline copy here previously regressed
+    that fix without anyone intending to -- restored 2026-08-17 during a
+    PR review that found the fragmentation bug had come back.
     """
     if not body.items:
         raise HTTPException(
@@ -144,10 +154,6 @@ async def confirm_order(
             detail="No items provided. Configure at least one part before confirming.",
         )
 
-    # Any item requesting a DFM override must be staff-authorised, and the
-    # shared helper applies one allow_dfm_override flag to the whole call —
-    # checked once here up front rather than per-item, since confirm_order
-    # only ever sends a homogeneous cart from one caller.
     any_override_requested = any(item.ignoreDfm for item in body.items)
     if any_override_requested:
         if not current_user or current_user.get("role") not in ["internal", "admin"]:
@@ -246,7 +252,7 @@ async def place_order(
             )
         else:
             customer = await db.customer.create(
-                data={
+                data=typing.cast(typing.Any, {
                     "name":    body.customer.fullName,
                     "email":   body.customer.email,
                     "phone":   body.customer.phone,
@@ -255,7 +261,7 @@ async def place_order(
                     "city":     body.delivery.address.city   if body.delivery.address else None,
                     "state":    body.delivery.address.state  if body.delivery.address else None,
                     "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
-                }
+                })
             )
 
         if not customer:
@@ -314,12 +320,18 @@ async def place_order(
         # ── 4. Map enums ──────────────────────────────────────────────────────
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
+        # card/upi go through Razorpay -- the order starts pending_payment
+        # and only advances to paid via the webhook (payments.py). Bank
+        # transfer/pay later stay on the existing manual-confirmation
+        # flow, created at "placed" exactly as before this change.
+        from app.services.payments import is_gateway_method
+        initial_order_status = "pending_payment" if is_gateway_method(payment_method_enum) else "placed"
 
         # ── 5. Update existing confirmed order or create new ──────────────────
         if body.orderId:
             # Update confirmed order → order_placed
             update_data: typing.Any = {
-                "status":         "placed",
+                "status":         initial_order_status,
                 "customerId":     customer.id,
                 "deliveryMethod": delivery_method_enum,
                 "deliveryCost":   delivery_cost,
@@ -350,6 +362,58 @@ async def place_order(
             import time
             order_number = f"FW-{int(time.time() * 1000):X}"
 
+            order_items_data = []
+            if body.cart:
+                for quote, qty, line_total in validated_quotes:
+                    config = quote.configJson if isinstance(quote.configJson, dict) else {}
+                    
+                    # Fetch precision label if available. PrecisionOption.id
+                    # is a native Postgres @db.Uuid column (schema.prisma)
+                    # but precisionId in a quote's stored configJson can
+                    # legitimately be a keyword like "standard" rather than
+                    # a UUID -- pricing.py's own precision resolution
+                    # deliberately accepts "UUID, label, or keyword" (see
+                    # its comment a few files over). A raw find_unique(id=...)
+                    # with a non-UUID string crashes the query at the
+                    # Postgres driver level (500, not a clean 404) instead
+                    # of just not matching. Mirrors pricing.py's safe
+                    # find_many + Python match instead. Found live
+                    # 2026-08-19 verifying checkout end-to-end against the
+                    # real deploy -- any real customer whose quote used a
+                    # keyword precisionId (the normal case) hit this.
+                    precision_id = config.get("precisionId")
+                    precision_label = None
+                    if isinstance(precision_id, str) and precision_id:
+                        precisions = await db.precisionoption.find_many(where={"isActive": True})
+                        prec = next(
+                            (p for p in precisions
+                             if p.id == precision_id or p.label.lower() == precision_id.lower()
+                             or precision_id.lower() in p.label.lower()),
+                            None,
+                        )
+                        if prec:
+                            precision_label = prec.label
+
+                    # Fetch infill label if available
+                    infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
+                    
+                    item_data = {
+                        "quantity":     qty,
+                        "unitPrice":    quote.calculatedPrice,
+                        "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
+                        "totalPrice":   line_total,
+                        "totalPricePaise": to_paise(line_total),
+                        "fileName":     quote.geometryHash,
+                        "materialName": quote.material.name if quote.material else None,
+                        "color":        quote.color,
+                        "processName":  quote.process.name if quote.process else "FDM",
+                        "folderPath":   quote.folderPath,
+                        "infillLabel":  infill_label,
+                        "precisionLabel": precision_label,
+                        "quoteLineId":  quote.id
+                    }
+                    order_items_data.append(item_data)
+
             order = await db.order.create(
                 data=typing.cast(typing.Any, {
                     "orderNumber":       order_number,
@@ -363,7 +427,7 @@ async def place_order(
                     # (as opposed to the confirm-order flow, which does
                     # set it) was invisible to its own owner.
                     "userId":            current_user["id"] if current_user else None,
-                    "status":            "placed",
+                    "status":            initial_order_status,
                     "deliveryMethod":    delivery_method_enum,
                     "deliveryCost":      delivery_cost,
                     "deliveryCostPaise": to_paise(delivery_cost),
@@ -377,63 +441,12 @@ async def place_order(
                     "totalAmountPaise":  to_paise(total_amount),
                     "projectName":       body.projectName,
                     "projectId":         body.projectId,
-                }),
-                include={"customer": True},
-            )
-
-        if not order:
-            raise HTTPException(status_code=500, detail="Failed to create or update order")
-
-        # Create OrderItems for legacy flow
-        if not body.orderId and body.cart:
-            order_items_data = []
-            for quote, qty, line_total in validated_quotes:
-                config = quote.configJson if isinstance(quote.configJson, dict) else {}
-                
-                # Fetch precision label if available — see confirm_order's
-                # identical guard above for why raw config.precisionId
-                # can't be passed straight into a @db.Uuid find_unique.
-                precision_label = None
-                raw_precision_id = config.get("precisionId")
-                if raw_precision_id:
-                    try:
-                        uuid.UUID(str(raw_precision_id))
-                    except ValueError:
-                        raw_precision_id = None
-                if raw_precision_id:
-                    prec = await db.precisionoption.find_unique(where={"id": raw_precision_id})
-                    if prec:
-                        precision_label = prec.label
-
-                # Fetch infill label if available
-                infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
-                
-                item_data = {
-                    "quantity":     qty,
-                    "unitPrice":    quote.calculatedPrice,
-                    "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
-                    "totalPrice":   line_total,
-                    "totalPricePaise": to_paise(line_total),
-                    "fileName":     quote.geometryHash,
-                    "materialName": quote.material.name if quote.material else None,
-                    "color":        quote.color,
-                    "processName":  quote.process.name if quote.process else "FDM",
-                    "folderPath":   quote.folderPath,
-                    "infillLabel":  infill_label,
-                    "precisionLabel": precision_label,
-                    "quoteLineId":  quote.id
-                }
-                order_items_data.append(item_data)
-
-            order = await db.order.update(
-                where={"id": order.id},
-                data={
-                    "trackingNumber": body.notes[:500] if body.notes else None,
+                    "trackingNumber":    body.notes[:500] if body.notes else None,
                     "items": {
-                        "create": typing.cast(typing.Any, order_items_data)
+                        "create": order_items_data
                     }
-                },
-                include={"customer": True, "items": True}
+                }),
+                include={"customer": True, "items": True},
             )
 
             # Mark QuoteLineItems as accepted and connect them directly to
@@ -466,6 +479,34 @@ async def place_order(
                     f"Order {order.orderNumber} placed, but failed to mark project "
                     f"{resolved_project_id} as ordered: {e}"
                 )
+
+        # ── 6. Order-confirmation email ───────────────────────────────────────
+        # Was one of two real "customer never hears from us" gaps (the other
+        # is send_quote_line_item below) — no transactional email existed at
+        # all despite send_email() (built for the production handoff) being
+        # ready to use. Best-effort: an email failure must never roll back an
+        # order that already succeeded — matches the project-status-update
+        # pattern immediately above.
+        if customer.email:
+            try:
+                from app.services.email import send_email
+                send_email(
+                    to=customer.email,
+                    subject=f"Order confirmed — {order.orderNumber}",
+                    body=(
+                        f"Hi {customer.name or 'there'},\n\n"
+                        f"Your order {order.orderNumber} has been placed.\n\n"
+                        f"Subtotal: Rs.{subtotal:.2f}\n"
+                        f"Tax: Rs.{tax_amount:.2f}\n"
+                        f"Delivery: Rs.{delivery_cost:.2f}\n"
+                        f"Total: Rs.{total_amount:.2f}\n\n"
+                        f"Delivery method: {delivery_method_enum}\n\n"
+                        "We'll email you again once this is reviewed and sent to production.\n\n"
+                        "— Fracktal Works"
+                    ),
+                )
+            except Exception as e:
+                logger.error(f"Order {order.orderNumber} placed, but confirmation email failed: {e}")
 
         return {
             "message":     "Order placed successfully",
@@ -654,7 +695,11 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
     try:
         order = await db.order.find_unique(
             where={"id": order_id},
-            include={"customer": True, "items": True, "quoteLineItems": True},
+            include={
+                "customer": True,
+                "items": {"include": {"quoteLine": True}},
+                "quoteLineItems": True,
+            },
         )
         if not order:
             raise HTTPException(
@@ -667,6 +712,18 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
         o_dict["placedAt"] = o_dict.get("createdAt")
+        # Surface the CUSTOMER's original orientation (from the linked
+        # QuoteLineItem.configJson, if any) directly on each order item so
+        # internal's re-analyze can reproduce the same slice instead of
+        # always re-slicing in the raw upload orientation. Flattened onto
+        # the item rather than left nested in quoteLine.configJson so the
+        # frontend doesn't need to know that internal shape.
+        for item_dict in (o_dict.get("items") or []):
+            quote_line = item_dict.get("quoteLine")
+            cfg = (quote_line or {}).get("configJson") or {}
+            item_dict["rotationXDeg"] = cfg.get("rotationXDeg")
+            item_dict["rotationYDeg"] = cfg.get("rotationYDeg")
+            item_dict["rotationZDeg"] = cfg.get("rotationZDeg")
         # reviewedByStaff: true only if a staff member has actually acted on
         # one of this order's linked quote lines (statusActorId set by the
         # internal accept-transition in quotes.py) - not just true because
@@ -771,13 +828,24 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
 # ──────────────────────────────────────────────────────────────────────────────
 
 class OrderStatusUpdate(BaseModel):
-    status: str   # placed | confirmed | in_production | quality_check | ready | shipped | delivered
+    status: str   # placed | confirmed | in_production | quality_check | ready | shipped | delivered | pending_payment | paid | cancelled | refunded
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def update_order_status(order_id: str, body: OrderStatusUpdate):
-    """Update the status of an order (called by internal ops team)."""
-    valid_statuses = {"placed", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"}
+    """Update the status of an order (called by internal ops team).
+
+    pending_payment/paid/cancelled/refunded added 2026-08-18 alongside the
+    Razorpay test-mode integration -- paid is normally set automatically
+    by the payment webhook (see app/services/payments.py), but staff need
+    a manual override path here too (a webhook that never arrives, a
+    bank-transfer payment confirmed by hand, a cancellation/refund) --
+    same no-precondition looseness the other statuses already have.
+    """
+    valid_statuses = {
+        "placed", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered",
+        "pending_payment", "paid", "cancelled", "refunded",
+    }
     if body.status not in valid_statuses:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -881,6 +949,9 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
 
     updated = await db.order.update(where={"id": order_id}, data={"sentToProductionAt": datetime.utcnow()})
+    if not updated:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+
     return {
         "message": f"Order sent to {recipient}" if sent_via_smtp else f"SMTP not configured — logged instead of sent (would have gone to {recipient})",
         "sentViaSmtp": sent_via_smtp,

@@ -107,9 +107,11 @@ const router = createBrowserRouter(
         { path: "projects", element: <InternalProjectsList /> },
         { path: "projects/:id", element: <InternalProjectDetail /> },
         {
+          // Opened to 'internal' 2026-08-12 — see navigation.ts's matching
+          // comment. Settings (below) stays admin-only.
           path: "materials",
           element: (
-            <ProtectedRoute allowedRoles={["admin"]}>
+            <ProtectedRoute allowedRoles={["internal", "admin"]}>
               <AdminMaterials />
             </ProtectedRoute>
           ),
@@ -121,7 +123,7 @@ const router = createBrowserRouter(
         {
           path: "machines",
           element: (
-            <ProtectedRoute allowedRoles={["admin"]}>
+            <ProtectedRoute allowedRoles={["internal", "admin"]}>
               <AdminMachines />
             </ProtectedRoute>
           ),
@@ -129,7 +131,7 @@ const router = createBrowserRouter(
         {
           path: "infill",
           element: (
-            <ProtectedRoute allowedRoles={["admin"]}>
+            <ProtectedRoute allowedRoles={["internal", "admin"]}>
               <AdminInfill />
             </ProtectedRoute>
           ),
@@ -137,7 +139,7 @@ const router = createBrowserRouter(
         {
           path: "engine",
           element: (
-            <ProtectedRoute allowedRoles={["admin"]}>
+            <ProtectedRoute allowedRoles={["internal", "admin"]}>
               <AdminEngine />
             </ProtectedRoute>
           ),
@@ -145,7 +147,7 @@ const router = createBrowserRouter(
         {
           path: "machine-materials",
           element: (
-            <ProtectedRoute allowedRoles={["admin"]}>
+            <ProtectedRoute allowedRoles={["internal", "admin"]}>
               <AdminMachineMaterials />
             </ProtectedRoute>
           ),

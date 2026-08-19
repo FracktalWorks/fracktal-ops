@@ -10,12 +10,20 @@ and .env are available:
 Requires: backend :8001, slicer :8002, dfm :8006 (frontend not needed —
 this covers the API layer; see docs/SMOKE-TEST.md for the browser pass).
 
-Exits 0 only if every step passes. Creates clearly-named SMOKETEST data
-and deletes it afterwards.
+Admin-gated checks (config, internal projects list, quotes, order status
+update) need a real admin credential — POST /auth/admin/register itself
+requires an existing admin token, so this script cannot mint its own.
+Set SMOKE_ADMIN_EMAIL/SMOKE_ADMIN_PASSWORD to an account made via
+`uv run python seed_admin.py` to run them; otherwise they're skipped,
+not failed.
+
+Exits 0 only if every step passes (skips don't count as failures). Creates
+clearly-named SMOKETEST data and deletes it afterwards.
 """
 
 import io
 import math
+import os
 import struct
 import sys
 import secrets
@@ -110,9 +118,14 @@ def main() -> int:
     stored_name = f0.get("stored_name")
 
     # ── 3. direct slice with the card's payload (materialKey + quality) ──
+    # printerId "julia_basic" was retired the same week julia_250 became
+    # the real default (see CLAUDE.md's history) -- this test silently
+    # 400'd on "Invalid Printer_id" ever since, cascading into a KeyError
+    # a few lines below since `analysis` never got real geometry/slicer
+    # keys. Found live 2026-08-19 running this against a real deploy.
     r = httpx.post(f"{SLICER}/analyze",
                    files={"file": ("smoketest-box.stl", stl, "application/octet-stream")},
-                   data={"printerId": "julia_basic", "infillPercent": "20",
+                   data={"printerId": "julia_250", "infillPercent": "20",
                          "layerHeight": "0.2", "qualityType": "normal",
                          "supportEnabled": "true", "materialKey": "cf-nylon"},
                    timeout=400)
@@ -135,8 +148,13 @@ def main() -> int:
     check("dfm: analyze with auto-orient < 30s", r.status_code == 200 and took < 30,
           f"{took:.1f}s")
 
-    # ── 5. price with the card's exact request shape ─────────────────────
-    calc_req = {"geometry": analysis["geometry"], "slicer": analysis["slicer"],
+    # ── 5. price with the real /pricing/calculate contract ───────────────
+    # PriceRequest is {uploadedFileId, config, dfmMeasurements?} — it does
+    # NOT accept raw geometry/slicer blobs (that shape predates the
+    # server-authoritative pricing rework). Reuses the uploadedFileId the
+    # upload step in part 2 already got back. Found live 2026-08-19
+    # running this against a real deploy.
+    calc_req = {"uploadedFileId": f0.get("uploadedFileId"),
                 "config": {"materialId": "PLA", "infillPercent": 20,
                            "precisionId": "standard", "quantity": 1, "processId": "FDM"}}
     r = httpx.post(f"{BACKEND}/pricing/calculate", json=calc_req, timeout=30)
@@ -145,39 +163,79 @@ def main() -> int:
     check("price: breakdown returned", ok and p.get("unit_price", 0) > 0,
           f"unit {p.get('unit_price')}")
     check("price: machine time priced", ok and p.get("break_down", {}).get("machineTime_price", 0) > 0)
-    check("price: margin applied", ok and p.get("marginPercent", 0) > 0,
-          f"margin {p.get('marginPercent')}%")
+    # marginPercent/resolvedMachine are deliberately nulled for non-staff
+    # callers (pricing.py's _is_staff_caller gate, ~line 743) so shop-floor
+    # margin never leaks into a guest/customer pricing response — this
+    # anonymous call can never see it. Margin's actual presence is verified
+    # indirectly below (admin-gated "config: margin edit changes next
+    # quote"). Found live 2026-08-19; the prior version of this check
+    # crashed with a TypeError comparing None > 0.
+    check("price: margin hidden from anonymous caller", ok and p.get("marginPercent") is None,
+          f"margin {p.get('marginPercent')}")
     baseline_unit = p.get("unit_price", 0)
 
     # ── 6. admin config drives the price (no restart) ────────────────────
-    httpx.post(f"{BACKEND}/auth/admin/register",
-               json={"name": "SMOKETEST Admin", "email": email, "phone": "9999999999",
-                     "password": pw, "confirm_password": pw}, timeout=30)
-    lr = httpx.post(f"{BACKEND}/auth/admin/login", json={"email": email, "password": pw}, timeout=30)
-    token = lr.json().get("access_token")
-    H = {"Authorization": f"Bearer {token}"}
-    check("auth: admin register+login", bool(token))
+    # NOTE: POST /auth/admin/register is intentionally gated behind an
+    # existing admin's bearer token (auth.py's require_role(["admin"])
+    # dependency has no bootstrap exception) -- there is no open
+    # self-registration this script can use to mint its own admin from
+    # nothing. Set SMOKE_ADMIN_EMAIL/SMOKE_ADMIN_PASSWORD to a real admin
+    # account (e.g. one made via `uv run python seed_admin.py`) to
+    # exercise the admin-gated checks below; without them they're SKIPPED,
+    # not failed -- this is the intended security model, not a bug.
+    # Found live 2026-08-19 running this against a real deploy, where every
+    # check below had silently cascaded to FAIL off a 401 on this step.
+    admin_email = os.environ.get("SMOKE_ADMIN_EMAIL")
+    admin_password = os.environ.get("SMOKE_ADMIN_PASSWORD")
+    if admin_email and admin_password:
+        lr = httpx.post(f"{BACKEND}/auth/admin/login",
+                         json={"email": admin_email, "password": admin_password}, timeout=30)
+        token = lr.json().get("access_token") if lr.status_code == 200 else None
+        check("auth: admin login (SMOKE_ADMIN_EMAIL)", bool(token), f"got {lr.status_code}")
+    else:
+        print("[SKIP] admin-gated checks — set SMOKE_ADMIN_EMAIL/SMOKE_ADMIN_PASSWORD to run them")
+    H = {"Authorization": f"Bearer {token}"} if token else {}
 
-    httpx.patch(f"{BACKEND}/admin/engine/settings/default_margin_percent",
-                json={"value": 60}, headers=H, timeout=30)
-    r = httpx.post(f"{BACKEND}/pricing/calculate", json=calc_req, timeout=30)
-    changed_unit = r.json().get("unit_price", 0)
-    httpx.patch(f"{BACKEND}/admin/engine/settings/default_margin_percent",
-                json={"value": 25}, headers=H, timeout=30)
-    r = httpx.post(f"{BACKEND}/pricing/calculate", json=calc_req, timeout=30)
-    restored_unit = r.json().get("unit_price", 0)
-    check("config: margin edit changes next quote", changed_unit > baseline_unit,
-          f"{baseline_unit} -> {changed_unit}")
-    check("config: restore reproduces baseline", abs(restored_unit - baseline_unit) < 0.01)
+    if token:
+        httpx.patch(f"{BACKEND}/admin/engine/settings/default_margin_percent",
+                    json={"value": 60}, headers=H, timeout=30)
+        r = httpx.post(f"{BACKEND}/pricing/calculate", json=calc_req, timeout=30)
+        changed_unit = r.json().get("unit_price", 0)
+        httpx.patch(f"{BACKEND}/admin/engine/settings/default_margin_percent",
+                    json={"value": 25}, headers=H, timeout=30)
+        r = httpx.post(f"{BACKEND}/pricing/calculate", json=calc_req, timeout=30)
+        restored_unit = r.json().get("unit_price", 0)
+        check("config: margin edit changes next quote", changed_unit > baseline_unit,
+              f"{baseline_unit} -> {changed_unit}")
+        check("config: restore reproduces baseline", abs(restored_unit - baseline_unit) < 0.01)
 
     # ── 7. multi-process sanity ───────────────────────────────────────────
+    # seed_catalog.py deliberately seeds ONLY the FDM Process row ("SLA/DLP/
+    # SLS/MJF/PolyJet/VacuumCasting deliberately [not seeded]", its own
+    # comment) -- multi-process cost models exist in process_models.py but
+    # aren't turned on with data anywhere the standard seed script has run.
+    # A correctly-seeded environment 400s on processId="SLS" by design, so
+    # this can only ever be a SKIP, not a real check, until process rows
+    # for the other families are seeded. Found live 2026-08-19.
     sls_req = dict(calc_req, config=dict(calc_req["config"], processId="SLS"))
     r = httpx.post(f"{BACKEND}/pricing/calculate", json=sls_req, timeout=30)
-    sls = r.json() if r.status_code == 200 else {}
-    check("process: SLS has zero support cost",
-          sls.get("break_down", {}).get("support_cost") == 0.0)
+    if r.status_code == 200:
+        sls = r.json()
+        check("process: SLS has zero support cost",
+              sls.get("break_down", {}).get("support_cost") == 0.0)
+    else:
+        print(f"[SKIP] process: SLS has zero support cost — no active SLS Process row ({r.status_code})")
 
     # ── 8. checkout → order ──────────────────────────────────────────────
+    # customers/checkout's cart items are ConfirmOrderItemPayload
+    # (quoteLineId + quantity + ignoreDfm + overrideReason), not the old
+    # fabricated unitPrice/totalPrice shape -- that was the exact
+    # client-supplied-price hole the P0-1 server-authoritative-pricing fix
+    # closed (CLAUDE.md), so a request in the old shape now 422s on a
+    # missing quoteLineId. Reuses the real, already-persisted quote from
+    # step 5 instead of a hand-typed price. Found live 2026-08-19 running
+    # this against a real deploy.
+    checkout_quantity = 2
     r = httpx.post(f"{BACKEND}/customers/checkout", json={
         "customer": {"fullName": "SMOKETEST Customer", "email": email,
                      "phone": "8888888888", "company": "Smoke Co"},
@@ -185,18 +243,18 @@ def main() -> int:
                      "address": {"line1": "1 Test St", "city": "Bengaluru",
                                  "state": "KA", "postalCode": "560001"}},
         "payment": {"method": "bank_transfer"},
-        "cart": [{"fileName": "smoketest-box.stl", "materialName": "PLA",
-                  "color": "White", "quantity": 2, "unitPrice": 250.0,
-                  "totalPrice": 500.0, "infillLabel": "Standard 20%",
-                  "precisionLabel": "Standard"}],
+        "cart": [{"quoteLineId": p.get("quoteLineId"), "quantity": checkout_quantity}],
         "notes": "SMOKETEST order — safe to delete",
     }, timeout=60)
     ok = r.status_code == 201
     o = r.json() if ok else {}
     order_id = o.get("orderId")
+    expected_subtotal = round(baseline_unit * checkout_quantity, 2)
+    expected_total = round(expected_subtotal + round(expected_subtotal * 0.18, 2) + 150.0, 2)
     check("checkout: order created with GST+delivery",
-          ok and o.get("total") == 740.0,
-          f"total {o.get('total')} (expect 740 = 500 + 90 GST + 150 courier)")
+          ok and abs(o.get("total", -1) - expected_total) < 0.01,
+          f"total {o.get('total')} (expect {expected_total} = {expected_subtotal} + GST + 150 courier)"
+          + ("" if ok else f", body={r.text[:200]}"))
 
     # ── 9. internal portal: projects, DFM lead-routing, quoting, factory ──
     project_id = None
@@ -213,42 +271,53 @@ def main() -> int:
     project_id = r.json().get("project", {}).get("id") if ok else None
     check("projects: create returns 201", ok, f"got {r.status_code}")
 
-    r = httpx.get(f"{BACKEND}/projects/", params={"customerEmail": email}, headers=H, timeout=30)
-    found = any(p.get("id") == project_id for p in r.json().get("projects", [])) if r.status_code == 200 else False
-    check("projects: internal list (role-gated) shows it", found, f"got {r.status_code}")
+    if token:
+        r = httpx.get(f"{BACKEND}/projects/", params={"customerEmail": email}, headers=H, timeout=30)
+        found = any(p.get("id") == project_id for p in r.json().get("projects", [])) if r.status_code == 200 else False
+        check("projects: internal list (role-gated) shows it", found, f"got {r.status_code}")
+    else:
+        print("[SKIP] projects: internal list (role-gated) shows it — no admin token")
 
     if stored_name:
         r = httpx.get(f"{BACKEND}/files/{stored_name}", timeout=30)
         check("projects: item fileUrl resolves via files proxy", r.status_code == 200,
               f"got {r.status_code}")
 
-    # Phase 2 — DFM<50 force-rule (server-side, regardless of requested status)
+    # Phase 2 — DFM<30 force-rule (server-side, regardless of requested status)
+    # projects.py's DFM_LEAD_THRESHOLD was lowered from 50 to 30 on
+    # 2026-08-04; this test still used dfmScore=35, which clears 30 and
+    # correctly stays "configuring" -- not a deploy bug, a stale threshold
+    # assumption. Found live 2026-08-19 running this against a real deploy.
     r = httpx.post(f"{BACKEND}/projects/", json={
         "name": "SMOKETEST DFM Force-Rule", "customerEmail": email, "status": "configuring",
-        "items": [{"fileName": "weak-part.stl", "quantity": 1, "dfmScore": 35, "dfmVerdict": "fail"}],
+        "items": [{"fileName": "weak-part.stl", "quantity": 1, "dfmScore": 20, "dfmVerdict": "fail"}],
     }, timeout=30)
     force_rule_project_id = r.json().get("project", {}).get("id") if r.status_code == 201 else None
     r = httpx.get(f"{BACKEND}/projects/{force_rule_project_id}", timeout=30) if force_rule_project_id else None
-    check("projects: dfmScore<50 forces needs_help server-side",
+    check("projects: dfmScore<30 forces needs_help server-side",
           bool(force_rule_project_id) and r is not None and r.status_code == 200
           and r.json().get("project", {}).get("status") == "needs_help",
           f"status={r.json().get('project', {}).get('status') if r else 'n/a'}")
 
     # Phase 4 — quoting against a Project (projectId/status on QuoteLineItem)
-    r = httpx.post(f"{BACKEND}/quotes/", json=[{
-        "projectId": project_id, "status": "sent", "quantity": 1, "calculatedPrice": 100.0,
-    }], headers=H, timeout=30)
-    ok = r.status_code == 201
-    items = r.json().get("items", []) if ok else []
-    quote_item_id = items[0]["id"] if items else None
-    check("quotes: create with projectId + status persists both",
-          ok and items and items[0].get("projectId") == project_id and items[0].get("status") == "sent",
-          f"got {items[0] if items else r.text}")
+    if token:
+        r = httpx.post(f"{BACKEND}/quotes/", json=[{
+            "projectId": project_id, "status": "sent", "quantity": 1, "calculatedPrice": 100.0,
+        }], headers=H, timeout=30)
+        ok = r.status_code == 201
+        items = r.json().get("items", []) if ok else []
+        quote_item_id = items[0]["id"] if items else None
+        check("quotes: create with projectId + status persists both",
+              ok and items and items[0].get("projectId") == project_id and items[0].get("status") == "sent",
+              f"got {items[0] if items else r.text}")
 
-    r = httpx.get(f"{BACKEND}/quotes/", params={"project_id": project_id}, headers=H, timeout=30)
-    check("quotes: project_id filter returns the line item",
-          r.status_code == 200 and any(q.get("id") == quote_item_id for q in r.json().get("quotes", [])),
-          f"got {r.status_code}")
+        r = httpx.get(f"{BACKEND}/quotes/", params={"project_id": project_id}, headers=H, timeout=30)
+        check("quotes: project_id filter returns the line item",
+              r.status_code == 200 and any(q.get("id") == quote_item_id for q in r.json().get("quotes", [])),
+              f"got {r.status_code}")
+    else:
+        print("[SKIP] quotes: create with projectId + status persists both — no admin token")
+        print("[SKIP] quotes: project_id filter returns the line item — no admin token")
 
     # Simulates saveQuoteToBackend's client-side auto-flip after a 'sent' save
     httpx.patch(f"{BACKEND}/projects/{project_id}", json={"status": "quoted"}, timeout=30)
@@ -261,16 +330,18 @@ def main() -> int:
     r = httpx.patch(f"{BACKEND}/customers/orders/{order_id}/status",
                      json={"status": "in_production"}, timeout=30)
     check("orders: unauth status update is 401", r.status_code == 401, f"got {r.status_code}")
-    r = httpx.patch(f"{BACKEND}/customers/orders/{order_id}/status",
-                     json={"status": "in_production"}, headers=H, timeout=30)
-    check("orders: internal-token status update succeeds", r.status_code == 200,
-          f"got {r.status_code}")
+    if token:
+        r = httpx.patch(f"{BACKEND}/customers/orders/{order_id}/status",
+                         json={"status": "in_production"}, headers=H, timeout=30)
+        check("orders: internal-token status update succeeds", r.status_code == 200,
+              f"got {r.status_code}")
+    else:
+        print("[SKIP] orders: internal-token status update succeeds — no admin token")
 
     # ── 10. cleanup (best effort) ─────────────────────────────────────────
     try:
         import asyncio
         import asyncpg
-        import os
         from dotenv import load_dotenv
         # find_dotenv searches from THIS file's dir — load cwd's .env explicitly
         # (the runner is `cd apps/backend && uv run python ../../scripts/smoke.py`)

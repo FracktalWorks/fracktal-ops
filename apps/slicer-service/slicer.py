@@ -27,25 +27,6 @@ _INFILL_PATTERN_MULTIPLIER = {
 }
 _DEFAULT_INFILL_PATTERN = "grid"
 
-# Maps printer ID to the global quality profile directory name.
-# CuraEngine inherits from a parent definition; the quality profiles
-# are stored under the parent's name in /app/profiles/quality/.
-_PRINTER_QUALITY_DIR = {
-    "julia_basic":        "julia_extended",
-    "julia_extended":     "julia_extended",
-    "julia_intermediate": "julia_extended",
-    "julia_advanced":     "julia_extended",
-    "julia_plus":         "julia_extended",
-    "julia_pro_single":   "julia_extended",
-    "julia_pro_dual":     "julia_pro_dual",
-    "snowflake":          "julia_extended",
-    # Interim: these machines have definitions but no dedicated quality dir yet,
-    # so they borrow julia_extended speeds. Print-time accuracy for them improves
-    # only when real per-variant quality profiles are authored (see CLAUDE.md backlog).
-    "twin_dragon_600":    "julia_extended",
-    "volterra_dual":      "julia_pro_dual",
-}
-
 
 def _rotation_matrix_3x3(rx_deg: float, ry_deg: float, rz_deg: float) -> list[list[float]]:
     """
@@ -101,27 +82,45 @@ def _rotate_stl(stl_path: str, rx_deg: float, ry_deg: float, rz_deg: float) -> s
     setting — so that's what this does too. Verified working: rotating a
     20mm test cube 45° about X changed print time 2559s -> 3247s and
     filament 2373mm^3 -> 2801mm^3 (previously identical either way).
+    Re-grounds to the bed after rotating (2026-08-13): the rotation above is
+    applied about the mesh's original coordinate origin, not its footprint,
+    so an arbitrary (rx, ry, rz) routinely leaves the mesh sitting partly or
+    entirely at Z<0 — invisible to CuraEngine, which only slices geometry
+    above the bed plane. Confirmed live: DFM's own recommended orientation
+    for a real customer file (a 10x34x36mm part, applied rotation
+    [0, 90, 0]) put the whole mesh at Z in [-10, 0] post-rotation. CuraEngine
+    (both our vendored 5.5.0 build and Fracktory's real 5.9.2) slices this
+    "successfully" — exit code 0 — but produces genuinely empty G-code: 0
+    print time, 0 filament, 0 layers. Nothing downstream treats that as a
+    failure (pricing.py only checks the HTTP status, not whether the
+    numbers are non-zero), so the customer sees a real "Measured (Slice)"
+    badge and gets charged the minimum-price floor for a slice that never
+    actually happened. Translating the mesh so its lowest point sits at
+    Z=0 (the same convention every un-rotated upload already satisfies)
+    fixes it — verified: the same file/rotation went from 0s/0mm^3 to a
+    real 3738s/8278mm^3 slice once re-grounded.
+    Extended to X/Y (2026-08-17): the original fix only translated Z, but
+    fdmprinter.def.json's own `machine_center_is_zero` defaults to false
+    (resources/process/FDM/fdmprinter.def.json:264) — the origin is a bed
+    *corner*, not its center, so the printable region is X,Y in
+    [0, machine_width/depth], the identical "must be non-negative"
+    constraint the Z fix already handles. A rotation whose bounding-box
+    minimum lands at negative X or Y (e.g. one that swaps Y into Z's old
+    role) reproduces the exact same "exit 0, empty G-code" failure on a
+    different axis, unguarded by the Z-only translation. Re-grounding all
+    three axes is the general form of the same fix, not a new one.
     """
     import trimesh
     mesh = trimesh.load(stl_path)
     matrix_3x3 = _rotation_matrix_3x3(rx_deg, ry_deg, rz_deg)
     transform_4x4 = [row + [0] for row in matrix_3x3] + [[0, 0, 0, 1]]
     mesh.apply_transform(transform_4x4)
+    mesh.apply_translation(-mesh.bounds[0])
 
     fd, rotated_path = tempfile.mkstemp(suffix='.stl')
     os.close(fd)
     mesh.export(rotated_path)
     return rotated_path
-
-
-def _quality_profile_path(printer_id: str, quality_type: str) -> str | None:
-    """Return the path to the global quality .inst.cfg for this printer+quality,
-    or None if no matching file exists."""
-    quality_dir = _PRINTER_QUALITY_DIR.get(printer_id)
-    if not quality_dir:
-        return None
-    path = f"/app/resources/quality/{quality_dir}/{quality_type}.inst.cfg"
-    return path if os.path.exists(path) else None
 
 
 def slice_object(stl_path: str, config: dict[str, Any]) -> dict[str, Any]:

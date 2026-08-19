@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { useAuthStore } from '@/store/authStore';
+import { useCustomerAuthStore } from '@/store/authStore';
 import { registerUser } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Building2, Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 export default function RegisterPage() {
   const navigate = useNavigate();
-  const setCredentials = useAuthStore((state) => state.setCredentials);
+  const setCredentials = useCustomerAuthStore((state) => state.setCredentials);
 
   const [formData, setFormData] = useState({
     name: '',

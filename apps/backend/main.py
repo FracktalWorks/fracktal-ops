@@ -25,6 +25,7 @@ from app.api.routes import engine_config
 from app.api.routes import app_settings
 from app.api.routes import dfm
 from app.api.routes import slicer
+from app.api.routes import payments
 
 logger = logging.getLogger("uvicorn")
 
@@ -70,6 +71,8 @@ app.include_router(engine_config.router,    prefix="/api/admin/engine",    tags=
 app.include_router(app_settings.router,     prefix="/api/admin/app-settings", tags=["app-settings"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
 app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
+app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])
+app.include_router(payments.webhook_router, prefix="/api/webhooks",       tags=["payments"])
 
 def main():
     print("Hello from Backend")

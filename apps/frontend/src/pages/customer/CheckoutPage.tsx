@@ -56,10 +56,40 @@ const deliveryOptions = [
 ];
 
 const paymentOptions = [
-  { method: 'bank_transfer' as const, label: 'Bank Transfer', description: 'Pay via NEFT/RTGS' },
+  { method: 'card' as const, label: 'Card', description: 'Pay by debit/credit card' },
   { method: 'upi' as const, label: 'UPI', description: 'Pay via UPI' },
+  { method: 'bank_transfer' as const, label: 'Bank Transfer', description: 'Pay via NEFT/RTGS' },
   { method: 'pay_later' as const, label: 'Pay Later', description: 'Invoice on delivery' },
 ];
+
+// card/upi go through Razorpay (Checkout.js, loaded via a <script> tag in
+// index.html -- not an npm package, avoids load-order races with the
+// widget's global constructor). Test-mode only for now, per TEAM-TASKS.md.
+const GATEWAY_PAYMENT_METHODS = new Set<PaymentInfo['method']>(['card', 'upi']);
+
+declare global {
+  interface Window {
+    Razorpay: any;
+  }
+}
+
+/** Polls until the order flips to "paid" or the deadline passes. The
+ * webhook (not this client) is the trusted source of truth for whether
+ * payment actually succeeded -- see app/services/payments.py -- so this
+ * never shows success before the backend confirms it. */
+async function pollForOrderPaid(orderId: string, backendUrl: string, timeoutMs = 30_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const { data } = await axios.get(`${backendUrl}/customers/orders/${orderId}`, { headers: getAuthHeaders() });
+      if (data?.status === 'paid') return true;
+    } catch {
+      // transient network/auth hiccup -- keep polling until the deadline
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  return false;
+}
 
 interface FormErrors {
   fullName?: string;
@@ -402,6 +432,13 @@ export default function CheckoutPage() {
     navigate('/');
   };
 
+  // Client-side only -- catches obvious typos before a round trip, never
+  // trusted as the real check (the backend doesn't validate these formats
+  // today; that's a separate, server-side gap, not fixed here).
+  const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const PHONE_PATTERN = /^(?:\+91[\-\s]?)?[6-9]\d{9}$/; // Indian mobile: 10 digits, starts 6-9, optional +91
+  const PINCODE_PATTERN = /^[1-9][0-9]{5}$/; // Indian PIN code: 6 digits, can't start with 0
+
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
 
@@ -411,10 +448,14 @@ export default function CheckoutPage() {
 
     if (!customer.email.trim()) {
       newErrors.email = 'Email is required';
+    } else if (!EMAIL_PATTERN.test(customer.email.trim())) {
+      newErrors.email = 'Enter a valid email address';
     }
 
     if (!customer.phone.trim()) {
       newErrors.phone = 'Phone number is required';
+    } else if (!PHONE_PATTERN.test(customer.phone.trim().replace(/[\s\-]/g, ''))) {
+      newErrors.phone = 'Enter a valid 10-digit mobile number';
     }
 
     if (delivery.method === 'courier') {
@@ -429,6 +470,8 @@ export default function CheckoutPage() {
       }
       if (!delivery.address?.postalCode.trim()) {
         newErrors.postalCode = 'PIN code is required';
+      } else if (!PINCODE_PATTERN.test(delivery.address.postalCode.trim())) {
+        newErrors.postalCode = 'Enter a valid 6-digit PIN code';
       }
     }
 
@@ -547,6 +590,60 @@ export default function CheckoutPage() {
       // this browser's localStorage, so it could never show up in a guest's
       // own "My Orders" list. Found live 2026-08-12.
       if (apiOrder?.orderId) addGuestOrderId(apiOrder.orderId);
+
+      // 3.5. card/upi -- open Razorpay's Checkout.js widget and wait for
+      // the webhook (via polling) to actually confirm payment before
+      // treating this as a successful order. bank_transfer/pay_later
+      // skip this entirely and keep working exactly as before.
+      if (GATEWAY_PAYMENT_METHODS.has(payment.method) && apiOrder?.orderId) {
+        try {
+          const { data: intent } = await axios.post(
+            `${BACKEND_URL}/orders/${apiOrder.orderId}/payment-intent`,
+            {},
+            { headers: getAuthHeaders() },
+          );
+
+          await new Promise<void>((resolve, reject) => {
+            const rzp = new window.Razorpay({
+              key: intent.keyId,
+              amount: intent.amount,
+              currency: intent.currency,
+              order_id: intent.intentId,
+              name: 'Fracktal Quotes',
+              description: `Order ${intent.orderNumber}`,
+              prefill: {
+                name: customer.fullName,
+                email: customer.email,
+                contact: customer.phone,
+              },
+              handler: () => resolve(),
+              modal: { ondismiss: () => reject(new Error('Payment cancelled')) },
+            });
+            rzp.open();
+          });
+
+          const confirmed = await pollForOrderPaid(apiOrder.orderId, BACKEND_URL);
+          if (!confirmed) {
+            toast({
+              title: 'Payment received — confirming',
+              description: "We're confirming your payment with the bank. You'll get an email shortly; you can also check Order status on your Orders page.",
+            });
+          }
+        } catch (paymentErr: any) {
+          toast({
+            title: 'Payment not completed',
+            description: paymentErr?.message === 'Payment cancelled'
+              ? 'Your order was created but payment was cancelled. You can retry payment from your Orders page.'
+              : 'Your order was created but payment did not complete. You can retry payment from your Orders page.',
+            variant: 'destructive',
+          });
+          useProjectStore.getState().setActiveSessionProject(null);
+          useCustomerJobStore.getState().clearJob();
+          navigate('/orders');
+          setIsSubmitting(false);
+          return;
+        }
+      }
 
       // 4. Update local project status to 'ordered' immediately for instant UI feedback
       if (currentProject?.id) {

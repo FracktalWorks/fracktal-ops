@@ -29,6 +29,14 @@ export interface InternalJobItemConfig {
   wallThickness?: number;
   topBottomLayers?: number;
   internalNotes?: string;
+  // The orientation the CUSTOMER's original estimate was priced with (DFM
+  // auto-orient recommendation, if they applied one) — carried forward
+  // from QuoteLineItem.configJson via OrderItem.quoteLine so re-analyze
+  // can reproduce the same slice instead of silently re-slicing in the
+  // raw upload orientation. See docs/TEAM-TASKS.md's 2026-08-13 entry.
+  rotationXDeg?: number;
+  rotationYDeg?: number;
+  rotationZDeg?: number;
 }
 
 // Internal pricing with overrides
@@ -168,6 +176,14 @@ export interface MachineOption {
   /** FK to the Process row this machine belongs to (H2) */
   processId: string;
   isAvailable: boolean;
+  /** Real apps/slicer-service printer definition id ("julia_250" /
+   * "volterra_300_alf" / "twin_dragon_600") — without this, every real
+   * slice for this machine silently falls back to julia_250's definition
+   * regardless of which machine was actually selected. */
+  slicerPrinterId?: string;
+  qualityDirName?: string;
+  heatedChamber?: boolean;
+  maxNozzleTempC?: number;
 }
 
 export interface MachineMaterial {

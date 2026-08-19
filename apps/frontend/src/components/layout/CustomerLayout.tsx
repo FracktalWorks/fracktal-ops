@@ -3,7 +3,8 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
-import { useAuthStore } from '@/store/authStore';
+import { useCustomerAuthStore } from '@/store/authStore';
+import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/api';
 import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { BrandLogo } from '@/components/layout/BrandLogo';
@@ -200,7 +201,7 @@ export function CustomerLayout() {
     }
   };
 
-  const { isAuthenticated, user, logout } = useAuthStore();
+  const { isAuthenticated, user, logout } = useCustomerAuthStore();
 
   const renderSidebarContent = () => (
     <>

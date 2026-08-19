@@ -400,8 +400,9 @@ export default function InternalOrderDetail() {
                     || `Item ${item.id.slice(0, 6)}`;
                   const material = item.materialName || item.jobItem?.material?.name;
                   const color    = item.color || item.jobItem?.color;
-                  const process  = item.processName || item.jobItem?.processName || 'FDM';
-                  const infill   = item.jobItem?.infillOption?.percent;
+                  const process   = item.processName || item.jobItem?.processName || 'FDM';
+                  const infill    = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}% infill` : undefined);
+                  const precision = item.precisionLabel;
 
                   return (
                     <div key={item.id} className="flex items-center gap-4 p-4 hover:bg-muted/20 transition-colors">
@@ -439,7 +440,7 @@ export default function InternalOrderDetail() {
                           </p>
                         )}
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {[process, material, color, infill != null ? `${infill}% infill` : null]
+                          {[process, material, color, precision, infill]
                             .filter(Boolean).join(' • ')}
                         </p>
                       </div>

@@ -30,6 +30,11 @@
 
   <body>
     <div id="root"></div>
+    <!-- Razorpay Checkout.js -- static script tag per Razorpay's own
+         integration guide, not an npm package, to avoid load-order races
+         with the widget's global window.Razorpay constructor. Test-mode
+         only for now (CheckoutPage.tsx), same script for live mode later. -->
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

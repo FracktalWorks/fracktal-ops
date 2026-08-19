@@ -15,46 +15,46 @@ export default defineConfig(({ mode }) => {
   const backendTarget = env.VITE_BACKEND_URL || "http://127.0.0.1:8001";
 
   return {
-  server: {
-    host: "::",
-    port: 8080,
-    proxy: {
-      // Proxy /slicer-api → slicer-service
-      "/slicer-api": {
-        target: "http://127.0.0.1:8002",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/slicer-api/, ""),
-      },
-      // Proxy /pricing-api → pricing-engine on 8004
-      "/pricing-api": {
-        target: "http://127.0.0.1:8004",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/pricing-api/, ""),
-      },
-      // Proxy /dfm-api → the DFM engine on 8006 (also serves the public
-      // /dfm-check tool's direct calls in dfmCheckerApi.ts). Requires a
-      // FracktalWorks/DFM-Engine checkout running locally on this port, or
-      // set VITE_DFM_API to bypass this proxy entirely (see .env.example).
-      "/dfm-api": {
-        target: "http://127.0.0.1:8006",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/dfm-api/, ""),
-      },
-      // Proxy /api → FastAPI backend. Defaults to 8001 (unset VITE_BACKEND_URL
-      // matches lib/api.ts's own fallback), but follows .env like every other
-      // backend-URL reference in this app once set.
-      "/api": {
-        target: backendTarget,
-        changeOrigin: true,
+    server: {
+      host: "::",
+      port: 8080,
+      proxy: {
+        // Proxy /slicer-api → slicer-service
+        "/slicer-api": {
+          target: "http://127.0.0.1:8002",
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/slicer-api/, ""),
+        },
+        // Proxy /pricing-api → pricing-engine on 8004
+        "/pricing-api": {
+          target: "http://127.0.0.1:8004",
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/pricing-api/, ""),
+        },
+        // Proxy /dfm-api → the DFM engine on 8006 (also serves the public
+        // /dfm-check tool's direct calls in dfmCheckerApi.ts). Requires a
+        // FracktalWorks/DFM-Engine checkout running locally on this port, or
+        // set VITE_DFM_API to bypass this proxy entirely (see .env.example).
+        "/dfm-api": {
+          target: "http://127.0.0.1:8006",
+          changeOrigin: true,
+          rewrite: (path) => path.replace(/^\/dfm-api/, ""),
+        },
+        // Proxy /api → FastAPI backend. Defaults to 8001 (unset VITE_BACKEND_URL
+        // matches lib/api.ts's own fallback), but follows .env like every other
+        // backend-URL reference in this app once set.
+        "/api": {
+          target: backendTarget,
+          changeOrigin: true,
+        },
       },
     },
-  },
-  plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),
-  resolve: {
-    alias: {
-      "@": path.resolve(__dirname, "./src"),
+    plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),
+    resolve: {
+      alias: {
+        "@": path.resolve(__dirname, "./src"),
+      },
     },
-  },
   };
 });
 

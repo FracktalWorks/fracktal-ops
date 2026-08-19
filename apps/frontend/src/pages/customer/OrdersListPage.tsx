@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useAuthStore } from '@/store/authStore';
+import { useCustomerAuthStore } from '@/store/authStore';
 import { getAuthHeaders } from '@/lib/api';
 import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 
@@ -59,7 +59,7 @@ interface Order {
 
 export default function OrdersListPage() {
   const navigate = useNavigate();
-  const { user } = useAuthStore();
+  const { user } = useCustomerAuthStore();
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

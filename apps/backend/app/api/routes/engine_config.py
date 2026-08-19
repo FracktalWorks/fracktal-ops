@@ -3,7 +3,9 @@ engine_config.py — Admin CRUD over the Pricing Engine V2 config tables
 ========================================================================
 EngineSetting / ProcessParameter / DfmRule / PostProcessingCharge.
 
-All reads and writes require the admin role (these are internal economics).
+All reads and writes require internal or admin role (opened to internal
+2026-08-12 at the founder's request — staff quoting/reviewing orders need
+to see and adjust what's actually driving a price, not just admin).
 Every write validates against the row's min/max range (when present) and
 invalidates the backend config cache so the next quote uses the new value.
 """
@@ -15,7 +17,6 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
-from app.services.pricing_engine import calculate_price
 from app.services.pricing_engine import calculate_price
 from prisma.enums import ProcessFamily
 from prisma.types import (
@@ -29,7 +30,7 @@ from prisma.types import (
     PostProcessingChargeCreateInput,
 )
 
-router = APIRouter(dependencies=[Depends(require_role(["admin"]))])
+router = APIRouter(dependencies=[Depends(require_role(["internal", "admin"]))])
 
 
 # ── Audit trail ──────────────────────────────────────────────────────────────
@@ -170,7 +171,7 @@ async def list_settings():
 
 
 @router.patch("/settings/{key}")
-async def update_setting(key: str, body: ValueUpdate, current_user: dict = Depends(require_role(["admin"]))):
+async def update_setting(key: str, body: ValueUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     row = await db.enginesetting.find_unique(where={"key": key})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown setting '{key}'")
@@ -212,7 +213,7 @@ async def _assert_no_duplicate_parameter(process_family: Optional[ProcessFamily]
 
 
 @router.post("/process-parameters", status_code=status.HTTP_201_CREATED)
-async def create_process_parameter(body: ProcessParameterCreate, current_user: dict = Depends(require_role(["admin"]))):
+async def create_process_parameter(body: ProcessParameterCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     family = await _resolve_process_family(body.processId, body.processFamily)
     _require_finite(body.value, body.key)
     if body.minValue is not None:
@@ -231,7 +232,7 @@ async def create_process_parameter(body: ProcessParameterCreate, current_user: d
 
 
 @router.patch("/process-parameters/{param_id}")
-async def update_process_parameter(param_id: str, body: ValueUpdate, current_user: dict = Depends(require_role(["admin"]))):
+async def update_process_parameter(param_id: str, body: ValueUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     row = await db.processparameter.find_unique(where={"id": param_id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter not found")
@@ -272,7 +273,7 @@ async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], pro
 
 
 @router.post("/dfm-rules", status_code=status.HTTP_201_CREATED)
-async def create_dfm_rule(body: DfmRuleCreate, current_user: dict = Depends(require_role(["admin"]))):
+async def create_dfm_rule(body: DfmRuleCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     if body.action not in _VALID_ACTIONS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"action must be one of {sorted(_VALID_ACTIONS)}")
     if body.severity not in _VALID_SEVERITIES:
@@ -303,7 +304,7 @@ async def create_dfm_rule(body: DfmRuleCreate, current_user: dict = Depends(requ
 
 
 @router.patch("/dfm-rules/{rule_id}")
-async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate, current_user: dict = Depends(require_role(["admin"]))):
+async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     row = await db.dfmrule.find_unique(where={"id": rule_id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Rule not found")
@@ -318,14 +319,13 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate, current_user: dict 
         _require_finite(data["threshold"], "threshold")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
-    import typing
     if "materialId" in data:
         if data["materialId"]:
             material = await db.material.find_unique(where={"id": data["materialId"]})
             if not material:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{data['materialId']}'")
         await _assert_no_duplicate_rule(row.processFamily, row.processId, row.check, data["materialId"], exclude_id=rule_id)
-    updated = await db.dfmrule.update(where={"id": rule_id}, data=typing.cast(typing.Any, data), include={"material": True})
+    updated = await db.dfmrule.update(where={"id": rule_id}, data=cast(Any, data), include={"material": True})
     engine_config.invalidate()
     await _write_audit(current_user.get("id"), "update", [
         {"scope": "DfmRule", "key": f"{row.processFamily}.{row.check}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
@@ -348,7 +348,7 @@ _VALID_CHARGE_TYPES = {"flat", "per_seam", "per_cm2", "per_hour"}
 
 
 @router.post("/charges", status_code=status.HTTP_201_CREATED)
-async def create_charge(body: ChargeCreate, current_user: dict = Depends(require_role(["admin"]))):
+async def create_charge(body: ChargeCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     if body.trigger not in _VALID_TRIGGERS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"trigger must be one of {sorted(_VALID_TRIGGERS)}")
     if body.chargeType not in _VALID_CHARGE_TYPES:
@@ -369,7 +369,7 @@ async def create_charge(body: ChargeCreate, current_user: dict = Depends(require
 
 
 @router.patch("/charges/{charge_id}")
-async def update_charge(charge_id: str, body: ChargeUpdate, current_user: dict = Depends(require_role(["admin"]))):
+async def update_charge(charge_id: str, body: ChargeUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     row = await db.postprocessingcharge.find_unique(where={"id": charge_id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Charge not found")
@@ -380,8 +380,7 @@ async def update_charge(charge_id: str, body: ChargeUpdate, current_user: dict =
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "amount must be >= 0")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
-    import typing
-    updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=typing.cast(typing.Any, data))
+    updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=cast(Any, data))
     engine_config.invalidate()
     await _write_audit(current_user.get("id"), "update", [
         {"scope": "PostProcessingCharge", "key": f"{row.name}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
@@ -408,7 +407,7 @@ async def list_machine_materials():
     return {"machineMaterials": [r.model_dump() for r in rows]}
 
 @router.post("/machine-materials", status_code=status.HTTP_201_CREATED)
-async def create_machine_material(body: MachineMaterialCreate, current_user: dict = Depends(require_role(["admin"]))):
+async def create_machine_material(body: MachineMaterialCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     existing = await db.machinematerial.find_first(where={"machineId": body.machineId, "materialId": body.materialId})
     if existing:
         raise HTTPException(status.HTTP_409_CONFLICT, "Mapping already exists for this machine and material.")
@@ -421,7 +420,7 @@ async def create_machine_material(body: MachineMaterialCreate, current_user: dic
     return {"machineMaterial": created.model_dump()}
 
 @router.patch("/machine-materials/{id}")
-async def update_machine_material(id: str, body: MachineMaterialUpdate, current_user: dict = Depends(require_role(["admin"]))):
+async def update_machine_material(id: str, body: MachineMaterialUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     row = await db.machinematerial.find_unique(where={"id": id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
@@ -439,7 +438,7 @@ async def update_machine_material(id: str, body: MachineMaterialUpdate, current_
     return {"machineMaterial": updated.model_dump()}
 
 @router.delete("/machine-materials/{id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_machine_material(id: str, current_user: dict = Depends(require_role(["admin"]))):
+async def delete_machine_material(id: str, current_user: dict = Depends(require_role(["internal", "admin"]))):
     row = await db.machinematerial.find_unique(where={"id": id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
@@ -486,7 +485,7 @@ async def list_parameter_sets(processId: Optional[str] = None):
 
 
 @router.post("/parameter-sets", status_code=status.HTTP_201_CREATED)
-async def create_parameter_set(body: ParameterSetCreate, current_user: dict = Depends(require_role(["admin"]))):
+async def create_parameter_set(body: ParameterSetCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     process = await db.process.find_unique(where={"id": body.processId})
     if not process:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown process '{body.processId}'")
@@ -509,7 +508,7 @@ async def create_parameter_set(body: ParameterSetCreate, current_user: dict = De
 
 
 @router.patch("/parameter-sets/{param_set_id}")
-async def update_parameter_set(param_set_id: str, body: ParameterSetUpdate, current_user: dict = Depends(require_role(["admin"]))):
+async def update_parameter_set(param_set_id: str, body: ParameterSetUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     row = await db.parameterset.find_unique(where={"id": param_set_id}, include={"process": True})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found")
@@ -523,6 +522,8 @@ async def update_parameter_set(param_set_id: str, body: ParameterSetUpdate, curr
     if "multiplier" in data:
         _require_finite(data["multiplier"], "multiplier")
     updated = await db.parameterset.update(where={"id": param_set_id}, data=cast(Any, data), include={"process": True})
+    if not updated:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found during update")
     engine_config.invalidate()
     process_name = row.process.name if row.process else row.processId
     await _write_audit(current_user.get("id"), "update", [
@@ -533,7 +534,7 @@ async def update_parameter_set(param_set_id: str, body: ParameterSetUpdate, curr
 
 
 @router.delete("/parameter-sets/{param_set_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_parameter_set(param_set_id: str, current_user: dict = Depends(require_role(["admin"]))):
+async def delete_parameter_set(param_set_id: str, current_user: dict = Depends(require_role(["internal", "admin"]))):
     row = await db.parameterset.find_unique(where={"id": param_set_id}, include={"process": True})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found")
@@ -616,7 +617,6 @@ async def backtest_price(body: BacktestRequest):
         "isManifold": file_data.isManifold if (file_data and file_data.isManifold) else False
     }
 
-
     slicer = {
         "printTimeSeconds": matched_qli.printTimeSeconds or 0.0,
         "filamentGrams": matched_qli.filamentGrams or 0.0,
@@ -681,3 +681,60 @@ async def backtest_price(body: BacktestRequest):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to backtest price: {str(e)}",
         )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/admin/engine/slice-cache/metrics — Slice Cache Telemetry
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/slice-cache/metrics")
+async def get_slice_cache_metrics():
+    """
+    Computes and returns telemetry metrics for the SliceCache.
+    """
+    try:
+        # Total cached items (number of records)
+        cached_count = await db.slicecache.count()
+        
+        # Calculate sum of hit counts using raw SQL
+        sum_result = await db.query_raw('SELECT COALESCE(SUM("hitCount"), 0) as total_hits FROM "slice_cache";')
+        total_hits = int(sum_result[0]["total_hits"]) if sum_result else 0
+        
+        # Misses are exactly equal to the number of records (each record represents a miss)
+        total_misses = cached_count
+        
+        total_requests = total_hits + total_misses
+        hit_rate = (total_hits / total_requests * 100.0) if total_requests > 0 else 0.0
+        
+        # Get the top 5 most frequently hit cache entries
+        top_hits = await db.slicecache.find_many(
+            order={"hitCount": "desc"},
+            take=5
+        )
+        
+        # Map top hits to clean response
+        top_entries = []
+        for entry in top_hits:
+            top_entries.append({
+                "id": entry.id,
+                "fileHash": entry.fileHash,
+                "hitCount": entry.hitCount,
+                "lastAccessedAt": entry.lastAccessedAt,
+                "createdAt": entry.createdAt,
+                "config": entry.configJson
+            })
+            
+        return {
+            "cachedCount": cached_count,
+            "totalHits": total_hits,
+            "totalMisses": total_misses,
+            "totalRequests": total_requests,
+            "hitRatePercent": round(hit_rate, 2),
+            "topEntries": top_entries
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch slice cache metrics: {str(e)}",
+        )
+

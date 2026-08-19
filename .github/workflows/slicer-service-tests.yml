@@ -1,0 +1,43 @@
+name: Slicer-service tests
+
+on:
+  pull_request:
+    paths:
+      - 'apps/slicer-service/**'
+      - '.github/workflows/slicer-service-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/slicer-service/**'
+      - '.github/workflows/slicer-service-tests.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/slicer-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: latest
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # All 6 suites are pure/local — geometry math, CLI-command
+      # generation, and profile resolution against the vendored files
+      # already in the repo. None invokes the real CuraEngine binary
+      # (which isn't built in this job), so no bin/ setup is needed here.
+      - name: Run test suites
+        run: >
+          uv run python -m unittest
+          test_cura_command.py
+          test_def_json_resolver.py
+          test_extruders.py
+          test_geometry.py
+          test_nozzle_selector.py
+          test_profiles.py

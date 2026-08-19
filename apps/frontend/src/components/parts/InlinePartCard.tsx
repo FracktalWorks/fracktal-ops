@@ -84,7 +84,6 @@ export interface InlinePartCardProps {
   precisionOptionId?: string | null;
   precisionOptions?: PrecisionOption[];
   quantity: number;
-  /** Undefined/true = supports on (default); false = customer turned them off. */
   supportEnabled?: boolean;
 
   // Process / application (from store)
@@ -708,19 +707,6 @@ export function InlinePartCard({
           rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
           rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
           rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-          // Re-enabled 2026-08-10 (was force-disabled 2026-08-08 after a
-          // real crash — see CRIT-12 in docs/TEAM-TASKS.md). Root cause:
-          // support_z_seam_away_from_model has a real default_value in
-          // the source .def.json, but CuraEngine's headless support-mesh
-          // resolution couldn't retrieve it from the flattened file alone
-          // once support generation actually ran on real overhang
-          // geometry. Fixed in cura_command.py with an explicit -s
-          // override (both global and per-extruder scope — the
-          // dual-extruder Twin Dragon 600 needed the latter specifically).
-          // Verified live across all 3 real machines, 6 material/infill
-          // combinations, before re-enabling here. Real customer-facing
-          // toggle added below (Density step) — was hardcoded true with
-          // no UI control until now.
           supportEnabled,
           // Was missing from this call entirely — the customer's selected
           // color never reached the QuoteLineItem/OrderItem the internal
@@ -730,21 +716,7 @@ export function InlinePartCard({
         },
         dfmMeasurements: localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
-          // dfm_policy.py's "thin_wall" rule is a BELOW-threshold check —
-          // it violates when the measurement is LESS than the seeded
-          // threshold (0.4, a minimum wall thickness in mm), the same
-          // convention as apps/dfm's own DFM_THIN_WALL_LIMIT_MM. Sending
-          // thin_wall_percentage (a 0-100 measurement of HOW MUCH of the
-          // part is thin) here inverted the check for realistic values —
-          // a defect-free part (0% thin walls) numerically satisfies
-          // "0 < 0.4" and gets falsely flagged, while a part with a real
-          // problem (e.g. 15% thin) reads as "15 < 0.4" = false and never
-          // gets flagged at all. Found live 2026-08-08 testing the
-          // /calculate flow end-to-end: a defect-free 10mm test cube came
-          // back with dfmVerdict "warn" on thin_wall. Fallback is a large
-          // "safe" thickness (999mm), not 0, so a missing measurement
-          // doesn't itself read as critically thin.
-          thin_wall: localDfm.thin_wall?.min_wall_thickness_mm ?? 999,
+          thin_wall: localDfm.thin_wall?.thin_wall_percentage ?? 0,
           manifold: localDfm.manifold?.is_manifold ?? true,
           support_burn: 0,
           oversize: false,
@@ -1404,9 +1376,7 @@ export function InlinePartCard({
                                 />
                               </div>
                             )}
-                            {/* Real toggle — supportEnabled was hardcoded
-                                true with no UI control until now (see the
-                                Calculate handler's comment above). */}
+                            {/* Toggle for Support Material */}
                             <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/40 select-none">
                               <div className="flex flex-col">
                                 <span className="text-[11px] font-semibold text-foreground">Support Structures</span>
@@ -1737,8 +1707,8 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {/* DFM<30 warning — Confirm is disabled, Get Help is the live CTA */}
-              {isDfmFail && (
+              {/* DFM Verdict Banners */}
+              {isDfmFail && !calcResult && (
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
                   <p className="text-xs text-red-400">
@@ -1747,16 +1717,81 @@ export function InlinePartCard({
                 </div>
               )}
 
+              {calcResult && (
+                <>
+                  {/* Block Banner */}
+                  {(calcResult.dfmVerdict === 'block' || isDfmFail) && (
+                    <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-red-400 flex-1">
+                        <p className="font-semibold">DFM Auto-Quote Blocked</p>
+                        <p>This design violates manufacturing rules and cannot be auto-quoted.</p>
+                        {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'block').map((v, idx) => (
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' violated (action: block)</p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Consult Banner */}
+                  {calcResult.dfmVerdict === 'consult' && !isDfmFail && (
+                    <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
+                      <HelpCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-400 flex-1">
+                        <p className="font-semibold">Manual Review Required</p>
+                        <p>This design requires manual consulting. Please use <span className="font-semibold">Get Help</span> to submit for review.</p>
+                        {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'consult').map((v, idx) => (
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' (action: consult)</p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Warn / Surcharge Banner */}
+                  {(calcResult.dfmVerdict === 'warn' || calcResult.dfmVerdict === 'surcharge') && !isDfmFail && (
+                    <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-400 flex-1">
+                        <p className="font-semibold">DFM Warnings Present</p>
+                        <p>This design has minor issues but can be printed.</p>
+                        {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'warn' || v.action === 'surcharge').map((v, idx) => (
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' warning triggered{v.action === 'surcharge' ? ' (surcharge applied)' : ''}</p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Split-Plan Notice for Oversized Parts */}
+                  {calcResult.fitReport?.some(v => v.check === 'oversize') && (
+                    <div className="px-4 py-2 bg-blue-500/10 border-t border-blue-500/20 flex items-start gap-2">
+                      <Layers className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-blue-400 flex-1">
+                        <p className="font-semibold">Oversized Part (Split-Plan)</p>
+                        <p>This part exceeds the selected machine's build volume. It will be printed in multiple sections and joined (joining included).</p>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
               {/* Action buttons */}
               <div className="grid grid-cols-2 border-t border-border">
                 {/* Confirm */}
                 <button
                   onClick={onPlaceOrder}
-                  disabled={!calcResult || isDfmFail}
-                  title={isDfmFail ? `DFM score ${dfmScore}/100 is below the 30-point auto-quote threshold — use Get Help instead` : undefined}
+                  disabled={!calcResult || isDfmFail || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
+                  title={
+                    isDfmFail
+                      ? `DFM score ${dfmScore}/100 is below the 30-point auto-quote threshold — use Get Help instead`
+                      : calcResult?.dfmVerdict === 'block'
+                        ? 'DFM auto-quote blocked — please check warnings or use Get Help'
+                        : calcResult?.dfmVerdict === 'consult'
+                          ? 'DFM requires manual review — use Get Help'
+                          : undefined
+                  }
                   className={cn(
                     'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                    calcResult && !isDfmFail
+                    calcResult && !isDfmFail && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                       : 'bg-secondary text-muted-foreground cursor-not-allowed'
                   )}

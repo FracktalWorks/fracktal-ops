@@ -13,7 +13,7 @@ package manager.
 | App | Stack | Package manager | Run | Test |
 |---|---|---|---|---|
 | `apps/frontend` | React 18 + TS, Vite, Zustand, R3F | npm | `npm run dev` (in `apps/frontend`) | `npm test` (Vitest unit tests) · `npm run test:e2e` (Playwright E2E smoke tests) · `npx tsc -b` (type-check) |
-| `apps/backend` | FastAPI, Prisma (async) → Postgres, JWT auth | `uv` | `uv run uvicorn main:app --reload --port 8001` | `uv run python -m unittest test_routes_integration.py test_pricing_engine.py test_dfm_policy.py test_dfm_adapter.py test_slicer_cache.py` (84 tests) |
+| `apps/backend` | FastAPI, Prisma (async) → Postgres, JWT auth | `uv` | `uv run uvicorn main:app --reload --port 8001` | `uv run python -m unittest test_routes_integration.py test_pricing_engine.py test_dfm_policy.py test_dfm_adapter.py test_slicer_cache.py test_payments.py` (98 tests) |
 | `apps/slicer-service` | FastAPI wrapper around vendored CuraEngine binary | `uv` | `uv run uvicorn main:app --port 8002` (needs `bin/` unpacked, see Dockerfile) | `uv run python -m unittest test_geometry.py` |
 | `apps/dfm` (submodule) | FastAPI, trimesh geometry checks | `uv` | `uv run uvicorn main:app --port 8006` (from inside `apps/dfm`) | `uv run python -m unittest test_dfm.py` (58 tests) |
 
@@ -57,7 +57,8 @@ repo — `fracktal-ops` only pins a commit SHA, it doesn't own the code.
 - `apps/backend`/`apps/frontend` only hold the consumer-side integration
   (`apps/backend/app/services/dfm_*.py`, `routes/dfm.py`) and env vars
   pointing at wherever it's deployed (`DFM_SERVICE_URL` for backend,
-`VITE_DFM_API` for frontend — see `docs/RAILWAY-DEPLOY.md`).
+`VITE_DFM_API` for frontend — see `docs/RENDER-DEPLOY.md`/
+`docs/CLOUDFLARE-PAGES-DEPLOY.md`).
 
 Never `rtk` a `uv run` command — rtk is a standalone binary, not a uv-managed
 tool; the hook already guards this but don't hand-type `rtk uv ...` either.

@@ -71,7 +71,7 @@ async def get_infill_options():
 # POST  /  — Create a new infill option
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def create_infill_option(body: InfillCreate):
     """
     Create a new infill option.
@@ -108,7 +108,7 @@ async def create_infill_option(body: InfillCreate):
 # PATCH  /{infill_id}  — Partially update an infill option
 # ──────────────────────────────────────────────
 
-@router.patch("/{infill_id}", dependencies=[Depends(require_role(["admin"]))])
+@router.patch("/{infill_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def update_infill_option(infill_id: str, body: InfillUpdate):
     """
     Partially update an existing infill option.
@@ -159,7 +159,7 @@ async def update_infill_option(infill_id: str, body: InfillUpdate):
 # DELETE  /{infill_id}  — Delete an infill option
 # ──────────────────────────────────────────────
 
-@router.delete("/{infill_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
+@router.delete("/{infill_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def delete_infill_option(infill_id: str):
     """Delete an infill option by its UUID."""
     try:

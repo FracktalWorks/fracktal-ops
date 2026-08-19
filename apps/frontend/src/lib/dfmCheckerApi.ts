@@ -174,7 +174,7 @@ export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
 
   const response = await dfmClient.post<DFMReport>('/analyze', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
-    timeout: 120_000, // upload cap doubled to 100MB — give large/complex meshes more room
+    timeout: 120_000, // generous margin for large/complex meshes up to the 50MB cap
   });
   return response.data;
 };

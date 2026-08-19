@@ -29,6 +29,18 @@ class MachineCreate(BaseModel):
     # be linked to a process of a different technology.
     processId: str
     isAvailable: bool = True
+    # Links this row to a real apps/slicer-service printer definition id
+    # ("julia_250" / "volterra_300_alf" / "twin_dragon_600"). Was on the
+    # schema since H2 but had no create/update path anywhere — pricing.py's
+    # resolved_machine already reads it correctly (both the explicit-
+    # machineId and auto-select paths), it just had nothing to read: no
+    # admin field ever wrote it, so every machine silently fell back to
+    # julia_250's real printer definition regardless of which one was
+    # actually selected. See docs/TEAM-TASKS.md's 2026-08-14 entry.
+    slicerPrinterId: Optional[str] = None
+    qualityDirName: Optional[str] = None
+    heatedChamber: bool = False
+    maxNozzleTempC: Optional[float] = None
 
 
 class MachineUpdate(BaseModel):
@@ -42,6 +54,10 @@ class MachineUpdate(BaseModel):
     family: Optional[ProcessFamily] = None
     processId: Optional[str] = None
     isAvailable: Optional[bool] = None
+    slicerPrinterId: Optional[str] = None
+    qualityDirName: Optional[str] = None
+    heatedChamber: Optional[bool] = None
+    maxNozzleTempC: Optional[float] = None
 
 
 async def _validate_process(process_id: str, family: ProcessFamily) -> None:
@@ -85,7 +101,7 @@ async def get_machines():
 # POST  /  — Create a new machine
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def create_machine(body: MachineCreate):
     """Create a new machine record."""
     await _validate_process(body.processId, body.family)
@@ -102,6 +118,10 @@ async def create_machine(body: MachineCreate):
                 "family": body.family,
                 "processId": body.processId,
                 "isAvailable": body.isAvailable,
+                "slicerPrinterId": body.slicerPrinterId,
+                "qualityDirName": body.qualityDirName,
+                "heatedChamber": body.heatedChamber,
+                "maxNozzleTempC": body.maxNozzleTempC,
             }
         )
         return {"message": "Machine created successfully", "machine": machine}
@@ -118,7 +138,7 @@ async def create_machine(body: MachineCreate):
 # PATCH  /{machine_id}  — Update a machine
 # ──────────────────────────────────────────────
 
-@router.patch("/{machine_id}", dependencies=[Depends(require_role(["admin"]))])
+@router.patch("/{machine_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def update_machine(machine_id: str, body: MachineUpdate):
     """Partially update an existing machine."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
@@ -161,7 +181,7 @@ async def update_machine(machine_id: str, body: MachineUpdate):
 # DELETE  /{machine_id}  — Delete a machine
 # ──────────────────────────────────────────────
 
-@router.delete("/{machine_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["admin"]))])
+@router.delete("/{machine_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def delete_machine(machine_id: str):
     """Delete a machine by its UUID."""
     try:

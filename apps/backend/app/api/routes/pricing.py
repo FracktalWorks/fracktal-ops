@@ -1,6 +1,6 @@
 import os
 import httpx
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.api.core.supabase import supabase
@@ -8,10 +8,11 @@ from app.services.pricing_engine import calculate_price
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
-from app.api.routes.auth import get_current_user_optional
 from prisma.enums import ProcessFamily
 from prisma.types import QuoteLineItemCreateInput
-from typing import Optional, cast
+from typing import Any, Optional, cast
+from app.api.routes.auth import get_current_user_optional
+
 
 router = APIRouter()
 
@@ -62,13 +63,7 @@ class JobConfig(BaseModel):
     rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
     rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
     supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
-    # Was entirely absent from this contract -- the customer's selected
-    # color never reached /pricing/calculate at all, so the QuoteLineItem
-    # (and everything downstream: OrderItem, the internal order view) always
-    # got a hardcoded None regardless of what was actually picked. Found
-    # live via issue #132 (color mismatch between what the customer
-    # confirmed and what internal saw after ordering).
-    color: Optional[str] = Field(default=None, description="Selected color")
+    color: Optional[str] = Field(default=None, description="Color name or hex code")
 
 
 class DfmMeasurements(BaseModel):
@@ -77,9 +72,9 @@ class DfmMeasurements(BaseModel):
     manifold: bool = True
     support_burn: float = 0.0
     oversize: bool = False
-    trapped_volume: Optional[float] = 0.0
-    powder_escape: Optional[float] = 999.0
-    clearance: Optional[float] = 999.0
+    trapped_volume: float = 0.0
+    powder_escape: float = 9999.0
+    clearance: float = 9999.0
 
 
 class PriceRequest(BaseModel):
@@ -144,8 +139,14 @@ class PriceResponse(BaseModel):
     # produces a part is shop-floor/operational detail, not something a
     # customer needs or should see; internal/admin still gets it, e.g. when
     # re-running a quote in the internal builder.
+    # Re-declared 2026-08-17 -- was dropped from this model while the code
+    # below kept setting it, so response_model=PriceResponse (Pydantic's
+    # default "strip unknown fields" behavior) silently discarded it from
+    # every real response with no error anywhere.
     resolvedMachine: Optional[dict] = None
 
+
+# ── Endpoints ──────────────────────────────────────────────────────────────
 
 def _is_staff_caller(current_user: Optional[dict]) -> bool:
     """True only for an authenticated internal/admin caller. Anonymous
@@ -154,8 +155,6 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     to be logged in as an ordinary customer."""
     return bool(current_user) and current_user.get("role") in ("internal", "admin")
 
-
-# ── Endpoints ──────────────────────────────────────────────────────────────
 
 @router.post("/calculate", response_model=PriceResponse)
 async def calculate_price_endpoint(
@@ -205,7 +204,7 @@ async def calculate_price_endpoint(
     # description text, which used to silently default unrecognized
     # processes to FDM pricing with no error anywhere. A processId that
     # doesn't match any Process row is now a hard 400, not a guess.
-    resolved_process = None
+    resolved_process: Optional[dict[str, Any]] = None
     effective_family: ProcessFamily = ProcessFamily.fdm
     process_ref = request.config.processId
     if process_ref:
@@ -266,7 +265,7 @@ async def calculate_price_endpoint(
             f"Material '{match.name}' is a {match.family} material, not compatible with the {effective_family} process.",
         )
 
-    resolved_material = None
+    resolved_material: Optional[dict[str, Any]] = None
     if match:
         resolved_material = {
             "ratePerGram":        match.pricePerGram,
@@ -282,7 +281,7 @@ async def calculate_price_endpoint(
     # Resolve the machine so machine cost comes from the machine's own
     # economics (Machine.costPerHour per Julia variant), not a material-level
     # constant. Matches by DB id or (case-insensitive) name.
-    resolved_machine = None
+    resolved_machine: Optional[dict[str, Any]] = None
     machine_match = None
     machine_id = request.config.machineId
     if machine_id:
@@ -362,11 +361,21 @@ async def calculate_price_endpoint(
         # to the flat default rate exactly as before rather than blocking
         # the quote on missing data.
 
+    if resolved_machine and match:
+        override = await db.machinematerial.find_first(
+            where={
+                "machineId": resolved_machine["id"],
+                "materialId": match.id,
+            }
+        )
+        if override and override.isActive and override.costPerHourOverride is not None:
+            resolved_machine["costPerHour"] = override.costPerHourOverride
+
     # Resolve precision against the real DB PrecisionOption record (by UUID,
     # label, or keyword) instead of pricing_engine.py's own hardcoded
     # PRECISION_FACTORS fallback — an admin editing a precision's multiplier
     # in Admin previously had zero effect on the actual quote.
-    resolved_precision = None
+    resolved_precision: Optional[dict[str, Any]] = None
     precision_ref = request.config.precisionId
     if precision_ref:
         precisions = await db.precisionoption.find_many(where={"isActive": True})
@@ -391,7 +400,7 @@ async def calculate_price_endpoint(
         # process without one.
         if resolved_process and resolved_process.get("id"):
             param_sets = await db.parameterset.find_many(
-                where={"processId": resolved_process["id"], "isActive": True}
+                where={"processId": str(resolved_process["id"]), "isActive": True}
             )
             ps_match = next(
                 (p for p in param_sets if p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
@@ -430,6 +439,21 @@ async def calculate_price_endpoint(
         (resolved_material.get("slicerMaterialKey") if resolved_material else None)
         or (resolved_material["label"] if resolved_material else "PLA")
     )
+    # qualityType was never sent alongside layerHeight — slicer-service's
+    # main.py defaults it to "normal" (main.py:48), so every real quote
+    # got its correct numeric layer height (0.3/0.2/0.12mm from the DB
+    # PrecisionOption) but was internally validated/nozzle-selected as if
+    # it were always a "normal"-tier job, regardless of whether the
+    # customer picked Draft or High. Same 3-bucket mapping the frontend
+    # already uses (InlinePartCard/InternalQuoteBuilder) for consistency —
+    # "low" is nozzle_selector.py's canonical tier name (its _QUALITY_ALIAS
+    # also accepts "draft" as a synonym, but this avoids the extra hop).
+    resolved_layer_height = resolved_precision["layerHeightMm"] if resolved_precision else 0.2
+    resolved_quality_type = (
+        "high" if resolved_layer_height < 0.15
+        else "low" if resolved_layer_height > 0.25
+        else "normal"
+    )
     try:
         async with httpx.AsyncClient() as client:
             files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
@@ -437,7 +461,8 @@ async def calculate_price_endpoint(
                 "printerId": resolved_printer_id,
                 "materialKey": resolved_material_key,
                 "infillPercent": str(request.config.infillPercent),
-                "layerHeight": str(resolved_precision["layerHeightMm"] if resolved_precision else 0.2),
+                "layerHeight": str(resolved_layer_height),
+                "qualityType": resolved_quality_type,
                 # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
                 # main.py declares its Form params with that exact name
                 # (see AnalyzeParams in api.ts, which sends both names
@@ -457,8 +482,12 @@ async def calculate_price_endpoint(
             if slicer_response.status_code != 200:
                 raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {slicer_response.text}")
             slicer_result = slicer_response.json()
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {repr(e)}")
 
     # 3. Resolve custom DFM thresholds and Run DFM
     from app.services.dfm_engine import analyze_with_dfm_engine
@@ -473,18 +502,30 @@ async def calculate_price_endpoint(
     
     overhang_threshold = 45.0
     thin_wall_limit = 2.0
+    trapped_volume_limit = 1000.0
+    powder_escape_limit = 3.0
+    clearance_limit = 0.5
     for rule in resolved_rules:
         if rule["check"] == "overhang" and rule.get("threshold") is not None:
             overhang_threshold = rule["threshold"]
         elif rule["check"] == "thin_wall" and rule.get("threshold") is not None:
             thin_wall_limit = rule["threshold"]
+        elif rule["check"] == "trapped_volume" and rule.get("threshold") is not None:
+            trapped_volume_limit = rule["threshold"]
+        elif rule["check"] == "powder_escape" and rule.get("threshold") is not None:
+            powder_escape_limit = rule["threshold"]
+        elif rule["check"] == "clearance" and rule.get("threshold") is not None:
+            clearance_limit = rule["threshold"]
 
     dfm_error = None
     dfm_result = None
     try:
         dfm_result = await analyze_with_dfm_engine(
             content, uploaded_file.originalName, "application/octet-stream",
-            overhang_threshold, thin_wall_limit, False
+            overhang_threshold, thin_wall_limit, False,
+            trapped_volume_limit=trapped_volume_limit,
+            powder_escape_limit=powder_escape_limit,
+            clearance_limit=clearance_limit
         )
     except Exception as e:
         dfm_error = str(e)
@@ -511,13 +552,24 @@ async def calculate_price_endpoint(
         payload["resolvedPrecision"] = resolved_precision
     # DB-configured engine settings + process params (cached; falls back to
     # the engine's code defaults if config is empty/unavailable).
-    payload["resolvedConfig"] = db_config
+    payload["resolvedConfig"] = await engine_config.get_config()
 
     # DFM Rules integration
     dfm_charges = []
     dfm_verdict = None
     dfm_violations = []
     
+    # has_measurements gate restored 2026-08-17: this had narrowed to only
+    # `request.dfmMeasurements`, so a caller that never explicitly sends
+    # client-side measurements (InternalQuoteBuilder, the internal
+    # re-analyze flow, any future caller) got NO DFM policy evaluation at
+    # all, silently, even though this endpoint's own real server-side DFM
+    # engine call two blocks up (`dfm_result`) had already measured the
+    # part. Also restores merging dfm_result's real overhang/thin-wall/
+    # cavity/build-volume numbers into the measurements used for the
+    # policy check — client-sent values still win when both are present
+    # (a real client measurement is closer to what the customer actually
+    # saw), but real server data is no longer discarded outright.
     has_measurements = (request.dfmMeasurements is not None) or (dfm_result is not None)
     if has_measurements:
         manifold_val = True
@@ -528,7 +580,7 @@ async def calculate_price_endpoint(
         trapped_volume_val = 0.0
         powder_escape_val = 999.0
         clearance_val = 999.0
-        
+
         if request.dfmMeasurements:
             manifold_val = request.dfmMeasurements.manifold
             overhang_val = request.dfmMeasurements.overhang
@@ -541,7 +593,7 @@ async def calculate_price_endpoint(
                 powder_escape_val = request.dfmMeasurements.powder_escape
             if getattr(request.dfmMeasurements, "clearance", None) is not None:
                 clearance_val = request.dfmMeasurements.clearance
-        
+
         if dfm_result:
             if "manifold" in dfm_result:
                 manifold_val = dfm_result["manifold"].get("is_manifold", True)
@@ -556,28 +608,34 @@ async def calculate_price_endpoint(
                     powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
             if "build_volume" in dfm_result and dfm_result["build_volume"]:
                 oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
-        
+
         measurements_dict = {
             "overhang": overhang_val,
             "thin_wall": thin_wall_val,
-            "manifold": not manifold_val,
+            "manifold": not manifold_val,  # True means it violates the rule (is not manifold)
             "support_burn": support_burn_val,
             "oversize": oversize_val,
             "trapped_volume": trapped_volume_val,
             "powder_escape": powder_escape_val,
-            "clearance": clearance_val
+            "clearance": clearance_val,
         }
-        
+        process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
+        mat_id = match.id if match else None
+
         policy_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
         dfm_verdict = policy_result["verdict"]
         dfm_violations = policy_result["violations"]
-        
+
         if policy_result.get("chargeIds"):
             charges = await db.postprocessingcharge.find_many(
                 where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
             )
-            dfm_charges = [c.model_dump() for c in charges]
-            
+            dfm_charges = []
+            for c in charges:
+                c_dict = c.model_dump()
+                c_dict["label"] = c.name  # Map name to label for frontend compatibility
+                dfm_charges.append(c_dict)
+
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
     payload["fitReport"] = dfm_violations
@@ -593,9 +651,24 @@ async def calculate_price_endpoint(
     from datetime import datetime, timedelta
     from prisma import Json
     # 4. Save QuoteLineItem snapshot
+    # QuoteLineItem.calculatedPrice is the ONLY price field this model has --
+    # orders.py's create_order_from_quote_lines multiplies it directly by
+    # quantity for the real order total, and every internal quote view
+    # (InternalDashboard/InternalQuotesList/InternalQuoteDetail) displays it
+    # verbatim. It must be the price the customer was actually quoted.
+    # price_data["calculatedPrice"] is pricing_engine.py's PRE-minimum-floor
+    # value (calculated_unit, before max(calculated_unit, min_unit_price));
+    # price_data["unit_price"] is the real, floor-applied price already
+    # shown correctly on-screen during live configuration. Persisting the
+    # pre-floor value here meant the minimum_unit_price floor was enforced
+    # only for the on-screen number and silently dropped the moment a quote
+    # became a real order -- a customer's part priced below the floor
+    # (e.g. a tiny/quick print) would checkout at the un-floored price.
+    # Found live 2026-08-12 while verifying every EngineSetting actually
+    # affects a real price end-to-end, not assumed from the on-screen total.
     quote_data = {
-        "calculatedPrice": price_data["calculatedPrice"],
-        "calculatedPricePaise": price_data.get("calculated_price_paise"),
+        "calculatedPrice": price_data["unit_price"],
+        "calculatedPricePaise": price_data.get("unit_price_paise"),
         "taxAmount": price_data.get("taxAmount", 0.0),
         "taxAmountPaise": price_data.get("tax_amount_paise"),
         "shippingPrice": price_data["shipping_price"],
@@ -625,7 +698,7 @@ async def calculate_price_endpoint(
         "processId": str(resolved_process["id"]) if resolved_process else None,
         # machine_match is only set on an explicit machineId; an
         # auto-selected machine (the real customer-flow path) previously
-        # left this null even though a machine WAS chosen and priced —
+         # left this null even though a machine WAS chosen and priced —
         # the snapshot should reflect what actually determined the price.
         "machineId": machine_match.id if machine_match else (resolved_machine.get("id") if resolved_machine else None),
         "printTimeSeconds": int((slicer_result.get("slicer") or {}).get("printTimeSeconds", 0)),
@@ -672,5 +745,4 @@ async def calculate_price_endpoint(
         price_data["margin_price_paise"] = None
         price_data["marginPercent"] = None
         price_data["resolvedMachine"] = None
-
     return PriceResponse(**price_data)

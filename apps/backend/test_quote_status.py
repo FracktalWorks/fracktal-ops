@@ -11,9 +11,14 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         if not db.is_connected():
             await db.connect()
-        # create a test user and linked customer, then a quote_line_item owned by that customer
-        self.user = await db.user.create(data={"id": str(uuid.uuid4()), "email": f"test_{uuid.uuid4()}@example.com", "role": "customer", "name": "Test User"})
-        self.customer = await db.customer.create(data={"id": str(uuid.uuid4()), "email": f"test_{uuid.uuid4()}@example.com", "userId": self.user.id, "name": "Test Customer"})
+        # User and Customer are deliberately decoupled (no FK between
+        # them) -- ownership is matched by email at check time, so the
+        # owning User and Customer share an email here (deliberately
+        # differing only in case, to also exercise the case-insensitive
+        # match) rather than via a stored userId link.
+        shared_email = f"test_{uuid.uuid4()}@example.com"
+        self.user = await db.user.create(data={"id": str(uuid.uuid4()), "email": shared_email.upper(), "role": "customer", "name": "Test User"})
+        self.customer = await db.customer.create(data={"id": str(uuid.uuid4()), "email": shared_email, "name": "Test Customer"})
         self.quote_item = await db.quotelineitem.create(data={
             "id": str(uuid.uuid4()),
             "customer": {"connect": {"id": self.customer.id}},

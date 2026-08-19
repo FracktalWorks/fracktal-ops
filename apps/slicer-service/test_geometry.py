@@ -18,8 +18,8 @@ from unittest.mock import patch
 import trimesh
 
 from geometry import analyze_geometry, parse_print_statistics
-from materials import load_material, normalize_key, PLA_DEFAULT
-from slicer import slice_object
+from materials import load_material, normalize_key
+from slicer import slice_object, _rotate_stl
 
 
 class TestAnalyzeGeometry(unittest.TestCase):
@@ -316,13 +316,48 @@ class TestMaterialLoader(unittest.TestCase):
         # Loader should resolve the human-typed form too
         self.assertEqual(load_material("CF Nylon").density_g_cm3, 1.14)
 
-    def test_unknown_material_falls_back_to_pla_default(self):
-        m = load_material("unobtainium")
-        self.assertEqual(m.source, "default")
-        self.assertAlmostEqual(m.density_g_cm3, PLA_DEFAULT.density_g_cm3)
+    def test_unknown_material_raises(self):
+        """Unknown materials must error, not silently substitute PLA (2026-08-17
+        — silent fallback was the exact footgun flagged in the PR #136 review:
+        a customer's chosen material would silently mass/price as PLA)."""
+        with self.assertRaises(ValueError):
+            load_material("unobtainium")
 
     def test_none_key_returns_default(self):
         self.assertEqual(load_material(None).source, "default")
+
+    def test_real_fracktal_branded_files_win_over_generic(self):
+        """Regression test: content-only matching (no filename check) sent
+        petg/pc/hips/pva/bvoh to the generic file even though a real
+        Fracktal-branded file exists for each — their <material> XML tag
+        doesn't textually match the DB's own slicerMaterialKey (e.g.
+        cf-nylon's <material> reads "Carbon Fiber"), and several have no
+        <label> tag at all. Filename-stem matching must be checked before
+        falling back to XML-content matching."""
+        for key, expected_source in [
+            ("petg", "fracktal_petg_175.xml.fdm_material"),
+            ("pc", "fracktal_pc_175.xml.fdm_material"),
+            ("hips", "fracktal_hips_175.xml.fdm_material"),
+            ("pva", "fracktal_pva_175.xml.fdm_material"),
+            ("bvoh", "fracktal_bvoh_175.xml.fdm_material"),
+        ]:
+            with self.subTest(key=key):
+                self.assertEqual(load_material(key).source, expected_source)
+
+    def test_nylon_does_not_resolve_to_pellet_variant(self):
+        """Regression test: both fracktal_nylon_175 (standard 1.75mm
+        filament) and fracktal_nylon_pellet (large-format pellet extruder
+        stock) share the same <material>Nylon</material> XML tag —
+        content-only matching picked whichever the filesystem happened to
+        list, which was the pellet file. "nylon" must resolve to the
+        standard filament file."""
+        self.assertEqual(load_material("nylon").source, "fracktal_nylon_175.xml.fdm_material")
+
+    def test_full_canonical_key_still_resolves(self):
+        """slicer.py's own default materialKey is the full canonical stem
+        ("fracktal_pla_175"), not the short form ("pla") — both shapes
+        must resolve to the same file."""
+        self.assertEqual(load_material("fracktal_pla_175").source, "fracktal_pla_175.xml.fdm_material")
 
 
 class TestSliceObjectSettingScope(unittest.TestCase):
@@ -368,6 +403,89 @@ class TestSliceObjectSettingScope(unittest.TestCase):
         bed_temp_idx = cmd.index("material_bed_temperature=77.0") - 1
         first_e_idx = self._index(cmd, "-e")
         self.assertLess(bed_temp_idx, first_e_idx)
+
+
+class TestRotateStlRegrounding(unittest.TestCase):
+    """
+    Regression test for a real bug (2026-08-13): _rotate_stl() applied the
+    rotation but never re-grounded the mesh to the bed afterward. Rotating
+    about the mesh's original origin (not its footprint) routinely leaves
+    part or all of the mesh at Z<0 — invisible to CuraEngine, which slices
+    only geometry above the bed plane. Confirmed live on a real customer
+    file: DFM's own recommended orientation [0, 90, 0] put the whole mesh
+    at Z in [-10, 0], and CuraEngine "succeeded" (exit 0) with genuinely
+    empty output — 0 print time, 0 filament, 0 layers — silently, with no
+    error anywhere downstream. Reproduced on both our vendored engine and
+    Fracktory's own real 5.9.2 build, so this was never an engine quirk.
+    """
+
+    def test_rotation_that_would_dip_below_bed_gets_regrounded(self):
+        mesh = trimesh.creation.box(extents=[10.0, 34.46, 36.0])
+        mesh.apply_translation([-mesh.bounds[0][0], -mesh.bounds[0][1], -mesh.bounds[0][2]])
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+
+        try:
+            rotated_path = _rotate_stl(tmp, 0.0, 90.0, 0.0)
+            try:
+                rotated = trimesh.load(rotated_path)
+                min_z = rotated.bounds[0][2]
+                self.assertAlmostEqual(
+                    min_z, 0.0, places=6,
+                    msg="rotated mesh must be re-grounded to Z=0, not left below the bed",
+                )
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
+
+    def test_rotation_preserves_volume(self):
+        mesh = trimesh.creation.box(extents=[10.0, 34.46, 36.0])
+        mesh.apply_translation([-mesh.bounds[0][0], -mesh.bounds[0][1], -mesh.bounds[0][2]])
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+        original_volume = mesh.volume
+
+        try:
+            rotated_path = _rotate_stl(tmp, 0.0, 90.0, 0.0)
+            try:
+                rotated = trimesh.load(rotated_path)
+                self.assertAlmostEqual(rotated.volume, original_volume, places=3)
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
+
+    def test_rotation_that_would_go_negative_on_x_or_y_gets_regrounded(self):
+        """Regression test for a real bug found 2026-08-17: the original
+        fix above only re-grounded Z. fdmprinter.def.json's own
+        machine_center_is_zero defaults to false (the bed origin is a
+        corner, not its center), so the printable region requires X,Y >= 0
+        too -- the identical constraint the Z fix was written for. A pure
+        rx=90 rotation (no Y or Z component at all) reproduces the same
+        "exit 0, empty G-code" failure on the Y axis instead of Z, which
+        the Z-only fix left completely unguarded."""
+        mesh = trimesh.creation.box(extents=[10.0, 34.46, 36.0])
+        mesh.apply_translation([-mesh.bounds[0][0], -mesh.bounds[0][1], -mesh.bounds[0][2]])
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+
+        try:
+            rotated_path = _rotate_stl(tmp, 90.0, 0.0, 0.0)
+            try:
+                rotated = trimesh.load(rotated_path)
+                for axis, name in enumerate("XYZ"):
+                    self.assertGreaterEqual(
+                        rotated.bounds[0][axis], -1e-6,
+                        msg=f"rotated mesh must be re-grounded on {name}, not left negative",
+                    )
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
 
 
 if __name__ == "__main__":

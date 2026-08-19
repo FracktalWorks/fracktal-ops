@@ -1,4 +1,4 @@
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 import type { NavItem, NavSection } from '@/config/navigation';
 
 /**
@@ -7,7 +7,7 @@ import type { NavItem, NavSection } from '@/config/navigation';
  * drives nav visibility and any in-shell admin-only section gating.
  */
 export function usePermissions() {
-  const user = useAuthStore((state) => state.user);
+  const user = useStaffAuthStore((state) => state.user);
   const role = user?.role;
   const isAdmin = role === 'admin';
   const isInternal = role === 'internal' || isAdmin;

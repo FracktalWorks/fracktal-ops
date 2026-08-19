@@ -1,0 +1,12 @@
+-- Prevents two OrderItems from ever referencing the same QuoteLineItem.
+-- Closes the double-order race condition confirmed live during the
+-- 2026-08-18 QA sweep (docs/TEAM-TASKS.md): two concurrent
+-- PATCH .../status{"accepted"} calls on one QuoteLineItem both passed
+-- the application-level "already consumed" check (a read-then-branch
+-- with no lock) and each created a separate real Order billing the
+-- same part. Verified zero existing duplicate quoteLineId values in
+-- order_items before adding this constraint (safe, no data loss).
+-- Column is nullable (String? in schema.prisma) -- Postgres allows
+-- multiple NULLs under a unique constraint, so OrderItems that aren't
+-- tied to a QuoteLineItem are unaffected.
+ALTER TABLE "order_items" ADD CONSTRAINT "order_items_quoteLineId_key" UNIQUE ("quoteLineId");

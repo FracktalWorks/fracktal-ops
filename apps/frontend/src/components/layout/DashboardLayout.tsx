@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { navSections } from '@/config/navigation';
 import { BrandLogo } from '@/components/layout/BrandLogo';
@@ -22,7 +22,7 @@ export function DashboardLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
-  const { isAuthenticated, user, logout } = useAuthStore();
+  const { isAuthenticated, user, logout } = useStaffAuthStore();
   const { role, visibleNavSections } = usePermissions();
 
   const sections = visibleNavSections(navSections);
@@ -62,6 +62,7 @@ export function DashboardLayout() {
                 key={item.path}
                 to={item.path}
                 end={item.end}
+                title={item.description}
                 className={({ isActive }) =>
                   cn('nav-item group relative', isActive && 'nav-item-active', collapsed && 'justify-center px-2')
                 }

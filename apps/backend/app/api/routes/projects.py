@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
@@ -161,7 +161,16 @@ async def update_project(project_id: str, body: ProjectUpdate):
             ):
                 update_data["status"] = "needs_help"
 
-            async with db.tx() as transaction:
+            # max_wait raised from Prisma's 2s default -- the frontend now
+            # serializes overlapping PATCHes to the same project client-side
+            # (projectStore.ts's _inFlightPatches), but two different tabs/
+            # devices editing the same project concurrently can still queue
+            # here; 2s wasn't enough slack even for a single delete+create,
+            # surfacing as error P2028 "Unable to start a transaction in the
+            # given time" -> a raw 500. Found live 2026-08-19, reproduced
+            # directly against the real deploy (5 concurrent PATCHes to one
+            # project -> 3x P2028).
+            async with db.tx(max_wait=timedelta(seconds=10)) as transaction:
                 await transaction.projectitem.delete_many(where={"projectId": project_id})
                 if len(items_to_create) > 0:
                     update_data["items"] = {

@@ -35,7 +35,7 @@ import {
 
 const ACCEPTED_EXTENSIONS = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
-const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
+const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches Supabase's real bucket cap; see upload.py's matching constant
 // Matches InlinePartCard's own isDfmFail threshold (printability_score is
 // 0.0-1.0, scaled to the same 0-100 int used there and by projects.py's
 // DFM_LEAD_THRESHOLD) — kept in sync manually since there is no shared
@@ -320,7 +320,7 @@ export default function CustomerHomePage() {
       return { valid: false, error: `Invalid file type. Accepted: ${ACCEPTED_EXTENSIONS.join(', ')}` };
     }
     if (file.size > MAX_FILE_SIZE) {
-      return { valid: false, error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1024 / 1024}MB` };
+      return { valid: false, error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1000 / 1000}MB` };
     }
     return { valid: true };
   };
@@ -718,8 +718,8 @@ export default function CustomerHomePage() {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
       // Get logged-in user ID if available
-      const { useAuthStore } = await import('@/store/authStore');
-      const userId = useAuthStore.getState().user?.id || undefined;
+      const { useCustomerAuthStore } = await import('@/store/authStore');
+      const userId = useCustomerAuthStore.getState().user?.id || undefined;
 
       const store = useCustomerJobStore.getState();
       
@@ -1369,7 +1369,7 @@ export default function CustomerHomePage() {
                   <p className="text-[11px] sm:text-xs text-muted-foreground max-w-2xl mx-auto leading-relaxed font-sans mb-1">
                     Supported file formats: {ACCEPTED_EXTENSIONS.join(', ')}
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1024 / 1024}MB</p>
+                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1000 / 1000}MB</p>
                 </div>
 
                 <button

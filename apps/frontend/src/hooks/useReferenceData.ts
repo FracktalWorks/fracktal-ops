@@ -7,7 +7,7 @@ import {
   fetchPrecisionLevelsApi,
   fetchMachineMaterialsApi,
 } from '@/lib/api';
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
 import type { MachineOption, ProcessOption, MachineMaterial } from '@/types/internal';
 
@@ -130,7 +130,7 @@ export function usePrecisionOptionsQuery() {
 
 // ── Machine Materials Overrides Hook (Admin Only) ─────────────────────────
 export function useMachineMaterialsQuery() {
-  const user = useAuthStore((state) => state.user);
+  const user = useStaffAuthStore((state) => state.user);
   const isAdmin = user?.role === 'admin';
 
   return useQuery({

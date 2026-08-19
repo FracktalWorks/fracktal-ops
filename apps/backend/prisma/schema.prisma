@@ -296,19 +296,27 @@ model User {
   phone        String?
   company      String?
   role         UserRole  @default(user)
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  customer     Customer?
-  orders       Order[]
-  projects     Project[]
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  orders             Order[]
+  projects           Project[]
   engineConfigAudits EngineConfigAudit[]
 
   @@map("users")
 }
 
+// Deliberately decoupled from User -- no FK relation. Customer is a
+// business/billing record (name/address/phone for guest checkout and
+// invoicing); a logged-in User's ownership of a Customer-linked quote or
+// order is matched by email at authorization-check time instead (see
+// quotes.py's _assert_quote_owner and orders.py's
+// create_order_from_quote_lines), never via a stored relation. The old
+// Customer.userId FK existed but was never populated by any live write
+// path -- removed 2026-08-18 rather than fixed, since nothing legitimate
+// depended on the relation once the two real readers were reworked to
+// use email matching.
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
-  userId         String?         @unique @db.Uuid
   name           String
   email          String          @unique
   phone          String?
@@ -320,7 +328,6 @@ model Customer {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   orders         Order[]
-  user           User?           @relation(fields: [userId], references: [id])
   quoteLineItems QuoteLineItem[]
 
   @@map("customers")
@@ -402,6 +409,7 @@ model Order {
   items             OrderItem[]
   quoteLineItems    QuoteLineItem[]
   projectName       String?
+  payments          Payment[]
 
   @@map("orders")
 }
@@ -424,7 +432,7 @@ model OrderItem {
   precisionLabel    String?
   precisionOptionId String? @db.Uuid
   order             Order   @relation(fields: [orderId], references: [id])
-  quoteLineId       String? @db.Uuid
+  quoteLineId       String? @unique @db.Uuid
   quoteLine         QuoteLineItem? @relation(fields: [quoteLineId], references: [id])
 
   // Actuals capture (Task D1)
@@ -487,6 +495,7 @@ model QuoteLineItem {
   status           QuoteStatus @default(draft)
   statusUpdatedAt  DateTime?
   statusActorId    String?     @db.Uuid
+
   // Server-Authoritative snapshot fields
   geometryHash       String?
   slicerJson         Json?
@@ -525,6 +534,10 @@ enum OrderStatus {
   ready
   shipped
   delivered
+  pending_payment
+  paid
+  cancelled
+  refunded
 }
 
 enum DeliveryMethod {
@@ -672,6 +685,8 @@ model SliceCache {
   skirtTimeS        Float?
 
   createdAt DateTime @default(now())
+  hitCount  Int      @default(0)
+  lastAccessedAt DateTime @default(now()) @updatedAt
 
   @@map("slice_cache")
 }
@@ -690,10 +705,10 @@ model ParameterSet {
   id            String   @id @default(uuid()) @db.Uuid
   processId     String   @db.Uuid
   process       Process  @relation(fields: [processId], references: [id])
-  label         String // e.g. "Normal", "High", "Ultra"
+  label         String   // e.g., "Normal", "High", "Ultra"
   layerHeightMm Float
-  speedMmS      Float?
-  wallCount     Int
+  speedMmS      Float?   // print speed
+  wallCount     Int      // wall count
   multiplier    Float    @default(1.0)
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
@@ -709,14 +724,36 @@ model ParameterSet {
 // changes have no acting user); idempotencyKey lets a retried write from
 // the same client action de-dupe into one audit row instead of two.
 model EngineConfigAudit {
-  id             String   @id @default(uuid()) @db.Uuid
-  userId         String?  @db.Uuid
-  user           User?    @relation(fields: [userId], references: [id])
-  action         String // e.g. "apply" or "update"
-  reason         String?
-  changes        Json // [{scope, key, oldValue, newValue}, ...]
-  idempotencyKey String?  @unique @db.Uuid
-  createdAt      DateTime @default(now())
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String?   @db.Uuid
+  user           User?     @relation(fields: [userId], references: [id])
+  action         String    // e.g., "apply" or "update"
+  reason         String?   // e.g., "Q3 margin review"
+  changes        Json      // Array of change records: [{scope, key, oldValue, newValue}]
+  idempotencyKey String?   @unique @db.Uuid
+  createdAt      DateTime  @default(now())
 
   @@map("engine_config_audits")
+}
+
+model Payment {
+  id             String        @id @default(uuid()) @db.Uuid
+  orderId        String        @db.Uuid
+  order          Order         @relation(fields: [orderId], references: [id])
+  gateway        String        // e.g. "razorpay"
+  intentId       String        // gateway intent id / payment link id
+  eventId        String?       @unique // for webhook deduplication
+  amount         Int           // in paise (integer)
+  status         PaymentStatus
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@map("payments")
+}
+
+enum PaymentStatus {
+  pending
+  succeeded
+  failed
+  refunded
 }

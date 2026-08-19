@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { Gauge, Layers, Check, Loader2, Plus, X, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 import { useAdminStore } from '@/store/adminStore';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { ProcessOption } from '@/types/internal';
@@ -10,7 +10,7 @@ import type { ProcessOption } from '@/types/internal';
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 const engineApi = axios.create({ baseURL: `${API_BASE_URL}/admin/engine` });
 engineApi.interceptors.request.use((config) => {
-  const token = useAuthStore.getState().token;
+  const token = useStaffAuthStore.getState().token;
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });

@@ -3,14 +3,19 @@ import { persist } from 'zustand/middleware';
 import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
 import type { MachineOption, ProcessOption, MachineMaterial } from '@/types/internal';
 import axios from 'axios';
-import { useAuthStore } from '@/store/authStore';
+import { useStaffAuthStore } from '@/store/authStore';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
 
-// Create an axios instance that attaches auth headers
+// Create an axios instance that attaches auth headers. This instance is
+// used both for public reference-data reads (materials/machines/etc,
+// called from both portals, no auth required by the backend either way)
+// and admin CRUD writes (staff-only, only ever called from /dashboard/*
+// pages) -- always attaching the staff session's token is correct for
+// both cases.
 const adminApi = axios.create({ baseURL: API_BASE_URL });
 adminApi.interceptors.request.use((config) => {
-  const token = useAuthStore.getState().token;
+  const token = useStaffAuthStore.getState().token;
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -139,7 +144,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         companyEmail: 'quotes@fracktal.in',
         defaultTaxRate: 18,
         defaultMargin: 35,
-        maxFileSize: 100 * 1024 * 1024, // 100MB — display default only, see note below; not read by any real upload enforcement path
+        maxFileSize: 50 * 1000 * 1000, // 50MB (decimal) — display default only, see note below; not read by any real upload enforcement path
         maxFilesPerUpload: 50,
         quoteValidityDays: 30,
       },
@@ -327,6 +332,15 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             family: machine.family,
             processId: machine.processId,
             isAvailable: machine.isAvailable,
+            slicerPrinterId: machine.slicerPrinterId || undefined,
+            qualityDirName: machine.qualityDirName || undefined,
+            heatedChamber: machine.heatedChamber ?? false,
+            // `||` coerced an admin-entered 0 to undefined on create
+            // (found in review 2026-08-17) -- updateMachine forwards the
+            // value unmodified and the read path already uses `??`, so a
+            // legitimately-entered 0 survived an edit but silently
+            // vanished on the initial create, an input-dependent bug.
+            maxNozzleTempC: machine.maxNozzleTempC ?? undefined,
           });
         } catch (err) {
           console.error("Failed to add machine in backend:", err);
@@ -346,6 +360,10 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             family: updates.family,
             processId: updates.processId,
             isAvailable: updates.isAvailable,
+            slicerPrinterId: updates.slicerPrinterId,
+            qualityDirName: updates.qualityDirName,
+            heatedChamber: updates.heatedChamber,
+            maxNozzleTempC: updates.maxNozzleTempC,
           });
         } catch (err) {
           console.error("Failed to update machine in backend:", err);
@@ -521,6 +539,10 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               family: m.family || 'fdm',
               processId: m.processId,
               isAvailable: m.isAvailable ?? true,
+              slicerPrinterId: m.slicerPrinterId ?? undefined,
+              qualityDirName: m.qualityDirName ?? undefined,
+              heatedChamber: m.heatedChamber ?? false,
+              maxNozzleTempC: m.maxNozzleTempC ?? undefined,
             }));
             set({ machines: mapped });
           }
@@ -556,7 +578,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // who isn't a logged-in admin instead of sending a doomed request.
         // Found live 2026-08-10 (console noise, not a security gap — the
         // backend was already correctly rejecting it).
-        if (useAuthStore.getState().user?.role === 'admin') {
+        if (useStaffAuthStore.getState().user?.role === 'admin') {
           try {
             const res = await adminApi.get(`${API_BASE_URL}/admin/engine/machine-materials/`);
             if (res.data && Array.isArray(res.data.machineMaterials)) {
