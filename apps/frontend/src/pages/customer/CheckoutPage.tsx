@@ -432,6 +432,13 @@ export default function CheckoutPage() {
     navigate('/');
   };
 
+  // Client-side only -- catches obvious typos before a round trip, never
+  // trusted as the real check (the backend doesn't validate these formats
+  // today; that's a separate, server-side gap, not fixed here).
+  const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const PHONE_PATTERN = /^(?:\+91[\-\s]?)?[6-9]\d{9}$/; // Indian mobile: 10 digits, starts 6-9, optional +91
+  const PINCODE_PATTERN = /^[1-9][0-9]{5}$/; // Indian PIN code: 6 digits, can't start with 0
+
   const validateForm = (): boolean => {
     const newErrors: FormErrors = {};
 
@@ -441,10 +448,14 @@ export default function CheckoutPage() {
 
     if (!customer.email.trim()) {
       newErrors.email = 'Email is required';
+    } else if (!EMAIL_PATTERN.test(customer.email.trim())) {
+      newErrors.email = 'Enter a valid email address';
     }
 
     if (!customer.phone.trim()) {
       newErrors.phone = 'Phone number is required';
+    } else if (!PHONE_PATTERN.test(customer.phone.trim().replace(/[\s\-]/g, ''))) {
+      newErrors.phone = 'Enter a valid 10-digit mobile number';
     }
 
     if (delivery.method === 'courier') {
@@ -459,6 +470,8 @@ export default function CheckoutPage() {
       }
       if (!delivery.address?.postalCode.trim()) {
         newErrors.postalCode = 'PIN code is required';
+      } else if (!PINCODE_PATTERN.test(delivery.address.postalCode.trim())) {
+        newErrors.postalCode = 'Enter a valid 6-digit PIN code';
       }
     }
 
