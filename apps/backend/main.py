@@ -57,6 +57,7 @@ from app.api.routes import app_settings
 from app.api.routes import dfm
 from app.api.routes import slicer
 from app.api.routes import payments
+from app.api.routes import machine_materials
 
 logger = logging.getLogger("uvicorn")
 install_request_id_logging()
@@ -109,6 +110,7 @@ app.include_router(auth.router,             prefix="/api/auth",            tags=
 app.include_router(pricing.router,          prefix="/api/pricing",         tags=["pricing"])
 app.include_router(engine_config.router,    prefix="/api/admin/engine",    tags=["engine-config"])
 app.include_router(app_settings.router,     prefix="/api/admin/app-settings", tags=["app-settings"])
+app.include_router(machine_materials.router, prefix="/api/admin/engine/machine-materials", tags=["machine-materials"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
 app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
 app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])

@@ -129,6 +129,8 @@ class PriceResponse(BaseModel):
     processBreakdown: Optional[dict] = None
     dfmVerdict: Optional[str] = None
     dfmScore: Optional[int] = None
+    fitReport: Optional[list] = None
+    charges: Optional[list] = None
     geometry: Optional[dict] = None
     slicer: Optional[dict] = None
     resolvedMachine: Optional[dict] = None
