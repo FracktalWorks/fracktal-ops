@@ -765,6 +765,18 @@ round first, not started preemptively).
   specifically non-STL formats — it was confidently blaming file format
   for what was actually a service crash. Reworded to describe what's
   actually known (commit `8cb48e47`).
+  **Same day, DFM hit the identical pattern**: restarted at 10:08 (log gap
+  before it), which surfaced in the browser as a confusing DFM CORS error
+  ("No 'Access-Control-Allow-Origin' header") plus a 502 from the
+  backend's `/api/dfm/analyze` proxy. Confirmed **not** a CORS
+  misconfiguration — `apps/dfm/main.py` already sets
+  `allow_origins=["*"]` — Render's own platform-level 502 page (not the
+  FastAPI app) has no CORS headers at all since the request never
+  reached the app while it was down. This is the exact, already-known G-3
+  risk `RISKS-AND-GOTCHAS.md` documented for DFM before this session
+  (trimesh memory spikes on complex parts, same 512MB free-tier ceiling)
+  — not a new bug, just the first time it's actually fired live. The
+  accept-for-now decision above covers this too; no separate action taken.
 - [ ] **Deployment architecture review** · **Sandhanam + Pavan.** Today's
   shape: `docker-compose.yml` wires backend+slicer-service only for local
   dev (frontend and DFM deploy independently — DFM as a submodule
