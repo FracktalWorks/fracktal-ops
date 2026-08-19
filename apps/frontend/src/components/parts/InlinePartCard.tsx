@@ -1520,11 +1520,23 @@ export function InlinePartCard({
                       </div>
                     </div>
                   ) : status === 'ready' && !slicer && !slicerResult ? (
+                    // `slicer` is CustomerHomePage's item.file.slicer -- the
+                    // upload-time preview slice. status only reflects
+                    // whether GEOMETRY analysis succeeded, not whether that
+                    // preview slice did, so this state fires for any
+                    // upload-time slicer failure (a non-STL format, but
+                    // equally a slicer-service timeout/crash/502) -- the
+                    // old copy confidently blamed file format regardless,
+                    // which was actively misleading during a real
+                    // slicer-service incident. Found live 2026-08-19.
                     <div className="rounded-xl bg-secondary/20 border border-border/30 p-3 text-xs text-muted-foreground flex items-start gap-2">
                       <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
                       <div>
-                        <p className="font-medium text-foreground tracking-wide">Slicer Estimates Unavailable</p>
-                        <p className="text-[10px] text-muted-foreground/70 mt-1">Only STL files support full slicer estimates.</p>
+                        <p className="font-medium text-foreground tracking-wide">Slicer Preview Unavailable</p>
+                        <p className="text-[10px] text-muted-foreground/70 mt-1">
+                          Couldn't generate an instant slicer preview for this upload (some file formats, or a
+                          temporary slicer issue). Click Calculate for a full, accurate price.
+                        </p>
                       </div>
                     </div>
                   ) : null}
@@ -1697,13 +1709,6 @@ export function InlinePartCard({
                       ₹{animatedUnit.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / part
                     </span>
                   </div>
-                </div>
-              )}
-
-              {isCalculating && (
-                <div className="flex items-center gap-2 px-4 py-1.5 border-t border-cyan-500/20 bg-cyan-500/5 text-[11px] text-cyan-300">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  Contacting slicer &amp; pricing services…
                 </div>
               )}
 
