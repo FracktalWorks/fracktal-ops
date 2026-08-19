@@ -83,7 +83,18 @@ export default function InternalProjectsList() {
       key: 'total',
       header: 'Total',
       align: 'right',
-      render: (p) => <span className="font-mono font-semibold text-foreground">₹{(p.totalPrice || 0).toLocaleString()}</span>,
+      // Project.totalPrice (the project-level field) is essentially never
+      // populated by the real customer flow -- projectStore.ts's initial
+      // create doesn't send it, and nothing else aggregates it after items
+      // get priced. The real numbers live per-item; sum those instead.
+      // Found live 2026-08-19, confirmed via a direct round-trip against
+      // the deployed backend (item totalPrice persists fine, project
+      // totalPrice stays null).
+      render: (p) => (
+        <span className="font-mono font-semibold text-foreground">
+          ₹{p.items.reduce((sum, i) => sum + (i.totalPrice || 0), 0).toLocaleString()}
+        </span>
+      ),
     },
     {
       key: 'updated',

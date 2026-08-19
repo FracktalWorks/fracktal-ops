@@ -534,13 +534,23 @@ export default function InternalQuoteBuilder() {
       // stop the rest, but every failure is surfaced, not swallowed, since
       // this is the exact call that was previously skipped entirely.
       const sendFailures: string[] = [];
+      // /send can 200 with the status flipped to "sent" but no email
+      // actually delivered, if no customer/order/project had a resolvable
+      // address (see quotes.py's emailSent/recipientEmail fields, added
+      // 2026-08-19 — "no sender destination" was previously silent here).
+      const noRecipient: string[] = [];
       for (const id of createdIds) {
         try {
           const sendRes = await fetch(`${BACKEND}/api/quotes/${id}/send`, {
             method: 'POST',
             headers: getAuthHeaders(),
           });
-          if (!sendRes.ok) sendFailures.push(id);
+          if (!sendRes.ok) {
+            sendFailures.push(id);
+            continue;
+          }
+          const sendData = await sendRes.json().catch(() => null);
+          if (sendData && sendData.emailSent === false) noRecipient.push(id);
         } catch {
           sendFailures.push(id);
         }
@@ -548,6 +558,11 @@ export default function InternalQuoteBuilder() {
       if (sendFailures.length > 0) {
         console.error(`Quote saved, but ${sendFailures.length}/${createdIds.length} item(s) failed to send:`, sendFailures);
         alert(`Saved, but ${sendFailures.length} of ${createdIds.length} part(s) failed to send to the customer. Check the quote list and resend those.`);
+      } else if (noRecipient.length > 0) {
+        alert(
+          `Saved and marked sent, but ${noRecipient.length} of ${createdIds.length} part(s) have no customer email on file — ` +
+          'nothing was actually emailed. Set a customer for this quote and resend.'
+        );
       }
 
       // A "sent" quote against a Project means the lead has been formally

@@ -228,7 +228,10 @@ export default function InternalProjectDetail() {
             <div className="flex justify-between text-sm">
               <span className="font-semibold text-foreground">Total</span>
               <span className="font-mono font-bold text-xl text-foreground">
-                ₹{(project.totalPrice || 0).toLocaleString()}
+                {/* project.totalPrice (project-level) is essentially never
+                    populated -- sum the real per-item totals instead. See
+                    the matching fix in InternalProjectsList.tsx. */}
+                ₹{project.items.reduce((sum, i) => sum + (i.totalPrice || 0), 0).toLocaleString()}
               </span>
             </div>
           </div>

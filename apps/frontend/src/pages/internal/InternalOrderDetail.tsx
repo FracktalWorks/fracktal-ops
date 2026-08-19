@@ -40,9 +40,16 @@ interface Order {
     pincode?: string;
   } | null;
   items: OrderItem[];
+  // Present on the raw API response (customer.py's get_order includes it
+  // to derive reviewedByStaff) but wasn't previously in this type at all —
+  // needed to warn before building a second quote against an order that
+  // already has one.
+  quoteLineItems?: { id: string; status: string }[];
 }
 
 const statusLabels: Record<string, string> = {
+  pending_payment: 'Pending Payment',
+  paid: 'Paid',
   placed: 'Placed',
   confirmed: 'Confirmed',
   in_production: 'In Production',
@@ -50,9 +57,18 @@ const statusLabels: Record<string, string> = {
   ready: 'Ready',
   shipped: 'Shipped',
   delivered: 'Delivered',
+  cancelled: 'Cancelled',
+  refunded: 'Refunded',
 };
 
+// The linear fulfillment sequence, for the progress tracker below only.
 const ORDER_STATUSES = ['placed', 'confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered'];
+// pending_payment/paid/cancelled/refunded are real OrderStatus enum values
+// (schema.prisma) but aren't points along the same fulfillment line -- they
+// were previously missing from this dropdown entirely, so staff had no way
+// to see OR manually set an order stuck in one of these states (e.g. after
+// a failed Razorpay webhook) through this UI at all. Found live 2026-08-19.
+const DROPDOWN_STATUSES = ['pending_payment', 'paid', ...ORDER_STATUSES, 'cancelled', 'refunded'];
 
 export default function InternalOrderDetail() {
   const { id } = useParams<{ id: string }>();
@@ -130,7 +146,19 @@ export default function InternalOrderDetail() {
   };
 
   const handleApprove = () => {
-    if (window.confirm("Are you sure you want to approve this order and create a quote?")) {
+    // POST /api/quotes/ is a plain, unconditional create with no
+    // idempotency check — nothing stops staff from building a second full
+    // quote against an order that's already been quoted, which is exactly
+    // how "All Quotes" ended up with several rows for the same file/order.
+    // A hard block would be wrong (a genuine re-quote after a price
+    // discussion is a real workflow), so warn instead — same soft-gate
+    // pattern already used below for Send to Production. Found live
+    // 2026-08-19.
+    const existingQuotes = order.quoteLineItems?.length || 0;
+    const message = existingQuotes > 0
+      ? `This order already has ${existingQuotes} quote${existingQuotes > 1 ? 's' : ''}. Building a new one creates ANOTHER quote rather than editing the existing one — check "All Quotes" first if you just need to resend or adjust the price.\n\nContinue and create a new quote anyway?`
+      : 'Are you sure you want to approve this order and create a quote?';
+    if (window.confirm(message)) {
       navigate(`/dashboard/quote/new?orderId=${order.id}`);
     }
   };
@@ -159,7 +187,12 @@ export default function InternalOrderDetail() {
     );
   }
 
-  const currentStatusIndex = ORDER_STATUSES.indexOf(order.status);
+  // -1 for pending_payment/paid/cancelled/refunded, which aren't in
+  // ORDER_STATUSES (the tracker below is fulfillment-only) — clamped so the
+  // progress line renders at 0% instead of a negative width.
+  const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(order.status));
+  const isPaymentPending = order.status === 'pending_payment';
+  const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
 
   return (
     <div className="space-y-6">
@@ -224,7 +257,7 @@ export default function InternalOrderDetail() {
             disabled={updating}
             className="input-field text-sm"
           >
-            {ORDER_STATUSES.map((s) => (
+            {DROPDOWN_STATUSES.map((s) => (
               <option key={s} value={s}>
                 {statusLabels[s] || s}
               </option>
@@ -236,7 +269,19 @@ export default function InternalOrderDetail() {
 
       {/* Progress steps */}
       <div className="card-industrial p-5">
-        <div className="flex items-center justify-between relative">
+        {isPaymentPending && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            Payment hasn't been completed for this order — it hasn't reached "Placed" yet.
+          </div>
+        )}
+        {isTerminalException && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            This order was {order.status} — it will not proceed further.
+          </div>
+        )}
+        <div className={cn('flex items-center justify-between relative', isTerminalException && 'opacity-50')}>
           {/* Progress line */}
           <div className="absolute top-4 left-0 right-0 h-0.5 bg-border z-0" />
           <div

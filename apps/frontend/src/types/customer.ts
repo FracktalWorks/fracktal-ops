@@ -173,13 +173,25 @@ export interface PaymentInfo {
 }
 
 // Order
+// Matches the real backend OrderStatus enum (schema.prisma) -- this type
+// previously declared values (review_pending/awaiting_payment/completed)
+// that never existed on the backend, and was missing several real ones
+// (confirmed/quality_check/ready/shipped/delivered/pending_payment/paid/
+// refunded). Found live 2026-08-19: OrderPage.tsx's progress tracker used
+// this same wrong list, so it rendered as "nothing reached" for most real
+// orders.
 export type OrderStatus =
+  | 'pending_payment'
+  | 'paid'
   | 'placed'
-  | 'review_pending'
-  | 'awaiting_payment'
+  | 'confirmed'
   | 'in_production'
-  | 'completed'
-  | 'cancelled';
+  | 'quality_check'
+  | 'ready'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled'
+  | 'refunded';
 
 export interface Order {
   id: string;

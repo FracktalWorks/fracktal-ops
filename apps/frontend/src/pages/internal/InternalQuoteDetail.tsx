@@ -52,10 +52,16 @@ export default function InternalQuoteDetail() {
     if (!item?.id) return;
     try {
       setSending(true);
-      await sendQuote(item.id);
+      const result = await sendQuote(item.id);
       // Refetch this item (status changed) and the list it appears in.
       invalidateQuote(item.id);
       invalidateQuotes();
+      // /send can 200 with status flipped to "sent" but no email actually
+      // delivered if no customer/order/project had a resolvable address —
+      // see quotes.py's emailSent field. Previously silent here.
+      if (result && result.emailSent === false) {
+        alert('Marked sent, but this quote has no customer email on file — nothing was actually emailed. Set a customer and resend.');
+      }
     } catch (err: any) {
       alert(`Failed to send quote: ${err.message || 'Unknown error'}`);
     } finally {

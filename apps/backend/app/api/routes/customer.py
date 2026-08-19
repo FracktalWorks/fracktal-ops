@@ -489,7 +489,18 @@ async def place_order(
         # pattern immediately above.
         if customer.email:
             try:
+                import os as _os
                 from app.services.email import send_email
+                # This was previously the ONLY thing a guest (no account) got
+                # after checkout with no way to find their order status
+                # again -- the email had no link at all, and the promised
+                # follow-up email ("once this is reviewed...") doesn't
+                # actually exist anywhere in the codebase, so removed that
+                # false claim too. GET /api/customers/orders/{id} is
+                # deliberately unauthenticated for a guest order (see this
+                # route's own docstring, CRIT-11), so this link works
+                # without login. Found live 2026-08-19.
+                frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
                 send_email(
                     to=customer.email,
                     subject=f"Order confirmed — {order.orderNumber}",
@@ -501,7 +512,7 @@ async def place_order(
                         f"Delivery: Rs.{delivery_cost:.2f}\n"
                         f"Total: Rs.{total_amount:.2f}\n\n"
                         f"Delivery method: {delivery_method_enum}\n\n"
-                        "We'll email you again once this is reviewed and sent to production.\n\n"
+                        f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
                     ),
                 )
