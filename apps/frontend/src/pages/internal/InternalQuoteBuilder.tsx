@@ -321,7 +321,62 @@ export default function InternalQuoteBuilder() {
     fetchProjectForQuote();
   }, [projectId, currentInternalQuote]);
 
-  // File upload handler removed as requested
+  // Restored 2026-08-19 — the removal ("as requested", per this line's
+  // previous comment) left "New Quote" completely unable to start from a
+  // fresh STL; the only path was an existing order/project. uploadFiles/
+  // ACCEPTED_TYPES/MAX_FILE_SIZE were already imported/defined and unused.
+  // Reuses handleAnalyzeItem below for the actual slice/DFM call — same
+  // real analysis path an order/project-loaded item goes through, not a
+  // separate one.
+  const [isUploading, setIsUploading] = useState(false);
+
+  const handleFilesSelected = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    const validFiles = files.filter((f) => {
+      const ext = '.' + (f.name.split('.').pop()?.toLowerCase() || '');
+      if (!ACCEPTED_TYPES.includes(ext)) {
+        alert(`${f.name}: unsupported file type. Accepted: ${ACCEPTED_TYPES.join(', ')}`);
+        return false;
+      }
+      if (f.size > MAX_FILE_SIZE) {
+        alert(`${f.name}: file too large (max 50MB).`);
+        return false;
+      }
+      return true;
+    });
+    if (validFiles.length === 0) return;
+
+    setIsUploading(true);
+    try {
+      const uploadRes = await uploadFiles(validFiles);
+      const newFiles: AnalyzedFile[] = uploadRes.files.map((f) => ({
+        id: crypto.randomUUID(),
+        name: f.original_name,
+        size: f.size,
+        type: '.' + (f.original_name.split('.').pop()?.toLowerCase() || 'stl'),
+        url: f.url,
+        uploadedAt: new Date(),
+        geometryHash: f.geometryHash || '',
+        volumeMm3: 0,
+        surfaceAreaMm2: 0,
+        boundingBox: [10, 10, 10] as [number, number, number],
+        triangleCount: 0,
+        isManifold: true,
+        analysisStatus: 'ready' as const,
+      }));
+      addItemsToQuote(newFiles);
+      // Immediately run a real slice for each new part — matching how an
+      // order/project-loaded item is always handled, not left on
+      // addItemsToQuote's instant mock estimate.
+      for (const f of newFiles) {
+        handleAnalyzeItem(f.id, f.url, f.name);
+      }
+    } catch (err: any) {
+      alert(`Upload failed: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setIsUploading(false);
+    }
+  };
 
   const handleAddLineItem = () => {
     if (!newLineItem.description || newLineItem.unitPrice <= 0) return;
@@ -837,10 +892,25 @@ export default function InternalQuoteBuilder() {
                 <Package className="h-4 w-4 text-primary" />
                 Parts ({currentInternalQuote.items.length})
               </h2>
+              <label className={cn('btn-secondary text-xs cursor-pointer', isUploading && 'opacity-50 pointer-events-none')}>
+                {isUploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                Add Part
+                <input
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_TYPES.join(',')}
+                  className="hidden"
+                  disabled={isUploading}
+                  onChange={(e) => {
+                    if (e.target.files?.length) handleFilesSelected(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
             </div>
 
             {/* Job Items */}
-            {currentInternalQuote.items.length > 0 ? (
+            {currentInternalQuote.items.length > 0 && (
               <div className="space-y-4">
                 {currentInternalQuote.items.map((item) => (
                   <InternalJobCard
@@ -857,13 +927,40 @@ export default function InternalQuoteBuilder() {
                   />
                 ))}
               </div>
-            ) : (
-              <div className="text-center py-8 border-2 border-dashed border-border rounded-lg">
-                <Package className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+            )}
+
+            {currentInternalQuote.items.length === 0 && (
+              <label
+                className={cn(
+                  'flex flex-col items-center justify-center text-center py-8 border-2 border-dashed border-border rounded-lg cursor-pointer hover:border-primary/50 transition-colors',
+                  isUploading && 'opacity-50 pointer-events-none'
+                )}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (e.dataTransfer.files?.length) handleFilesSelected(e.dataTransfer.files);
+                }}
+              >
+                {isUploading ? (
+                  <Loader2 className="h-8 w-8 text-muted-foreground mx-auto mb-2 animate-spin" />
+                ) : (
+                  <Package className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+                )}
                 <p className="text-sm text-muted-foreground">
-                  No parts loaded. Create a quote from an existing order.
+                  {isUploading ? 'Uploading…' : 'Drop an STL here, click to browse, or create a quote from an existing order.'}
                 </p>
-              </div>
+                <input
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_TYPES.join(',')}
+                  className="hidden"
+                  disabled={isUploading}
+                  onChange={(e) => {
+                    if (e.target.files?.length) handleFilesSelected(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
             )}
           </div>
 
