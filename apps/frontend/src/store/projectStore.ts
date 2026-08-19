@@ -126,6 +126,16 @@ function computeDfmFields(item: SavedProjectItem): Pick<SavedProjectItem, 'dfmSc
 // Debounce timers for auto-patching backend on updateProject
 const _patchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
+// Tail promise per project id so overlapping patchBackend calls serialize
+// instead of running concurrently. Without this, a slow backend response
+// (real Render-tier latency) lets a new debounced save fire while a
+// previous PATCH to the same project is still in flight -- both then race
+// on the backend's delete+recreate items transaction, which can exceed
+// Prisma's transaction-acquisition timeout (error P2028, surfaced as a raw
+// 500). Found live 2026-08-19: 5 rapid saves to one project produced 3
+// concurrent P2028 500s in a direct repro against the real deploy.
+const _inFlightPatches: Record<string, Promise<void>> = {};
+
 export const useProjectStore = create<ProjectState & ProjectActions>()(
   persist(
     (set, get) => ({
@@ -264,24 +274,31 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
       },
 
       patchBackend: async (id, updates) => {
-        const project = get().projects.find((p) => p.id === id);
-        const backendId = project?.backendId;
-        if (!backendId) return;
-        try {
-          await axios.patch(`${BACKEND_BASE_URL}/projects/${backendId}`, updates);
-        } catch (err: any) {
-          if (err?.response?.status === 404) {
-            console.warn('Project not found on backend. Clearing backendId and re-syncing...');
-            set((state) => ({
-              projects: state.projects.map((p) =>
-                p.id === id ? { ...p, backendId: undefined } : p
-              )
-            }));
-            get().syncToBackend(id);
-          } else {
-            console.warn('Failed to patch project on backend:', err);
+        const run = async () => {
+          const project = get().projects.find((p) => p.id === id);
+          const backendId = project?.backendId;
+          if (!backendId) return;
+          try {
+            await axios.patch(`${BACKEND_BASE_URL}/projects/${backendId}`, updates);
+          } catch (err: any) {
+            if (err?.response?.status === 404) {
+              console.warn('Project not found on backend. Clearing backendId and re-syncing...');
+              set((state) => ({
+                projects: state.projects.map((p) =>
+                  p.id === id ? { ...p, backendId: undefined } : p
+                )
+              }));
+              get().syncToBackend(id);
+            } else {
+              console.warn('Failed to patch project on backend:', err);
+            }
           }
-        }
+        };
+        // Chain onto any in-flight patch for this project so at most one
+        // PATCH is ever in flight at a time -- see _inFlightPatches above.
+        const next = (_inFlightPatches[id] ?? Promise.resolve()).then(run);
+        _inFlightPatches[id] = next;
+        await next;
       },
 
       deleteFromBackend: async (id) => {
