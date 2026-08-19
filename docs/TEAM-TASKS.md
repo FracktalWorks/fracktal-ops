@@ -615,20 +615,27 @@ production.
 
 ## ☁️ Cloud deployment & architecture
 
-**Platform decision, 2026-08-18**: for the initial test-mode deploy
-(internal QA, not real customer traffic), `frontend` deploys on
-**Cloudflare Pages** (free static hosting, no cold start) rather than
-Railway — `backend`/`slicer-service`/`dfm` stay on **Railway** (chosen
-over Render's genuinely-free tier specifically for real private
-networking and no fixed memory ceiling, given `dfm`'s documented OOM
-risk on large meshes, G-3 below). Two runbooks now exist:
-`docs/RAILWAY-DEPLOY.md` (backend/slicer-service/dfm — frontend section
-removed, was previously a 4th Railway service) and
-`docs/CLOUDFLARE-PAGES-DEPLOY.md` (frontend only, references the Railway
-URLs the first doc produces). Neither has been executed yet — writing
-the docs was this session's contribution, actual account creation +
-deploy still needs Railway dashboard access (see the item below) and a
-Cloudflare account.
+**Platform decision, revised 2026-08-19**: `frontend` deploys on
+**Cloudflare Pages** (free static hosting, no cold start). `backend`/
+`slicer-service`/`dfm` were originally planned for Railway (real private
+networking, no fixed memory ceiling), but Railway's free trial credit
+ran out before that could happen — creating anything new there now
+requires committing to the $5/mo Hobby floor immediately. Switched to
+**Render's free tier** instead to keep this a genuinely $0 deploy;
+`docs/RAILWAY-DEPLOY.md` stays in the repo as a documented fallback if
+Railway billing ever gets sorted. Real tradeoffs accepted for this
+test-mode deploy: fixed 512MB RAM per service (a genuine risk for `dfm`
+specifically, see `RENDER-DEPLOY.md` §1 / G-3 below), no private
+networking, sleep after 15 min idle.
+
+Three runbooks now exist: `docs/RENDER-DEPLOY.md` (backend/
+slicer-service/dfm, current plan), `docs/RAILWAY-DEPLOY.md` (same three,
+fallback if Railway billing resumes), `docs/CLOUDFLARE-PAGES-DEPLOY.md`
+(frontend, works with either backend platform). Execution in progress as
+of this note: Render + Cloudflare CLIs installed, Render login
+completed, Cloudflare login pending, Render's GitHub App authorization
+for the two private repos (`fracktal-ops`, `FracktalWorks/DFM-Engine`)
+in progress.
 
 **Pre-deploy checklist, compiled 2026-08-18** — genuinely blocking vs.
 safe-to-defer for this specific test-mode deploy, so it isn't confused
