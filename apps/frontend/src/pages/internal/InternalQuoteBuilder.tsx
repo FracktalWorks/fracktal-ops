@@ -5,7 +5,7 @@ import { useAdminStore } from '@/store/adminStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import type { AnalyzedFile } from '@/types/customer';
-import type { InternalPricing } from '@/types/internal';
+import type { InternalPricing, SlicerOutput } from '@/types/internal';
 import {
   FileText,
   Plus,
@@ -40,6 +40,7 @@ export default function InternalQuoteBuilder() {
     removeItemFromQuote,
     updateItemConfig,
     calculateItemPricing,
+    setItemAnalysis,
     updateItemPricing,
     addCustomLineItem,
     setDiscount,
@@ -118,18 +119,77 @@ export default function InternalQuoteBuilder() {
             addItemsToQuote(mappedFiles);
 
             order.items.forEach((item: any) => {
-              // item.jobItem is the old, entirely dead Job/JobItem/CartItem
-              // system (see CLAUDE.md's P1 cleanup history) — always
-              // undefined for a real order, so every field below that used
-              // to read from it silently fell back to a wrong default
-              // (materials[0], a hardcoded 20% infill) regardless of what
-              // the customer actually configured. This re-slice re-prices
-              // the order, so a wrong material/infill here means the
-              // internal quote's mass/layers/time/price all genuinely
-              // differ from what the customer saw — found live via issue
-              // #132. Match against the real, denormalized OrderItem
-              // fields instead (materialName/infillLabel/precisionLabel).
               const { materials, precisionOptions } = useAdminStore.getState();
+              // GET /api/customers/orders/{id} includes items.quoteLine —
+              // the QuoteLineItem the customer's own /pricing/calculate
+              // call persisted, carrying the real slicerJson (exact same
+              // shape as SlicerOutput) and cost breakdown for the price
+              // they were actually charged. Use it directly instead of
+              // re-uploading/re-slicing: the customer already paid for a
+              // real slice, redoing it here is redundant work against a
+              // real CuraEngine call, and calculateItemPricing's mock
+              // fallback (generateMockSlicerOutput) was producing near-zero
+              // garbage numbers (0.0g mass, 0.00cm³ support) whenever
+              // slicerOutput wasn't already set — found live 2026-08-19 on
+              // a real internal quote screenshot.
+              const quoteLine = item.quoteLine;
+              const hasRealSlice = quoteLine?.slicerJson && Object.keys(quoteLine.slicerJson).length > 0;
+
+              if (hasRealSlice) {
+                const cfg = quoteLine.configJson || {};
+                const matchedMaterial = quoteLine.materialId
+                  ? materials.find((m) => m.id === quoteLine.materialId)
+                  : (item.materialName ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase()) : undefined);
+                const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
+                const matchedPrecision = cfg.precisionId
+                  ? precisionOptions.find(
+                      (p) => p.id === cfg.precisionId || p.name.toLowerCase() === String(cfg.precisionId).toLowerCase()
+                    )
+                  : undefined;
+
+                updateItemConfig(item.id, {
+                  materialId: matchedMaterial?.id || defaultMaterialId,
+                  color: quoteLine.color || item.color || 'White',
+                  infillPercent: cfg.infillPercent ?? 20,
+                  precisionId: matchedPrecision?.id,
+                  quantity: item.quantity,
+                  rotationXDeg: item.rotationXDeg ?? undefined,
+                  rotationYDeg: item.rotationYDeg ?? undefined,
+                  rotationZDeg: item.rotationZDeg ?? undefined,
+                });
+
+                const breakdown = {
+                  material_cost: quoteLine.materialCost ?? 0,
+                  machineTime_price: quoteLine.machineTimeCost ?? 0,
+                  support_cost: quoteLine.supportCost ?? 0,
+                  post_processing_cost: quoteLine.laborCost ?? 0,
+                };
+                const costSum =
+                  breakdown.material_cost + breakdown.machineTime_price + breakdown.support_cost + breakdown.post_processing_cost;
+                const marginPrice = Math.max(0, quoteLine.calculatedPrice - costSum);
+
+                setItemAnalysis(item.id, quoteLine.slicerJson as SlicerOutput, {
+                  quoteLineId: quoteLine.id,
+                  calculatedPrice: quoteLine.calculatedPrice,
+                  finalPrice: quoteLine.calculatedPrice,
+                  breakdown,
+                  margin_price: marginPrice,
+                  marginPercent: costSum > 0 ? (marginPrice / costSum) * 100 : 0,
+                  resolvedMachine: undefined,
+                });
+                return;
+              }
+
+              // No linked QuoteLineItem with a real slice (legacy order, or
+              // a line item added outside the normal pricing flow) — fall
+              // back to the original re-slice/re-price. item.jobItem is the
+              // old, entirely dead Job/JobItem/CartItem system (see
+              // CLAUDE.md's P1 cleanup history) — always undefined for a
+              // real order, so every field below that used to read from it
+              // silently fell back to a wrong default (materials[0], a
+              // hardcoded 20% infill). Match against the real, denormalized
+              // OrderItem fields instead (materialName/infillLabel/
+              // precisionLabel) — found live via issue #132.
               const matchedMaterial = item.materialName
                 ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase())
                 : undefined;

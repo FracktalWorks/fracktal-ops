@@ -45,6 +45,7 @@ interface InternalQuoteActions {
   updateItemFile: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
   updateItemSlicerOutput: (itemId: string, slicerOutput: SlicerOutput) => Promise<void>;
   calculateItemPricing: (itemId: string) => Promise<void>;
+  setItemAnalysis: (itemId: string, slicerOutput: SlicerOutput, pricing: InternalPricing) => void;
   updateItemPricing: (itemId: string, pricing: InternalPricing) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
   
@@ -408,6 +409,39 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         const updatedQuote = {
           ...latest,
           items: latest.items.map((i) =>
+            i.id === itemId ? { ...i, slicerOutput, pricing } : i
+          ),
+          updatedAt: new Date(),
+        };
+
+        set((state) => ({
+          currentInternalQuote: updatedQuote,
+          internalQuotes: state.internalQuotes.map((q) =>
+            q.id === updatedQuote.id ? updatedQuote : q
+          ),
+        }));
+
+        get().recalculateTotals();
+      },
+
+      // Sets slicerOutput + pricing directly from data the caller already
+      // has (e.g. an Order/Project item's linked QuoteLineItem, which
+      // persists the real slicerJson + cost breakdown from the customer's
+      // own /pricing/calculate call) -- no network call, unlike
+      // calculateItemPricing/updateItemSlicerOutput, which both re-run the
+      // pricing engine (and calculateItemPricing falls back to a MOCK
+      // slicerOutput -- generateMockSlicerOutput's rough pre-slice
+      // estimate, not real physics -- whenever slicerOutput isn't already
+      // set, which produced ~0g mass on real orders). The customer was
+      // already charged a real, server-computed price; re-deriving it here
+      // is redundant at best and wrong at worst if inputs drift.
+      setItemAnalysis: (itemId, slicerOutput, pricing) => {
+        const { currentInternalQuote } = get();
+        if (!currentInternalQuote) return;
+
+        const updatedQuote = {
+          ...currentInternalQuote,
+          items: currentInternalQuote.items.map((i) =>
             i.id === itemId ? { ...i, slicerOutput, pricing } : i
           ),
           updatedAt: new Date(),
