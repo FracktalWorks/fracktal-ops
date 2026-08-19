@@ -182,6 +182,18 @@ async def create_order_from_quote_lines(
 
         infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
 
+        # Resolve the real original filename via UploadedFile instead of
+        # storing the raw geometry hash as the item's fileName -- this is
+        # the shared creation path (confirm-order, internal quote-accept,
+        # AND customer.py's own checkout endpoint had the identical bug,
+        # fixed the same day). Falls back to the hash only if no
+        # UploadedFile match exists. Found live 2026-08-19.
+        resolved_file_name = quote.geometryHash
+        if quote.geometryHash:
+            uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+            if uploaded and uploaded.originalName:
+                resolved_file_name = uploaded.originalName
+
         order_items_data.append(
             {
                 "quantity": qty,
@@ -189,7 +201,7 @@ async def create_order_from_quote_lines(
                 "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
                 "totalPrice": line_total,
                 "totalPricePaise": to_paise(line_total),
-                "fileName": quote.geometryHash,
+                "fileName": resolved_file_name,
                 "materialName": quote.material.name if quote.material else None,
                 "color": quote.color,
                 "processName": quote.process.name if quote.process else "FDM",

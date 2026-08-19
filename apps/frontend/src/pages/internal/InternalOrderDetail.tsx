@@ -42,9 +42,14 @@ interface Order {
   items: OrderItem[];
   // Present on the raw API response (customer.py's get_order includes it
   // to derive reviewedByStaff) but wasn't previously in this type at all —
-  // needed to warn before building a second quote against an order that
-  // already has one.
-  quoteLineItems?: { id: string; status: string }[];
+  // needed to warn before building a second STAFF quote against an order.
+  // Every order has at least one QuoteLineItem already, auto-created by
+  // the customer's own checkout pricing (see e2e verification 2026-08-19:
+  // a freshly-placed order already had 1 quoteLineItem, status
+  // "accepted", with no statusActorId) — that one doesn't count as "staff
+  // already quoted this," only a real statusActorId does. Filter on that,
+  // don't just count the array length.
+  quoteLineItems?: { id: string; status: string; statusActorId?: string | null }[];
 }
 
 const statusLabels: Record<string, string> = {
@@ -153,10 +158,16 @@ export default function InternalOrderDetail() {
     // A hard block would be wrong (a genuine re-quote after a price
     // discussion is a real workflow), so warn instead — same soft-gate
     // pattern already used below for Send to Production. Found live
-    // 2026-08-19.
-    const existingQuotes = order.quoteLineItems?.length || 0;
+    // 2026-08-19. Counts only STAFF-created quotes (statusActorId set) —
+    // every order already has one auto-created by the customer's own
+    // checkout pricing with no statusActorId, which doesn't count as
+    // "already quoted" or this would warn on literally every order,
+    // including ones no staff member has ever touched. Caught in a
+    // direct e2e verification the same day: a freshly-placed order
+    // already had 1 quoteLineItem before any staff action.
+    const existingQuotes = order.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
     const message = existingQuotes > 0
-      ? `This order already has ${existingQuotes} quote${existingQuotes > 1 ? 's' : ''}. Building a new one creates ANOTHER quote rather than editing the existing one — check "All Quotes" first if you just need to resend or adjust the price.\n\nContinue and create a new quote anyway?`
+      ? `This order already has ${existingQuotes} staff-created quote${existingQuotes > 1 ? 's' : ''}. Building a new one creates ANOTHER quote rather than editing the existing one — check "All Quotes" first if you just need to resend or adjust the price.\n\nContinue and create a new quote anyway?`
       : 'Are you sure you want to approve this order and create a quote?';
     if (window.confirm(message)) {
       navigate(`/dashboard/quote/new?orderId=${order.id}`);

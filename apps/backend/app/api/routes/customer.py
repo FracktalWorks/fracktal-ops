@@ -396,14 +396,34 @@ async def place_order(
 
                     # Fetch infill label if available
                     infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
-                    
+
+                    # Resolve the real original filename via UploadedFile,
+                    # same geometryHash lookup send_order_to_production
+                    # already does further down to resolve a file URL --
+                    # but this was storing the raw hash as the ITEM's own
+                    # fileName at creation time, so every consumer (this
+                    # internal Items list, CheckoutItemThumbnail, and the
+                    # production handoff email itself) showed a 64-char
+                    # hex hash instead of a human filename. Found live
+                    # 2026-08-19 during an end-to-end verification pass --
+                    # a real order's item showed
+                    # "3f9975680c517c201f47b330c32b7b63d4c60636dc7645f2e0bfd38ee3a83b9e"
+                    # instead of the file the customer actually uploaded.
+                    # Falls back to the hash only if no UploadedFile match
+                    # exists, same as before.
+                    resolved_file_name = quote.geometryHash
+                    if quote.geometryHash:
+                        uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+                        if uploaded and uploaded.originalName:
+                            resolved_file_name = uploaded.originalName
+
                     item_data = {
                         "quantity":     qty,
                         "unitPrice":    quote.calculatedPrice,
                         "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
                         "totalPrice":   line_total,
                         "totalPricePaise": to_paise(line_total),
-                        "fileName":     quote.geometryHash,
+                        "fileName":     resolved_file_name,
                         "materialName": quote.material.name if quote.material else None,
                         "color":        quote.color,
                         "processName":  quote.process.name if quote.process else "FDM",
