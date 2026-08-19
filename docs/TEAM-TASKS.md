@@ -13,7 +13,7 @@ for what already shipped, or why a decision was made, go there.
 / `tsc`) + verified live on the running stack + PR reviewed by one
 teammate.
 
-**Team**: Pavan (founder), Sandhanam (@SandhanamK), Reeban
+**Team**: Pavan, Sandhanam (@SandhanamK), Reeban
 (@ReebanAustrive), Aniket (@aniketmukherjee-jpg), Naveen
 (@Naveenthesparrow). Every item below has one of these five names next to
 it — if you don't see your name anywhere, you have nothing currently
