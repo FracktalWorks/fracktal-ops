@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { cn } from '@/lib/utils';
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 
 /** A marker to plot on the model, e.g. a DFM check's problem location. */
 export interface ModelMarker {
@@ -702,20 +703,43 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         {/* 3D Canvas */}
         <div className="flex-1 min-h-0 w-full relative">
           {isLoading && <LoadingSpinner />}
-          <Canvas shadows style={{ width: '100%', height: '100%' }}>
-            <Suspense fallback={null}>
-              <SceneContent
-                geometry={geometry}
-                rotationDeg={rotationDeg}
-                markers={markers}
-                transform={transform}
-                highlights={highlights}
-                resetTrigger={resetTrigger}
-                zoomInTrigger={zoomInTrigger}
-                zoomOutTrigger={zoomOutTrigger}
-              />
-            </Suspense>
-          </Canvas>
+          {/* Narrow boundary around the 3D content specifically: this renders
+              arbitrary user-uploaded geometry, a realistic crash site (a
+              malformed/adversarial STL producing NaN vertices, degenerate
+              bounding boxes, etc). Keyed on fileUrl so switching to a
+              different file remounts the boundary and gives it a fresh
+              chance instead of staying tripped forever from a previous
+              file's crash. A viewer-only fallback keeps the rest of the page
+              (header, controls, stats block) intact instead of losing the
+              whole ModelViewer to the app-wide boundary in App.tsx. */}
+          <ErrorBoundary
+            key={fileUrl ?? 'none'}
+            fallback={
+              <div className="absolute inset-0 flex items-center justify-center bg-card/80 backdrop-blur-sm">
+                <div className="flex flex-col items-center gap-2 text-center px-4">
+                  <Box className="h-8 w-8 text-muted-foreground" />
+                  <p className="text-sm text-muted-foreground">
+                    Couldn't render the 3D preview for this file.
+                  </p>
+                </div>
+              </div>
+            }
+          >
+            <Canvas shadows style={{ width: '100%', height: '100%' }}>
+              <Suspense fallback={null}>
+                <SceneContent
+                  geometry={geometry}
+                  rotationDeg={rotationDeg}
+                  markers={markers}
+                  transform={transform}
+                  highlights={highlights}
+                  resetTrigger={resetTrigger}
+                  zoomInTrigger={zoomInTrigger}
+                  zoomOutTrigger={zoomOutTrigger}
+                />
+              </Suspense>
+            </Canvas>
+          </ErrorBoundary>
         </div>
 
         {/* Stats Block */}

@@ -7,6 +7,7 @@ import { createBrowserRouter, RouterProvider, Outlet, Navigate, useParams } from
 import { useEffect } from "react";
 import { useAdminStore } from "@/store/adminStore";
 import { SplashScreen } from "@/components/ui/splash-screen";
+import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
 
 // Layouts
 import { CustomerLayout } from "@/components/layout/CustomerLayout";
@@ -206,7 +207,12 @@ const App = () => {
         <TooltipProvider>
           <Toaster />
           <Sonner />
-          <RouterProvider router={router} future={{ v7_startTransition: true }} />
+          {/* Root-level crash net: a render exception anywhere below (any
+              route, including the public /dfm-check tool) shows a recovery
+              screen instead of taking the whole SPA to blank white. */}
+          <ErrorBoundary>
+            <RouterProvider router={router} future={{ v7_startTransition: true }} />
+          </ErrorBoundary>
         </TooltipProvider>
       </QueryClientProvider>
     </ThemeProvider>
