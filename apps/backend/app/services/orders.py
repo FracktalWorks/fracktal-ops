@@ -13,7 +13,7 @@ originally described.
 import time
 import typing
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
 
@@ -29,6 +29,14 @@ async def create_order_from_quote_lines(
     project_name: typing.Optional[str] = None,
     allow_dfm_override: bool = False,
     dfm_override_reason: typing.Optional[str] = None,
+    customer_id: typing.Optional[str] = None,
+    delivery_method: str = "pickup",
+    delivery_cost: float = 0.0,
+    estimated_days: int = 3,
+    payment_method: str = "bank_transfer",
+    initial_status: str = "confirmed",
+    tracking_number: typing.Optional[str] = None,
+    reuse_confirmed_order_for_project: bool = True,
 ) -> dict:
     """
     Validates each QuoteLineItem (not expired, not already consumed by an
@@ -41,6 +49,25 @@ async def create_order_from_quote_lines(
     real order existed for it via the separate OrderItem.quoteLineId
     link). Raises HTTPException on any validation failure; the calling
     endpoint decides how (or whether) to translate that further.
+
+    customer_id / delivery_method / delivery_cost / estimated_days /
+    payment_method / initial_status / tracking_number /
+    reuse_confirmed_order_for_project — added so customer.py's checkout
+    ("legacy", no confirm-order step first) flow can delegate here too,
+    instead of keeping its own inline copy of this exact validate-then-
+    create logic (found duplicated 2026-08-20 — and with it, its own copy
+    of the already-consumed race the OrderItem.quoteLineId unique
+    constraint below protects against, meaning that flow never actually
+    got the 5246a515 fix). All default to confirm_order/quotes.py's
+    existing behavior (pickup/free delivery, bank_transfer, status
+    "confirmed", always reuse an open project order), so neither of those
+    two existing callers changes behavior. reuse_confirmed_order_for_project
+    is set False by checkout specifically: that flow already knows the
+    customer's real delivery/payment choice at creation time, so merging
+    into a stale "confirmed" order from an earlier confirm-order step
+    (which only carries pickup/bank_transfer defaults) would silently
+    drop the customer's actual selections — checkout always wants its own
+    fresh order instead.
     """
     if not quote_ids:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No quote line items provided.")
@@ -84,7 +111,7 @@ async def create_order_from_quote_lines(
         validated.append((quote, quantity, line_total))
 
     tax_amount = round(subtotal * 0.18, 2)
-    total_amount = round(subtotal + tax_amount, 2)
+    total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
     # A single Project (all its files/parts, confirmed together in the UI
     # as one customer session) was silently fragmenting into multiple
@@ -100,38 +127,61 @@ async def create_order_from_quote_lines(
     # creating a new one. Once an order is 'placed' it's a locked,
     # in-progress transaction -- a further confirm against the same
     # project is a genuinely new order, not an edit to a finished one.
+    # reuse_confirmed_order_for_project=False (checkout) skips this
+    # entirely and always creates its own order -- see the docstring note
+    # on that parameter for why.
     existing_order = None
-    if project_id:
+    if project_id and reuse_confirmed_order_for_project:
         existing_order = await db.order.find_first(
             where={"projectId": project_id, "status": "confirmed"}
         )
 
     if existing_order:
-        new_subtotal = existing_order.subtotal + subtotal
-        new_tax = round(new_subtotal * 0.18, 2)
-        new_total = round(new_subtotal + new_tax, 2)
-        order = await db.order.update(
-            where={"id": existing_order.id},
-            data=typing.cast(typing.Any, {
-                "subtotal": new_subtotal,
-                "subtotalPaise": to_paise(new_subtotal),
-                "taxAmount": new_tax,
-                "taxAmountPaise": to_paise(new_tax),
-                "totalAmount": new_total,
-                "totalAmountPaise": to_paise(new_total),
-            }),
-        )
+        # Two concurrent confirms against the same open project order used
+        # to race here: both read existing_order.subtotal before either
+        # write landed, so `existing_order.subtotal + subtotal` in each
+        # request computed from the SAME stale base -- the second write
+        # clobbered the first (lost update), silently dropping one
+        # customer's added part from the order total with no error to
+        # anyone. Fixed by moving the read+write into one DB transaction
+        # and using Prisma's atomic `increment` for the addition itself
+        # (a single `UPDATE ... SET subtotal = subtotal + $1` at the SQL
+        # level, not an app-side read-modify-write) -- the increment holds
+        # the row lock until commit, so a second concurrent call's own
+        # increment genuinely waits and adds on top instead of overwriting.
+        # tax/total are then derived from the POST-increment subtotal read
+        # back inside the same transaction, so they can't be computed from
+        # a stale value either. Same `db.tx(max_wait=...)` pattern already
+        # used for projects.py's item-replace race.
+        async with db.tx(max_wait=timedelta(seconds=10)) as transaction:
+            bumped = await transaction.order.update(
+                where={"id": existing_order.id},
+                data=typing.cast(typing.Any, {"subtotal": {"increment": subtotal}}),
+            )
+            new_subtotal = bumped.subtotal
+            new_tax = round(new_subtotal * 0.18, 2)
+            new_total = round(new_subtotal + new_tax + bumped.deliveryCost, 2)
+            order = await transaction.order.update(
+                where={"id": existing_order.id},
+                data=typing.cast(typing.Any, {
+                    "subtotalPaise": to_paise(new_subtotal),
+                    "taxAmount": new_tax,
+                    "taxAmountPaise": to_paise(new_tax),
+                    "totalAmount": new_total,
+                    "totalAmountPaise": to_paise(new_total),
+                }),
+            )
         subtotal, tax_amount, total_amount = new_subtotal, new_tax, new_total
     else:
         order_number = f"FW-{int(time.time() * 1000):X}"
         order_data: typing.Any = {
             "orderNumber": order_number,
-            "status": "confirmed",
-            "deliveryMethod": "pickup",
-            "deliveryCost": 0.0,
-            "deliveryCostPaise": 0,
-            "estimatedDays": 3,
-            "paymentMethod": "bank_transfer",
+            "status": initial_status,
+            "deliveryMethod": delivery_method,
+            "deliveryCost": delivery_cost,
+            "deliveryCostPaise": to_paise(delivery_cost),
+            "estimatedDays": estimated_days,
+            "paymentMethod": payment_method,
             "subtotal": subtotal,
             "subtotalPaise": to_paise(subtotal),
             "taxAmount": tax_amount,
@@ -139,11 +189,14 @@ async def create_order_from_quote_lines(
             "totalAmount": total_amount,
             "totalAmountPaise": to_paise(total_amount),
             "projectName": project_name,
+            "trackingNumber": tracking_number,
         }
         if project_id:
             proj = await db.project.find_unique(where={"id": project_id})
             if proj:
                 order_data["projectId"] = project_id
+        if customer_id:
+            order_data["customerId"] = customer_id
         if user_id:
             user_exists = await db.user.find_unique(where={"id": user_id})
             if user_exists:
@@ -151,9 +204,13 @@ async def create_order_from_quote_lines(
                 # No relation between Customer and User -- match by email
                 # instead (both User.email and Customer.email are unique
                 # and always populated, unlike the old Customer.userId FK).
-                customer = await db.customer.find_first(where={"email": user_exists.email})
-                if customer:
-                    order_data["customerId"] = customer.id
+                # Skipped if the caller already supplied an explicit
+                # customer_id (checkout always knows its own upserted
+                # Customer row directly and that must win).
+                if not customer_id:
+                    customer = await db.customer.find_first(where={"email": user_exists.email})
+                    if customer:
+                        order_data["customerId"] = customer.id
 
         order = await db.order.create(data=order_data)
     if not order:
