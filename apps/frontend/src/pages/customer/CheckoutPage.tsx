@@ -20,6 +20,7 @@ import { CreditCard,
 import { uploadFiles, getAuthHeaders } from '@/lib/api';
 import axios from 'axios';
 import { cn } from '@/lib/utils';
+import { GST_RATE } from '@/lib/money';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
 import { addGuestOrderId } from '@/lib/guestOrders';
@@ -368,7 +369,7 @@ export default function CheckoutPage() {
 
   const subtotal = orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
   const selectedDelivery = deliveryOptions.find((d) => d.method === delivery.method)!;
-  const tax = subtotal * 0.18;
+  const tax = subtotal * GST_RATE;
   const total = subtotal + selectedDelivery.cost + tax;
 
   const handleRemoveItem = async (itemId: string, itemName: string) => {

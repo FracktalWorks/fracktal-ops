@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useAdminStore } from './adminStore';
 import { calculatePrice } from '@/lib/api';
+import { GST_RATE } from '@/lib/money';
 import type {
   InternalQuote,
   InternalQuoteItem,
@@ -609,7 +610,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         const subtotal = itemsTotal + customTotal;
         const discount = subtotal * (currentInternalQuote.discountPercent / 100);
         const afterDiscount = subtotal - discount;
-        const tax = afterDiscount * 0.18;
+        const tax = afterDiscount * GST_RATE;
         const total = afterDiscount + tax;
         
         const totalMargin = currentInternalQuote.items.reduce(
