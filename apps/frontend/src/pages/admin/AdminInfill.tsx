@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
+import { useInfillOptionsQuery, usePrecisionOptionsQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Gauge, Target, X } from 'lucide-react';
 import type { InfillOption, PrecisionOption } from '@/types/customer';
 
@@ -173,12 +174,17 @@ function PrecisionModal({ mode, initial, onSave, onClose }: PrecisionModalProps)
 // Main Page
 // ─────────────────────────────────────────────────────────────
 export default function AdminInfill() {
+  // Reads migrated to useReferenceData.ts's react-query hooks (was
+  // adminStore.ts's own fetch); mutations stay on adminStore.ts's real
+  // network calls, followed by the matching invalidate*() so this page's
+  // table reflects the write instead of showing stale cached data.
+  const { data: infillOptions = [] } = useInfillOptionsQuery();
+  const { data: precisionOptions = [] } = usePrecisionOptionsQuery();
+  const { invalidateInfill, invalidatePrecision } = useInvalidateReferenceData();
   const {
-    infillOptions,
     addInfillOption,
     updateInfillOption,
     deleteInfillOption,
-    precisionOptions,
     addPrecisionOption,
     updatePrecisionOption,
     deletePrecisionOption,
@@ -195,31 +201,39 @@ export default function AdminInfill() {
   });
 
   // ── Infill handlers ────────────────────────────────────────
-  const handleInfillSave = (data: Omit<InfillOption, 'id'>) => {
+  const handleInfillSave = async (data: Omit<InfillOption, 'id'>) => {
     if (infillModal.mode === 'add') {
-      addInfillOption({ id: crypto.randomUUID(), ...data });
+      await addInfillOption({ id: crypto.randomUUID(), ...data });
     } else if (infillModal.item) {
-      updateInfillOption(infillModal.item.id, data);
+      await updateInfillOption(infillModal.item.id, data);
     }
+    invalidateInfill();
     setInfillModal({ open: false, mode: 'add', item: null });
   };
 
-  const handleInfillDelete = (id: string) => {
-    if (confirm('Delete this infill option?')) deleteInfillOption(id);
+  const handleInfillDelete = async (id: string) => {
+    if (confirm('Delete this infill option?')) {
+      await deleteInfillOption(id);
+      invalidateInfill();
+    }
   };
 
   // ── Precision handlers ─────────────────────────────────────
-  const handlePrecisionSave = (data: Omit<PrecisionOption, 'id'>) => {
+  const handlePrecisionSave = async (data: Omit<PrecisionOption, 'id'>) => {
     if (precisionModal.mode === 'add') {
-      addPrecisionOption({ id: crypto.randomUUID(), ...data });
+      await addPrecisionOption({ id: crypto.randomUUID(), ...data });
     } else if (precisionModal.item) {
-      updatePrecisionOption(precisionModal.item.id, data);
+      await updatePrecisionOption(precisionModal.item.id, data);
     }
+    invalidatePrecision();
     setPrecisionModal({ open: false, mode: 'add', item: null });
   };
 
-  const handlePrecisionDelete = (id: string) => {
-    if (confirm('Delete this precision level?')) deletePrecisionOption(id);
+  const handlePrecisionDelete = async (id: string) => {
+    if (confirm('Delete this precision level?')) {
+      await deletePrecisionOption(id);
+      invalidatePrecision();
+    }
   };
 
   return (

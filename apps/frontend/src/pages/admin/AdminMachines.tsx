@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
+import { useMachinesQuery, useProcessesQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Printer, Check, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
@@ -22,7 +23,14 @@ const SLICER_PRINTER_IDS = [
 ];
 
 export default function AdminMachines() {
-  const { machines, processes, addMachine, updateMachine, deleteMachine } = useAdminStore();
+  // Reads migrated to useReferenceData.ts's react-query hooks (was
+  // adminStore.ts's own independent fetch); mutations stay on adminStore.ts
+  // (the real POST/PATCH/DELETE calls), followed by invalidateMachines() so
+  // this query's cache picks up the change instead of going stale for 5min.
+  const { data: machines = [] } = useMachinesQuery();
+  const { data: processes = [] } = useProcessesQuery();
+  const { invalidateMachines } = useInvalidateReferenceData();
+  const { addMachine, updateMachine, deleteMachine } = useAdminStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
   const [selectedMachine, setSelectedMachine] = useState<MachineOption | null>(null);
@@ -97,7 +105,7 @@ export default function AdminMachines() {
     }
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     const machineData = {
       name,
       model,
@@ -117,19 +125,21 @@ export default function AdminMachines() {
     };
 
     if (modalMode === 'add') {
-      addMachine({
+      await addMachine({
         id: crypto.randomUUID(),
         ...machineData,
       });
     } else if (selectedMachine) {
-      updateMachine(selectedMachine.id, machineData);
+      await updateMachine(selectedMachine.id, machineData);
     }
+    invalidateMachines();
     setIsModalOpen(false);
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     if (confirm("Are you sure you want to delete this machine?")) {
-      deleteMachine(id);
+      await deleteMachine(id);
+      invalidateMachines();
     }
   };
 

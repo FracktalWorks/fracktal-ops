@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
+import { useMachinesQuery, useMaterialsQuery, useMachineMaterialsQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Settings } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { PageHeader } from '@/components/shared/PageHeader';
@@ -7,7 +8,16 @@ import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import type { MachineMaterial } from '@/types/internal';
 
 export default function AdminMachineMaterials() {
-  const { machineMaterials, machines, materials, addMachineMaterial, updateMachineMaterial, deleteMachineMaterial } = useAdminStore();
+  // Reads migrated to useReferenceData.ts (machineMaterials is the
+  // admin-only query — gated on role==='admin' inside the hook itself,
+  // matching this route's own ProtectedRoute guard). Mutations stay on
+  // adminStore.ts's real network calls, followed by invalidateMachineMaterials()
+  // so the table reflects the write instead of showing stale cached data.
+  const { data: machines = [] } = useMachinesQuery();
+  const { data: materials = [] } = useMaterialsQuery();
+  const { data: machineMaterials = [] } = useMachineMaterialsQuery();
+  const { invalidateMachineMaterials } = useInvalidateReferenceData();
+  const { addMachineMaterial, updateMachineMaterial, deleteMachineMaterial } = useAdminStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
   const [selectedMapping, setSelectedMapping] = useState<MachineMaterial | null>(null);
@@ -53,6 +63,7 @@ export default function AdminMachineMaterials() {
           isActive,
         });
       }
+      invalidateMachineMaterials();
       setIsModalOpen(false);
     } catch (err: any) {
       alert("Failed to save mapping: " + (err?.response?.data?.detail || err.message));
@@ -62,6 +73,7 @@ export default function AdminMachineMaterials() {
   const handleDelete = async (id: string) => {
     if (confirm("Are you sure you want to delete this override?")) {
       await deleteMachineMaterial(id);
+      invalidateMachineMaterials();
     }
   };
 
