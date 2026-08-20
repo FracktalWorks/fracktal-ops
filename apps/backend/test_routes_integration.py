@@ -5,6 +5,8 @@ Tests public, protected, pricing calculation, and order filtering routes in apps
 Uses httpx.AsyncClient with ASGITransport against the FastAPI app instance.
 """
 
+import asyncio
+import time
 import unittest
 from unittest.mock import AsyncMock, patch, MagicMock
 from httpx import AsyncClient, ASGITransport
@@ -185,6 +187,240 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(data["topEntries"][0]["hitCount"], 5)
         finally:
             app.dependency_overrides.clear()
+
+    # ── Task 3: admin CRUD list endpoints must require staff auth ──────────
+    # Every admin GET / list route below (materials/machines/processes/
+    # infill/precision) previously had no auth at all — only its own
+    # POST/PATCH/DELETE were role-gated. These would all have returned 200
+    # before the fix.
+
+    async def test_admin_material_list_requires_auth(self):
+        async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+            res = await client.get("/api/admin/materials/")
+            self.assertEqual(res.status_code, 401)
+
+    async def test_admin_machine_list_requires_auth(self):
+        async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+            res = await client.get("/api/admin/machines/")
+            self.assertEqual(res.status_code, 401)
+
+    async def test_admin_process_list_requires_auth(self):
+        async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+            res = await client.get("/api/admin/processes/")
+            self.assertEqual(res.status_code, 401)
+
+    async def test_admin_infill_list_requires_auth(self):
+        async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+            res = await client.get("/api/admin/infill/")
+            self.assertEqual(res.status_code, 401)
+
+    async def test_admin_precision_list_requires_auth(self):
+        async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+            res = await client.get("/api/admin/precision/")
+            self.assertEqual(res.status_code, 401)
+
+    async def test_public_materials_endpoint_redacts_cost_fields_for_anonymous(self):
+        """Task 3 regression test: the public material catalog (meant only
+        to populate the customer-facing dropdown) must not leak
+        marginPercent/pricePerArea/startupCostBase/machineCostPerHour to an
+        anonymous caller. Calls the route function directly (rather than
+        over HTTP) so the assertion inspects the actual redacted attribute
+        rather than a test-double .dict() override. Would have failed
+        before the fix (all four fields would still carry their real
+        values)."""
+        from app.api.routes.materials import get_materials_public
+
+        class FakeMaterial:
+            def __init__(self):
+                self.colors = "[]"
+                self.marginPercent = 15.0
+                self.pricePerArea = 2.0
+                self.startupCostBase = 50.0
+                self.machineCostPerHour = 100.0
+
+        mat = FakeMaterial()
+        with patch("app.api.routes.materials.db") as mock_db:
+            mock_db.material.find_many = AsyncMock(return_value=[mat])
+            result = await get_materials_public(current_user=None)
+
+        returned = result["materials"][0]
+        self.assertIsNone(returned.marginPercent)
+        self.assertIsNone(returned.pricePerArea)
+        self.assertIsNone(returned.startupCostBase)
+        self.assertIsNone(returned.machineCostPerHour)
+
+    async def test_public_materials_endpoint_keeps_cost_fields_for_staff(self):
+        """Same endpoint, called with a staff current_user — cost/margin
+        fields must NOT be redacted (internal/admin genuinely needs them,
+        e.g. the internal quote builder)."""
+        from app.api.routes.materials import get_materials_public
+
+        class FakeMaterial:
+            def __init__(self):
+                self.colors = "[]"
+                self.marginPercent = 15.0
+                self.pricePerArea = 2.0
+                self.startupCostBase = 50.0
+                self.machineCostPerHour = 100.0
+
+        mat = FakeMaterial()
+        with patch("app.api.routes.materials.db") as mock_db:
+            mock_db.material.find_many = AsyncMock(return_value=[mat])
+            result = await get_materials_public(current_user={"id": "staff-1", "role": "internal"})
+
+        returned = result["materials"][0]
+        self.assertEqual(returned.marginPercent, 15.0)
+        self.assertEqual(returned.pricePerArea, 2.0)
+        self.assertEqual(returned.startupCostBase, 50.0)
+        self.assertEqual(returned.machineCostPerHour, 100.0)
+
+    # ── Task 1 & 2: engine_config.py DFM rule bugs ──────────────────────────
+
+    async def test_create_dfm_rule_persists_resolved_process_family(self):
+        """Task 1 regression test: create_dfm_rule computed `family` via
+        _resolve_process_family but then called db.dfmrule.create with a
+        FRESH body.model_dump() instead of the `data` dict that had
+        processFamily patched onto it — so a rule created with a processId
+        but no explicit processFamily silently saved processFamily=None
+        (the global catch-all) instead of the resolved family. This
+        assertion on the persisted `processFamily` would have failed
+        (found None instead of sla) before the fix."""
+        from app.api.routes.engine_config import create_dfm_rule, DfmRuleCreate
+        from prisma.enums import ProcessFamily
+
+        fake_process = MagicMock(family=ProcessFamily.sla)
+        fake_process.name = "SLA Process"
+        created_calls = []
+
+        async def fake_create(data, include=None):
+            created_calls.append(data)
+            return MagicMock(**data)
+
+        with patch("app.api.routes.engine_config.db") as mock_db:
+            mock_db.process.find_unique = AsyncMock(return_value=fake_process)
+            mock_db.material.find_unique = AsyncMock(return_value=None)
+            mock_db.dfmrule.find_many = AsyncMock(return_value=[])
+            mock_db.dfmrule.create = AsyncMock(side_effect=fake_create)
+            mock_db.engineconfigaudit.create = AsyncMock(return_value=None)
+
+            body = DfmRuleCreate(
+                processId="proc-sla-1",
+                check="thin_wall",
+                threshold=0.5,
+                severity="warning",
+                action="warn",
+            )
+            await create_dfm_rule(body, current_user={"id": "u1", "role": "admin"})
+
+        self.assertEqual(len(created_calls), 1)
+        self.assertEqual(created_calls[0]["processFamily"], ProcessFamily.sla)
+
+    async def test_list_dfm_rules_filters_by_process_id(self):
+        """Task 2 regression test: GET /dfm-rules?processId=X computed a
+        `where` filter but never passed it to find_many() — it always
+        returned every rule for every process regardless of the query
+        param. This assertion on the find_many call's `where` kwarg would
+        have failed (found None) before the fix."""
+        from app.api.routes.engine_config import list_dfm_rules
+
+        with patch("app.api.routes.engine_config.db") as mock_db:
+            mock_db.dfmrule.find_many = AsyncMock(return_value=[])
+            await list_dfm_rules(processId="proc-sla-1")
+
+        _, kwargs = mock_db.dfmrule.find_many.call_args
+        self.assertEqual(kwargs.get("where"), {"processId": "proc-sla-1"})
+
+    # ── Task 4 & 6: pricing.py DFM-threshold config read + slicer/DFM
+    # parallelism ─────────────────────────────────────────────────────────
+
+    async def test_pricing_calculate_dfm_gate_reads_configured_threshold_and_runs_concurrently(self):
+        """Combined regression test for Task 4 and Task 6.
+
+        Task 4: pricing.py's /calculate DFM gate used to hardcode `< 30`.
+        This drives a DFM score of 50 (which would have cleared the old
+        hardcoded 30) against a mocked EngineSetting.DFM_MIN_SCORE of 90 —
+        the request must now 400, with the message reflecting the
+        configured 90, not a hardcoded 30. Would have returned 200 before
+        the fix.
+
+        Task 6: the mocked slicer call and DFM call each sleep 0.2s. Total
+        wall time must stay well under the ~0.4s two sequential `await`s
+        would take — proves they're actually running concurrently via
+        asyncio.gather, not sequentially."""
+        import uuid as uuid_mod
+        from prisma.enums import ProcessFamily
+
+        file_id = str(uuid_mod.uuid4())
+
+        uploaded_file = MagicMock(
+            id=file_id,
+            fileUrl="http://example.com/models/part.stl",
+            originalName="part.stl",
+            boundingBoxX=None, boundingBoxY=None, boundingBoxZ=None,
+            geometryHash="hash123",
+        )
+        default_proc = MagicMock(id="proc-fdm-1", family=ProcessFamily.fdm, multiplier=1.0)
+        # NOTE: `name=` is a reserved MagicMock constructor kwarg (sets the
+        # mock's own repr, not a `.name` attribute) — must be assigned
+        # after construction instead.
+        pla = MagicMock(
+            id="mat-pla-1", family=ProcessFamily.fdm,
+            pricePerGram=2.0, density=1.24, slicerMaterialKey=None,
+            marginPercent=None, pricePerArea=None, startupCostBase=None,
+            machineCostPerHour=None, printTemperatureC=200.0,
+        )
+        pla.name = "PLA"
+
+        class FakeAsyncClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, *args, **kwargs):
+                await asyncio.sleep(0.2)
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.json.return_value = {
+                    "geometry": {"volumeMm3": 1000.0},
+                    "slicer": {"printTimeSeconds": 600, "filamentGrams": 10.0},
+                }
+                return resp
+
+        async def fake_dfm(*args, **kwargs):
+            await asyncio.sleep(0.2)
+            return {"printability_score": 0.5}  # -> dfm_score 50
+
+        fake_config = {"settings": {"DFM_MIN_SCORE": 90.0}, "dfmRules": {}, "processParams": {}, "charges": []}
+
+        with patch("app.api.routes.pricing.db") as mock_db, \
+             patch("app.api.routes.pricing.supabase") as mock_supabase, \
+             patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
+             patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
+             patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
+
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+            mock_db.process.find_first = AsyncMock(return_value=default_proc)
+            mock_db.material.find_many = AsyncMock(return_value=[pla])
+            mock_db.precisionoption.find_many = AsyncMock(return_value=[])
+            mock_db.parameterset.find_many = AsyncMock(return_value=[])
+            mock_supabase.storage.from_.return_value.download.return_value = b"fake-stl-bytes"
+            mock_client_cls.return_value = FakeAsyncClient()
+
+            start = time.monotonic()
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.post("/api/pricing/calculate", json={
+                    "uploadedFileId": file_id,
+                    "config": {"materialId": "PLA", "infillPercent": 20, "precisionId": "standard", "quantity": 1},
+                })
+            elapsed = time.monotonic() - start
+
+        self.assertEqual(res.status_code, 400)
+        detail = res.json().get("detail", "")
+        self.assertIn("50", detail)
+        self.assertIn("90", detail)
+        self.assertLess(elapsed, 0.35, "slicer + DFM calls do not appear to have run concurrently")
 
 
 if __name__ == "__main__":
