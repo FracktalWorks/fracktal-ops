@@ -102,6 +102,156 @@ interface FormErrors {
   postalCode?: string;
 }
 
+interface CheckoutDisplayItem {
+  id: string;
+  name: string;
+  quantity: number;
+  material: string;
+  color: string;
+  totalPrice: number;
+  fileUrl?: string;
+  fileId?: string;
+  configFileUrl?: string;
+  cartFileUrl?: string;
+  liveFileUrl?: string;
+  rawFile?: File;
+}
+
+// Component that resolves 3D model URL asynchronously with multiple
+// fallbacks. Deliberately a MODULE-SCOPE component (not nested inside
+// CheckoutPage) -- it used to be defined inside CheckoutPage's render
+// body, which made it a brand-new component type on every render, so
+// every keystroke in the checkout form (name/address/etc.) unmounted and
+// remounted every item thumbnail: re-resolving blob URLs/IndexedDB reads
+// and tearing down + reinitializing each embedded WebGL canvas. As a
+// stable top-level reference, React now only re-renders it when its own
+// props actually change. Found + fixed 2026-08-20.
+function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
+  const [is3DActive, setIs3DActive] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Tracks a blob: URL created BY THIS EFFECT RUN specifically (as
+    // opposed to one resolved via getCleanModelUrl, which returns a
+    // blob URL some other store already owns and is responsible for
+    // revoking) -- only ours gets revoked below.
+    let ownedBlobUrl: string | null = null;
+
+    // Try sync sources first
+    const syncUrl =
+      getCleanModelUrl(item.configFileUrl) ||
+      getCleanModelUrl(item.liveFileUrl) ||
+      getCleanModelUrl(item.cartFileUrl) ||
+      null;
+
+    if (syncUrl) {
+      setResolvedUrl(syncUrl);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (item.rawFile) {
+      ownedBlobUrl = URL.createObjectURL(item.rawFile);
+      setResolvedUrl(ownedBlobUrl);
+      return () => {
+        cancelled = true;
+        if (ownedBlobUrl) URL.revokeObjectURL(ownedBlobUrl);
+      };
+    }
+
+    // Async fallback: try IndexedDB LocalFileCache
+    if (item.fileId) {
+      LocalFileCache.getFile(item.fileId).then((cachedFile) => {
+        if (cancelled) return;
+        if (cachedFile) {
+          const blobUrl = URL.createObjectURL(cachedFile);
+          ownedBlobUrl = blobUrl;
+          setResolvedUrl(blobUrl);
+        }
+      }).catch((e) => {
+        console.error('[CheckoutItemThumbnail] IndexedDB error:', e);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      // If the promise above already resolved and created a blob URL by
+      // the time this cleanup runs, revoke it -- it was created solely
+      // for this effect run (this item/fileId), nothing else references it.
+      if (ownedBlobUrl) URL.revokeObjectURL(ownedBlobUrl);
+    };
+  }, [item.configFileUrl, item.liveFileUrl, item.cartFileUrl, item.rawFile, item.fileId]);
+
+  if (resolvedUrl) {
+    return (
+      <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
+        <DialogTrigger asChild>
+          <div className="h-full w-full cursor-pointer hover:opacity-80 transition-opacity">
+            <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full" onClick={() => setIs3DActive(true)} />
+          </div>
+        </DialogTrigger>
+        <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
+          <div className="grid md:grid-cols-[1.5fr_1fr] h-[85vh] md:h-[600px]">
+            {/* Left: 3D Viewer */}
+            <div className="relative bg-secondary/10 h-full border-r border-border/50 flex items-center justify-center">
+              <ModelViewer
+                className="w-full h-full"
+                fileUrl={resolvedUrl}
+                fileName={item.name}
+                onClose={() => setIs3DActive(false)}
+              />
+            </div>
+
+            {/* Right: Info */}
+            <div className="p-6 flex flex-col gap-6 overflow-y-auto">
+              <div>
+                <DialogTitle className="text-xl font-bold mb-2">{item.name}</DialogTitle>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-md bg-primary/10 text-primary font-medium border border-primary/20">
+                    {item.material}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <h4 className="text-sm font-bold border-b border-border/50 pb-2 flex items-center gap-2">
+                  <Package className="h-4 w-4 text-primary" /> Configuration
+                </h4>
+                <div className="grid grid-cols-2 gap-4 text-sm bg-secondary/20 p-4 rounded-xl">
+                  <div>
+                    <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Quantity</span>
+                    <span className="font-semibold">{item.quantity}x</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Color</span>
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <span className="w-3 h-3 rounded-full inline-block border border-border/60 shadow-sm" style={{ backgroundColor: item.color === 'Black' ? '#222' : item.color === 'White' ? '#fff' : item.color }}></span>
+                      {item.color}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-auto pt-6 border-t border-border/50">
+                <div className="flex justify-between items-center bg-primary/5 p-4 rounded-xl border border-primary/10">
+                  <span className="text-sm font-bold text-foreground uppercase tracking-wider">Total Price</span>
+                  <span className="text-2xl font-black text-primary">₹{item.totalPrice?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  // If no URL could be resolved (e.g. legacy fetched order without file data),
+  // simply return the original cube icon without any interactive wrapper
+  return <Package className="h-8 w-8" />;
+}
+
 export default function CheckoutPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -192,129 +342,6 @@ export default function CheckoutPage() {
 
   if (!orderId && cart.length === 0) {
     return null;
-  }
-
-  interface CheckoutDisplayItem {
-    id: string;
-    name: string;
-    quantity: number;
-    material: string;
-    color: string;
-    totalPrice: number;
-    fileUrl?: string;
-    fileId?: string;
-    configFileUrl?: string;
-    cartFileUrl?: string;
-    liveFileUrl?: string;
-    rawFile?: File;
-  }
-
-  // Component that resolves 3D model URL asynchronously with multiple fallbacks
-  function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
-    const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
-    const [is3DActive, setIs3DActive] = useState(false);
-
-    useEffect(() => {
-      let cancelled = false;
-
-      // Try sync sources first
-      const syncUrl =
-        getCleanModelUrl(item.configFileUrl) ||
-        getCleanModelUrl(item.liveFileUrl) ||
-        getCleanModelUrl(item.cartFileUrl) ||
-        (item.rawFile ? URL.createObjectURL(item.rawFile) : null);
-
-      console.log('[CheckoutItemThumbnail] Sync URL resolved:', syncUrl, 'from sources:', item);
-
-      if (syncUrl) {
-        setResolvedUrl(syncUrl);
-        return;
-      }
-
-      // Async fallback: try IndexedDB LocalFileCache
-      if (item.fileId) {
-        console.log('[CheckoutItemThumbnail] Trying IndexedDB fallback for fileId:', item.fileId);
-        LocalFileCache.getFile(item.fileId).then((cachedFile) => {
-          if (cancelled) return;
-          console.log('[CheckoutItemThumbnail] IndexedDB returned:', cachedFile);
-          if (cachedFile) {
-            const blobUrl = URL.createObjectURL(cachedFile);
-            setResolvedUrl(blobUrl);
-          }
-        }).catch((e) => {
-          console.error('[CheckoutItemThumbnail] IndexedDB error:', e);
-        });
-      }
-
-      return () => { cancelled = true; };
-    }, [item.configFileUrl, item.liveFileUrl, item.cartFileUrl, item.rawFile, item.fileId]);
-
-    if (resolvedUrl) {
-      return (
-        <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
-          <DialogTrigger asChild>
-            <div className="h-full w-full cursor-pointer hover:opacity-80 transition-opacity">
-              <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full" onClick={() => setIs3DActive(true)} />
-            </div>
-          </DialogTrigger>
-          <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
-            <div className="grid md:grid-cols-[1.5fr_1fr] h-[85vh] md:h-[600px]">
-              {/* Left: 3D Viewer */}
-              <div className="relative bg-secondary/10 h-full border-r border-border/50 flex items-center justify-center">
-                <ModelViewer
-                  className="w-full h-full"
-                  fileUrl={resolvedUrl}
-                  fileName={item.name}
-                  onClose={() => setIs3DActive(false)}
-                />
-              </div>
-              
-              {/* Right: Info */}
-              <div className="p-6 flex flex-col gap-6 overflow-y-auto">
-                <div>
-                  <DialogTitle className="text-xl font-bold mb-2">{item.name}</DialogTitle>
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    <span className="px-2.5 py-1 rounded-md bg-primary/10 text-primary font-medium border border-primary/20">
-                      {item.material}
-                    </span>
-                  </div>
-                </div>
-                
-                <div className="space-y-4">
-                  <h4 className="text-sm font-bold border-b border-border/50 pb-2 flex items-center gap-2">
-                    <Package className="h-4 w-4 text-primary" /> Configuration
-                  </h4>
-                  <div className="grid grid-cols-2 gap-4 text-sm bg-secondary/20 p-4 rounded-xl">
-                    <div>
-                      <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Quantity</span>
-                      <span className="font-semibold">{item.quantity}x</span>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Color</span>
-                      <span className="font-semibold flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-full inline-block border border-border/60 shadow-sm" style={{ backgroundColor: item.color === 'Black' ? '#222' : item.color === 'White' ? '#fff' : item.color }}></span>
-                        {item.color}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-auto pt-6 border-t border-border/50">
-                  <div className="flex justify-between items-center bg-primary/5 p-4 rounded-xl border border-primary/10">
-                    <span className="text-sm font-bold text-foreground uppercase tracking-wider">Total Price</span>
-                    <span className="text-2xl font-black text-primary">₹{item.totalPrice?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-      );
-    }
-    
-    // If no URL could be resolved (e.g. legacy fetched order without file data),
-    // simply return the original cube icon without any interactive wrapper
-    return <Package className="h-8 w-8" />;
   }
 
   const displayItems: CheckoutDisplayItem[] = orderId && fetchedOrder
