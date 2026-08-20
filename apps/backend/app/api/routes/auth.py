@@ -1,7 +1,10 @@
 from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pydantic import BaseModel, EmailStr
 import bcrypt
+import time
+from collections import defaultdict, deque
 from datetime import datetime, timedelta
+from threading import Lock
 import jwt
 import os
 from typing import Optional, List
@@ -9,6 +12,52 @@ from typing import Optional, List
 from app.api.core.db import db
 
 router = APIRouter()
+
+
+# ──────────────────────────────────────────────
+# Login rate limiting
+# ──────────────────────────────────────────────
+# A brute-forced staff/admin account directly controls pricing config
+# (engine_config.py's admin-only routes) -- /login, /internal/login, and
+# /admin/login had no rate limiting or lockout at all, a real security
+# gap, not a cosmetic one. In-memory, per-(IP, email) sliding window --
+# same design apps/dfm/rate_limit.py already uses in this org (deliberately
+# not Redis-backed: this backend is single-instance today, same as that
+# service; if it ever runs multiple replicas the limit becomes per-replica
+# rather than global, worth revisiting then, not before). Scoped to a
+# plain function called from each login route rather than a blanket
+# middleware, since nothing else here needs it yet.
+_LOGIN_WINDOW_SECONDS = 60
+_LOGIN_MAX_ATTEMPTS = 5
+_login_attempts: dict = defaultdict(deque)
+_login_attempts_lock = Lock()
+
+
+def _check_login_rate_limit(request: Request, email: str) -> None:
+    """
+    Raises HTTPException(429) once the caller has made
+    _LOGIN_MAX_ATTEMPTS login attempts (successful or not -- simplest
+    correct behavior for a first pass, see module comment) for the same
+    (client IP, email) pair within _LOGIN_WINDOW_SECONDS. Keyed on the
+    pair rather than IP alone (so one shared office IP can't lock every
+    account behind it out from a single attacker targeting one email) or
+    email alone (so a distributed attacker spraying many guessed emails
+    from one IP is still limited per guess, not given one shared budget
+    across all of them).
+    """
+    client_ip = request.client.host if request.client else "unknown"
+    key = f"{client_ip}:{(email or '').strip().lower()}"
+    now = time.monotonic()
+    with _login_attempts_lock:
+        hits = _login_attempts[key]
+        while hits and now - hits[0] > _LOGIN_WINDOW_SECONDS:
+            hits.popleft()
+        if len(hits) >= _LOGIN_MAX_ATTEMPTS:
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                f"Too many login attempts for this account. Try again in a minute.",
+            )
+        hits.append(now)
 
 # ──────────────────────────────────────────────
 # JWT Config
@@ -44,6 +93,47 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
+
+
+async def create_user_account(
+    *,
+    name: str,
+    email: str,
+    password: str,
+    role: str = "customer",
+    company: Optional[str] = None,
+    phone: Optional[str] = None,
+):
+    """
+    Shared "hash password + create User row + mint a token" logic, factored
+    out of register() so a second call site (customer.py's checkout, see
+    the optional create-password-at-checkout field) can create a real
+    account the exact same way instead of a second, drift-prone copy of
+    the same hashing/creation/token-minting steps. Raises HTTPException(400)
+    if the email is already registered — same message register() always
+    raised for this case, callers that want a softer, non-erroring signal
+    for that (checkout does — see place_order) must check for an existing
+    User themselves BEFORE calling this, same as register() never needed to
+    because it's always creating a genuinely new user.
+
+    Returns (new_user, access_token).
+    """
+    hashed_password = get_password_hash(password)
+    new_user = await db.user.create(
+        data={
+            "name": name,
+            "company": company,
+            "email": email,
+            "phone": phone,
+            "passwordHash": hashed_password,
+            "role": role,
+        }
+    )
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={"sub": new_user.id, "role": role}, expires_delta=access_token_expires
+    )
+    return new_user, access_token
 
 
 # ──────────────────────────────────────────────
@@ -175,21 +265,12 @@ async def register(body: RegisterRequest):
             detail="Email is already registered."
         )
 
-    hashed_password = get_password_hash(body.password)
-    
-    new_user = await db.user.create(
-        data={
-            "name": body.name,
-            "company": body.company,
-            "email": str(body.email),
-            "passwordHash": hashed_password,
-            "role": "customer",
-        }
-    )
-
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": new_user.id, "role": "customer"}, expires_delta=access_token_expires
+    new_user, access_token = await create_user_account(
+        name=body.name,
+        email=str(body.email),
+        password=body.password,
+        role="customer",
+        company=body.company,
     )
 
     return {
@@ -211,7 +292,8 @@ async def register(body: RegisterRequest):
 # ──────────────────────────────────────────────
 
 @router.post("/login", status_code=status.HTTP_200_OK)
-async def login(body: LoginRequest):
+async def login(body: LoginRequest, request: Request):
+    _check_login_rate_limit(request, str(body.email))
     user = await db.user.find_unique(where={"email": str(body.email)})
     
     if not user or not user.passwordHash:
@@ -302,7 +384,8 @@ async def internal_register(body: InternalRegisterRequest):
 # ──────────────────────────────────────────────
 
 @router.post("/internal/login", status_code=status.HTTP_200_OK)
-async def internal_login(body: LoginRequest):
+async def internal_login(body: LoginRequest, request: Request):
+    _check_login_rate_limit(request, str(body.email))
     user = await db.user.find_unique(where={"email": str(body.email)})
     
     if not user or not user.passwordHash:
@@ -401,7 +484,8 @@ async def admin_register(body: InternalRegisterRequest):
 # ──────────────────────────────────────────────
 
 @router.post("/admin/login", status_code=status.HTTP_200_OK)
-async def admin_login(body: LoginRequest):
+async def admin_login(body: LoginRequest, request: Request):
+    _check_login_rate_limit(request, str(body.email))
     user = await db.user.find_unique(where={"email": str(body.email)})
     
     if not user or not user.passwordHash:
