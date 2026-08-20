@@ -263,7 +263,7 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
         return mock_customer, fake_order
 
     async def test_password_provided_creates_account_and_returns_token(self):
-        new_user = MagicMock(id="new-user-id")
+        new_user = MagicMock(id="new-user-id", name="Test Customer", email="test@example.com", company=None)
         with patch("app.api.routes.customer.db") as mock_db, \
              patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
              patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
@@ -282,7 +282,12 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
         data = res.json()
         self.assertTrue(data["accountCreated"])
         self.assertFalse(data["accountExists"])
-        self.assertEqual(data["accessToken"], "fresh.jwt.token")
+        # snake_case, matching auth.py's register()/login() response shape --
+        # not "accessToken" -- see the comment at the response construction
+        # site for why (useCustomerAuthStore.setCredentials expects this).
+        self.assertEqual(data["access_token"], "fresh.jwt.token")
+        self.assertEqual(data["user"]["id"], "new-user-id")
+        self.assertEqual(data["user"]["email"], "test@example.com")
         mock_create_account.assert_awaited_once()
         # userId must be linked directly, not via the email-match lookup
         # list_orders (Task 1) relies on for orders that were never linked
@@ -307,7 +312,8 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
         data = res.json()
         self.assertFalse(data["accountCreated"])
         self.assertTrue(data["accountExists"])
-        self.assertIsNone(data["accessToken"])
+        self.assertIsNone(data["access_token"])
+        self.assertIsNone(data["user"])
         mock_create_account.assert_not_awaited()
         mock_db.order.update.assert_not_awaited()
 
@@ -326,7 +332,8 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
         data = res.json()
         self.assertFalse(data["accountCreated"])
         self.assertFalse(data["accountExists"])
-        self.assertIsNone(data["accessToken"])
+        self.assertIsNone(data["access_token"])
+        self.assertIsNone(data["user"])
         mock_db.user.find_unique.assert_not_awaited()
         mock_create_account.assert_not_awaited()
         mock_db.order.update.assert_not_awaited()

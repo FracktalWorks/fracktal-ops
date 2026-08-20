@@ -425,10 +425,10 @@ async def place_order(
         # body.password is omitted, so a plain guest checkout behaves
         # exactly as it did before this feature. Response contract for the
         # frontend (kept simple/flat on purpose):
-        #   accountCreated: true + accessToken set  -> new account made,
-        #     order.userId now points at it, caller is logged in.
+        #   accountCreated: true + access_token/user set  -> new account
+        #     made, order.userId now points at it, caller is logged in.
         #   accountExists: true (accountCreated stays false, no
-        #     accessToken) -> the checkout email already has a User
+        #     access_token/user) -> the checkout email already has a User
         #     account; nothing was created (never silently duplicate, and
         #     never fail the whole checkout over this) -- order is placed
         #     as a guest exactly as it would be without a password, and
@@ -438,6 +438,7 @@ async def place_order(
         account_created = False
         account_exists = False
         new_account_token: Optional[str] = None
+        new_account_user: Optional[typing.Any] = None
         if body.password:
             from app.api.routes.auth import create_user_account
 
@@ -459,6 +460,7 @@ async def place_order(
                 # creation; this one always is, immediately).
                 order = await db.order.update(where={"id": order.id}, data={"userId": new_user.id})
                 account_created = True
+                new_account_user = new_user
 
         # ── 5. Update linked project status to 'ordered' ─────────────────────
         # Determine the projectId: prefer body.projectId, fall back to what's stored on the order
@@ -535,7 +537,20 @@ async def place_order(
             },
             "accountCreated": account_created,
             "accountExists":  account_exists,
-            "accessToken":    new_account_token,
+            # Matches the exact response shape auth.py's register()/login()
+            # already use everywhere else in the app (access_token + user,
+            # snake_case) -- useCustomerAuthStore.setCredentials(data.access_token,
+            # data.user) is the established consumer pattern (LoginPage.tsx,
+            # RegisterPage.tsx). Deliberately not "accessToken"/no "user" --
+            # that would be a one-off shape only this endpoint used.
+            "access_token": new_account_token,
+            "user": {
+                "id": new_account_user.id,
+                "name": new_account_user.name,
+                "email": new_account_user.email,
+                "company": new_account_user.company,
+                "role": "customer",
+            } if new_account_user else None,
         }
 
     except HTTPException:
