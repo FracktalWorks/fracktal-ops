@@ -138,7 +138,11 @@ _VALID_SEVERITIES = {"info", "warning", "critical"}
 # console but is dead weight forever, with no error anywhere.
 _VALID_CHECKS = {
     "thin_wall", "manifold", "overhang", "support_burn", "oversize",
-    "trapped_volume", "powder_escape", "clearance"
+    "trapped_volume", "powder_escape"
+    # "clearance" removed 2026-08-20 — no real measurement ever fed it
+    # (pricing.py hardcoded 999.0, which can never violate any threshold)
+    # and apps/dfm has no distinct clearance check to source one from; see
+    # dfm_policy.py's _BELOW_THRESHOLD_CHECKS comment for the full reasoning.
 }
 
 
@@ -251,6 +255,7 @@ async def update_process_parameter(param_id: str, body: ValueUpdate, current_use
 async def list_dfm_rules(processId: Optional[str] = None):
     where = {"processId": processId} if processId else None
     rows = await db.dfmrule.find_many(
+        where=cast(Any, where),
         order=[{"processFamily": "asc"}, {"check": "asc"}], # type: ignore
         include={"material": True},
     )
@@ -293,7 +298,7 @@ async def create_dfm_rule(body: DfmRuleCreate, current_user: dict = Depends(requ
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
     created = await db.dfmrule.create(
-        data=body.model_dump(exclude_none=False), # type: ignore
+        data=data, # type: ignore
         include={"material": True},
     )
     engine_config.invalidate()
