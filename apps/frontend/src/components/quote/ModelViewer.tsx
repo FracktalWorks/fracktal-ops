@@ -521,6 +521,13 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
   };
 
   useEffect(() => {
+    // Stale-request guard: if fileUrl changes again before this load's
+    // callback fires (e.g. a customer swaps to a different upload before
+    // the first one finishes), the cleanup below flips this to false and
+    // both the success and error callbacks bail out instead of applying a
+    // slower, now-stale load's result on top of the newer file's state.
+    let isCurrent = true;
+
     const cleanUrl = getCleanModelUrl(fileUrl);
     if (!cleanUrl) {
       setGeometry(null);
@@ -547,10 +554,17 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
 
     setIsLoading(true);
     const loader = new STLLoader();
-    
+
     loader.load(
       cleanUrl,
       (loadedGeometry) => {
+        if (!isCurrent) {
+          // A newer load has already started (or the component unmounted) —
+          // dispose this now-unneeded geometry instead of leaking it, and
+          // don't touch state that a fresher load may have already set.
+          loadedGeometry.dispose();
+          return;
+        }
         // Initial compute
         loadedGeometry.computeBoundingBox();
         loadedGeometry.computeVertexNormals();
@@ -605,10 +619,19 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       },
       undefined,
       (error) => {
+        if (!isCurrent) return; // stale load's failure — a newer load is already in flight
         console.error('Error loading STL:', error);
         setIsLoading(false);
       }
     );
+
+    // Cleanup: mark this effect run's load as no-longer-current the instant
+    // fileUrl changes (or the component unmounts) — runs BEFORE the next
+    // effect's body, so isCurrent is guaranteed false by the time this
+    // load's async callback could still fire late.
+    return () => {
+      isCurrent = false;
+    };
   }, [fileUrl]);
 
   return (
