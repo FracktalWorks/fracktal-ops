@@ -27,7 +27,6 @@ from app.services.money import to_paise
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
-from prisma.enums import QuoteStatus
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -103,6 +102,11 @@ class CheckoutRequest(BaseModel):
     cart: List[ConfirmOrderItemPayload]
     projectName: Optional[str] = None
     projectId: Optional[str] = None
+    # Optional "create an account" at checkout (product decision, see
+    # place_order's own comment on this block). Omitting it entirely is
+    # byte-identical to guest checkout as it existed before this field —
+    # every code path below is gated on `if body.password`.
+    password: Optional[str] = None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -267,57 +271,9 @@ async def place_order(
         if not customer:
             raise HTTPException(status_code=500, detail="Failed to create or update customer")
 
-        # ── 3. Compute totals ─────────────────────────────────────────────────
-        validated_quotes = []
-        if existing_order:
-            subtotal = existing_order.subtotal
-        else:
-            subtotal = 0.0
-            if body.cart:
-                from datetime import datetime, timezone
-                for item in body.cart:
-                    quote = await db.quotelineitem.find_unique(where={"id": item.quoteLineId}, include={"material": True, "process": True})
-                    if not quote:
-                        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Quote '{item.quoteLineId}' not found.")
-                    if quote.expiresAt and quote.expiresAt < datetime.now(timezone.utc):
-                        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{item.quoteLineId}' has expired.")
-                    # Verify quote hasn't been consumed
-                    order_item_check = await db.orderitem.find_first(where={"quoteLineId": item.quoteLineId})
-                    if order_item_check:
-                        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{item.quoteLineId}' has already been consumed.")
-                    
-                    # Server-side DFM gate
-                    if quote.dfmScore is not None:
-                        from app.services.config import get_config
-                        config = await get_config()
-                        dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
-                        
-                        if quote.dfmScore < dfm_threshold:
-                            if item.ignoreDfm:
-                                if not current_user or current_user.get("role") not in ["internal", "admin"]:
-                                    raise HTTPException(status.HTTP_403_FORBIDDEN, "Only internal staff can override DFM checks.")
-                                if not item.overrideReason:
-                                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "An override reason is required to bypass DFM.")
-                                # Record the override reason
-                                new_note = f"DFM Bypass: {item.overrideReason}"
-                                current_notes = quote.internalNotes or ""
-                                new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
-                                await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
-                            else:
-                                raise HTTPException(
-                                    status.HTTP_400_BAD_REQUEST,
-                                    f"Quote '{item.quoteLineId}' failed DFM (score {quote.dfmScore} < {dfm_threshold})."
-                                )
-                    
-                    line_total = quote.calculatedPrice * item.quantity
-                    subtotal += line_total
-                    validated_quotes.append((quote, item.quantity, line_total))
-        tax_amount     = round(subtotal * 0.18, 2)
+        # ── 3. Map enums / shared delivery figures ──────────────────────────────
         delivery_cost  = 150.0 if body.delivery.method == "courier" else 0.0
-        total_amount   = round(subtotal + tax_amount + delivery_cost, 2)
         estimated_days = 7 if body.delivery.method == "courier" else 3
-
-        # ── 4. Map enums ──────────────────────────────────────────────────────
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
         # card/upi go through Razorpay -- the order starts pending_payment
@@ -327,9 +283,39 @@ async def place_order(
         from app.services.payments import is_gateway_method
         initial_order_status = "pending_payment" if is_gateway_method(payment_method_enum) else "placed"
 
-        # ── 5. Update existing confirmed order or create new ──────────────────
+        # Pay-later admin-flag gating (P1-4 remainder, ROADMAP.md's "'Pay
+        # later' gated on an admin-set account flag"). docs/contracts/
+        # orders.md has no concrete design for this beyond that one line,
+        # so this is the simplest reasonable reading: a single global
+        # EngineSetting, same read pattern DFM_MIN_SCORE already uses
+        # (config.get("settings", {}).get(key, default) -- code default
+        # wins if no admin has ever touched the row, so behavior is
+        # unchanged until someone deliberately flips it). Gates the whole
+        # non-gateway ("pay now later"/manual-confirmation) path bank_transfer
+        # and pay_later both sit on -- card/upi are unaffected, they always
+        # go through Razorpay regardless of this flag. NOTE: "account flag"
+        # in the roadmap could instead mean per-customer eligibility rather
+        # than one global on/off switch -- genuinely ambiguous from the
+        # docs alone, went with the global-flag reading per this task's
+        # own instruction to pick the simplest reasonable interpretation
+        # when the spec is unwritten/ambiguous.
+        if not is_gateway_method(payment_method_enum):
+            from app.services.config import get_config
+            pay_later_config = await get_config()
+            pay_later_enabled = float(pay_later_config.get("settings", {}).get("PAY_LATER_ENABLED", 1.0)) >= 1.0
+            if not pay_later_enabled:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    "Bank transfer / pay-later checkout is currently unavailable. Please pay by card or UPI.",
+                )
+
+        # ── 4. Update existing confirmed order or create new ──────────────────
         if body.orderId:
             # Update confirmed order → order_placed
+            subtotal     = existing_order.subtotal
+            tax_amount   = round(subtotal * 0.18, 2)
+            total_amount = round(subtotal + tax_amount + delivery_cost, 2)
+
             update_data: typing.Any = {
                 "status":         initial_order_status,
                 "customerId":     customer.id,
@@ -358,130 +344,121 @@ async def place_order(
                 include={"customer": True, "items": True}
             )
         else:
-            # Legacy flow: create a new order directly
-            import time
-            order_number = f"FW-{int(time.time() * 1000):X}"
-
-            order_items_data = []
-            if body.cart:
-                for quote, qty, line_total in validated_quotes:
-                    config = quote.configJson if isinstance(quote.configJson, dict) else {}
-                    
-                    # Fetch precision label if available. PrecisionOption.id
-                    # is a native Postgres @db.Uuid column (schema.prisma)
-                    # but precisionId in a quote's stored configJson can
-                    # legitimately be a keyword like "standard" rather than
-                    # a UUID -- pricing.py's own precision resolution
-                    # deliberately accepts "UUID, label, or keyword" (see
-                    # its comment a few files over). A raw find_unique(id=...)
-                    # with a non-UUID string crashes the query at the
-                    # Postgres driver level (500, not a clean 404) instead
-                    # of just not matching. Mirrors pricing.py's safe
-                    # find_many + Python match instead. Found live
-                    # 2026-08-19 verifying checkout end-to-end against the
-                    # real deploy -- any real customer whose quote used a
-                    # keyword precisionId (the normal case) hit this.
-                    precision_id = config.get("precisionId")
-                    precision_label = None
-                    if isinstance(precision_id, str) and precision_id:
-                        precisions = await db.precisionoption.find_many(where={"isActive": True})
-                        prec = next(
-                            (p for p in precisions
-                             if p.id == precision_id or p.label.lower() == precision_id.lower()
-                             or precision_id.lower() in p.label.lower()),
-                            None,
-                        )
-                        if prec:
-                            precision_label = prec.label
-
-                    # Fetch infill label if available
-                    infill_label = f"{config.get('infillPercent')}%" if config.get("infillPercent") is not None else None
-
-                    # Resolve the real original filename via UploadedFile,
-                    # same geometryHash lookup send_order_to_production
-                    # already does further down to resolve a file URL --
-                    # but this was storing the raw hash as the ITEM's own
-                    # fileName at creation time, so every consumer (this
-                    # internal Items list, CheckoutItemThumbnail, and the
-                    # production handoff email itself) showed a 64-char
-                    # hex hash instead of a human filename. Found live
-                    # 2026-08-19 during an end-to-end verification pass --
-                    # a real order's item showed
-                    # "3f9975680c517c201f47b330c32b7b63d4c60636dc7645f2e0bfd38ee3a83b9e"
-                    # instead of the file the customer actually uploaded.
-                    # Falls back to the hash only if no UploadedFile match
-                    # exists, same as before.
-                    resolved_file_name = quote.geometryHash
-                    if quote.geometryHash:
-                        uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
-                        if uploaded and uploaded.originalName:
-                            resolved_file_name = uploaded.originalName
-
-                    item_data = {
-                        "quantity":     qty,
-                        "unitPrice":    quote.calculatedPrice,
-                        "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
-                        "totalPrice":   line_total,
-                        "totalPricePaise": to_paise(line_total),
-                        "fileName":     resolved_file_name,
-                        "materialName": quote.material.name if quote.material else None,
-                        "color":        quote.color,
-                        "processName":  quote.process.name if quote.process else "FDM",
-                        "folderPath":   quote.folderPath,
-                        "infillLabel":  infill_label,
-                        "precisionLabel": precision_label,
-                        "quoteLineId":  quote.id
-                    }
-                    order_items_data.append(item_data)
-
-            order = await db.order.create(
-                data=typing.cast(typing.Any, {
-                    "orderNumber":       order_number,
-                    "customerId":        customer.id,
-                    # Links the order to the logged-in customer's own
-                    # userId so it shows up in their order history
-                    # (/orders/all scopes strictly by userId for a
-                    # logged-in JWT — never falls back to the ids= param
-                    # in that case). Previously left unset here, so any
-                    # order placed through this direct cart checkout
-                    # (as opposed to the confirm-order flow, which does
-                    # set it) was invisible to its own owner.
-                    "userId":            current_user["id"] if current_user else None,
-                    "status":            initial_order_status,
-                    "deliveryMethod":    delivery_method_enum,
-                    "deliveryCost":      delivery_cost,
-                    "deliveryCostPaise": to_paise(delivery_cost),
-                    "estimatedDays":     estimated_days,
-                    "paymentMethod":     payment_method_enum,
-                    "subtotal":          subtotal,
-                    "subtotalPaise":     to_paise(subtotal),
-                    "taxAmount":         tax_amount,
-                    "taxAmountPaise":    to_paise(tax_amount),
-                    "totalAmount":       total_amount,
-                    "totalAmountPaise":  to_paise(total_amount),
-                    "projectName":       body.projectName,
-                    "projectId":         body.projectId,
-                    "trackingNumber":    body.notes[:500] if body.notes else None,
-                    "items": {
-                        "create": order_items_data
-                    }
-                }),
-                include={"customer": True, "items": True},
-            )
-
-            # Mark QuoteLineItems as accepted and connect them directly to
-            # this order — QuoteLineItem.orderId is a dedicated FK the
-            # schema already had for this, previously never populated here
-            # either (same gap fixed in create_order_from_quote_lines /
-            # confirm_order, found 2026-08-11).
-            for quote, _, _ in validated_quotes:
-                await db.quotelineitem.update(
-                    where={"id": quote.id},
-                    data=typing.cast(typing.Any, {"status": QuoteStatus.accepted, "order": {"connect": {"id": order.id}}}),
+            # Legacy flow: create a new order directly from the cart's
+            # quote lines. Previously had its own inline copy of exactly
+            # the check-then-create logic create_order_from_quote_lines
+            # (app/services/orders.py) already implements for confirm_order
+            # and quotes.py's accept-transition -- expiry/already-consumed/
+            # DFM-gate validation, OrderItem field resolution, marking each
+            # QuoteLineItem accepted and linking it to the order. Being a
+            # separate copy meant this path never got the 5246a515 race
+            # fix (OrderItem.quoteLineId's @unique constraint + a clean 409
+            # on conflict, instead of a raw 500 when two concurrent
+            # checkouts try to consume the same quote line). Delegating
+            # here closes that gap and removes the duplication. Found/
+            # fixed 2026-08-20.
+            #
+            # One intentional behavior change from unifying: DFM-override
+            # permission/reason checks now run eagerly up front (matching
+            # confirm_order's own pattern) rather than lazily per-item
+            # inside the old loop, and a single override reason applies to
+            # every failing item in one call rather than each item's own
+            # reason -- exactly confirm_order's existing semantics, which
+            # this flow previously diverged from for no reason anyone
+            # intended.
+            if not body.cart:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    "No items provided. Add at least one item to your cart before checking out.",
                 )
+
+            any_override_requested = any(item.ignoreDfm for item in body.cart)
+            if any_override_requested:
+                if not current_user or current_user.get("role") not in ["internal", "admin"]:
+                    raise HTTPException(status.HTTP_403_FORBIDDEN, "Only internal staff can override DFM checks.")
+                override_reasons = [item.overrideReason for item in body.cart if item.ignoreDfm and item.overrideReason]
+                if not override_reasons:
+                    raise HTTPException(status.HTTP_400_BAD_REQUEST, "An override reason is required to bypass DFM.")
+
+            from app.services.orders import create_order_from_quote_lines
+
+            result = await create_order_from_quote_lines(
+                [item.quoteLineId for item in body.cart],
+                project_id=body.projectId,
+                # Links the order to the logged-in customer's own userId so
+                # it shows up in their order history (/orders/all scopes
+                # by userId for a logged-in JWT). Previously left unset
+                # here, so any order placed through this direct cart
+                # checkout (as opposed to the confirm-order flow, which
+                # does set it) was invisible to its own owner.
+                user_id=current_user["id"] if current_user else None,
+                project_name=body.projectName,
+                allow_dfm_override=any_override_requested,
+                dfm_override_reason=(
+                    next((item.overrideReason for item in body.cart if item.ignoreDfm and item.overrideReason), None)
+                ),
+                customer_id=customer.id,
+                delivery_method=delivery_method_enum,
+                delivery_cost=delivery_cost,
+                estimated_days=estimated_days,
+                payment_method=payment_method_enum,
+                initial_status=initial_order_status,
+                tracking_number=body.notes[:500] if body.notes else None,
+                # This flow always wants its own fresh order (it knows the
+                # real delivery/payment choice at creation time) rather
+                # than merging into a stale "confirmed" order from an
+                # earlier, separate confirm-order step.
+                reuse_confirmed_order_for_project=False,
+            )
+            order        = result["order"]
+            subtotal     = result["subtotal"]
+            tax_amount   = result["taxAmount"]
+            total_amount = result["totalAmount"]
 
         if not order:
             raise HTTPException(status_code=500, detail="Failed to create or update order")
+
+        # ── 4b. Optional "create password" at checkout ────────────────────────
+        # Product decision: an OPTIONAL password field lets a guest turn
+        # this checkout into a real account without a separate register
+        # step. Opt-in only -- this entire block is a no-op when
+        # body.password is omitted, so a plain guest checkout behaves
+        # exactly as it did before this feature. Response contract for the
+        # frontend (kept simple/flat on purpose):
+        #   accountCreated: true + accessToken set  -> new account made,
+        #     order.userId now points at it, caller is logged in.
+        #   accountExists: true (accountCreated stays false, no
+        #     accessToken) -> the checkout email already has a User
+        #     account; nothing was created (never silently duplicate, and
+        #     never fail the whole checkout over this) -- order is placed
+        #     as a guest exactly as it would be without a password, and
+        #     the frontend should prompt "log in to link this order"
+        #     instead of erroring.
+        #   neither flag true -> body.password wasn't provided at all.
+        account_created = False
+        account_exists = False
+        new_account_token: Optional[str] = None
+        if body.password:
+            from app.api.routes.auth import create_user_account
+
+            existing_user_for_email = await db.user.find_unique(where={"email": customer.email})
+            if existing_user_for_email:
+                account_exists = True
+            else:
+                new_user, new_account_token = await create_user_account(
+                    name=body.customer.fullName,
+                    email=customer.email,
+                    password=body.password,
+                    role="customer",
+                    company=body.customer.company,
+                    phone=body.customer.phone,
+                )
+                # Linked directly at creation time -- no email-matching
+                # needed for this path, unlike list_orders' guest-order
+                # lookup (that's for orders that were NEVER linked at
+                # creation; this one always is, immediately).
+                order = await db.order.update(where={"id": order.id}, data={"userId": new_user.id})
+                account_created = True
 
         # ── 5. Update linked project status to 'ordered' ─────────────────────
         # Determine the projectId: prefer body.projectId, fall back to what's stored on the order
@@ -556,6 +533,9 @@ async def place_order(
                 "phone":   customer.phone,
                 "company": customer.company,
             },
+            "accountCreated": account_created,
+            "accountExists":  account_exists,
+            "accessToken":    new_account_token,
         }
 
     except HTTPException:
@@ -654,7 +634,16 @@ async def list_orders(
     Scoping (no anonymous-session model exists yet, so this is the closest
     honest approximation until that lands, see docs/TEAM-TASKS.md CRIT-2):
       - staff (internal/admin JWT): every order, unchanged.
-      - logged-in customer JWT: only orders on their own userId.
+      - logged-in customer JWT: orders on their own userId, OR an
+        unlinked guest order (userId is null) whose Customer.email
+        case-insensitively matches the caller's own email — closes the
+        "guest checkout, then register with the same email" gap: those
+        orders' userId was never backfilled (that only happens if the
+        customer is already logged in AT checkout time, see place_order's
+        userId backfill), so a strict userId-only match hid them from
+        their own owner forever. Same email-match pattern already shipped
+        for quote ownership (quotes.py::_assert_quote_owner, fd848f2f) —
+        no stored relation, no schema change, matched at query time.
       - anonymous/guest: must pass explicit `ids` (comma-separated order
         UUIDs they already possess, e.g. from their own just-completed
         checkout) — never the full table. No ids -> empty result, not
@@ -670,7 +659,14 @@ async def list_orders(
         if is_staff:
             pass
         elif current_user:
-            where["userId"] = current_user["id"]
+            caller_email = (current_user.get("email") or "").strip().lower()
+            ownership_conditions: typing.List[typing.Any] = [{"userId": current_user["id"]}]
+            if caller_email:
+                ownership_conditions.append({
+                    "userId": None,
+                    "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
+                })
+            where["OR"] = ownership_conditions
         else:
             id_list = []
             for raw in (ids or "").split(","):
@@ -832,15 +828,26 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         new_subtotal = sum(item.totalPrice for item in remaining_items)
         new_tax = new_subtotal * 0.18
         new_total = new_subtotal + order.deliveryCost + new_tax
-        
-        # Update order with new totals
+
+        # Update order with new totals — including the integer-paise
+        # counterparts, same formula create_order_from_quote_lines/
+        # place_order use at order-creation time. payments.py's
+        # create_payment_intent reads totalAmountPaise FIRST (falling back
+        # to to_paise(totalAmount) only if it's unset) for the actual
+        # Razorpay charge amount -- leaving these stale after a removal
+        # meant a payment intent could be created for the pre-removal
+        # (higher) amount even though the displayed float total was
+        # already correct and lower. Found/fixed 2026-08-20.
         updated_order = await db.order.update(
             where={"id": order_id},
-            data={
+            data=typing.cast(typing.Any, {
                 "subtotal": new_subtotal,
+                "subtotalPaise": to_paise(new_subtotal),
                 "taxAmount": new_tax,
-                "totalAmount": new_total
-            }
+                "taxAmountPaise": to_paise(new_tax),
+                "totalAmount": new_total,
+                "totalAmountPaise": to_paise(new_total),
+            })
         )
         
         return {"success": True, "message": "Item removed successfully"}
