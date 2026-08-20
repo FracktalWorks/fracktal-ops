@@ -1,0 +1,410 @@
+"""
+Targeted regression tests for the customer.py checkout/order-history fixes
+made 2026-08-20:
+
+  1. list_orders (GET /api/customers/orders/all) matching a logged-in
+     customer's own unlinked guest orders by email, not just userId.
+  2. place_order's legacy ("no orderId") checkout flow delegating to
+     app/services/orders.py::create_order_from_quote_lines instead of a
+     duplicated inline copy -- and inheriting that function's 409-on-race
+     handling as a result.
+  3. remove_item_from_order recomputing the *Paise integer fields
+     alongside the float ones.
+  6. optional create-password-at-checkout.
+  7. pay-later admin-flag gating.
+
+All DB access is mocked (patching the `db` symbol imported into each
+module under test) -- same style as test_routes_integration.py. No live
+database or CuraEngine/DFM service involved.
+"""
+
+import unittest
+import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from httpx import AsyncClient, ASGITransport
+
+from main import app
+from app.api.routes.auth import create_access_token
+from app.services.money import to_paise
+
+
+def _customer_mock(email="jane@example.com"):
+    return MagicMock(id=str(uuid.uuid4()), name="Jane", email=email, phone="9990001111", company=None)
+
+
+def _cart_payload():
+    return [{"quoteLineId": str(uuid.uuid4()), "quantity": 1}]
+
+
+def _checkout_body(password=None, payment_method="bank_transfer", email="jane@example.com"):
+    body = {
+        "customer": {"fullName": "Jane", "email": email, "phone": "9990001111"},
+        "delivery": {"method": "pickup"},
+        "payment": {"method": payment_method},
+        "cart": _cart_payload(),
+    }
+    if password is not None:
+        body["password"] = password
+    return body
+
+
+class TestListOrdersGuestLinkage(unittest.IsolatedAsyncioTestCase):
+    """Task 1 -- GET /api/customers/orders/all must match a logged-in
+    customer's own guest (userId is null) orders by Customer.email, not
+    just their own userId."""
+
+    async def asyncSetUp(self):
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+
+    async def test_logged_in_customer_query_includes_email_matched_guest_orders(self):
+        user_id = str(uuid.uuid4())
+        email = "shopper@example.com"
+        token = create_access_token(data={"sub": user_id, "role": "customer"})
+        mock_user = MagicMock(id=user_id, name="Shopper", email=email, phone=None, company=None, role="customer")
+
+        captured = {}
+
+        async def fake_find_many(where=None, **kwargs):
+            captured["where"] = where
+            return []
+
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.customer.db") as mock_customer_db:
+            mock_auth_db.user.find_unique = AsyncMock(return_value=mock_user)
+            mock_customer_db.order.find_many = AsyncMock(side_effect=fake_find_many)
+            mock_customer_db.order.count = AsyncMock(return_value=0)
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.get(
+                    "/api/customers/orders/all",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+
+        self.assertEqual(res.status_code, 200, res.text)
+        where = captured["where"]
+        self.assertIn("OR", where, "list_orders must scope a logged-in customer with an OR, not userId alone")
+        conditions = where["OR"]
+
+        self.assertIn({"userId": user_id}, conditions)
+
+        guest_condition_present = any(
+            isinstance(c, dict)
+            and c.get("userId") is None
+            and c.get("customer", {}).get("is", {}).get("email", {}).get("equals") == email
+            and c.get("customer", {}).get("is", {}).get("email", {}).get("mode") == "insensitive"
+            for c in conditions
+        )
+        self.assertTrue(
+            guest_condition_present,
+            f"Expected an OR condition matching userId=None + Customer.email~={email!r}, got: {conditions!r}",
+        )
+
+    async def test_staff_still_sees_everything_unscoped(self):
+        """Staff path must stay unchanged -- no OR/email scoping at all."""
+        user_id = str(uuid.uuid4())
+        token = create_access_token(data={"sub": user_id, "role": "internal"})
+        mock_user = MagicMock(id=user_id, name="Staff", email="staff@example.com", phone=None, company=None, role="internal")
+
+        captured = {}
+
+        async def fake_find_many(where=None, **kwargs):
+            captured["where"] = where
+            return []
+
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.customer.db") as mock_customer_db:
+            mock_auth_db.user.find_unique = AsyncMock(return_value=mock_user)
+            mock_customer_db.order.find_many = AsyncMock(side_effect=fake_find_many)
+            mock_customer_db.order.count = AsyncMock(return_value=0)
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.get(
+                    "/api/customers/orders/all",
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertNotIn("OR", captured["where"] or {})
+
+
+class TestLegacyCheckoutDelegation(unittest.IsolatedAsyncioTestCase):
+    """Task 2 -- the legacy (no orderId) checkout branch must delegate to
+    create_order_from_quote_lines instead of its own inline copy, and must
+    surface that function's 409-on-race handling."""
+
+    async def asyncSetUp(self):
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+
+    async def test_legacy_checkout_delegates_with_correct_arguments(self):
+        mock_customer = _customer_mock()
+        fake_order = MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None)
+
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create:
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=mock_customer)
+            mock_db.project.update = AsyncMock()
+            mock_db.user.find_unique = AsyncMock(return_value=None)  # no-password path: account-exists check
+            mock_create.return_value = {
+                "order": fake_order, "orderId": "order-1", "orderNumber": "FW-TEST",
+                "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
+            }
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/customers/checkout", json=_checkout_body())
+
+        self.assertEqual(res.status_code, 201, res.text)
+        mock_create.assert_awaited_once()
+        _, kwargs = mock_create.call_args
+        self.assertEqual(kwargs.get("customer_id"), mock_customer.id)
+        self.assertEqual(kwargs.get("delivery_method"), "pickup")
+        self.assertEqual(kwargs.get("payment_method"), "bank_transfer")
+        self.assertFalse(kwargs.get("reuse_confirmed_order_for_project"))
+
+    async def test_legacy_checkout_propagates_409_on_concurrent_quote_consumption(self):
+        """This is the exact scenario 5246a515 fixed for confirm_order/
+        quotes.py -- two callers racing to consume the same QuoteLineItem.
+        Before this fix, place_order's legacy flow had its own copy of the
+        check-then-create logic with no unique-constraint handling, so this
+        would have surfaced as a raw 500. It must now come back as the
+        shared function's clean 409."""
+        mock_customer = _customer_mock()
+
+        from fastapi import HTTPException, status as http_status
+
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create:
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=mock_customer)
+            mock_create.side_effect = HTTPException(
+                http_status.HTTP_409_CONFLICT,
+                "One or more of these quotes were already accepted by a concurrent request.",
+            )
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/customers/checkout", json=_checkout_body())
+
+        self.assertEqual(res.status_code, 409, res.text)
+
+    async def test_legacy_checkout_rejects_empty_cart(self):
+        mock_customer = _customer_mock()
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=mock_customer)
+            body = _checkout_body()
+            body["cart"] = []
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/customers/checkout", json=body)
+        self.assertEqual(res.status_code, 400)
+
+
+class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
+    """Task 3 -- DELETE /api/customers/orders/{id}/items/{item_id} must
+    recompute subtotalPaise/taxAmountPaise/totalAmountPaise, not just the
+    float fields."""
+
+    async def asyncSetUp(self):
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+
+    async def test_remove_item_recomputes_paise_fields(self):
+        order_id = str(uuid.uuid4())
+        item_id = str(uuid.uuid4())
+        remaining_item = MagicMock(totalPrice=100.0)
+        order_mock = MagicMock(id=order_id, userId=None, deliveryCost=50.0, items=[MagicMock(id=item_id)])
+
+        captured = {}
+
+        async def fake_update(where=None, data=None, **kwargs):
+            captured["data"] = data
+            return MagicMock()
+
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=order_mock)
+            mock_db.orderitem.delete = AsyncMock()
+            mock_db.orderitem.find_many = AsyncMock(return_value=[remaining_item])
+            mock_db.order.update = AsyncMock(side_effect=fake_update)
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.delete(f"/api/customers/orders/{order_id}/items/{item_id}")
+
+        self.assertEqual(res.status_code, 200, res.text)
+        data = captured["data"]
+        # subtotal = 100.0, tax = 18.0, delivery = 50.0 -> total = 168.0
+        self.assertEqual(data["subtotal"], 100.0)
+        self.assertEqual(data["taxAmount"], 18.0)
+        self.assertEqual(data["totalAmount"], 168.0)
+        self.assertEqual(data["subtotalPaise"], to_paise(100.0))
+        self.assertEqual(data["taxAmountPaise"], to_paise(18.0))
+        self.assertEqual(data["totalAmountPaise"], to_paise(168.0))
+        self.assertEqual(data["totalAmountPaise"], 16800)
+
+
+class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
+    """Task 6 -- optional create-password-at-checkout."""
+
+    async def asyncSetUp(self):
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+
+    def _mock_common(self, mock_db, mock_create):
+        mock_customer = _customer_mock()
+        mock_db.customer.find_unique = AsyncMock(return_value=None)
+        mock_db.customer.create = AsyncMock(return_value=mock_customer)
+        mock_db.project.update = AsyncMock()
+        fake_order = MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None)
+        mock_create.return_value = {
+            "order": fake_order, "orderId": "order-1", "orderNumber": "FW-TEST",
+            "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
+        }
+        return mock_customer, fake_order
+
+    async def test_password_provided_creates_account_and_returns_token(self):
+        new_user = MagicMock(id="new-user-id")
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
+             patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
+            mock_customer, fake_order = self._mock_common(mock_db, mock_create)
+            mock_db.user.find_unique = AsyncMock(return_value=None)  # no existing account
+            mock_db.order.update = AsyncMock(return_value=MagicMock(id=fake_order.id, orderNumber="FW-TEST"))
+            mock_create_account.return_value = (new_user, "fresh.jwt.token")
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post(
+                    "/api/customers/checkout",
+                    json=_checkout_body(password="a-strong-password"),
+                )
+
+        self.assertEqual(res.status_code, 201, res.text)
+        data = res.json()
+        self.assertTrue(data["accountCreated"])
+        self.assertFalse(data["accountExists"])
+        self.assertEqual(data["accessToken"], "fresh.jwt.token")
+        mock_create_account.assert_awaited_once()
+        # userId must be linked directly, not via the email-match lookup
+        # list_orders (Task 1) relies on for orders that were never linked
+        # at creation.
+        mock_db.order.update.assert_awaited_once_with(where={"id": fake_order.id}, data={"userId": new_user.id})
+
+    async def test_password_provided_but_account_already_exists(self):
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
+             patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
+            self._mock_common(mock_db, mock_create)
+            mock_db.user.find_unique = AsyncMock(return_value=MagicMock(id="existing-user-id"))
+            mock_db.order.update = AsyncMock()
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post(
+                    "/api/customers/checkout",
+                    json=_checkout_body(password="a-strong-password"),
+                )
+
+        self.assertEqual(res.status_code, 201, res.text)
+        data = res.json()
+        self.assertFalse(data["accountCreated"])
+        self.assertTrue(data["accountExists"])
+        self.assertIsNone(data["accessToken"])
+        mock_create_account.assert_not_awaited()
+        mock_db.order.update.assert_not_awaited()
+
+    async def test_password_omitted_is_byte_identical_to_plain_guest_checkout(self):
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
+             patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
+            self._mock_common(mock_db, mock_create)
+            mock_db.user.find_unique = AsyncMock()
+            mock_db.order.update = AsyncMock()
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/customers/checkout", json=_checkout_body(password=None))
+
+        self.assertEqual(res.status_code, 201, res.text)
+        data = res.json()
+        self.assertFalse(data["accountCreated"])
+        self.assertFalse(data["accountExists"])
+        self.assertIsNone(data["accessToken"])
+        mock_db.user.find_unique.assert_not_awaited()
+        mock_create_account.assert_not_awaited()
+        mock_db.order.update.assert_not_awaited()
+
+
+class TestCheckoutPayLaterGate(unittest.IsolatedAsyncioTestCase):
+    """Task 7 -- admin-configurable pay-later gate."""
+
+    async def asyncSetUp(self):
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+
+    async def test_bank_transfer_rejected_when_flag_disabled(self):
+        mock_customer = _customer_mock()
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.config.get_config", new_callable=AsyncMock) as mock_get_config:
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=mock_customer)
+            mock_get_config.return_value = {"settings": {"PAY_LATER_ENABLED": 0.0}}
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post(
+                    "/api/customers/checkout",
+                    json=_checkout_body(payment_method="bank_transfer"),
+                )
+
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertIn("unavailable", res.json()["detail"].lower())
+
+    async def test_pay_later_defaults_to_enabled_when_setting_unset(self):
+        mock_customer = _customer_mock()
+        fake_order = MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None)
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.config.get_config", new_callable=AsyncMock) as mock_get_config, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create:
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=mock_customer)
+            mock_db.project.update = AsyncMock()
+            mock_db.user.find_unique = AsyncMock(return_value=None)
+            mock_get_config.return_value = {"settings": {}}  # key never seeded -> code default
+            mock_create.return_value = {
+                "order": fake_order, "orderId": "order-1", "orderNumber": "FW-TEST",
+                "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
+            }
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post(
+                    "/api/customers/checkout",
+                    json=_checkout_body(payment_method="bank_transfer"),
+                )
+
+        self.assertEqual(res.status_code, 201, res.text)
+
+    async def test_card_payment_unaffected_by_pay_later_flag(self):
+        """Gateway methods (card/upi) must never even consult the flag."""
+        mock_customer = _customer_mock()
+        fake_order = MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None)
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.config.get_config", new_callable=AsyncMock) as mock_get_config, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create:
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=mock_customer)
+            mock_db.project.update = AsyncMock()
+            mock_db.user.find_unique = AsyncMock(return_value=None)
+            mock_create.return_value = {
+                "order": fake_order, "orderId": "order-1", "orderNumber": "FW-TEST",
+                "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
+            }
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post(
+                    "/api/customers/checkout",
+                    json=_checkout_body(payment_method="card"),
+                )
+
+        self.assertEqual(res.status_code, 201, res.text)
+        mock_get_config.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()
