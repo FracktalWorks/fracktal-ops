@@ -1,0 +1,324 @@
+import { useState } from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { InlinePartCard } from '../InlinePartCard';
+import type { InlinePartCardProps } from '../InlinePartCard';
+
+// ── Heavy 3D dependencies — not under test here, and real WebGL/three.js
+// doesn't run under jsdom. Stub them out so the rest of the card renders.
+vi.mock('@/components/quote/ModelViewer', () => ({
+  ModelViewer: () => null,
+}));
+vi.mock('../ModelThumbnail', () => ({
+  ModelThumbnail: () => null,
+}));
+
+// ── The real network calls this component makes. Mocked so tests are
+// deterministic and don't hit a live backend/DFM service.
+const mockUploadFiles = vi.fn();
+const mockCalculatePrice = vi.fn();
+vi.mock('@/lib/api', () => ({
+  uploadFiles: (...args: any[]) => mockUploadFiles(...args),
+  calculatePrice: (...args: any[]) => mockCalculatePrice(...args),
+}));
+
+const mockAnalyzeDfm = vi.fn();
+vi.mock('@/lib/dfmCheckerApi', () => ({
+  analyzeDfm: (...args: any[]) => mockAnalyzeDfm(...args),
+}));
+
+function makePricingResponse(overrides: Partial<Record<string, any>> = {}) {
+  return {
+    quoteLineId: 'quote-line-1',
+    dfmVerdict: 'pass',
+    dfmScore: 92,
+    material_cost: 100,
+    machineTime_price: 50,
+    support_cost: 0,
+    post_processing_cost: 0,
+    margin_price: null,
+    marginPercent: null,
+    unit_price: 150,
+    total_price: 300,
+    shipping_price: 0,
+    calculatedPrice: 150,
+    minimumApplied: false,
+    charges: [],
+    fitReport: [],
+    totalCharges: 0,
+    geometry: {},
+    slicer: {
+      printTimeSeconds: 3600,
+      filamentGrams: 25,
+      filamentMeters: 8,
+      layers: 120,
+    },
+    resolvedMachine: null,
+    ...overrides,
+  };
+}
+
+// Minimal apps/dfm-shaped report the "Full DFM Report" call (analyzeDfm)
+// resolves with — fired automatically on mount and again once the material
+// wizard step completes (Task 2).
+function makeDfmReport(score: number) {
+  return {
+    score,
+    checks: [],
+    mesh_integrity: {},
+    wall_thickness: {},
+    overhang: {},
+    cavity: {},
+    support_risk: {},
+    warping_risk: {},
+    sharp_corners: {},
+    build_volume: null,
+    auto_orient: null,
+    recommendations: [],
+  } as any;
+}
+
+// The legacy-shaped, upload-time DFM badge (InlinePartCardProps.dfm) — a
+// score below 30 makes `isDfmFail` true. This is the "stale badge" from
+// Task 1's bug report.
+const staleFailingDfm = {
+  overhang: { overhang_percentage: 10 },
+  auto_orient: {
+    original_overhang_percentage: 40,
+    best_orientation: { rotation_x_deg: 90, rotation_y_deg: 0, rotation_z_deg: 0 },
+    improvement_percent: 20,
+  },
+  thin_wall: { thin_wall_percentage: 0 },
+  manifold: { is_manifold: true },
+  printability_score: 0.2, // 20/100 -> isDfmFail === true
+  recommendations: [],
+} as any;
+
+const slsMaterial = {
+  id: 'mat-sls-1',
+  name: 'PA12',
+  pricePerGram: 10,
+  density: 1.02,
+  family: 'SLS',
+};
+
+function baseProps(overrides: Partial<InlinePartCardProps> = {}): InlinePartCardProps {
+  return {
+    id: 'part-1',
+    name: 'bracket.stl',
+    status: 'ready',
+    boundingBox: [50, 40, 30],
+    volumeMm3: 25000,
+    isManifold: true,
+    rawFile: new File(['stl-bytes'], 'bracket.stl', { type: 'model/stl' }),
+    dfm: staleFailingDfm,
+    materialId: '',
+    materialName: '',
+    materials: [slsMaterial],
+    color: 'White',
+    colors: [],
+    infillPercent: 0,
+    precisionId: '2',
+    quantity: 1,
+    processes: [],
+    applicationCategoryId: null,
+    subApplicationId: null,
+    selectedProcessKey: null,
+    onRemove: vi.fn(),
+    onConfigChange: vi.fn(),
+    onPlaceOrder: vi.fn(),
+    onGetHelp: vi.fn(),
+    ...overrides,
+  };
+}
+
+/** Drives the wizard (process=SLS -> material -> color -> quantity, the
+ * shortest path with no resolution/density steps) up to the point where
+ * "Calculate Price" is clickable, then clicks it and waits for a result. */
+async function driveToCalculatedResult(props: InlinePartCardProps) {
+  fireEvent.click(screen.getByText('SLS'));
+  fireEvent.click(screen.getByText('Next')); // process -> material
+  fireEvent.click(screen.getByText('Next')); // material -> color
+  fireEvent.click(screen.getByText('Next')); // color -> quantity
+
+  const calcBtn = document.getElementById(`btn-calculate-${props.id}`) as HTMLButtonElement;
+  expect(calcBtn).toBeTruthy();
+  expect(calcBtn.disabled).toBe(false);
+  fireEvent.click(calcBtn);
+
+  await waitFor(() => {
+    expect(mockCalculatePrice).toHaveBeenCalled();
+  });
+  // Let the resolved promise's state updates flush.
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name: /confirm/i })).toBeInTheDocument();
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockUploadFiles.mockResolvedValue({ files: [{ url: 'https://files.example.com/bracket.stl' }] });
+  mockAnalyzeDfm.mockResolvedValue(makeDfmReport(20)); // keep the badge "failing" throughout
+  mockCalculatePrice.mockResolvedValue(makePricingResponse());
+});
+
+describe('InlinePartCard — Confirm gating (Task 1)', () => {
+  it('does not block Confirm on the stale upload-time DFM badge once the real Calculate-time verdict passes', async () => {
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+
+    await driveToCalculatedResult(props);
+
+    // Sanity: the stale/upload-time badge really is in "fail" territory —
+    // otherwise this test wouldn't be exercising the bug at all. Its
+    // pre-calc banner only renders while `!calcResult`, so it should be
+    // gone now that a real Calculate-time result exists.
+    expect(screen.queryByText(/too low to auto-quote/i)).not.toBeInTheDocument();
+    const confirmBtn = screen.getByRole('button', { name: /confirm/i });
+    expect(confirmBtn).toBeEnabled();
+  });
+
+  it('still blocks Confirm when the real Calculate-time verdict itself is block/consult', async () => {
+    mockCalculatePrice.mockResolvedValue(makePricingResponse({ dfmVerdict: 'block' }));
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+
+    await driveToCalculatedResult(props);
+
+    const confirmBtn = screen.getByRole('button', { name: /confirm/i });
+    expect(confirmBtn).toBeDisabled();
+  });
+
+  it('disables Confirm before any Calculate-time result exists', () => {
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    const confirmBtn = screen.getByRole('button', { name: /confirm/i });
+    expect(confirmBtn).toBeDisabled();
+  });
+});
+
+describe('InlinePartCard — orientation apply/revert fires one price call (Task 3)', () => {
+  it('fires exactly one onConfigChange and one calculatePrice per Apply/Reset click', async () => {
+    const onConfigChange = vi.fn();
+    // A persistent (non-blob) thumbnailUrl means handleCalculate's "upload
+    // if not yet stored" step is a no-op on every call — otherwise each
+    // re-calculate would also fire its own unrelated onConfigChange({
+    // fileUrl }) once the (mocked) upload resolves, which would be a real
+    // artifact of this isolated test (no store round-trip updating the
+    // prop between renders) rather than anything Task 3 is about. Task 3
+    // is specifically about handleApplyOrientation/handleRevertOrientation
+    // themselves firing onConfigChange exactly once (not the old
+    // copy-pasted twice) and triggering exactly one real recalculation.
+    const props = baseProps({ onConfigChange, thumbnailUrl: 'https://files.example.com/bracket.stl' });
+    render(<InlinePartCard {...props} />);
+
+    await driveToCalculatedResult(props);
+    const callsAfterInitialCalc = mockCalculatePrice.mock.calls.length;
+    const configChangesAfterInitialCalc = onConfigChange.mock.calls.length;
+    expect(callsAfterInitialCalc).toBeGreaterThan(0);
+
+    // Apply the DFM-recommended orientation — should fire exactly one
+    // onConfigChange call (previously two, copy-pasted) and, once the
+    // appliedOrientation-watching effect's handleCalculate() resolves,
+    // exactly one additional real /pricing/calculate call (previously up
+    // to three real calls total for this one click).
+    fireEvent.click(screen.getByText('Apply Recommendation'));
+
+    expect(onConfigChange.mock.calls.length).toBe(configChangesAfterInitialCalc + 1);
+    await waitFor(() => {
+      expect(mockCalculatePrice.mock.calls.length).toBe(callsAfterInitialCalc + 1);
+    });
+
+    const callsAfterApply = mockCalculatePrice.mock.calls.length;
+    const configChangesAfterApply = onConfigChange.mock.calls.length;
+
+    // Revert it — same one-call-each expectation.
+    fireEvent.click(screen.getByText('Reset'));
+
+    expect(onConfigChange.mock.calls.length).toBe(configChangesAfterApply + 1);
+    await waitFor(() => {
+      expect(mockCalculatePrice.mock.calls.length).toBe(callsAfterApply + 1);
+    });
+  });
+});
+
+// Mirrors what CustomerHomePage.tsx actually does: onConfigChange writes
+// back into the store, and the updated materialId flows back down as a
+// prop on the next render. InlinePartCard on its own doesn't own
+// `materialId` — it's a prop — so a bare `vi.fn()` onConfigChange (as used
+// in the other describe blocks) can't demonstrate the material actually
+// changing; this harness closes that loop for the one test that needs it.
+function StatefulMaterialHarness(props: InlinePartCardProps) {
+  const [materialId, setMaterialId] = useState(props.materialId);
+  return (
+    <InlinePartCard
+      {...props}
+      materialId={materialId}
+      onConfigChange={(config, options) => {
+        if (config.materialId !== undefined) setMaterialId(config.materialId);
+        props.onConfigChange(config, options);
+      }}
+    />
+  );
+}
+
+describe('InlinePartCard — material-aware DFM recheck (Task 2)', () => {
+  it('re-fires the real, material-aware DFM check when the customer steps off the material wizard step', async () => {
+    const onConfigChange = vi.fn();
+    const props = baseProps({ onConfigChange });
+    render(<StatefulMaterialHarness {...props} />);
+
+    // The mount-time effect fires one automatic "Full DFM Report" call —
+    // materialId is '' at mount (no real material resolves), so this call
+    // carries no materialKey. This is the existing, never-refreshes
+    // behavior the bug report describes.
+    await waitFor(() => {
+      expect(mockAnalyzeDfm).toHaveBeenCalledTimes(1);
+    });
+    expect(mockAnalyzeDfm.mock.calls[0][0].materialKey).toBeUndefined();
+
+    fireEvent.click(screen.getByText('SLS')); // sets materialId via onConfigChange -> harness applies it
+    fireEvent.click(screen.getByText('Next')); // process -> material
+    fireEvent.click(screen.getByText('Next')); // material -> color: steps OFF 'material'
+
+    // A fresh recheck should fire the moment the material step is left,
+    // using the same analyzeDfm()/dfmCheckerApi call the "Full DFM Report"
+    // button already uses, and it should now carry the customer's real,
+    // resolved material — superseding the stale, material-blind badge.
+    await waitFor(() => {
+      expect(mockAnalyzeDfm.mock.calls.length).toBe(2);
+    });
+    expect(mockAnalyzeDfm.mock.calls[1][0].materialKey).toBe(slsMaterial.name);
+  });
+});
+
+describe('InlinePartCard — blob URL cleanup (Task 4)', () => {
+  it('revokes the fallback blob URL it creates when the raw File has no clean/persistent URL', async () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL');
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
+
+    // No fileUrl/thumbnailUrl -> getCleanModelUrl() resolves to null ->
+    // the effectiveModelUrl effect falls back to URL.createObjectURL(rawFile).
+    const props = baseProps();
+    const { unmount } = render(<InlinePartCard {...props} />);
+
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(props.rawFile);
+    });
+    expect(revokeSpy).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(revokeSpy).toHaveBeenCalledTimes(1);
+
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+  });
+});
+
+describe('InlinePartCard — cleanup', () => {
+  it('cleans up between tests', () => {
+    cleanup();
+    expect(true).toBe(true);
+  });
+});
