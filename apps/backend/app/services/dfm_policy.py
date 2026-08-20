@@ -25,8 +25,29 @@ from app.services.config import get_config, dfm_rules_for
 # caller passes the flag already inverted so True always means "this
 # violates the rule" (e.g. pass `not is_manifold`, not `is_manifold`).
 _ABOVE_THRESHOLD_CHECKS = {"overhang", "support_burn", "trapped_volume"}
-_BELOW_THRESHOLD_CHECKS = {"thin_wall", "powder_escape", "clearance"}
+_BELOW_THRESHOLD_CHECKS = {"thin_wall", "powder_escape"}
 _BOOLEAN_CHECKS = {"manifold", "oversize"}
+# "clearance" deliberately removed 2026-08-20 (was in _BELOW_THRESHOLD_CHECKS).
+# pricing.py fed it a hardcoded 999.0 that could never violate any realistic
+# threshold — a check that LOOKED configurable in the admin UI (a DfmRule
+# with check="clearance" saves fine) but was structurally dead: nothing
+# anywhere ever measured a real "clearance" value. Investigated whether
+# apps/dfm's check_cavity_access (narrow-opening diameter data) could be
+# wired through as an honest proxy instead — it can't, because that exact
+# data is already what powers the separate "powder_escape" check two lines
+# up (see pricing.py's dfm_result["cavity"]["narrow_openings"] handling).
+# Relabeling the same measurement as a second, differently-named check would
+# just be a duplicate control, not a real one — apps/dfm has no distinct
+# minimum-gap/clearance check to source a genuine value from (confirmed
+# against apps/dfm/HOW_IT_WORKS.md's full check list and main.py's /analyze
+# signature, which doesn't even accept a clearanceLimit param — FastAPI was
+# silently dropping it). An unrecognized check name here still safely
+# no-ops via _check_violated's fallthrough `return False`, so any
+# already-seeded DfmRule row with check="clearance" (see seed_config.py's
+# polyjet row) keeps behaving exactly as it silently did before — inert —
+# instead of ever pretending to be a working gate. engine_config.py's
+# _VALID_CHECKS was updated the same day so no *new* clearance rule can be
+# created going forward.
 
 _ACTION_SEVERITY = {"pass": 0, "warn": 1, "surcharge": 2, "consult": 3, "block": 4}
 
