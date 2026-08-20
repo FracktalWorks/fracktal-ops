@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
+import { useMachineMaterialsQuery, useMachinesQuery, useMaterialsQuery } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Settings } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { PageHeader } from '@/components/shared/PageHeader';
@@ -7,7 +8,10 @@ import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import type { MachineMaterial } from '@/types/internal';
 
 export default function AdminMachineMaterials() {
-  const { machineMaterials, machines, materials, addMachineMaterial, updateMachineMaterial, deleteMachineMaterial } = useAdminStore();
+  const { data: machineMaterials = [] } = useMachineMaterialsQuery();
+  const { data: machines = [] } = useMachinesQuery();
+  const { data: materials = [] } = useMaterialsQuery();
+  const { addMachineMaterial, updateMachineMaterial, deleteMachineMaterial } = useAdminStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
   const [selectedMapping, setSelectedMapping] = useState<MachineMaterial | null>(null);

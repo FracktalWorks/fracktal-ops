@@ -4,6 +4,8 @@ import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/cust
 import type { MachineOption, ProcessOption, MachineMaterial } from '@/types/internal';
 import axios from 'axios';
 import { useStaffAuthStore } from '@/store/authStore';
+import { queryClient } from '@/lib/queryClient';
+import { QUERY_KEYS } from '@/hooks/useReferenceData';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
 
@@ -165,6 +167,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             startupCostBase: material.startupCostBase,
             machineCostPerHour: material.machineCostPerHour,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
         } catch (err) {
           console.error("Failed to add material in backend:", err);
         }
@@ -184,6 +187,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             startupCostBase: updates.startupCostBase,
             machineCostPerHour: updates.machineCostPerHour,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
         } catch (err) {
           console.error("Failed to update material in backend:", err);
         }
@@ -196,6 +200,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       deleteMaterial: async (id) => {
         try {
           await adminApi.delete(`/admin/materials/${id}`);
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
         } catch (err) {
           console.error("Failed to delete material in backend:", err);
         }
@@ -227,6 +232,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             description: option.description,
             isActive: true,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
           // Use ID returned by backend
           const created = res.data.infillOption;
           set((state) => ({
@@ -248,6 +254,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             percent: updates.percent,
             description: updates.description,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
         } catch (err) {
           console.error("Failed to update infill option in backend:", err);
         }
@@ -260,6 +267,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       deleteInfillOption: async (id) => {
         try {
           await adminApi.delete(`/admin/infill/${id}`);
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
         } catch (err) {
           console.error("Failed to delete infill option in backend:", err);
         }
@@ -278,6 +286,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             multiplier: 1.0,
             isActive: true,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
           const created = res.data.precisionLevel;
           set((state) => ({
             precisionOptions: [...state.precisionOptions, {
@@ -298,6 +307,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             sizeInMm: updates.layerHeight,
             description: updates.description,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
         } catch (err) {
           console.error("Failed to update precision option in backend:", err);
         }
@@ -310,6 +320,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       deletePrecisionOption: async (id) => {
         try {
           await adminApi.delete(`/admin/precision/${id}`);
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
         } catch (err) {
           console.error("Failed to delete precision option in backend:", err);
         }
@@ -342,6 +353,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             // vanished on the initial create, an input-dependent bug.
             maxNozzleTempC: machine.maxNozzleTempC ?? undefined,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
         } catch (err) {
           console.error("Failed to add machine in backend:", err);
         }
@@ -365,6 +377,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             heatedChamber: updates.heatedChamber,
             maxNozzleTempC: updates.maxNozzleTempC,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
         } catch (err) {
           console.error("Failed to update machine in backend:", err);
         }
@@ -377,6 +390,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       deleteMachine: async (id) => {
         try {
           await adminApi.delete(`/admin/machines/${id}`);
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
         } catch (err) {
           console.error("Failed to delete machine in backend:", err);
         }
@@ -398,6 +412,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             multiplier: process.baseMultiplier,
             isActive: process.isActive,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
           const pr = res.data.process;
           const created: ProcessOption = {
             id: pr.id,
@@ -423,6 +438,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             multiplier: updates.baseMultiplier,
             isActive: updates.isActive,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
         } catch (err) {
           console.error("Failed to update process in backend:", err);
         }
@@ -435,6 +451,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       deleteProcess: async (id) => {
         try {
           await adminApi.delete(`/admin/processes/${id}`);
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
         } catch (err) {
           console.error("Failed to delete process in backend:", err);
         }
@@ -451,6 +468,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             materialId: mapping.materialId,
             costPerHourOverride: mapping.costPerHourOverride,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machineMaterials });
           const created = res.data.machineMaterial;
           set((state) => ({ machineMaterials: [...state.machineMaterials, created] }));
         } catch (err) {
@@ -464,6 +482,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             costPerHourOverride: updates.costPerHourOverride,
             isActive: updates.isActive,
           });
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machineMaterials });
           set((state) => ({
             machineMaterials: state.machineMaterials.map((m) =>
               m.id === id ? { ...m, ...updates } : m
@@ -477,6 +496,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       deleteMachineMaterial: async (id) => {
         try {
           await adminApi.delete(`${API_BASE_URL}/admin/engine/machine-materials/${id}`);
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machineMaterials });
           set((state) => ({
             machineMaterials: state.machineMaterials.filter((m) => m.id !== id),
           }));

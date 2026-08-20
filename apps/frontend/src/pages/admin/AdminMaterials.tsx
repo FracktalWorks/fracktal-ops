@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
+import { useMaterialsQuery } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Database, Layers, FlaskConical } from 'lucide-react';
 import type { MaterialOption } from '@/types/customer';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
@@ -270,8 +271,8 @@ function MaterialsTable({ materials, onEdit, onDelete, emptyLabel }: MaterialsTa
 // Main Page
 // ─────────────────────────────────────────────────────────────
 export default function AdminMaterials() {
+  const { data: materials = [] } = useMaterialsQuery();
   const {
-    materials,
     addMaterial,
     updateMaterial,
     deleteMaterial,

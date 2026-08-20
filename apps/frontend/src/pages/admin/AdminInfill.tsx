@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
+import { useInfillOptionsQuery, usePrecisionOptionsQuery } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Gauge, Target, X } from 'lucide-react';
 import type { InfillOption, PrecisionOption } from '@/types/customer';
 
@@ -173,12 +174,12 @@ function PrecisionModal({ mode, initial, onSave, onClose }: PrecisionModalProps)
 // Main Page
 // ─────────────────────────────────────────────────────────────
 export default function AdminInfill() {
+  const { data: infillOptions = [] } = useInfillOptionsQuery();
+  const { data: precisionOptions = [] } = usePrecisionOptionsQuery();
   const {
-    infillOptions,
     addInfillOption,
     updateInfillOption,
     deleteInfillOption,
-    precisionOptions,
     addPrecisionOption,
     updatePrecisionOption,
     deletePrecisionOption,

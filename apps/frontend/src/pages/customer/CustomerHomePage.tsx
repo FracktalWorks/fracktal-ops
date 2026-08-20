@@ -2,8 +2,8 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
-import { useAdminStore } from '@/store/adminStore';
 import { useProjectStore } from '@/store/projectStore';
+import { useAllReferenceData } from '@/hooks/useReferenceData';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
 import {
@@ -86,7 +86,15 @@ export default function CustomerHomePage() {
 
   const jobItems = currentJob?.items || [];
 
-  const { materials, processes, infillOptions, precisionOptions, configsLoaded } = useAdminStore();
+  const {
+    materials,
+    processes,
+    infillOptions,
+    precisionOptions,
+    isLoading: refDataLoading,
+    isError: refDataError
+  } = useAllReferenceData();
+  const configsLoaded = !refDataLoading && !refDataError;
   const {
     projects,
     addProject,

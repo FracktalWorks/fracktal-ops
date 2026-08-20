@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
+import { useMachinesQuery, useProcessesQuery } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Printer, Check, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
@@ -22,7 +23,9 @@ const SLICER_PRINTER_IDS = [
 ];
 
 export default function AdminMachines() {
-  const { machines, processes, addMachine, updateMachine, deleteMachine } = useAdminStore();
+  const { data: machines = [] } = useMachinesQuery();
+  const { data: processes = [] } = useProcessesQuery();
+  const { addMachine, updateMachine, deleteMachine } = useAdminStore();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
   const [selectedMachine, setSelectedMachine] = useState<MachineOption | null>(null);

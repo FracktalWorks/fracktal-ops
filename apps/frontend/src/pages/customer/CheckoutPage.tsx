@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { toast } from '@/hooks/use-toast';
-import { useAdminStore } from '@/store/adminStore';
+import { useAllReferenceData } from '@/hooks/useReferenceData';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
 import { CreditCard,
   ArrowRight,
@@ -106,7 +106,7 @@ export default function CheckoutPage() {
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
   const { cart, getCartTotal, placeOrderWithCheckout, removeFromCart, clearCart, currentJob } = useCustomerJobStore();
-  const { infillOptions, precisionOptions } = useAdminStore();
+  const { infillOptions, precisionOptions } = useAllReferenceData();
 
   const [fetchedOrder, setFetchedOrder] = useState<any>(null);
   const [isFetchingOrder, setIsFetchingOrder] = useState(false);

@@ -2,7 +2,8 @@ import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "@/lib/queryClient";
 import { createBrowserRouter, RouterProvider, Outlet, Navigate, useParams } from "react-router-dom";
 import { useEffect } from "react";
 import { useAdminStore } from "@/store/adminStore";
@@ -54,7 +55,7 @@ import InternalLoginPage from "@/pages/internal/InternalLoginPage";
 import AdminLoginPage from "@/pages/admin/AdminLoginPage";
 import AdminRegisterPage from "@/pages/admin/AdminRegisterPage";
 
-const queryClient = new QueryClient();
+// Shared queryClient is imported from @/lib/queryClient
 
 /** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
 function ParamRedirect({ to }: { to: string }) {
@@ -192,7 +193,12 @@ const router = createBrowserRouter(
   }
 );
 
+import { useAllReferenceData } from "@/hooks/useReferenceData";
+
 const App = () => {
+  // Pre-fetch all reference data to populate the cache immediately on mount
+  useAllReferenceData();
+
   const fetchConfigs = useAdminStore((state) => state.fetchConfigurations);
 
   useEffect(() => {

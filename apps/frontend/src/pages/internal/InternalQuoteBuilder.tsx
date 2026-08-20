@@ -1,8 +1,8 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
-import { useAdminStore } from '@/store/adminStore';
 import { useStaffAuthStore } from '@/store/authStore';
+import { useAllReferenceData } from '@/hooks/useReferenceData';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import type { AnalyzedFile } from '@/types/customer';
 import type { InternalPricing, SlicerOutput } from '@/types/internal';
@@ -51,7 +51,17 @@ export default function InternalQuoteBuilder() {
     updateItemSlicerOutput,
   } = useInternalQuoteStore();
 
-  const { machines, processes } = useAdminStore();
+  const { materials, machines, processes, precisionOptions } = useAllReferenceData();
+  const materialsRef = useRef(materials);
+  const precisionOptionsRef = useRef(precisionOptions);
+  const machinesRef = useRef(machines);
+
+  useEffect(() => {
+    materialsRef.current = materials;
+    precisionOptionsRef.current = precisionOptions;
+    machinesRef.current = machines;
+  }, [materials, precisionOptions, machines]);
+
   const { invalidateQuotes, invalidateProjects, invalidateOrders } = useInvalidateInternalData();
 
   const [searchParams] = useSearchParams();
@@ -132,7 +142,8 @@ export default function InternalQuoteBuilder() {
             addItemsToQuote(mappedFiles);
 
             order.items.forEach((item: any) => {
-              const { materials, precisionOptions } = useAdminStore.getState();
+              const materials = materialsRef.current;
+              const precisionOptions = precisionOptionsRef.current;
               // GET /api/customers/orders/{id} includes items.quoteLine —
               // the QuoteLineItem the customer's own /pricing/calculate
               // call persisted, carrying the real slicerJson (exact same
@@ -299,7 +310,7 @@ export default function InternalQuoteBuilder() {
           addItemsToQuote(mappedFiles);
 
           project.items.forEach((item: any) => {
-            const materials = useAdminStore.getState().materials;
+            const materials = materialsRef.current;
             const matchedMaterial = materials.find((m) => m.name === item.materialName);
             const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
             updateItemConfig(item.id, {
@@ -428,7 +439,9 @@ export default function InternalQuoteBuilder() {
       // Machine.nozzleSizeMm DB field into the slice for the first time —
       // previously nozzle size only ever came from a static profile file,
       // never the dashboard.
-      const { materials, precisionOptions } = useAdminStore.getState();
+      const materials = materialsRef.current;
+      const precisionOptions = precisionOptionsRef.current;
+      const machines = machinesRef.current;
       const selectedMaterial = materials.find((m) => m.id === item.config.materialId);
       const selectedPrecision = precisionOptions.find((p) => p.id === item.config.precisionId);
       const selectedMachine = machines.find((m) => m.id === item.config.machineId);

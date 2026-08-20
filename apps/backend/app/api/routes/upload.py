@@ -100,9 +100,10 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
 
     # Run slicer and DFM analysis concurrently — they're independent calls to
     # separate services, no reason to make one wait on the other.
+    filename = file.filename or unique_filename
     (analysis_result, analysis_error), (dfm_result, dfm_error) = await asyncio.gather(
-        analyze_slicer(file.filename, content, content_type),
-        analyze_dfm(file.filename, content, content_type, ext),
+        analyze_slicer(filename, content, content_type),
+        analyze_dfm(filename, content, content_type, ext),
     )
 
     if analysis_error:
@@ -181,8 +182,8 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 async def get_file(filename: str):
     """Fetch a file using StorageService (Supabase storage or local disk fallback)."""
     content, err_msg, status_code = storage_service.get_file_content(filename)
-    if err_msg:
-        raise HTTPException(status_code=status_code, detail=err_msg)
+    if err_msg or content is None:
+        raise HTTPException(status_code=status_code, detail=err_msg or "File not found")
 
     from fastapi.responses import StreamingResponse
     import io

@@ -4,6 +4,7 @@ import { Gauge, Layers, Check, Loader2, Plus, X, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useStaffAuthStore } from '@/store/authStore';
 import { useAdminStore } from '@/store/adminStore';
+import { useProcessesQuery, useMaterialsQuery } from '@/hooks/useReferenceData';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { ProcessOption } from '@/types/internal';
 
@@ -183,8 +184,8 @@ const FDM_ONLY_SETTING_KEYS = new Set([
 type TopTab = 'global' | string; // 'global' or a real Process.id
 
 export default function AdminEngine() {
-  const processes = useAdminStore((s) => s.processes);
-  const materials = useAdminStore((s) => s.materials);
+  const { data: processes = [] } = useProcessesQuery();
+  const { data: materials = [] } = useMaterialsQuery();
   const addProcess = useAdminStore((s) => s.addProcess);
   const updateProcess = useAdminStore((s) => s.updateProcess);
   const deleteProcess = useAdminStore((s) => s.deleteProcess);
