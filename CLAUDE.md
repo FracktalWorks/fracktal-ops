@@ -152,6 +152,13 @@ is what it points at.
   documented as live, routes/stores/file-structure corrected).
 - `README.md` — updated 2026-07-08 to match reality (per-app `uv`/npm setup,
   no more workspaces/TODO claims). Both should be reliable now.
+- `docs/CLIENT-SIDE-RENDERING-RESEARCH.md` (2026-08-20) — researched and
+  closed: don't move DFM/slicing compute to the browser, upgrade the
+  Render tier instead. Read before this question comes up again.
+- `docs/DFM-SEQUENCING-AND-PROCESS-PLAN.md` (2026-08-20) — when DFM
+  should run in the customer flow (and a live Confirm-gate bug found in
+  the process), plus the phased plan for making DFM checks process-aware
+  (SLA/SLS/MJF) instead of always-FDM.
 
 ## Working in this repo
 

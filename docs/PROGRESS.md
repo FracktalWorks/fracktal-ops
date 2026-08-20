@@ -1,5 +1,203 @@
 # Fracktal OPS — Progress Log
 
+## 2026-08-20 — agent-crew wave 1: 5 parallel coding agents, ~25 real bugs/gaps fixed across backend and frontend
+
+Pavan's call: rather than wait for the human team to pick up the batch of
+findings from the full-codebase audit and the DFM-sequencing/guest-checkout
+research (both same day), execute the code-level ones directly via 5
+parallel coding agents, each scoped to a non-overlapping file cluster.
+Functional testing, credential signups, and the Render tier decision
+stayed with the human team throughout — not something an agent should
+self-verify.
+
+**Coordination note**: isolated git worktrees (the intended mechanism for
+letting agents run truly in parallel without touching each other's files)
+failed structurally in this environment (a `core.worktree` redirect issue
+inside `.claude/worktrees/`) — fell back to a shared working directory
+with strict, non-overlapping file-scope assignments per agent instead.
+This worked, but not for free: three of the five agents independently hit
+and self-corrected a shared-git-index collision (a bare `git commit` or
+`git add` briefly sweeping in a sibling agent's staged-but-uncommitted
+files). Every instance was caught before landing badly — each agent
+verified its own commits via `git show --stat`/`git diff` afterward and
+recovered non-destructively — but it's a real hazard of this fallback
+mode worth knowing about if it's used again. Worktree isolation should be
+retried (and its root cause fixed) before running a similarly-sized batch
+again.
+
+**What the five agents covered** (full task-level detail in each agent's
+own commit messages — `git log`, look for the batch starting after
+`37139814`):
+- **Backend, customer/orders/auth cluster**: the guest-checkout →
+  account-linkage fix (email-matching, extends `fd848f2f`'s pattern to
+  orders), the legacy checkout path now delegates to the shared,
+  race-safe `create_order_from_quote_lines` instead of its own inline
+  copy, `remove_item_from_order`'s missing Paise recompute, a real fix
+  for the `Order.subtotal` lost-update race (a DB transaction + Prisma
+  atomic `increment`, reusing the same `db.tx()` pattern already proven
+  in `projects.py`), login rate limiting (per IP+email, in-memory,
+  matching `apps/dfm/rate_limit.py`'s existing design), the optional
+  create-password-at-checkout feature, and pay-later admin-flag gating.
+- **Backend, pricing/engine_config/DFM cluster**: the `create_dfm_rule`
+  `processFamily` bug, the `dfm-rules` list filter bug, admin CRUD
+  auth/redaction gaps (materials/machines/processes/infill/precision),
+  the DFM-threshold `EngineSetting` divergence, parallelized the
+  slicer+DFM calls in `/pricing/calculate` (was sequential, roughly
+  doubling latency), and threaded `material_key` into
+  `analyze_with_dfm_engine()`. **The dead `clearance` field was removed
+  entirely** rather than patched with a fabricated measurement — traced
+  the only candidate data source and confirmed it's already fully
+  consumed by a different check (`powder_escape`); reusing it as
+  "clearance" too would have been a mislabeled duplicate, not a real fix.
+- **Frontend, `InlinePartCard`/`CustomerHomePage`**: fixed the live
+  Confirm-gate bug (stale upload-time DFM badge blocking a part that
+  genuinely passes the real Calculate-time check) — and, tracing further
+  than the original scope, found that `InlinePartCard`'s own "place
+  order" button is dead code; the real order-placing gate lives in
+  `CustomerHomePage.tsx` and had the identical staleness bug, fixed
+  alongside it since the first fix would have accomplished nothing
+  without it. Also added the post-material-selection DFM re-check,
+  deduped the DFM auto-orient apply/revert triple price-call bug, fixed
+  a blob-URL leak.
+- **Frontend, `CheckoutPage`**: fixed the `CheckoutItemThumbnail`
+  remount-per-keystroke bug (was a nested component definition), a blob-
+  URL leak, the create-password-at-checkout frontend half, and
+  consolidated the hardcoded 18% GST into one shared constant.
+- **Frontend, `ModelViewer`/app-wide**: fixed the stale STL-load race
+  (plus an incidental geometry-disposal leak found along the way), added
+  a real `ErrorBoundary` (app root + a narrower one around the 3D viewer
+  specifically, keyed to the file so it recovers on a new upload), and
+  migrated 5 admin pages off `adminStore.ts` onto the previously-unused
+  `useReferenceData.ts` react-query hooks — catching a real latent bug in
+  the process (the hook's data mapper was missing 4 machine fields the
+  edit form needs; migrating without noticing would have silently blanked
+  them on save).
+
+**A real cross-agent contract bug, found and fixed at orchestrator-level
+integration review, not by either agent alone**: the backend and frontend
+agents building the create-password-at-checkout feature worked from the
+same design doc but never saw each other's exact code. The backend
+returned `accountCreated`/`accountExists`/`accessToken` (camelCase, no
+`user` object); the frontend was built against `access_token` + `user` —
+which turned out to be the *actually correct* choice, since that's the
+exact shape every other auth surface in this app already uses
+(`LoginPage.tsx`, `RegisterPage.tsx`, `AdminLoginPage.tsx`,
+`InternalLoginPage.tsx`, all via `setCredentials(token, user)`). Fixed by
+correcting the backend to match its own app's established convention,
+not the other way around — found by directly grepping for how every
+other login/register response is actually consumed, not by guessing.
+
+**Verification, done by the orchestrator after all 5 agents reported
+back**, not taken on trust: reviewed the diff of the two highest-risk
+changes by hand (the transaction/atomic-increment race fix, the rate
+limiter), confirmed `db.tx()` is a real, pre-existing pattern and not a
+hallucinated API, then ran the full suite on the fully merged result —
+**160/160 backend tests, 45/45 frontend tests, `tsc -b` clean**. Every
+agent was explicitly instructed to reproduce the original bug before
+claiming a fix, report exact test counts, and say plainly when something
+couldn't be verified rather than asserting success — several did exactly
+that (e.g. the concurrent-write race fix's true Postgres-level
+serialization genuinely can't be proven by an automated test against a
+shared dev DB, and was reported as such rather than glossed over).
+
+25 commits total (5 agents + 1 orchestrator integration fix), all local
+at push time, then pushed to `main` together as one reviewed batch —
+deliberately not pushed incrementally per-agent, so nothing partially-
+verified ever reached the deployed branch.
+
+**Held for a second wave, not started**: the DFM auto-orient/Trapped-
+Cavities fix and DFM per-process Phase 1 (cross-repo, the `DFM-Engine`
+submodule), the `.3mf` upload bug and real per-variant quality profiles
+(needs physical printer-speed data a coding agent shouldn't fabricate),
+invoice PDF generation.
+
+---
+
+## 2026-08-19/20 — full deployed-stack flow verification (customer + internal), 5 more real bugs found and fixed, nav/perf cleanup
+
+Drove the complete deployed flow end to end as both a customer (upload →
+DFM → price → checkout → guest order status) and internal staff (using
+real credentials — fetch order → build quote → send → verify status
+lifecycle) directly against the live Render/Cloudflare deploy, not
+localhost. Five real, previously-undocumented bugs surfaced and were
+fixed live the same pass, plus one small nav cleanup:
+
+- **Order item filename was a SHA-256 hash, not the real filename**
+  (`a798474c`). `OrderItem.fileName` was set directly to
+  `QuoteLineItem.geometryHash` in both order-creation paths (`customer.py`
+  checkout and the shared `create_order_from_quote_lines`) — the actual
+  uploaded filename never made it through. Surfaced in the internal Items
+  list, `CheckoutItemThumbnail`, and the production-handoff email, where
+  the print team needs the real name. Both paths now resolve
+  `UploadedFile.originalName` via the same `geometryHash` lookup
+  `send_order_to_production` already used, falling back to the hash only
+  if no row matches. 100/100 backend tests green.
+- **Duplicate-quote warning false-positived on every single order**
+  (also `a798474c`). `InternalOrderDetail`'s "Approve & Create Quote"
+  duplicate check counted *all* `quoteLineItems`, but every order already
+  has one auto-created by the customer's own checkout pricing with no
+  `statusActorId` — so it would have warned on every order ever placed,
+  staff-touched or not. Now counts only quotes with `statusActorId` set
+  (real staff-created quotes), matching the signal `reviewedByStaff`
+  already uses. Caught live: a freshly-placed order already showed 1
+  `quoteLineItem` before any staff action.
+- **Six more real bugs from the same live diagnosis pass** (`a37754eb`):
+  project list/detail showed `Project.totalPrice` (a field the real
+  customer flow never populates) instead of summing real item prices —
+  now sums from items. `POST /quotes/{id}/send` had no fallback to a
+  linked *order's* customer email (only the quote line's own customer or
+  a linked project) and didn't even nest `order.customer` in its Prisma
+  include — a quote built against an order without a directly-resolved
+  `customerId` silently "sent" to nobody; now falls back correctly and
+  the endpoint returns `emailSent`/`recipientEmail` so staff see a real
+  failure instead of a false success. "Approve & Create Quote" had no
+  idempotency check against plain `POST /quotes/` — repeat-clicking
+  silently duplicated a quote; now warns with the existing count first
+  (not a hard block — genuine re-quotes are a real workflow). The
+  customer-facing order tracker (`OrderPage.tsx`) and `types/customer.ts`
+  used `OrderStatus` values that never existed on the real 11-value
+  backend enum — rendered as "nothing reached" for almost every real
+  order; both now match the schema, with a banner for the 4
+  payment/terminal states that aren't points on the fulfillment line.
+  Staff's status dropdown only offered the 7 fulfillment values, with no
+  way to manually recover an order stuck at `pending_payment` after a
+  failed webhook — now offers all 11. The Razorpay webhook handler
+  silently dropped `payment.failed` entirely (`Payment` row stayed
+  "pending" forever) — now marks it `failed` as an audit record, without
+  touching `Order.status` (a deliberate staff call, not automatic). Guest
+  order-confirmation email had no link back to the order and promised a
+  follow-up email that doesn't exist — now includes the real
+  `/order/{id}` URL and drops the false promise. 100/100 backend tests,
+  38/38 frontend tests green.
+- **Internal portal: duplicate quote submissions + zero caching**
+  (`db150765`). Neither the Save Draft/Send-to-Customer button pair
+  (top bar or sidebar, both visible simultaneously) disabled while a save
+  was in flight, and `saveQuoteToBackend` had no reentrancy guard — a
+  double-click fired two full unguarded `POST /api/quotes/` creates, no
+  backend idempotency check either. Fixed with a synchronous ref-based
+  guard plus disabling all four buttons during a save. Separately: every
+  internal list/detail page did a raw `fetch()` on every mount with zero
+  caching — `InternalDashboard` and `InternalQuotesList` independently
+  re-fetched the identical `/api/quotes/?limit=200` on every navigation.
+  A react-query layer (`useReferenceData.ts`) already existed but was
+  wired to nothing on the internal side. Added `useInternalData.ts`
+  (quotes/orders/projects list + detail queries, 30s staleTime,
+  invalidation helpers) and rewired all 7 internal list/detail pages plus
+  `InternalQuoteBuilder`'s post-save invalidation onto it. 38/38 frontend
+  tests green, `tsc -b` clean.
+- **"Projects" sidebar item was unlabeled/confusing** (`e4425a76`,
+  2026-08-17). It's the `needs_help` lead queue (DFM-failed or
+  consult-flagged uploads before becoming a real `Order`), not obvious
+  from "Projects" alone — added a hover tooltip.
+
+None of these five fixes had been recorded in `TEAM-TASKS.md` before this
+entry — found and fixed live during a deploy-verification pass that
+predated the doc's usual "find it, log it, then fix it" order. Backfilled
+here now that the doc is being reconciled against real state
+(2026-08-20 TEAM-TASKS.md cleanup pass).
+
+---
+
 ## 2026-08-11 (even later) — extracted PR #126's one other real feature (customer supports toggle) and landed it by hand
 
 Follow-up to the PR #126 review below: besides `ParameterSet`/
