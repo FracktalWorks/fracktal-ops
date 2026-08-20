@@ -587,9 +587,17 @@ export default function CustomerHomePage() {
     });
   };
 
-  const handleConfigChange = (itemId: string, config: any) => {
+  const handleConfigChange = (itemId: string, config: any, options?: { skipRecalc?: boolean }) => {
     updateItemConfig(itemId, config);
-    calculateItemPricing(itemId);
+    // skipRecalc: the caller (InlinePartCard's orientation apply/revert
+    // flow) is about to trigger its own full, real recalculation directly
+    // (handleCalculate) and report the result back via onPriceCalculated —
+    // running this store-level recalc too would be a second, redundant
+    // real /pricing/calculate request whose result gets overwritten a
+    // moment later anyway. See InlinePartCardProps.onConfigChange's doc.
+    if (!options?.skipRecalc) {
+      calculateItemPricing(itemId);
+    }
   };
 
   // ── Price calculated → auto-save project & upload file ──────
@@ -600,7 +608,9 @@ export default function CustomerHomePage() {
     slicerData?: any,
     dfmData?: any,
     geometryData?: any,
-    quoteLineId?: string
+    quoteLineId?: string,
+    dfmVerdict?: string,
+    dfmScore?: number
   ) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
@@ -633,6 +643,12 @@ export default function CustomerHomePage() {
                     breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 },
                     estimatedDays: 2,
                     quoteLineId,
+                    // Real, material-aware verdict/score from this same
+                    // Calculate response — see MockPricing's doc and the
+                    // failingDfmItems check below, which now prefers this
+                    // over the stale upload-time score.
+                    dfmVerdict,
+                    dfmScore,
                   },
                 }
               : i
@@ -700,7 +716,24 @@ export default function CustomerHomePage() {
     // check here, a low-DFM part's per-card gate was purely decorative:
     // adding it to a job with other calculated parts and clicking this
     // button confirmed the order anyway, DFM score notwithstanding.
+    //
+    // Prefer the real, material-aware Calculate-time verdict
+    // (i.pricing.dfmVerdict, threaded through from the same
+    // /pricing/calculate response InlinePartCard's own Confirm button now
+    // gates on — see handlePriceCalculated/calculateRealPricing) over the
+    // stale upload-time score (i.file.dfm.printability_score, computed
+    // once before any material was selected, never refreshed). Every item
+    // reaching this point already has pricing.quoteLineId (checked above),
+    // so a real dfmVerdict should be present; the legacy score is only a
+    // fallback for the rare item priced through an older cached-pricing
+    // path that never carried a verdict. This is the same underlying bug
+    // as the stale-badge issue on InlinePartCard's own Confirm button,
+    // fixed the same way — but it lives here because THIS is the check
+    // that actually gates a real order.
     const failingDfmItems = currentJob.items.filter((i) => {
+      if (i.pricing?.dfmVerdict !== undefined) {
+        return i.pricing.dfmVerdict === 'block' || i.pricing.dfmVerdict === 'consult';
+      }
       const score = i.file.dfm?.printability_score;
       return score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
     });
@@ -1495,8 +1528,8 @@ export default function CustomerHomePage() {
                         unitPrice={item.pricing?.unitPrice}
                         totalPrice={item.pricing?.totalPrice}
                         onRemove={() => handleRemoveFile(item.file.id)}
-                        onConfigChange={(config) => handleConfigChange(item.id, config)}
-                        onPriceCalculated={(u, t, s, d, g, q) => { handlePriceCalculated(item.id, u, t, s, d, g, q); }}
+                        onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
+                        onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                         onPlaceOrder={() => {}}
                         onGetHelp={() => handleGetHelp(item.id)}

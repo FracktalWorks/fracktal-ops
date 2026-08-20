@@ -137,6 +137,12 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
     },
     estimatedDays: Math.ceil(volumeCm3 / 50) + 2,
     quoteLineId: result.quoteLineId,
+    // Real, material-aware verdict/score from this same pricing response —
+    // see MockPricing's doc. Threaded through so the project-level DFM
+    // gate (CustomerHomePage.tsx's "Get Quote for Entire Project") can use
+    // it instead of the stale upload-time score.
+    dfmVerdict: result.dfmVerdict,
+    dfmScore: result.dfmScore,
   };
 };
 

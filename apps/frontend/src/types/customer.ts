@@ -103,6 +103,15 @@ export interface MockPricing {
   };
   estimatedDays: number;
   quoteLineId?: string;
+  /** Real, material-aware DFM verdict from the /pricing/calculate response
+   *  that produced this price (pass/warn/surcharge/consult/block) — the
+   *  same source InlinePartCard's own Confirm button gates on. Distinct
+   *  from (and supersedes, once present) the stale upload-time score at
+   *  `JobItem.file.dfm.printability_score`, computed once before any
+   *  material was selected and never refreshed. */
+  dfmVerdict?: string;
+  /** 0-100 scaled DFM score from the same real Calculate-time response. */
+  dfmScore?: number;
 }
 
 // Job item
