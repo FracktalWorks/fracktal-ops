@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, status
 
 from app.api.core.db import db
-from app.services.money import to_paise
+from app.services.money import to_paise, DEFAULT_GST_RATE
 
 
 async def create_order_from_quote_lines(
@@ -110,7 +110,7 @@ async def create_order_from_quote_lines(
         subtotal += line_total
         validated.append((quote, quantity, line_total))
 
-    tax_amount = round(subtotal * 0.18, 2)
+    tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
     total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
     # A single Project (all its files/parts, confirmed together in the UI
@@ -159,7 +159,7 @@ async def create_order_from_quote_lines(
                 data=typing.cast(typing.Any, {"subtotal": {"increment": subtotal}}),
             )
             new_subtotal = bumped.subtotal
-            new_tax = round(new_subtotal * 0.18, 2)
+            new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
             new_total = round(new_subtotal + new_tax + bumped.deliveryCost, 2)
             order = await transaction.order.update(
                 where={"id": existing_order.id},

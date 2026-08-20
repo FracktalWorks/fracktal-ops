@@ -23,7 +23,7 @@ import uuid
 import typing
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
-from app.services.money import to_paise
+from app.services.money import to_paise, DEFAULT_GST_RATE
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
@@ -313,7 +313,7 @@ async def place_order(
         if body.orderId:
             # Update confirmed order → order_placed
             subtotal     = existing_order.subtotal
-            tax_amount   = round(subtotal * 0.18, 2)
+            tax_amount   = round(subtotal * DEFAULT_GST_RATE, 2)
             total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
             update_data: typing.Any = {
@@ -841,7 +841,7 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         )
         
         new_subtotal = sum(item.totalPrice for item in remaining_items)
-        new_tax = new_subtotal * 0.18
+        new_tax = new_subtotal * DEFAULT_GST_RATE
         new_total = new_subtotal + order.deliveryCost + new_tax
 
         # Update order with new totals — including the integer-paise
