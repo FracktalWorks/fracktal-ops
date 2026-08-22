@@ -46,7 +46,7 @@ export function InternalJobCard({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [is3DModalOpen, setIs3DModalOpen] = useState(false);
 
-  const rawUrl = item.config.fileUrl || item.file.url;
+  const rawUrl = item.file?.url;
   const modelUrl = rawUrl ? (getCleanModelUrl(rawUrl) || rawUrl) : undefined;
 
   const volumeCm3 = item.file.volumeMm3 / 1000;
