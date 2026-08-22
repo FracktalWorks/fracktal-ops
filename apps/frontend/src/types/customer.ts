@@ -103,6 +103,15 @@ export interface MockPricing {
   };
   estimatedDays: number;
   quoteLineId?: string;
+  /** Real, material-aware DFM verdict from the /pricing/calculate response
+   *  that produced this price (pass/warn/surcharge/consult/block) — the
+   *  same source InlinePartCard's own Confirm button gates on. Distinct
+   *  from (and supersedes, once present) the stale upload-time score at
+   *  `JobItem.file.dfm.printability_score`, computed once before any
+   *  material was selected and never refreshed. */
+  dfmVerdict?: string;
+  /** 0-100 scaled DFM score from the same real Calculate-time response. */
+  dfmScore?: number;
 }
 
 // Job item
@@ -173,13 +182,25 @@ export interface PaymentInfo {
 }
 
 // Order
+// Matches the real backend OrderStatus enum (schema.prisma) -- this type
+// previously declared values (review_pending/awaiting_payment/completed)
+// that never existed on the backend, and was missing several real ones
+// (confirmed/quality_check/ready/shipped/delivered/pending_payment/paid/
+// refunded). Found live 2026-08-19: OrderPage.tsx's progress tracker used
+// this same wrong list, so it rendered as "nothing reached" for most real
+// orders.
 export type OrderStatus =
+  | 'pending_payment'
+  | 'paid'
   | 'placed'
-  | 'review_pending'
-  | 'awaiting_payment'
+  | 'confirmed'
   | 'in_production'
-  | 'completed'
-  | 'cancelled';
+  | 'quality_check'
+  | 'ready'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled'
+  | 'refunded';
 
 export interface Order {
   id: string;

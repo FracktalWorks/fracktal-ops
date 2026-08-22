@@ -81,9 +81,11 @@ async def _validate_process(process_id: str, family: ProcessFamily) -> None:
 # GET  /  — List all machines
 # ──────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def get_machines():
-    """Return every machine, newest first."""
+    """Return every machine, newest first. Internal/admin only — unfiltered
+    this leaks every machine's costPerHour to anyone; only POST/PATCH/DELETE
+    on this file were role-gated before this fix."""
     try:
         machines = await db.machine.find_many(
             order={"createdAt": "desc"},

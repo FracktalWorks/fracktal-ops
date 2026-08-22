@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
+import { useMaterialsQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Database, Layers, FlaskConical } from 'lucide-react';
 import type { MaterialOption } from '@/types/customer';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
@@ -270,8 +271,14 @@ function MaterialsTable({ materials, onEdit, onDelete, emptyLabel }: MaterialsTa
 // Main Page
 // ─────────────────────────────────────────────────────────────
 export default function AdminMaterials() {
+  // "Fracktal Materials" tab is real, DB-backed reference data — migrated
+  // to useReferenceData.ts's react-query hook (was adminStore.ts's own
+  // fetch). "Generic Materials" has no backend route at all (adminStore.ts's
+  // comment confirms: "manually entered, local store") so it stays on
+  // adminStore.ts entirely — useReferenceData.ts has no equivalent for it.
+  const { data: materials = [] } = useMaterialsQuery();
+  const { invalidateMaterials } = useInvalidateReferenceData();
   const {
-    materials,
     addMaterial,
     updateMaterial,
     deleteMaterial,
@@ -301,18 +308,20 @@ export default function AdminMaterials() {
     setIsModalOpen(true);
   };
 
-  const handleFracktalSave = (data: Omit<MaterialOption, 'id'>) => {
+  const handleFracktalSave = async (data: Omit<MaterialOption, 'id'>) => {
     if (modalMode === 'add') {
-      addMaterial({ id: crypto.randomUUID(), ...data });
+      await addMaterial({ id: crypto.randomUUID(), ...data });
     } else if (selectedMaterial) {
-      updateMaterial(selectedMaterial.id, data);
+      await updateMaterial(selectedMaterial.id, data);
     }
+    invalidateMaterials();
     setIsModalOpen(false);
   };
 
-  const handleFracktalDelete = (id: string) => {
+  const handleFracktalDelete = async (id: string) => {
     if (confirm('Are you sure you want to delete this material?')) {
-      deleteMaterial(id);
+      await deleteMaterial(id);
+      invalidateMaterials();
     }
   };
 

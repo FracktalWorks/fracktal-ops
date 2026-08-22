@@ -158,8 +158,16 @@ class TestCheckViolated(unittest.TestCase):
         self.assertTrue(_check_violated("powder_escape", 4.0, {"powder_escape": 2.0}))
         self.assertFalse(_check_violated("powder_escape", 4.0, {"powder_escape": 6.0}))
 
-        # clearance is a below-threshold check
-        self.assertTrue(_check_violated("clearance", 0.5, {"clearance": 0.2}))
+    def test_clearance_check_removed_never_violates(self):
+        """"clearance" was removed from _BELOW_THRESHOLD_CHECKS 2026-08-20 —
+        it was a dead field (pricing.py always fed it a hardcoded 999.0 that
+        could never breach any threshold) with no real measurement to back
+        it. An unrecognized check name must safely no-op via the
+        `return False` fallthrough, not raise or silently misclassify —
+        this is the regression test for that: it would have failed before
+        the fix (clearance used to be a below-threshold check, so 0.2 < 0.5
+        used to violate)."""
+        self.assertFalse(_check_violated("clearance", 0.5, {"clearance": 0.2}))
         self.assertFalse(_check_violated("clearance", 0.5, {"clearance": 0.8}))
 
 

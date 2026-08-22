@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
@@ -12,6 +12,7 @@ import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { useOrderDetailQuery, useInvalidateInternalData } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -68,9 +69,21 @@ interface Order {
     pincode?: string;
   } | null;
   items: OrderItem[];
+  // Present on the raw API response (customer.py's get_order includes it
+  // to derive reviewedByStaff) but wasn't previously in this type at all —
+  // needed to warn before building a second STAFF quote against an order.
+  // Every order has at least one QuoteLineItem already, auto-created by
+  // the customer's own checkout pricing (see e2e verification 2026-08-19:
+  // a freshly-placed order already had 1 quoteLineItem, status
+  // "accepted", with no statusActorId) — that one doesn't count as "staff
+  // already quoted this," only a real statusActorId does. Filter on that,
+  // don't just count the array length.
+  quoteLineItems?: { id: string; status: string; statusActorId?: string | null }[];
 }
 
 const statusLabels: Record<string, string> = {
+  pending_payment: 'Pending Payment',
+  paid: 'Paid',
   placed: 'Placed',
   confirmed: 'Confirmed',
   in_production: 'In Production',
@@ -78,40 +91,36 @@ const statusLabels: Record<string, string> = {
   ready: 'Ready',
   shipped: 'Shipped',
   delivered: 'Delivered',
+  cancelled: 'Cancelled',
+  refunded: 'Refunded',
 };
 
+// The linear fulfillment sequence, for the progress tracker below only.
 const ORDER_STATUSES = ['placed', 'confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered'];
+// pending_payment/paid/cancelled/refunded are real OrderStatus enum values
+// (schema.prisma) but aren't points along the same fulfillment line -- they
+// were previously missing from this dropdown entirely, so staff had no way
+// to see OR manually set an order stuck in one of these states (e.g. after
+// a failed Razorpay webhook) through this UI at all. Found live 2026-08-19.
+const DROPDOWN_STATUSES = ['pending_payment', 'paid', ...ORDER_STATUSES, 'cancelled', 'refunded'];
 
 export default function InternalOrderDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  const [order, setOrder]       = useState<Order | null>(null);
-  const [loading, setLoading]   = useState(true);
-  const [error, setError]       = useState<string | null>(null);
+  const { data, isLoading: loading, error: queryError } = useOrderDetailQuery(id);
+  const order = (data || null) as Order | null;
+  const error = queryError ? (queryError as Error).message || 'Failed to load order' : null;
   const [updating, setUpdating] = useState(false);
   const [sending, setSending]   = useState(false);
   const [viewingModel, setViewingModel] = useState<{ url: string; name: string } | null>(null);
+  const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
-  const fetchOrder = async () => {
+  const refetchOrder = () => {
     if (!id) return;
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await fetch(`${BACKEND}/api/customers/orders/${id}`, {
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setOrder(data);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load order');
-    } finally {
-      setLoading(false);
-    }
+    invalidateOrder(id);
+    invalidateOrders();
   };
-
-  useEffect(() => { fetchOrder(); }, [id]);
 
   const handleStatusUpdate = async (newStatus: string) => {
     if (!id) return;
@@ -126,7 +135,7 @@ export default function InternalOrderDetail() {
         const data = await res.json();
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
-      await fetchOrder();
+      refetchOrder();
     } catch (err: any) {
       alert(`Failed to update status: ${err.message}`);
     } finally {
@@ -160,7 +169,7 @@ export default function InternalOrderDetail() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      await fetchOrder();
+      refetchOrder();
       if (!data.sentViaSmtp) {
         alert(`${data.message}\n\n(No email provider configured yet — this was logged on the backend instead of actually sent. Set SMTP_HOST to enable real delivery.)`);
       }
@@ -172,7 +181,25 @@ export default function InternalOrderDetail() {
   };
 
   const handleApprove = () => {
-    if (window.confirm("Are you sure you want to approve this order and create a quote?")) {
+    // POST /api/quotes/ is a plain, unconditional create with no
+    // idempotency check — nothing stops staff from building a second full
+    // quote against an order that's already been quoted, which is exactly
+    // how "All Quotes" ended up with several rows for the same file/order.
+    // A hard block would be wrong (a genuine re-quote after a price
+    // discussion is a real workflow), so warn instead — same soft-gate
+    // pattern already used below for Send to Production. Found live
+    // 2026-08-19. Counts only STAFF-created quotes (statusActorId set) —
+    // every order already has one auto-created by the customer's own
+    // checkout pricing with no statusActorId, which doesn't count as
+    // "already quoted" or this would warn on literally every order,
+    // including ones no staff member has ever touched. Caught in a
+    // direct e2e verification the same day: a freshly-placed order
+    // already had 1 quoteLineItem before any staff action.
+    const existingQuotes = order.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
+    const message = existingQuotes > 0
+      ? `This order already has ${existingQuotes} staff-created quote${existingQuotes > 1 ? 's' : ''}. Building a new one creates ANOTHER quote rather than editing the existing one — check "All Quotes" first if you just need to resend or adjust the price.\n\nContinue and create a new quote anyway?`
+      : 'Are you sure you want to approve this order and create a quote?';
+    if (window.confirm(message)) {
       navigate(`/dashboard/quote/new?orderId=${order.id}`);
     }
   };
@@ -201,7 +228,12 @@ export default function InternalOrderDetail() {
     );
   }
 
-  const currentStatusIndex = ORDER_STATUSES.indexOf(order.status);
+  // -1 for pending_payment/paid/cancelled/refunded, which aren't in
+  // ORDER_STATUSES (the tracker below is fulfillment-only) — clamped so the
+  // progress line renders at 0% instead of a negative width.
+  const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(order.status));
+  const isPaymentPending = order.status === 'pending_payment';
+  const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
 
   return (
     <div className="space-y-6">
@@ -266,7 +298,7 @@ export default function InternalOrderDetail() {
             disabled={updating}
             className="input-field text-sm"
           >
-            {ORDER_STATUSES.map((s) => (
+            {DROPDOWN_STATUSES.map((s) => (
               <option key={s} value={s}>
                 {statusLabels[s] || s}
               </option>
@@ -278,7 +310,19 @@ export default function InternalOrderDetail() {
 
       {/* Progress steps */}
       <div className="card-industrial p-5">
-        <div className="flex items-center justify-between relative">
+        {isPaymentPending && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            Payment hasn't been completed for this order — it hasn't reached "Placed" yet.
+          </div>
+        )}
+        {isTerminalException && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            This order was {order.status} — it will not proceed further.
+          </div>
+        )}
+        <div className={cn('flex items-center justify-between relative', isTerminalException && 'opacity-50')}>
           {/* Progress line */}
           <div className="absolute top-4 left-0 right-0 h-0.5 bg-border z-0" />
           <div

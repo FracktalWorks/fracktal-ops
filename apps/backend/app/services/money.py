@@ -9,6 +9,14 @@ plus standard INR formatting helpers.
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
+# Flat placeholder rate -- real GST/place-of-supply tax logic isn't built
+# yet (tracked separately, P1-4). Was duplicated as a bare 0.18 literal in
+# 4 places across orders.py/customer.py before this constant existed
+# (2026-08-20) -- kept here, not there, so the eventual real-tax-logic
+# change only needs one edit point, matching money.ts's equivalent
+# constant on the frontend side (apps/frontend/src/lib/money.ts).
+DEFAULT_GST_RATE = 0.18
+
 
 def to_paise(rupees: Optional[float]) -> Optional[int]:
     """Convert INR amount in Rupees to integer minor units (Paise). Rounding half up to nearest integer."""

@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -13,10 +12,8 @@ import {
   CheckCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAuthHeaders } from '@/lib/api';
+import { useQuotesQuery, useOrdersQuery } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
-
-const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 interface QuoteItem {
   id: string;
@@ -52,31 +49,14 @@ const orderStatusColors: Record<string, string> = {
 const quoteNumber = (q: QuoteItem) => `QI-${q.id.slice(0, 8).toUpperCase()}`;
 
 export default function InternalDashboard() {
-  const [quotes, setQuotes] = useState<QuoteItem[]>([]);
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const [quotesRes, ordersRes] = await Promise.all([
-          fetch(`${BACKEND}/api/quotes/?limit=200`, { headers: getAuthHeaders() }),
-          fetch(`${BACKEND}/api/customers/orders/all?limit=200`, { headers: getAuthHeaders() }),
-        ]);
-        if (quotesRes.ok) {
-          const data = await quotesRes.json();
-          setQuotes(data.quotes || []);
-        }
-        if (ordersRes.ok) {
-          const data = await ordersRes.json();
-          setOrders(data.orders || []);
-        }
-      } finally {
-        setLoading(false);
-      }
-    };
-    load();
-  }, []);
+  // Shares its cache with InternalQuotesList/InternalOrdersList (same
+  // query keys, see useInternalData.ts) — navigating between Dashboard and
+  // either list page no longer re-fetches the identical 200-row list.
+  const { data: quotesData, isLoading: quotesLoading } = useQuotesQuery();
+  const { data: ordersData, isLoading: ordersLoading } = useOrdersQuery();
+  const quotes = (quotesData || []) as QuoteItem[];
+  const orders = (ordersData || []) as Order[];
+  const loading = quotesLoading || ordersLoading;
 
   // A quote line item not yet linked to an order is still "pending".
   const pendingQuotes = quotes.filter((q) => !q.orderId);

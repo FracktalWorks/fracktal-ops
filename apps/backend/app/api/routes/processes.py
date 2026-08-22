@@ -36,9 +36,12 @@ class ProcessUpdate(BaseModel):
 # GET  /  — List all processes
 # ──────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def get_processes():
-    """Return every process, newest first."""
+    """Return every process, newest first. Internal/admin only, for
+    consistency with the rest of this admin CRUD router — only
+    POST/PATCH/DELETE were role-gated before this fix (see the same finding
+    applied across materials.py/machines.py/infill.py/precision.py)."""
     try:
         processes = await db.process.find_many(
             order={"createdAt": "desc"},

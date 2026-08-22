@@ -83,7 +83,16 @@ shipping a stale DFM version.
 - `DATABASE_URL`, `DIRECT_URL` — Supabase pooler/direct strings (rotated
   `service_role`, per §0)
 - `JWT_SECRET_KEY` — generate fresh, don't reuse local dev's
-- `CORS_ALLOWED_ORIGINS` — the Cloudflare Pages domain (§2 step 4)
+- `CORS_ALLOWED_ORIGINS` — comma-separated, every real frontend origin the
+  browser will call from (§2 step 4). As of 2026-08-19 this is
+  `https://fracktal-frontend.pages.dev,https://fracktal-quotes.appliedadditive.com`
+  — both the Cloudflare Pages domain AND the custom domain once one is
+  attached (a custom domain doesn't replace the `.pages.dev` one, it's
+  additive — keep both listed, or the `.pages.dev` domain itself starts
+  CORS-failing). Found live 2026-08-19: adding the custom domain here
+  without updating this var broke every authenticated/admin API call from
+  the new domain (materials/machines/processes/infill/precision/projects/
+  DFM/upload all CORS-failed) while `.pages.dev` kept working.
 - `SLICER_SERVICE_URL` — slicer-service's public `.onrender.com` URL
 - `DFM_SERVICE_URL` — dfm's public `.onrender.com` URL
 - `DFM_INTERNAL_KEY` — shared secret, must match dfm's own value below

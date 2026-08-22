@@ -52,9 +52,13 @@ class InfillUpdate(BaseModel):
 # GET  /  — List all infill options
 # ──────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def get_infill_options():
-    """Return every infill option, ordered by percent ascending."""
+    """Return every infill option, ordered by percent ascending.
+    Internal/admin only, for consistency with the rest of this admin CRUD
+    router — only POST/PATCH/DELETE were role-gated before this fix. The
+    separate public_router above (no cost/margin fields to leak) is
+    unaffected."""
     try:
         infill_options = await db.infilloption.find_many(
             order={"percent": "asc"},

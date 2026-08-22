@@ -114,7 +114,17 @@ async def handle_webhook(raw_body: bytes, signature: str) -> None:
     event_id = event.get("id")
     event_type = event.get("event")
 
-    if event_type != "payment.captured":
+    # payment.failed previously fell through this check silently -- the
+    # Payment row stayed "pending" forever with no record a failure ever
+    # happened, and the Order stayed at "pending_payment" indefinitely with
+    # no way for staff to even see that state (the internal status dropdown
+    # didn't offer it as an option either -- see InternalOrderDetail.tsx's
+    # DROPDOWN_STATUSES, fixed the same day). Deliberately conservative:
+    # marks the Payment row failed for a real audit trail, but does NOT
+    # touch Order.status -- a failed attempt doesn't mean the customer won't
+    # retry, and the actual order disposition (retry vs. cancel) is a staff
+    # call, not this webhook's to make. Found live 2026-08-19.
+    if event_type not in ("payment.captured", "payment.failed"):
         return
 
     payload = event.get("payload", {}).get("payment", {}).get("entity", {})
@@ -130,8 +140,9 @@ async def handle_webhook(raw_body: bytes, signature: str) -> None:
     if event_id and payment.eventId == event_id:
         return
 
+    new_status = "succeeded" if event_type == "payment.captured" else "failed"
     try:
-        await db.payment.update(where={"id": payment.id}, data={"status": "succeeded", "eventId": event_id})
+        await db.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": event_id})
     except Exception as e:
         if "Unique constraint" in str(e):
             # Eventid is globally unique -- a truly concurrent redelivery
@@ -140,9 +151,10 @@ async def handle_webhook(raw_body: bytes, signature: str) -> None:
             return
         raise
 
-    # where-guarded update is naturally idempotent: a replay/duplicate
-    # finds the Order already "paid", matches zero rows, and no-ops.
-    await db.order.update_many(
-        where={"id": payment.orderId, "status": "pending_payment"},
-        data={"status": "paid"},
-    )
+    if event_type == "payment.captured":
+        # where-guarded update is naturally idempotent: a replay/duplicate
+        # finds the Order already "paid", matches zero rows, and no-ops.
+        await db.order.update_many(
+            where={"id": payment.orderId, "status": "pending_payment"},
+            data={"status": "paid"},
+        )

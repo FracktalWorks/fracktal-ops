@@ -15,6 +15,7 @@ internal-key exemption upload.py already relies on.
 """
 
 import os
+from typing import Optional
 
 import httpx
 
@@ -31,20 +32,39 @@ async def analyze_with_dfm_engine(
     timeout: float = 120.0,
     trapped_volume_limit: float = 1000.0,
     powder_escape_limit: float = 3.0,
-    clearance_limit: float = 0.5,
+    material_key: Optional[str] = None,
 ) -> dict:
     """Calls apps/dfm's /analyze with the internal-key exemption and
     returns the adapted, legacy-shaped result. Always raises RuntimeError
     with a fully-formed message on failure — callers decide whether that's
-    fatal or best-effort."""
+    fatal or best-effort.
+
+    material_key (added 2026-08-20, groundwork only — no live caller passes
+    it yet): forwarded as apps/dfm's own `materialKey` form field, which
+    resolves material-specific thin-wall/overhang thresholds there (see
+    apps/dfm/material_thresholds.py) instead of the generic defaults. Every
+    existing caller omits it and is unaffected — apps/dfm treats a missing
+    materialKey exactly as before.
+
+    A `clearance_limit` param used to live here too, sent as a
+    `clearanceLimit` form field — removed 2026-08-20. apps/dfm/main.py's
+    real /analyze signature never declared that field (or `powderEscapeLimit`,
+    which is a separate, still-open gap — both were silently dropped by
+    FastAPI's Form parsing on the receiving end), and the `clearance` DFM
+    check itself was removed as a dead field on the pricing.py/dfm_policy.py
+    side the same day — see dfm_policy.py's _BELOW_THRESHOLD_CHECKS comment
+    for the full reasoning. Keeping a parameter here that named a check that
+    no longer exists, wired to a field the receiving service never read
+    anyway, wasn't worth preserving.
+    """
     dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8006")
     files = {"file": (filename, content, content_type)}
     data = {
         "overhangThreshold": str(overhang_threshold),
         "thinWallLimit": str(thin_wall_limit),
         "autoOrient": str(auto_orient),
-        "clearanceLimit": str(clearance_limit) if clearance_limit is not None else None,
         "powderEscapeLimit": str(powder_escape_limit) if powder_escape_limit is not None else None,
+        "materialKey": material_key,
     }
     # Filter out None values
     data = {k: v for k, v in data.items() if v is not None}
@@ -59,6 +79,16 @@ async def analyze_with_dfm_engine(
         raise RuntimeError(f"DFM service unreachable: {e}")
 
     if response.status_code != 200:
-        raise RuntimeError(f"DFM service returned {response.status_code}: {response.text}")
+        # A real DFM-Engine error is JSON with a "detail" field. A
+        # platform-level failure (a proxy's own HTML error page while the
+        # service restarts) is a full HTML document instead -- previously
+        # passed straight through as the exception message. Same class of
+        # bug fixed the same day in pricing.py/slicer.py's slicer-service
+        # error handling.
+        try:
+            detail = response.json().get("detail") or response.text
+        except ValueError:
+            detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
+        raise RuntimeError(f"DFM service returned {response.status_code}: {detail}")
 
     return adapt_dfm_response_to_legacy_shape(response.json())

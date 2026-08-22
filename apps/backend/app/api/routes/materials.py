@@ -4,7 +4,7 @@ from pydantic import BaseModel
 import json
 import typing
 from app.api.core.db import db      # shared connected Prisma instance
-from app.api.routes.auth import require_role
+from app.api.routes.auth import require_role, get_current_user_optional
 from prisma.enums import ProcessFamily
 
 router = APIRouter()
@@ -14,18 +14,39 @@ router = APIRouter()
 # other route on this file is admin-gated.
 public_router = APIRouter()
 
+# Shop-floor/business internals — never belonged on the public catalog
+# response. Mirrors pricing.py's PriceResponse redaction pattern (see
+# _is_staff_caller there): margin is the shop's own markup, never sent to
+# an anonymous/customer caller regardless of what the frontend renders,
+# since a network-inspecting visitor could otherwise read it straight off
+# this "public" response body. Found live 2026-08-20 — this endpoint was
+# returning every one of these fields, unredacted, to anyone, no auth at
+# all required to call it.
+_STAFF_ONLY_FIELDS = ("marginPercent", "pricePerArea", "startupCostBase", "machineCostPerHour")
+
+
+def _is_staff_caller(current_user: Optional[dict]) -> bool:
+    return bool(current_user) and current_user.get("role") in ("internal", "admin")
+
 
 @public_router.get("/")
-async def get_materials_public():
-    """Return active material records, newest first (public, no auth)."""
+async def get_materials_public(current_user: Optional[dict] = Depends(get_current_user_optional)):
+    """Return active material records, newest first (public, no auth
+    required to call — but cost/margin internals are redacted for
+    non-staff callers, same idea as pricing.py's PriceResponse)."""
     try:
         materials = await db.material.find_many(
             where={"isActive": True},
             order={"createdAt": "desc"},
         )
+        is_staff = _is_staff_caller(current_user)
         for mat in materials:
             if hasattr(mat, 'colors') and isinstance(mat.colors, str):
                 mat.colors = json.loads(mat.colors)
+            if not is_staff:
+                for field in _STAFF_ONLY_FIELDS:
+                    if hasattr(mat, field):
+                        setattr(mat, field, None)
         return {"materials": materials}
     except Exception as e:
         raise HTTPException(
@@ -75,9 +96,12 @@ class MaterialUpdate(BaseModel):
 # GET  /  — List all materials
 # ──────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def get_materials():
-    """Return every material record, newest first."""
+    """Return every material record, newest first. Internal/admin only —
+    unfiltered this leaks every material's marginPercent/pricePerArea/
+    startupCostBase/machineCostPerHour to anyone; only POST/PATCH/DELETE
+    on this file were role-gated before this fix."""
     try:
         materials = await db.material.find_many(
             order={"createdAt": "desc"},

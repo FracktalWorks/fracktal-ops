@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
+import { useCustomerAuthStore } from '@/store/authStore';
 import { toast } from '@/hooks/use-toast';
 import { useAdminStore } from '@/store/adminStore';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
@@ -16,10 +17,13 @@ import { CreditCard,
   Check,
   AlertCircle,
   Trash2,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { uploadFiles, getAuthHeaders } from '@/lib/api';
 import axios from 'axios';
 import { cn } from '@/lib/utils';
+import { GST_RATE } from '@/lib/money';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
 import { addGuestOrderId } from '@/lib/guestOrders';
@@ -30,6 +34,8 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { ModelViewer } from '@/components/quote/ModelViewer';
+import { Checkbox } from '@/components/ui/checkbox';
+import { ToastAction } from '@/components/ui/toast';
 
 const inputShellClass =
   'w-full rounded-xl border border-border/70 bg-background/70 px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-0';
@@ -99,6 +105,163 @@ interface FormErrors {
   city?: string;
   state?: string;
   postalCode?: string;
+  password?: string;
+}
+
+// Client-side only -- catches obvious typos before a round trip, never
+// trusted as the real check. A password field here creates an OPTIONAL
+// customer account at checkout time (see the "create a password" checkbox
+// below); this is not meant to be an elaborate policy, just a sane floor.
+const PASSWORD_MIN_LENGTH = 8;
+
+interface CheckoutDisplayItem {
+  id: string;
+  name: string;
+  quantity: number;
+  material: string;
+  color: string;
+  totalPrice: number;
+  fileUrl?: string;
+  fileId?: string;
+  configFileUrl?: string;
+  cartFileUrl?: string;
+  liveFileUrl?: string;
+  rawFile?: File;
+}
+
+// Component that resolves 3D model URL asynchronously with multiple
+// fallbacks. Deliberately a MODULE-SCOPE component (not nested inside
+// CheckoutPage) -- it used to be defined inside CheckoutPage's render
+// body, which made it a brand-new component type on every render, so
+// every keystroke in the checkout form (name/address/etc.) unmounted and
+// remounted every item thumbnail: re-resolving blob URLs/IndexedDB reads
+// and tearing down + reinitializing each embedded WebGL canvas. As a
+// stable top-level reference, React now only re-renders it when its own
+// props actually change. Found + fixed 2026-08-20.
+function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
+  const [is3DActive, setIs3DActive] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Tracks a blob: URL created BY THIS EFFECT RUN specifically (as
+    // opposed to one resolved via getCleanModelUrl, which returns a
+    // blob URL some other store already owns and is responsible for
+    // revoking) -- only ours gets revoked below.
+    let ownedBlobUrl: string | null = null;
+
+    // Try sync sources first
+    const syncUrl =
+      getCleanModelUrl(item.configFileUrl) ||
+      getCleanModelUrl(item.liveFileUrl) ||
+      getCleanModelUrl(item.cartFileUrl) ||
+      null;
+
+    if (syncUrl) {
+      setResolvedUrl(syncUrl);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (item.rawFile) {
+      ownedBlobUrl = URL.createObjectURL(item.rawFile);
+      setResolvedUrl(ownedBlobUrl);
+      return () => {
+        cancelled = true;
+        if (ownedBlobUrl) URL.revokeObjectURL(ownedBlobUrl);
+      };
+    }
+
+    // Async fallback: try IndexedDB LocalFileCache
+    if (item.fileId) {
+      LocalFileCache.getFile(item.fileId).then((cachedFile) => {
+        if (cancelled) return;
+        if (cachedFile) {
+          const blobUrl = URL.createObjectURL(cachedFile);
+          ownedBlobUrl = blobUrl;
+          setResolvedUrl(blobUrl);
+        }
+      }).catch((e) => {
+        console.error('[CheckoutItemThumbnail] IndexedDB error:', e);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      // If the promise above already resolved and created a blob URL by
+      // the time this cleanup runs, revoke it -- it was created solely
+      // for this effect run (this item/fileId), nothing else references it.
+      if (ownedBlobUrl) URL.revokeObjectURL(ownedBlobUrl);
+    };
+  }, [item.configFileUrl, item.liveFileUrl, item.cartFileUrl, item.rawFile, item.fileId]);
+
+  if (resolvedUrl) {
+    return (
+      <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
+        <DialogTrigger asChild>
+          <div className="h-full w-full cursor-pointer hover:opacity-80 transition-opacity">
+            <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full" onClick={() => setIs3DActive(true)} />
+          </div>
+        </DialogTrigger>
+        <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
+          <div className="grid md:grid-cols-[1.5fr_1fr] h-[85vh] md:h-[600px]">
+            {/* Left: 3D Viewer */}
+            <div className="relative bg-secondary/10 h-full border-r border-border/50 flex items-center justify-center">
+              <ModelViewer
+                className="w-full h-full"
+                fileUrl={resolvedUrl}
+                fileName={item.name}
+                onClose={() => setIs3DActive(false)}
+              />
+            </div>
+
+            {/* Right: Info */}
+            <div className="p-6 flex flex-col gap-6 overflow-y-auto">
+              <div>
+                <DialogTitle className="text-xl font-bold mb-2">{item.name}</DialogTitle>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-md bg-primary/10 text-primary font-medium border border-primary/20">
+                    {item.material}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <h4 className="text-sm font-bold border-b border-border/50 pb-2 flex items-center gap-2">
+                  <Package className="h-4 w-4 text-primary" /> Configuration
+                </h4>
+                <div className="grid grid-cols-2 gap-4 text-sm bg-secondary/20 p-4 rounded-xl">
+                  <div>
+                    <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Quantity</span>
+                    <span className="font-semibold">{item.quantity}x</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Color</span>
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <span className="w-3 h-3 rounded-full inline-block border border-border/60 shadow-sm" style={{ backgroundColor: item.color === 'Black' ? '#222' : item.color === 'White' ? '#fff' : item.color }}></span>
+                      {item.color}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-auto pt-6 border-t border-border/50">
+                <div className="flex justify-between items-center bg-primary/5 p-4 rounded-xl border border-primary/10">
+                  <span className="text-sm font-bold text-foreground uppercase tracking-wider">Total Price</span>
+                  <span className="text-2xl font-black text-primary">₹{item.totalPrice?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  // If no URL could be resolved (e.g. legacy fetched order without file data),
+  // simply return the original cube icon without any interactive wrapper
+  return <Package className="h-8 w-8" />;
 }
 
 export default function CheckoutPage() {
@@ -137,6 +300,17 @@ export default function CheckoutPage() {
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Optional account creation at checkout -- unchecked by default. When
+  // checked, an OPTIONAL `password` is sent along with the checkout
+  // payload; the backend (apps/backend/app/api/routes/customer.py) either
+  // creates a real account and returns a JWT (customer is logged straight
+  // in), or -- if the email already belongs to an existing account --
+  // places the order as a guest anyway and signals that back via
+  // `accountExists` instead of failing the checkout.
+  const [createAccount, setCreateAccount] = useState(false);
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
     // Only redirect home if no orderId AND cart is empty
@@ -193,129 +367,6 @@ export default function CheckoutPage() {
     return null;
   }
 
-  interface CheckoutDisplayItem {
-    id: string;
-    name: string;
-    quantity: number;
-    material: string;
-    color: string;
-    totalPrice: number;
-    fileUrl?: string;
-    fileId?: string;
-    configFileUrl?: string;
-    cartFileUrl?: string;
-    liveFileUrl?: string;
-    rawFile?: File;
-  }
-
-  // Component that resolves 3D model URL asynchronously with multiple fallbacks
-  function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
-    const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
-    const [is3DActive, setIs3DActive] = useState(false);
-
-    useEffect(() => {
-      let cancelled = false;
-
-      // Try sync sources first
-      const syncUrl =
-        getCleanModelUrl(item.configFileUrl) ||
-        getCleanModelUrl(item.liveFileUrl) ||
-        getCleanModelUrl(item.cartFileUrl) ||
-        (item.rawFile ? URL.createObjectURL(item.rawFile) : null);
-
-      console.log('[CheckoutItemThumbnail] Sync URL resolved:', syncUrl, 'from sources:', item);
-
-      if (syncUrl) {
-        setResolvedUrl(syncUrl);
-        return;
-      }
-
-      // Async fallback: try IndexedDB LocalFileCache
-      if (item.fileId) {
-        console.log('[CheckoutItemThumbnail] Trying IndexedDB fallback for fileId:', item.fileId);
-        LocalFileCache.getFile(item.fileId).then((cachedFile) => {
-          if (cancelled) return;
-          console.log('[CheckoutItemThumbnail] IndexedDB returned:', cachedFile);
-          if (cachedFile) {
-            const blobUrl = URL.createObjectURL(cachedFile);
-            setResolvedUrl(blobUrl);
-          }
-        }).catch((e) => {
-          console.error('[CheckoutItemThumbnail] IndexedDB error:', e);
-        });
-      }
-
-      return () => { cancelled = true; };
-    }, [item.configFileUrl, item.liveFileUrl, item.cartFileUrl, item.rawFile, item.fileId]);
-
-    if (resolvedUrl) {
-      return (
-        <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
-          <DialogTrigger asChild>
-            <div className="h-full w-full cursor-pointer hover:opacity-80 transition-opacity">
-              <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full" onClick={() => setIs3DActive(true)} />
-            </div>
-          </DialogTrigger>
-          <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
-            <div className="grid md:grid-cols-[1.5fr_1fr] h-[85vh] md:h-[600px]">
-              {/* Left: 3D Viewer */}
-              <div className="relative bg-secondary/10 h-full border-r border-border/50 flex items-center justify-center">
-                <ModelViewer
-                  className="w-full h-full"
-                  fileUrl={resolvedUrl}
-                  fileName={item.name}
-                  onClose={() => setIs3DActive(false)}
-                />
-              </div>
-              
-              {/* Right: Info */}
-              <div className="p-6 flex flex-col gap-6 overflow-y-auto">
-                <div>
-                  <DialogTitle className="text-xl font-bold mb-2">{item.name}</DialogTitle>
-                  <div className="flex flex-wrap gap-2 text-xs">
-                    <span className="px-2.5 py-1 rounded-md bg-primary/10 text-primary font-medium border border-primary/20">
-                      {item.material}
-                    </span>
-                  </div>
-                </div>
-                
-                <div className="space-y-4">
-                  <h4 className="text-sm font-bold border-b border-border/50 pb-2 flex items-center gap-2">
-                    <Package className="h-4 w-4 text-primary" /> Configuration
-                  </h4>
-                  <div className="grid grid-cols-2 gap-4 text-sm bg-secondary/20 p-4 rounded-xl">
-                    <div>
-                      <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Quantity</span>
-                      <span className="font-semibold">{item.quantity}x</span>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground block text-[11px] uppercase tracking-wider mb-1">Color</span>
-                      <span className="font-semibold flex items-center gap-1.5">
-                        <span className="w-3 h-3 rounded-full inline-block border border-border/60 shadow-sm" style={{ backgroundColor: item.color === 'Black' ? '#222' : item.color === 'White' ? '#fff' : item.color }}></span>
-                        {item.color}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-auto pt-6 border-t border-border/50">
-                  <div className="flex justify-between items-center bg-primary/5 p-4 rounded-xl border border-primary/10">
-                    <span className="text-sm font-bold text-foreground uppercase tracking-wider">Total Price</span>
-                    <span className="text-2xl font-black text-primary">₹{item.totalPrice?.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-      );
-    }
-    
-    // If no URL could be resolved (e.g. legacy fetched order without file data),
-    // simply return the original cube icon without any interactive wrapper
-    return <Package className="h-8 w-8" />;
-  }
-
   const displayItems: CheckoutDisplayItem[] = orderId && fetchedOrder
     ? fetchedOrder.items.map((i: any) => {
         // Get the file URL from the nested jobItem → file relation
@@ -368,7 +419,7 @@ export default function CheckoutPage() {
 
   const subtotal = orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
   const selectedDelivery = deliveryOptions.find((d) => d.method === delivery.method)!;
-  const tax = subtotal * 0.18;
+  const tax = subtotal * GST_RATE;
   const total = subtotal + selectedDelivery.cost + tax;
 
   const handleRemoveItem = async (itemId: string, itemName: string) => {
@@ -475,6 +526,14 @@ export default function CheckoutPage() {
       }
     }
 
+    if (createAccount) {
+      if (!password.trim()) {
+        newErrors.password = 'Password is required to create an account';
+      } else if (password.length < PASSWORD_MIN_LENGTH) {
+        newErrors.password = `Password must be at least ${PASSWORD_MIN_LENGTH} characters`;
+      }
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -529,6 +588,15 @@ export default function CheckoutPage() {
           delivery,
           payment,
           notes,
+          // Optional: only set when the customer opted into "Create a
+          // password to track your orders" and actually filled it in.
+          // Backend contract (apps/backend/app/api/routes/customer.py,
+          // built in parallel): creates an account and returns a JWT
+          // when this succeeds, or -- if the email already has an
+          // account -- places the order as a guest and returns
+          // `accountExists: true` instead of failing. See the response
+          // handling right after this call.
+          password: createAccount && password ? password : undefined,
           projectName: checkoutProjectName,
           projectId: checkoutProjectId,
           cart: orderId ? [] : cart.map((item) => {
@@ -590,6 +658,14 @@ export default function CheckoutPage() {
       // this browser's localStorage, so it could never show up in a guest's
       // own "My Orders" list. Found live 2026-08-12.
       if (apiOrder?.orderId) addGuestOrderId(apiOrder.orderId);
+
+      // If we asked to create an account and the backend actually did
+      // (not the accountExists branch below), log the customer in
+      // immediately with the JWT the checkout response carries -- same
+      // storage mechanism as RegisterPage.tsx (setCredentials(token, user)).
+      if (createAccount && !apiOrder?.accountExists && apiOrder?.access_token && apiOrder?.user) {
+        useCustomerAuthStore.getState().setCredentials(apiOrder.access_token, apiOrder.user);
+      }
 
       // 3.5. card/upi -- open Razorpay's Checkout.js widget and wait for
       // the webhook (via polling) to actually confirm payment before
@@ -663,10 +739,28 @@ export default function CheckoutPage() {
       });
 
       if (order || orderId) {
-        toast({
-          title: 'Order Placed!',
-          description: `Your order ${apiOrder.orderNumber || (order && order.orderNumber) || ''} has been placed successfully`,
-        });
+        const orderNumberText = apiOrder.orderNumber || (order && order.orderNumber) || '';
+        if (apiOrder?.accountExists) {
+          // Email already belongs to an existing account -- the order
+          // still went through as a guest (no account created). Toaster
+          // is mounted at the App root (App.tsx) and toasts persist for
+          // ~1000s (hooks/use-toast.ts), so this survives the navigate()
+          // below rather than disappearing with the page.
+          toast({
+            title: 'Order Placed!',
+            description: `Your order ${orderNumberText} has been placed successfully. You already have an account with this email — log in to see all your orders.`,
+            action: (
+              <ToastAction altText="Log in" onClick={() => navigate('/login')}>
+                Log in
+              </ToastAction>
+            ),
+          });
+        } else {
+          toast({
+            title: 'Order Placed!',
+            description: `Your order ${orderNumberText} has been placed successfully`,
+          });
+        }
         if (orderId) clearCart();
         navigate('/orders');
         return;
@@ -841,6 +935,56 @@ export default function CheckoutPage() {
                     placeholder="Phone number"
                   />
                 </label>
+
+                <div className="sm:col-span-2 space-y-3 rounded-2xl border border-border/60 bg-background/30 p-4">
+                  <label className="flex items-center gap-3 cursor-pointer select-none">
+                    <Checkbox
+                      checked={createAccount}
+                      onCheckedChange={(checked) => {
+                        const isChecked = checked === true;
+                        setCreateAccount(isChecked);
+                        if (!isChecked) {
+                          setPassword('');
+                          setErrors((prev) => ({ ...prev, password: undefined }));
+                        }
+                      }}
+                    />
+                    <span className="text-sm font-medium text-foreground">
+                      Create a password to track your orders
+                    </span>
+                  </label>
+
+                  {createAccount && (
+                    <div className="space-y-2 pl-7">
+                      <span className={labelClass}>Password</span>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          className={cn(inputShellClass, 'pr-10')}
+                          placeholder={`At least ${PASSWORD_MIN_LENGTH} characters`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((s) => !s)}
+                          className="absolute inset-y-0 right-0 flex items-center pr-3 text-muted-foreground hover:text-foreground transition-colors"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                      {errors.password && (
+                        <p className="text-xs text-destructive">{errors.password}</p>
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        We'll use this so you can log in later and see all your orders in one place.
+                        If this email already has an account, your order still goes through as a
+                        guest and no new account is created.
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 

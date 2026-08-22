@@ -66,6 +66,14 @@ export function useMachinesQuery() {
         family: m.family || 'fdm',
         processId: m.processId,
         isAvailable: m.isAvailable ?? true,
+        // Previously missing from this mapper (found migrating AdminMachines.tsx
+        // off adminStore.ts, which does map these) — without them, an edit
+        // modal prefilled from this hook's data would silently blank out an
+        // existing machine's slicer/thermal config on every save.
+        slicerPrinterId: m.slicerPrinterId ?? undefined,
+        qualityDirName: m.qualityDirName ?? undefined,
+        heatedChamber: m.heatedChamber ?? undefined,
+        maxNozzleTempC: m.maxNozzleTempC ?? undefined,
       }));
     },
     staleTime: DEFAULT_STALE_TIME,

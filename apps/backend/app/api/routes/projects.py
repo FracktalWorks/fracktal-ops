@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.services import config as engine_config
 import typing
 
 router = APIRouter()
@@ -11,11 +12,23 @@ router = APIRouter()
 # A part this weak isn't auto-quotable — force the project into the same
 # "needs_help" review path the customer's own "Get Help" button already
 # uses, regardless of what status the client requested. This is the
-# server-side enforcement half of the DFM<30 rule (the client-side half is
-# InlinePartCard.tsx disabling "Confirm"). Lowered from 50 to 30 2026-08-04
-# per Pavan: no gate at all above 30 (normal auto-quote), hard block below
-# 30 routed to Get Help — no surcharge/auto-quote-with-charges tier.
-DFM_LEAD_THRESHOLD = 30
+# server-side enforcement half of the DFM<min-score rule (the client-side
+# half is InlinePartCard.tsx disabling "Confirm").
+#
+# Was a hardcoded module constant (`DFM_LEAD_THRESHOLD = 30`) — fixed
+# 2026-08-20 to read EngineSetting.DFM_MIN_SCORE the same way
+# orders.py/customer.py's checkout gate and pricing.py's own /calculate gate
+# already do, via _dfm_lead_threshold() below. Before this fix, all four
+# call sites only agreed by coincidence (the seeded default happens to be
+# 30) — editing DFM_MIN_SCORE in the fully-supported admin console would
+# silently leave this route's lead-routing decision on the old value while
+# quote calculation and checkout picked up the new one.
+_DFM_LEAD_THRESHOLD_FALLBACK = 30.0
+
+
+async def _dfm_lead_threshold() -> float:
+    db_config = await engine_config.get_config()
+    return float(db_config.get("settings", {}).get("DFM_MIN_SCORE", _DFM_LEAD_THRESHOLD_FALLBACK))
 
 
 # ──────────────────────────────────────────────
@@ -92,10 +105,10 @@ async def get_projects(customerEmail: Optional[str] = None):
 # POST  /  — Create a new project
 # ──────────────────────────────────────────────
 
-def _needs_help_override(items: List[ProjectItemCreate]) -> bool:
+def _needs_help_override(items: List[ProjectItemCreate], threshold: float) -> bool:
     """True if any item's DFM score is below the lead threshold."""
     return any(
-        item.dfmScore is not None and item.dfmScore < DFM_LEAD_THRESHOLD
+        item.dfmScore is not None and item.dfmScore < threshold
         for item in items
     )
 
@@ -104,7 +117,8 @@ def _needs_help_override(items: List[ProjectItemCreate]) -> bool:
 async def create_project(body: ProjectCreate):
     """Save a new project snapshot (called when user clicks Calculate)."""
     try:
-        project_status = "needs_help" if _needs_help_override(body.items) else body.status
+        dfm_threshold = await _dfm_lead_threshold()
+        project_status = "needs_help" if _needs_help_override(body.items, dfm_threshold) else body.status
         project = await db.project.create(
             data=typing.cast(typing.Any, {
                 "name":                body.name,
@@ -155,8 +169,9 @@ async def update_project(project_id: str, body: ProjectUpdate):
         # transaction makes the replace atomic so concurrent PATCHes serialize
         # instead of interleaving.
         if items_to_create is not None:
+            dfm_threshold = await _dfm_lead_threshold()
             if any(
-                item.get("dfmScore") is not None and item["dfmScore"] < DFM_LEAD_THRESHOLD
+                item.get("dfmScore") is not None and item["dfmScore"] < dfm_threshold
                 for item in items_to_create
             ):
                 update_data["status"] = "needs_help"

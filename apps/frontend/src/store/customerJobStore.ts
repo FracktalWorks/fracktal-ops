@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { useAdminStore } from './adminStore';
 import { calculatePrice } from '@/lib/api';
+import { GST_RATE } from '@/lib/money';
 import type {
   Job,
   JobItem,
@@ -136,6 +137,12 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
     },
     estimatedDays: Math.ceil(volumeCm3 / 50) + 2,
     quoteLineId: result.quoteLineId,
+    // Real, material-aware verdict/score from this same pricing response —
+    // see MockPricing's doc. Threaded through so the project-level DFM
+    // gate (CustomerHomePage.tsx's "Get Quote for Entire Project") can use
+    // it instead of the stale upload-time score.
+    dfmVerdict: result.dfmVerdict,
+    dfmScore: result.dfmScore,
   };
 };
 
@@ -485,7 +492,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         }
 
         const subtotal = cart.reduce((sum, item) => sum + item.totalPrice, 0);
-        const tax = subtotal * 0.18;
+        const tax = subtotal * GST_RATE;
         const deliveryCost = mergedCheckout.delivery.method === 'courier' ? 150 : 0;
         const total = subtotal + tax + deliveryCost;
 
@@ -524,7 +531,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         }
 
         const subtotal = cart.reduce((sum, item) => sum + item.totalPrice, 0);
-        const tax = subtotal * 0.18;
+        const tax = subtotal * GST_RATE;
         const deliveryCost = checkoutInfo.delivery.method === 'courier' ? 150 : 0;
         const total = subtotal + tax + deliveryCost;
 

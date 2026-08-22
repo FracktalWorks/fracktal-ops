@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   FolderKanban, ArrowLeft, Mail, Package,
@@ -12,6 +12,7 @@ import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { useProjectDetailQuery, useInvalidateInternalData } from '@/hooks/useInternalData';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -53,31 +54,12 @@ export default function InternalProjectDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  const [project, setProject] = useState<Project | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError]     = useState<string | null>(null);
+  const { data, isLoading: loading, error: queryError } = useProjectDetailQuery(id);
+  const project = (data || null) as Project | null;
+  const error = queryError ? (queryError as Error).message || 'Failed to load project' : null;
   const [updating, setUpdating] = useState(false);
   const [viewingModel, setViewingModel] = useState<{ url: string; name: string } | null>(null);
-
-  const fetchProject = async () => {
-    if (!id) return;
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await fetch(`${BACKEND}/api/projects/${id}`, {
-        headers: getAuthHeaders(),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      setProject(data.project);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load project');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { fetchProject(); }, [id]);
+  const { invalidateProject, invalidateProjects } = useInvalidateInternalData();
 
   const handleStatusUpdate = async (newStatus: string) => {
     if (!id) return;
@@ -92,7 +74,8 @@ export default function InternalProjectDetail() {
         const data = await res.json();
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
-      await fetchProject();
+      invalidateProject(id);
+      invalidateProjects();
     } catch (err: any) {
       alert(`Failed to update status: ${err.message}`);
     } finally {
@@ -280,7 +263,10 @@ export default function InternalProjectDetail() {
             <div className="flex justify-between text-sm">
               <span className="font-semibold text-foreground">Total</span>
               <span className="font-mono font-bold text-xl text-foreground">
-                ₹{(project.totalPrice || 0).toLocaleString()}
+                {/* project.totalPrice (project-level) is essentially never
+                    populated -- sum the real per-item totals instead. See
+                    the matching fix in InternalProjectsList.tsx. */}
+                ₹{project.items.reduce((sum, i) => sum + (i.totalPrice || 0), 0).toLocaleString()}
               </span>
             </div>
           </div>

@@ -1,3 +1,4 @@
+import asyncio
 import os
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -74,7 +75,13 @@ class DfmMeasurements(BaseModel):
     oversize: bool = False
     trapped_volume: float = 0.0
     powder_escape: float = 9999.0
-    clearance: float = 9999.0
+    # "clearance" field removed 2026-08-20 — no caller (frontend or
+    # otherwise) ever populated it with a real measurement; it was always
+    # the hardcoded 999.0 default that could never violate any threshold.
+    # See dfm_policy.py's _BELOW_THRESHOLD_CHECKS comment for the full
+    # reasoning. A caller that still sends "clearance" in its JSON body
+    # (none do today) has it silently ignored by Pydantic rather than
+    # rejected, so this is not a breaking change for any existing client.
 
 
 class PriceRequest(BaseModel):
@@ -414,12 +421,49 @@ async def calculate_price_endpoint(
                     "layerHeightMm": ps_match.layerHeightMm,
                 }
 
-    # 2. Run Slicer — the ONE real slice for this quote (single-slice
-    # architecture: this response's geometry/slicer stats are also returned
-    # to the caller below so the frontend never needs its own separate
-    # pre-price slicerAnalyze() call, which used to slice the same part
-    # twice with two chances for the preview and the priced result to
-    # diverge).
+    # 2. Resolve custom DFM thresholds — computed before the two network
+    # calls below since it depends only on already-resolved process/material
+    # context (not on the slicer's response), so both calls can start with
+    # everything they need.
+    from app.services.dfm_engine import analyze_with_dfm_engine
+    from app.services.config import get_config, dfm_rules_for
+
+    db_config = await get_config()
+    process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
+    mat_id = match.id if match else None
+    proc_id = str(resolved_process["id"]) if resolved_process else None
+
+    resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
+
+    overhang_threshold = 45.0
+    thin_wall_limit = 2.0
+    trapped_volume_limit = 1000.0
+    powder_escape_limit = 3.0
+    for rule in resolved_rules:
+        if rule["check"] == "overhang" and rule.get("threshold") is not None:
+            overhang_threshold = rule["threshold"]
+        elif rule["check"] == "thin_wall" and rule.get("threshold") is not None:
+            thin_wall_limit = rule["threshold"]
+        elif rule["check"] == "trapped_volume" and rule.get("threshold") is not None:
+            trapped_volume_limit = rule["threshold"]
+        elif rule["check"] == "powder_escape" and rule.get("threshold") is not None:
+            powder_escape_limit = rule["threshold"]
+        # "clearance" removed 2026-08-20 — see dfm_policy.py's
+        # _BELOW_THRESHOLD_CHECKS comment; it was a dead field with no real
+        # measurement ever backing it.
+
+    # 3. Run Slicer + DFM concurrently — the ONE real slice for this quote
+    # (single-slice architecture: this response's geometry/slicer stats are
+    # also returned to the caller below so the frontend never needs its own
+    # separate pre-price slicerAnalyze() call, which used to slice the same
+    # part twice with two chances for the preview and the priced result to
+    # diverge) alongside the real server-side DFM measurement. The two calls
+    # are independent — DFM analyzes the same raw file bytes and doesn't
+    # depend on the slicer's response — so they're gathered concurrently
+    # instead of run as two sequential `await`s, mirroring upload.py's
+    # process_single_file. This is the single most latency-sensitive
+    # customer-facing endpoint; running them sequentially was roughly
+    # doubling its wall-clock time for no reason.
     #
     # printerId MUST be resolved_machine's real slicerPrinterId
     # ("julia_250"/"volterra_300_alf"), never its DB display name
@@ -454,87 +498,83 @@ async def calculate_price_endpoint(
         else "low" if resolved_layer_height > 0.25
         else "normal"
     )
-    try:
-        async with httpx.AsyncClient() as client:
-            files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
-            slicer_data = {
-                "printerId": resolved_printer_id,
-                "materialKey": resolved_material_key,
-                "infillPercent": str(request.config.infillPercent),
-                "layerHeight": str(resolved_layer_height),
-                "qualityType": resolved_quality_type,
-                # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
-                # main.py declares its Form params with that exact name
-                # (see AnalyzeParams in api.ts, which sends both names
-                # defensively). The old "rotationX"/"rotationY"/"rotationZ"
-                # keys here never matched anything on the receiving end —
-                # FastAPI just silently defaulted them to 0.0, meaning this
-                # backend's own re-slice call NEVER actually rotated the
-                # mesh, regardless of what the frontend sent. Found live
-                # 2026-08-08 by slicing the same rotation twice and getting
-                # byte-identical print time/layers both times.
-                "rotationXDeg": str(request.config.rotationXDeg),
-                "rotationYDeg": str(request.config.rotationYDeg),
-                "rotationZDeg": str(request.config.rotationZDeg),
-                "supportEnabled": "true" if request.config.supportEnabled else "false"
-            }
-            slicer_response = await client.post(analyze_url, files=files_data, data=slicer_data, timeout=300.0)
-            if slicer_response.status_code != 200:
-                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {slicer_response.text}")
-            slicer_result = slicer_response.json()
-    except HTTPException:
-        raise
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {repr(e)}")
 
-    # 3. Resolve custom DFM thresholds and Run DFM
-    from app.services.dfm_engine import analyze_with_dfm_engine
-    from app.services.config import get_config, dfm_rules_for
-    
-    db_config = await get_config()
-    process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
-    mat_id = match.id if match else None
-    proc_id = str(resolved_process["id"]) if resolved_process else None
-    
-    resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
-    
-    overhang_threshold = 45.0
-    thin_wall_limit = 2.0
-    trapped_volume_limit = 1000.0
-    powder_escape_limit = 3.0
-    clearance_limit = 0.5
-    for rule in resolved_rules:
-        if rule["check"] == "overhang" and rule.get("threshold") is not None:
-            overhang_threshold = rule["threshold"]
-        elif rule["check"] == "thin_wall" and rule.get("threshold") is not None:
-            thin_wall_limit = rule["threshold"]
-        elif rule["check"] == "trapped_volume" and rule.get("threshold") is not None:
-            trapped_volume_limit = rule["threshold"]
-        elif rule["check"] == "powder_escape" and rule.get("threshold") is not None:
-            powder_escape_limit = rule["threshold"]
-        elif rule["check"] == "clearance" and rule.get("threshold") is not None:
-            clearance_limit = rule["threshold"]
+    async def _run_slicer() -> dict:
+        try:
+            async with httpx.AsyncClient() as client:
+                files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
+                slicer_data = {
+                    "printerId": resolved_printer_id,
+                    "materialKey": resolved_material_key,
+                    "infillPercent": str(request.config.infillPercent),
+                    "layerHeight": str(resolved_layer_height),
+                    "qualityType": resolved_quality_type,
+                    # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
+                    # main.py declares its Form params with that exact name
+                    # (see AnalyzeParams in api.ts, which sends both names
+                    # defensively). The old "rotationX"/"rotationY"/"rotationZ"
+                    # keys here never matched anything on the receiving end —
+                    # FastAPI just silently defaulted them to 0.0, meaning this
+                    # backend's own re-slice call NEVER actually rotated the
+                    # mesh, regardless of what the frontend sent. Found live
+                    # 2026-08-08 by slicing the same rotation twice and getting
+                    # byte-identical print time/layers both times.
+                    "rotationXDeg": str(request.config.rotationXDeg),
+                    "rotationYDeg": str(request.config.rotationYDeg),
+                    "rotationZDeg": str(request.config.rotationZDeg),
+                    "supportEnabled": "true" if request.config.supportEnabled else "false"
+                }
+                slicer_response = await client.post(analyze_url, files=files_data, data=slicer_data, timeout=300.0)
+                if slicer_response.status_code != 200:
+                    # A real slicer-service error is JSON with a "detail" field.
+                    # A platform-level failure (Render's own 502 proxy page
+                    # while the service restarts) is a full HTML document
+                    # instead -- previously passed straight through, dumping a
+                    # wall of raw HTML + base64 font data into the
+                    # customer-facing UI as the error message. Found live
+                    # 2026-08-19 during a real slicer-service restart.
+                    try:
+                        detail = slicer_response.json().get("detail") or slicer_response.text
+                    except ValueError:
+                        detail = f"Slicer service is temporarily unavailable (HTTP {slicer_response.status_code}). Please try again in a moment."
+                    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {detail}")
+                return slicer_response.json()
+        except HTTPException:
+            raise
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {repr(e)}")
 
-    dfm_error = None
-    dfm_result = None
-    try:
-        dfm_result = await analyze_with_dfm_engine(
-            content, uploaded_file.originalName, "application/octet-stream",
-            overhang_threshold, thin_wall_limit, False,
-            trapped_volume_limit=trapped_volume_limit,
-            powder_escape_limit=powder_escape_limit,
-            clearance_limit=clearance_limit
-        )
-    except Exception as e:
-        dfm_error = str(e)
-    
+    async def _run_dfm() -> "tuple[Optional[dict], Optional[str]]":
+        try:
+            result = await analyze_with_dfm_engine(
+                content, uploaded_file.originalName, "application/octet-stream",
+                overhang_threshold, thin_wall_limit, False,
+                trapped_volume_limit=trapped_volume_limit,
+                powder_escape_limit=powder_escape_limit,
+            )
+            return result, None
+        except Exception as e:
+            return None, str(e)
+
+    slicer_result, (dfm_result, dfm_error) = await asyncio.gather(_run_slicer(), _run_dfm())
+
     dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
-    
-    # Server-Side DFM Gate: Fail if DFM < 30
-    if dfm_score is not None and dfm_score < 30:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"DFM score {dfm_score} is below the acceptable threshold (30).")
+
+    # Server-Side DFM Gate — reads EngineSetting.DFM_MIN_SCORE via the same
+    # db_config already resolved above, matching the pattern
+    # orders.py/customer.py's checkout gate already uses, instead of a
+    # hardcoded 30. Before this fix, the four DFM-threshold call sites
+    # (this gate, projects.py's DFM_LEAD_THRESHOLD, and orders.py/
+    # customer.py's checkout gate) only agreed by coincidence — the seeded
+    # EngineSetting default happens to be 30 — so editing DFM_MIN_SCORE via
+    # the fully-supported admin console would silently make quote
+    # calculation and project-routing diverge from what checkout actually
+    # enforces.
+    dfm_threshold = float(db_config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
+    if dfm_score is not None and dfm_score < dfm_threshold:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"DFM score {dfm_score} is below the acceptable threshold ({dfm_threshold}).")
 
     # Construct payload for calculate_price
     payload = {
@@ -579,7 +619,6 @@ async def calculate_price_endpoint(
         oversize_val = False
         trapped_volume_val = 0.0
         powder_escape_val = 999.0
-        clearance_val = 999.0
 
         if request.dfmMeasurements:
             manifold_val = request.dfmMeasurements.manifold
@@ -591,8 +630,6 @@ async def calculate_price_endpoint(
                 trapped_volume_val = request.dfmMeasurements.trapped_volume
             if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
                 powder_escape_val = request.dfmMeasurements.powder_escape
-            if getattr(request.dfmMeasurements, "clearance", None) is not None:
-                clearance_val = request.dfmMeasurements.clearance
 
         if dfm_result:
             if "manifold" in dfm_result:
@@ -617,7 +654,6 @@ async def calculate_price_endpoint(
             "oversize": oversize_val,
             "trapped_volume": trapped_volume_val,
             "powder_escape": powder_escape_val,
-            "clearance": clearance_val,
         }
         process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
         mat_id = match.id if match else None

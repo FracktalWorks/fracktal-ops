@@ -120,6 +120,15 @@ export interface InlinePartCardProps {
     rotationYDeg?: number;
     rotationZDeg?: number;
     supportEnabled?: boolean;
+  }, options?: {
+    /** Skip the caller's own store-level price recalculation for this
+     * config write — set by the orientation apply/revert handlers below,
+     * which already trigger a full, real recalculation themselves (via
+     * handleCalculate, once appliedOrientation settles) immediately after.
+     * Without this, applying/reverting an orientation fired two separate
+     * real /pricing/calculate requests for one click: the caller's own
+     * recalc from this callback, plus handleCalculate's. */
+    skipRecalc?: boolean;
   }) => void;
   // quoteLineId was missing from this signature entirely — this component's
   // OWN "Calculate"/"Recalculate" button (the primary path a real customer
@@ -134,7 +143,16 @@ export interface InlinePartCardProps {
   // handlePriceCalculated (CustomerHomePage.tsx) already had a quoteLineId
   // parameter ready to receive this — nobody had wired either end of the
   // call to actually send it.
-  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any, quoteLineId?: string) => void;
+  //
+  // dfmVerdict/dfmScore: same shape of gap, found the same way. The
+  // project-level "Get Quote for Entire Project" DFM gate (the button
+  // actually wired to a real network call — this component's own
+  // onPlaceOrder is a no-op) was still reading the stale upload-time
+  // `file.dfm.printability_score` because the real, material-aware verdict
+  // this Calculate call produces (pricing.dfmVerdict/dfmScore, from
+  // /pricing/calculate) had nowhere to go — added here so it reaches the
+  // store the same way quoteLineId now does.
+  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any, quoteLineId?: string, dfmVerdict?: string, dfmScore?: number) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
   onSlicerAnalyzed?: (slicer: SlicerData) => void;
   /** Called with the persistent Supabase URL once the file has been uploaded */
@@ -229,16 +247,13 @@ export function InlinePartCard({
   // nulls calcResult immediately for UI feedback, and a ref survives
   // that without racing the same render.
   const hasCalculatedOnceRef = useRef(false);
+  // In-flight guard for handleCalculate — a plain ref (not `isCalculating`
+  // state) so it's read/written synchronously and can't race a caller that
+  // fires twice in the same tick (e.g. a rapid double-click on "Apply
+  // Recommendation"/"Reset" before React has re-rendered with
+  // isCalculating=true). See handleCalculate below.
+  const isCalculatingRef = useRef(false);
   const localDfm = dfm;
-
-  // DFM<30 lead-routing rule (see projects.py's DFM_LEAD_THRESHOLD): a part
-  // this weak isn't auto-quotable, so Confirm is disabled and Get Help is
-  // promoted instead. No gate at all above 30 (per Pavan, 2026-08-04) — no
-  // surcharge/auto-quote-with-charges tier, just a hard block below 30.
-  // printability_score is 0.0-1.0 (legacy shape) — scaled to the same 0-100
-  // int the internal Projects UI and server-side force rule use.
-  const dfmScore = localDfm?.printability_score != null ? Math.round(localDfm.printability_score * 100) : undefined;
-  const isDfmFail = dfmScore !== undefined && dfmScore < 30;
 
   // ── Full DFM Report (apps/dfm's raw report, incl. cavity/build-volume) —
   // visible, optional, does NOT affect pricing/DfmRule actions. Deliberately
@@ -249,6 +264,32 @@ export function InlinePartCard({
   const [dfmV2Loading, setDfmV2Loading] = useState(false);
   const [dfmV2Report, setDfmV2Report] = useState<DFMReport | null>(null);
   const [dfmV2Error, setDfmV2Error] = useState<string | null>(null);
+
+  // DFM<30 lead-routing rule (see projects.py's DFM_LEAD_THRESHOLD): a part
+  // this weak isn't auto-quotable, so Get Help is promoted instead (this no
+  // longer gates Confirm itself — see the Confirm button below, which now
+  // gates only on the real, material-aware Calculate-time `calcResult.
+  // dfmVerdict`). No gate at all above 30 (per Pavan, 2026-08-04) — no
+  // surcharge/auto-quote-with-charges tier, just a hard block below 30.
+  //
+  // Score source, in priority order:
+  //  1. `dfmV2Report.score` — apps/dfm's own 0-100 score, already on the
+  //     same scale. This report is fetched with the real, resolved
+  //     materialKey (see runFullDfmReport below) and — critically — is
+  //     RE-FETCHED the moment the customer finishes the material wizard
+  //     step (the effect below this state block), so it reflects their
+  //     actual material choice, not whatever `materialId` happened to
+  //     default to at mount.
+  //  2. `localDfm.printability_score` — the upload-time badge from the
+  //     backend-mediated call in `dfm`, computed ONCE at upload time,
+  //     before any material was selected, against generic 45°/2mm
+  //     thresholds, and never refreshed. Used only until (1) resolves.
+  // printability_score is 0.0-1.0 (legacy shape) — scaled to the same 0-100
+  // int the internal Projects UI and server-side force rule use.
+  const dfmScore = dfmV2Report
+    ? dfmV2Report.score
+    : (localDfm?.printability_score != null ? Math.round(localDfm.printability_score * 100) : undefined);
+  const isDfmFail = dfmScore !== undefined && dfmScore < 30;
 
   // ── C1 DFM Orientation UX State ──────────────────────────────────────────
   const [orientationMode, setOrientationMode] = useState<'auto' | 'manual'>(DEFAULT_ORIENTATION_MODE);
@@ -273,12 +314,17 @@ export function InlinePartCard({
       setAppliedOrientation(recommendedOrientation);
       // Same persistence as handleApplyOrientation below — this effect
       // sets the local state directly rather than calling that handler,
-      // so it needs its own copy of the config write.
+      // so it needs its own copy of the config write. skipRecalc: true —
+      // the appliedOrientation-watching effect right below fires a full,
+      // real handleCalculate() once this state settles; letting the
+      // caller's own store-level recalc run here too would be a second,
+      // redundant real /pricing/calculate request whose result gets
+      // overwritten a moment later anyway (see the prop doc above).
       onConfigChange({
         rotationXDeg: recommendedOrientation[0],
         rotationYDeg: recommendedOrientation[1],
         rotationZDeg: recommendedOrientation[2],
-      });
+      }, { skipRecalc: true });
       setCalcResult(null); // Mark price for re-calculation/re-slicing
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -294,6 +340,10 @@ export function InlinePartCard({
   // pending wizard completion, and calling it here would misfire against
   // an incomplete config. Runs for both directions: applying a new
   // orientation and reverting back to as-uploaded both need a fresh slice.
+  // This is the ONE real recalculation an apply/revert click should
+  // trigger; handleCalculate itself guards against overlapping in-flight
+  // calls (isCalculatingRef), and the onConfigChange calls below pass
+  // skipRecalc so they don't also fire the store's own pricing call.
   useEffect(() => {
     if (hasCalculatedOnceRef.current && !isCalculating) {
       handleCalculate();
@@ -310,19 +360,22 @@ export function InlinePartCard({
     // every OTHER config change: material/infill/precision/quantity) reads
     // it from here now too, so a rotation applied once survives whatever
     // the customer touches next instead of silently reverting to the
-    // as-uploaded pose on the next unrelated recalculation.
-    onConfigChange({ rotationXDeg: target[0], rotationYDeg: target[1], rotationZDeg: target[2] });
+    // as-uploaded pose on the next unrelated recalculation. Called ONCE
+    // (this used to call onConfigChange a second time with identical
+    // args — copy-paste — which combined with the store-level recalc
+    // triggered by each call, plus the appliedOrientation effect above's
+    // own handleCalculate(), meant a single click could fire three real
+    // /pricing/calculate requests. skipRecalc: true — see that effect.
+    onConfigChange({ rotationXDeg: target[0], rotationYDeg: target[1], rotationZDeg: target[2] }, { skipRecalc: true });
     setCalcResult(null); // Mark price for re-calculation/re-slicing
-    // Persist to config so the badge survives remount
-    onConfigChange({ rotationXDeg: target[0], rotationYDeg: target[1], rotationZDeg: target[2] });
   };
 
   const handleRevertOrientation = () => {
     setAppliedOrientation(null);
-    onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined });
+    // Called ONCE — see the de-duplication note in handleApplyOrientation
+    // above; the same copy-paste duplicate existed here too.
+    onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined }, { skipRecalc: true });
     setCalcResult(null); // Mark price for re-calculation/re-slicing
-    // Clear persisted rotation
-    onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined });
   };
 
   const runFullDfmReport = async () => {
@@ -465,6 +518,29 @@ export function InlinePartCard({
   const fullWizardSteps = ['process', ...processSteps];
   const activeStepIndex = fullWizardSteps.indexOf(activeSection);
 
+  // The upload-time DFM badge (`localDfm`, above) is computed once, before
+  // any material is picked, against generic 45°/2mm thresholds, and never
+  // refreshes — so it can go stale the instant the customer chooses a real
+  // material. Rather than wait for the optional "Full DFM Report" button,
+  // fire the same real, material-aware recheck (dfmCheckerApi's
+  // analyzeDfm(), via the existing runFullDfmReport()) automatically the
+  // moment the customer steps off the material wizard step — by then
+  // `materialId` already reflects their choice (the Material step's
+  // onChange calls onConfigChange({ materialId }) before Next is
+  // clickable). Its result (dfmV2Report) becomes the new authoritative
+  // score/badge via the dfmScore computation above, superseding the stale
+  // upload-time one. Reuses runFullDfmReport() rather than a second
+  // near-duplicate implementation.
+  const prevActiveSectionRef = useRef(activeSection);
+  useEffect(() => {
+    const prevSection = prevActiveSectionRef.current;
+    prevActiveSectionRef.current = activeSection;
+    if (prevSection === 'material' && activeSection !== 'material' && rawFile && !dfmV2Loading) {
+      runFullDfmReport();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection]);
+
   const handleNextStep = () => {
     if (activeStepIndex >= 0 && activeStepIndex < fullWizardSteps.length - 1) {
       setActiveSection(fullWizardSteps[activeStepIndex + 1]);
@@ -513,15 +589,40 @@ export function InlinePartCard({
     );
   };
 
+  // Owns exactly one "fallback" blob URL at a time (created only when no
+  // clean/persistent URL is available for `rawFile`, below) and revokes it
+  // whenever it's replaced or this component unmounts. Previously this was
+  // a useMemo that called URL.createObjectURL() on every recompute
+  // (fileUrl/thumbnailUrl/rawFile change) with no matching revoke — each
+  // recompute leaked a fresh blob URL for the lifetime of the tab. A
+  // useMemo has no cleanup hook, so ownership moved to an effect + state.
+  const [fallbackBlobUrl, setFallbackBlobUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const clean = getCleanModelUrl(fileUrl || thumbnailUrl);
+    if (clean || !rawFile) {
+      // Nothing owned here — a real URL is available (or there's no raw
+      // File to fall back to).
+      setFallbackBlobUrl(null);
+      return;
+    }
+    // No persistent/clean URL yet (e.g. the original blob was revoked
+    // elsewhere) but we still have the raw File — create a fresh blob URL
+    // and revoke it the moment it's superseded or this component unmounts.
+    const url = URL.createObjectURL(rawFile);
+    setFallbackBlobUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [fileUrl, thumbnailUrl, rawFile]);
+
   const effectiveModelUrl = useMemo(() => {
     // Try the clean URL first (handles supabase proxy, live blobs, etc.)
     const clean = getCleanModelUrl(fileUrl || thumbnailUrl);
     if (clean) return clean;
-    // If blob was revoked but we still have the raw File, create a fresh blob URL
-    if (rawFile) return URL.createObjectURL(rawFile);
+    if (fallbackBlobUrl) return fallbackBlobUrl;
     // Last resort: use thumbnailUrl directly (even if stale, ModelViewer will show fallback)
     return thumbnailUrl || null;
-  }, [fileUrl, thumbnailUrl, rawFile]);
+  }, [fileUrl, thumbnailUrl, fallbackBlobUrl]);
 
   // Lock background scroll when 3D modal is open + Escape key to close
   useEffect(() => {
@@ -572,6 +673,13 @@ export function InlinePartCard({
   // selected config (material temps/density, layer height, infill) →
   // real /pricing/calculate (DB-configured engine). No client-side math.
   const handleCalculate = async () => {
+    // In-flight dedup — see isCalculatingRef's declaration above. Without
+    // this, the orientation apply/revert flow (setAppliedOrientation ->
+    // effect -> handleCalculate) plus a fast repeat click could overlap
+    // two real /pricing/calculate requests for what the customer sees as
+    // one action.
+    if (isCalculatingRef.current) return;
+    isCalculatingRef.current = true;
     setIsCalculating(true);
     setCalcError(null);
 
@@ -590,6 +698,7 @@ export function InlinePartCard({
         });
         setCalcError('Original file not available for analysis. Please re-upload.');
         setIsCalculating(false);
+        isCalculatingRef.current = false;
         return;
       }
       try {
@@ -626,6 +735,7 @@ export function InlinePartCard({
         console.error('Calculate Price: Failed to fetch original file for analysis:', err, { sourceUrl });
         setCalcError('Failed to fetch original file for analysis.');
         setIsCalculating(false);
+        isCalculatingRef.current = false;
         return;
       }
     }
@@ -660,6 +770,7 @@ export function InlinePartCard({
         : 'File upload is still in progress. Please wait a few seconds and try again.';
       setCalcError(errMsg);
       setIsCalculating(false);
+      isCalculatingRef.current = false;
       return;
     }
 
@@ -732,7 +843,7 @@ export function InlinePartCard({
 
       setCalcResult(pricing);
       hasCalculatedOnceRef.current = true;
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId, pricing.dfmVerdict, pricing.dfmScore);
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
       const msg =
@@ -742,6 +853,7 @@ export function InlinePartCard({
       setCalcError(msg);
     } finally {
       setIsCalculating(false);
+      isCalculatingRef.current = false;
     }
   };
 
@@ -1520,11 +1632,23 @@ export function InlinePartCard({
                       </div>
                     </div>
                   ) : status === 'ready' && !slicer && !slicerResult ? (
+                    // `slicer` is CustomerHomePage's item.file.slicer -- the
+                    // upload-time preview slice. status only reflects
+                    // whether GEOMETRY analysis succeeded, not whether that
+                    // preview slice did, so this state fires for any
+                    // upload-time slicer failure (a non-STL format, but
+                    // equally a slicer-service timeout/crash/502) -- the
+                    // old copy confidently blamed file format regardless,
+                    // which was actively misleading during a real
+                    // slicer-service incident. Found live 2026-08-19.
                     <div className="rounded-xl bg-secondary/20 border border-border/30 p-3 text-xs text-muted-foreground flex items-start gap-2">
                       <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
                       <div>
-                        <p className="font-medium text-foreground tracking-wide">Slicer Estimates Unavailable</p>
-                        <p className="text-[10px] text-muted-foreground/70 mt-1">Only STL files support full slicer estimates.</p>
+                        <p className="font-medium text-foreground tracking-wide">Slicer Preview Unavailable</p>
+                        <p className="text-[10px] text-muted-foreground/70 mt-1">
+                          Couldn't generate an instant slicer preview for this upload (some file formats, or a
+                          temporary slicer issue). Click Calculate for a full, accurate price.
+                        </p>
                       </div>
                     </div>
                   ) : null}
@@ -1700,13 +1824,6 @@ export function InlinePartCard({
                 </div>
               )}
 
-              {isCalculating && (
-                <div className="flex items-center gap-2 px-4 py-1.5 border-t border-cyan-500/20 bg-cyan-500/5 text-[11px] text-cyan-300">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  Contacting slicer &amp; pricing services…
-                </div>
-              )}
-
               {/* DFM Verdict Banners */}
               {isDfmFail && !calcResult && (
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
@@ -1719,8 +1836,15 @@ export function InlinePartCard({
 
               {calcResult && (
                 <>
-                  {/* Block Banner */}
-                  {(calcResult.dfmVerdict === 'block' || isDfmFail) && (
+                  {/* Block Banner — gated on the real, material-aware
+                      Calculate-time verdict only. Previously this also
+                      fired on `isDfmFail` (the stale upload-time badge,
+                      computed once before any material was picked, against
+                      generic 45°/2mm thresholds) — so a part that had since
+                      passed the accurate Calculate-time check could still
+                      show "Auto-Quote Blocked" and disable Confirm below.
+                      See Confirm's `disabled` condition for the matching fix. */}
+                  {calcResult.dfmVerdict === 'block' && (
                     <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-start gap-2">
                       <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-red-400 flex-1">
@@ -1734,7 +1858,7 @@ export function InlinePartCard({
                   )}
 
                   {/* Consult Banner */}
-                  {calcResult.dfmVerdict === 'consult' && !isDfmFail && (
+                  {calcResult.dfmVerdict === 'consult' && (
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
                       <HelpCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-amber-400 flex-1">
@@ -1748,7 +1872,7 @@ export function InlinePartCard({
                   )}
 
                   {/* Warn / Surcharge Banner */}
-                  {(calcResult.dfmVerdict === 'warn' || calcResult.dfmVerdict === 'surcharge') && !isDfmFail && (
+                  {(calcResult.dfmVerdict === 'warn' || calcResult.dfmVerdict === 'surcharge') && (
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
                       <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-amber-400 flex-1">
@@ -1779,19 +1903,26 @@ export function InlinePartCard({
                 {/* Confirm */}
                 <button
                   onClick={onPlaceOrder}
-                  disabled={!calcResult || isDfmFail || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
+                  // Gated on the real, material-aware Calculate-time DFM
+                  // verdict only. Previously this also included `isDfmFail`
+                  // — a badge computed once at upload time against generic
+                  // 45°/2mm thresholds, before any material was even
+                  // selected, that never refreshes — so a part the accurate
+                  // Calculate-time check had already passed could still be
+                  // blocked here by a stale score. The upload-time badge
+                  // stays visible elsewhere (the pre-calc banner above) as
+                  // early, advisory feedback; it no longer gates Confirm.
+                  disabled={!calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
                   title={
-                    isDfmFail
-                      ? `DFM score ${dfmScore}/100 is below the 30-point auto-quote threshold — use Get Help instead`
-                      : calcResult?.dfmVerdict === 'block'
-                        ? 'DFM auto-quote blocked — please check warnings or use Get Help'
-                        : calcResult?.dfmVerdict === 'consult'
-                          ? 'DFM requires manual review — use Get Help'
-                          : undefined
+                    calcResult?.dfmVerdict === 'block'
+                      ? 'DFM auto-quote blocked — please check warnings or use Get Help'
+                      : calcResult?.dfmVerdict === 'consult'
+                        ? 'DFM requires manual review — use Get Help'
+                        : undefined
                   }
                   className={cn(
                     'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                    calcResult && !isDfmFail && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
+                    calcResult && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                       : 'bg-secondary text-muted-foreground cursor-not-allowed'
                   )}

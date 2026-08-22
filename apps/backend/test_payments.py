@@ -92,6 +92,13 @@ class TestHandleWebhook(unittest.IsolatedAsyncioTestCase):
             "payload": {"payment": {"entity": {"order_id": order_id}}},
         }).encode()
 
+    def _failed_event(self, event_id="evt_1", order_id="order_RZP123"):
+        return json.dumps({
+            "id": event_id,
+            "event": "payment.failed",
+            "payload": {"payment": {"entity": {"order_id": order_id}}},
+        }).encode()
+
     async def test_bad_signature_raises_400(self):
         mock_razorpay_client = MagicMock()
         mock_razorpay_client.utility.verify_webhook_signature = MagicMock(
@@ -152,7 +159,11 @@ class TestHandleWebhook(unittest.IsolatedAsyncioTestCase):
             mock_db.payment.update.assert_not_called()
             mock_db.order.update_many.assert_not_called()
 
-    async def test_non_capture_event_is_ignored(self):
+    async def test_event_with_no_order_id_in_payload_is_ignored(self):
+        """A webhook body with no payment.entity.order_id at all (not just
+        an unrecognized event type -- payment.captured/.failed are both
+        handled now, see test_payment_failed_marks_payment_row_failed
+        below) short-circuits before any DB lookup."""
         mock_razorpay_client = MagicMock()
         mock_razorpay_client.utility.verify_webhook_signature = MagicMock(return_value=None)
         body = json.dumps({"id": "evt_2", "event": "payment.failed", "payload": {}}).encode()
@@ -166,6 +177,54 @@ class TestHandleWebhook(unittest.IsolatedAsyncioTestCase):
             await handle_webhook(body, "good-signature")
 
             mock_db.payment.find_first.assert_not_called()
+            mock_db.order.update_many.assert_not_called()
+
+    async def test_unrecognized_event_type_is_ignored(self):
+        mock_razorpay_client = MagicMock()
+        mock_razorpay_client.utility.verify_webhook_signature = MagicMock(return_value=None)
+        body = json.dumps({
+            "id": "evt_3", "event": "payment.authorized",
+            "payload": {"payment": {"entity": {"order_id": "order_RZP123"}}},
+        }).encode()
+
+        with patch("app.services.payments.db") as mock_db, \
+             patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}), \
+             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
+            mock_db.payment.find_first = AsyncMock()
+            mock_db.order.update_many = AsyncMock()
+
+            await handle_webhook(body, "good-signature")
+
+            mock_db.payment.find_first.assert_not_called()
+            mock_db.order.update_many.assert_not_called()
+
+    async def test_payment_failed_marks_payment_row_failed(self):
+        """payment.failed previously fell through as a silent no-op --
+        the Payment row stayed 'pending' forever with no record a failure
+        happened. Now marks it 'failed' but deliberately leaves Order.status
+        alone (a staff call, not this webhook's)."""
+        payment = MagicMock()
+        payment.id = "payment-1"
+        payment.orderId = "order-1"
+        payment.eventId = None
+
+        mock_razorpay_client = MagicMock()
+        mock_razorpay_client.utility.verify_webhook_signature = MagicMock(return_value=None)
+
+        with patch("app.services.payments.db") as mock_db, \
+             patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}), \
+             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
+            mock_db.payment.find_first = AsyncMock(return_value=payment)
+            mock_db.payment.update = AsyncMock()
+            mock_db.order.update_many = AsyncMock()
+
+            await handle_webhook(self._failed_event(event_id="evt_1"), "good-signature")
+
+            mock_db.payment.update.assert_called_once_with(
+                where={"id": "payment-1"}, data={"status": "failed", "eventId": "evt_1"}
+            )
+            # Order.status is never touched by a failed payment -- that's a
+            # staff decision (retry vs. cancel), not automatic.
             mock_db.order.update_many.assert_not_called()
 
 

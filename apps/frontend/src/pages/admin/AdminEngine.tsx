@@ -4,6 +4,7 @@ import { Gauge, Layers, Check, Loader2, Plus, X, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useStaffAuthStore } from '@/store/authStore';
 import { useAdminStore } from '@/store/adminStore';
+import { useMaterialsQuery, useProcessesQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { ProcessOption } from '@/types/internal';
 
@@ -183,8 +184,16 @@ const FDM_ONLY_SETTING_KEYS = new Set([
 type TopTab = 'global' | string; // 'global' or a real Process.id
 
 export default function AdminEngine() {
-  const processes = useAdminStore((s) => s.processes);
-  const materials = useAdminStore((s) => s.materials);
+  // materials is read-only here (DFM rule material dropdown) — pure win,
+  // migrated to useReferenceData.ts. processes is both displayed AND
+  // mutated (add/rename/delete/re-family) throughout this file, so its
+  // migration keeps the adminStore.ts mutations (the real network calls)
+  // but reads from the react-query cache and calls invalidateProcesses()
+  // after every mutation below, so the tab list/identity panel reflect the
+  // write instead of the two sources drifting apart.
+  const { data: processes = [] } = useProcessesQuery();
+  const { data: materials = [] } = useMaterialsQuery();
+  const { invalidateProcesses } = useInvalidateReferenceData();
   const addProcess = useAdminStore((s) => s.addProcess);
   const updateProcess = useAdminStore((s) => s.updateProcess);
   const deleteProcess = useAdminStore((s) => s.deleteProcess);
@@ -297,6 +306,7 @@ export default function AdminEngine() {
       setAddProcessError('Failed to create process — see console for details.');
       return;
     }
+    invalidateProcesses();
     setAddingProcess(false);
     setNewProcess({ name: '', family: PROCESS_FAMILIES[0].value, baseMultiplier: '1.0' });
     setTab(created.id);
@@ -305,6 +315,7 @@ export default function AdminEngine() {
   const handleDeleteProcess = async (proc: ProcessOption) => {
     if (!confirm(`Delete process "${proc.name}"? This cannot be undone.`)) return;
     await deleteProcess(proc.id);
+    invalidateProcesses();
     if (tab === proc.id) setTab('global');
   };
 
@@ -550,14 +561,14 @@ export default function AdminEngine() {
                 <TextCell
                   value={activeProcess.name}
                   className="w-48"
-                  onSave={async (name) => updateProcess(activeProcess.id, { name })}
+                  onSave={async (name) => { await updateProcess(activeProcess.id, { name }); invalidateProcesses(); }}
                 />
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-xs text-muted-foreground uppercase tracking-wider">Family</span>
                 <select
                   value={activeProcess.family}
-                  onChange={(e) => updateProcess(activeProcess.id, { family: e.target.value })}
+                  onChange={async (e) => { await updateProcess(activeProcess.id, { family: e.target.value }); invalidateProcesses(); }}
                   className="input-field text-sm py-1.5"
                 >
                   {PROCESS_FAMILIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
@@ -567,14 +578,14 @@ export default function AdminEngine() {
                 <span className="text-xs text-muted-foreground uppercase tracking-wider">Base multiplier</span>
                 <ValueCell
                   value={activeProcess.baseMultiplier} min={0}
-                  onSave={async (v) => updateProcess(activeProcess.id, { baseMultiplier: v })}
+                  onSave={async (v) => { await updateProcess(activeProcess.id, { baseMultiplier: v }); invalidateProcesses(); }}
                 />
               </div>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={activeProcess.isActive}
-                  onChange={(e) => updateProcess(activeProcess.id, { isActive: e.target.checked })}
+                  onChange={async (e) => { await updateProcess(activeProcess.id, { isActive: e.target.checked }); invalidateProcesses(); }}
                   className="h-4 w-4 accent-primary"
                 />
                 <span className="text-sm text-foreground">Active</span>

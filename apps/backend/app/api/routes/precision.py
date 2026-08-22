@@ -54,9 +54,13 @@ class PrecisionUpdate(BaseModel):
 # GET  /  — List all precision levels
 # ──────────────────────────────────────────────
 
-@router.get("/")
+@router.get("/", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def get_precision_levels():
-    """Return every precision level, ordered by layer height ascending (coarsest → finest)."""
+    """Return every precision level, ordered by layer height ascending
+    (coarsest → finest). Internal/admin only, for consistency with the rest
+    of this admin CRUD router — only POST/PATCH/DELETE were role-gated
+    before this fix. The separate public_router above (no cost/margin
+    fields to leak) is unaffected."""
     try:
         precision_levels = await db.precisionoption.find_many(
             order={"layerHeightMm": "asc"},

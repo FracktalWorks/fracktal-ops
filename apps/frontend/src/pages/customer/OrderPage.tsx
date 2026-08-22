@@ -21,16 +21,25 @@ import { cn } from '@/lib/utils';
 import axios from 'axios';
 import { getAuthHeaders } from '@/lib/api';
 
+// The real fulfillment sequence (schema.prisma's OrderStatus). 'paid' sits
+// before 'placed' is reached by internal staff, so it's treated as
+// equivalent to 'placed' for progress purposes below rather than its own
+// node -- it isn't a further-along fulfillment stage, just a payment
+// confirmation. 'pending_payment'/'cancelled'/'refunded' are handled as a
+// distinct banner instead of a step in this line (see currentStepIndex and
+// the render below) since they aren't later points in the same sequence.
 const statusSteps: Array<{
   key: OrderStatus;
   label: string;
   icon: typeof CheckCircle;
 }> = [
     { key: 'placed', label: 'Order Placed', icon: CheckCircle },
-    { key: 'review_pending', label: 'Under Review', icon: FileText },
-    { key: 'awaiting_payment', label: 'Awaiting Payment', icon: CreditCard },
+    { key: 'confirmed', label: 'Confirmed', icon: FileText },
     { key: 'in_production', label: 'In Production', icon: Factory },
-    { key: 'completed', label: 'Completed', icon: Package },
+    { key: 'quality_check', label: 'Quality Check', icon: Package },
+    { key: 'ready', label: 'Ready', icon: Package },
+    { key: 'shipped', label: 'Shipped', icon: Truck },
+    { key: 'delivered', label: 'Delivered', icon: CheckCircle },
   ];
 
 export default function OrderPage() {
@@ -84,7 +93,12 @@ export default function OrderPage() {
     );
   }
 
-  const currentStepIndex = statusSteps.findIndex((s) => s.key === order.status);
+  const isPaymentPending = order.status === 'pending_payment';
+  const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
+  // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
+  // point as 'placed' rather than -1 (not found).
+  const effectiveStatus = order.status === 'paid' ? 'placed' : order.status;
+  const currentStepIndex = statusSteps.findIndex((s) => s.key === effectiveStatus);
 
   const copyOrderNumber = () => {
     navigator.clipboard.writeText(order.orderNumber);
@@ -130,7 +144,19 @@ export default function OrderPage() {
       {/* Status Timeline */}
       <div className="card-industrial p-6">
         <h2 className="font-semibold text-foreground mb-6">Order Status</h2>
-        <div className="flex items-center justify-between">
+        {isPaymentPending && (
+          <div className="mb-6 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
+            <CreditCard className="h-4 w-4 shrink-0" />
+            Payment hasn't been completed for this order yet.
+          </div>
+        )}
+        {isTerminalException && (
+          <div className="mb-6 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+            <Package className="h-4 w-4 shrink-0" />
+            This order was {order.status} — it will not proceed further.
+          </div>
+        )}
+        <div className={cn('flex items-center justify-between', isTerminalException && 'opacity-50')}>
           {statusSteps.map((step, index) => {
             const isCompleted = index <= currentStepIndex;
             const isCurrent = index === currentStepIndex;

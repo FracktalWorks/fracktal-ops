@@ -29,6 +29,11 @@ ENGINE_SETTINGS = {
     "precision_factor_draft":        (0.85, "ratio",      0.1,  5,    "Machine+startup cost multiplier for draft precision"),
     "precision_factor_standard":     (1.0, "ratio",       0.1,  5,    "Machine+startup cost multiplier for standard precision"),
     "precision_factor_high":         (1.4, "ratio",       0.1,  5,    "Machine+startup cost multiplier for high precision"),
+    # Admin kill-switch for the manual-confirmation checkout path
+    # (bank_transfer/pay_later) -- 1 = offered as before, 0 = checkout
+    # only accepts card/upi. See customer.py::place_order's own comment
+    # on this gate (P1-4 remainder, ROADMAP.md).
+    "PAY_LATER_ENABLED":             (1.0, "flag",        0,    1,    "1 = bank transfer/pay-later offered at checkout, 0 = card/UPI only"),
 }
 
 # Per-process parameter descriptions (fall back to the key itself if missing)

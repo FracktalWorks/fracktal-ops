@@ -428,7 +428,9 @@ async def send_quote_line_item(
                 "statusActorId": actor_id
             },
             include={
-                "customer": True, "order": True, "project": True,
+                "customer": True,
+                "order": {"include": {"customer": True}},
+                "project": True,
                 "material": True, "machine": True, "process": True
             }
         )
@@ -436,18 +438,28 @@ async def send_quote_line_item(
         # ── Quote-sent email ────────────────────────────────────────────────
         # Was the other of two real "customer never hears from us" gaps
         # (order confirmation is customer.py's place_order). A quote can be
-        # raised against either a real Customer (order re-quote) or a
-        # Project lead (needs_help, no Customer row yet) — try both rather
-        # than assuming one. Best-effort: the status transition already
-        # succeeded, an email failure must not undo it.
+        # raised against a real Customer (order re-quote), a Project lead
+        # (needs_help, no Customer row yet), or an Order whose own customerId
+        # was never resolved onto this specific QuoteLineItem — the internal
+        # quote builder's customerId fallback chain (saveQuoteToBackendImpl)
+        # isn't guaranteed to land a real id, and when it doesn't, this
+        # endpoint used to have no order-based fallback at all: the status
+        # flip to "sent" would succeed silently with zero recipient and zero
+        # error surfaced anywhere. Found live 2026-08-19 as "no sender
+        # destination" -- try customer, then the linked order's own
+        # customer, then the project, in that order.
         recipient_email = None
         recipient_name = "there"
         if updated.customer and updated.customer.email:
             recipient_email = updated.customer.email
             recipient_name = updated.customer.name or recipient_name
+        elif updated.order and updated.order.customer and updated.order.customer.email:
+            recipient_email = updated.order.customer.email
+            recipient_name = updated.order.customer.name or recipient_name
         elif updated.project and updated.project.customerEmail:
             recipient_email = updated.project.customerEmail
             recipient_name = updated.project.name or recipient_name
+        email_sent = False
         if recipient_email:
             try:
                 import os
@@ -464,11 +476,25 @@ async def send_quote_line_item(
                         "— Fracktal Works"
                     ),
                 )
+                email_sent = True
             except Exception as e:
                 import logging
                 logging.getLogger("uvicorn").error(f"Quote {item_id} sent, but notification email failed: {e}")
+        else:
+            # No customer/order/project had a usable email -- the status
+            # flip still succeeds (a staff member may have a real reason to
+            # mark this sent), but this must not look identical to an actual
+            # send. Previously nothing logged or returned here at all.
+            import logging
+            logging.getLogger("uvicorn").warning(
+                f"Quote {item_id} marked sent, but no recipient email could be resolved "
+                f"(no linked customer, order customer, or project customerEmail)."
+            )
 
-        return _serialize_line_item(updated)
+        result = _serialize_line_item(updated)
+        result["emailSent"] = email_sent
+        result["recipientEmail"] = recipient_email
+        return result
     except HTTPException:
         raise
     except Exception as e:

@@ -1,11 +1,11 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
 import { useAdminStore } from '@/store/adminStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import type { AnalyzedFile } from '@/types/customer';
-import type { InternalPricing } from '@/types/internal';
+import type { InternalPricing, SlicerOutput } from '@/types/internal';
 import {
   FileText,
   Plus,
@@ -23,6 +23,7 @@ import {
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/api';
+import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -40,6 +41,7 @@ export default function InternalQuoteBuilder() {
     removeItemFromQuote,
     updateItemConfig,
     calculateItemPricing,
+    setItemAnalysis,
     updateItemPricing,
     addCustomLineItem,
     setDiscount,
@@ -50,10 +52,22 @@ export default function InternalQuoteBuilder() {
   } = useInternalQuoteStore();
 
   const { machines, processes } = useAdminStore();
+  const { invalidateQuotes, invalidateProjects, invalidateOrders } = useInvalidateInternalData();
 
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
   const projectId = searchParams.get('projectId');
+
+  // Reentrancy guard for saveQuoteToBackend — POST /api/quotes/ has no
+  // idempotency (a straight `create` per item, no existing-row check), and
+  // neither the top-bar nor sidebar Save/Send buttons were wired to a
+  // disabled state, so a double-click (or clicking both button pairs,
+  // which are simultaneously visible) fired two full unguarded calls and
+  // created duplicate QuoteLineItem rows for the same order. A ref (not
+  // state) so the check is synchronous even within the same click's event
+  // tick, before a re-render could disable the buttons. Found live
+  // 2026-08-19.
+  const isSavingRef = useRef(false);
 
   const [isLoadingOrder, setIsLoadingOrder] = useState(false);
   const [showAddLineItem, setShowAddLineItem] = useState(false);
@@ -118,18 +132,77 @@ export default function InternalQuoteBuilder() {
             addItemsToQuote(mappedFiles);
 
             order.items.forEach((item: any) => {
-              // item.jobItem is the old, entirely dead Job/JobItem/CartItem
-              // system (see CLAUDE.md's P1 cleanup history) — always
-              // undefined for a real order, so every field below that used
-              // to read from it silently fell back to a wrong default
-              // (materials[0], a hardcoded 20% infill) regardless of what
-              // the customer actually configured. This re-slice re-prices
-              // the order, so a wrong material/infill here means the
-              // internal quote's mass/layers/time/price all genuinely
-              // differ from what the customer saw — found live via issue
-              // #132. Match against the real, denormalized OrderItem
-              // fields instead (materialName/infillLabel/precisionLabel).
               const { materials, precisionOptions } = useAdminStore.getState();
+              // GET /api/customers/orders/{id} includes items.quoteLine —
+              // the QuoteLineItem the customer's own /pricing/calculate
+              // call persisted, carrying the real slicerJson (exact same
+              // shape as SlicerOutput) and cost breakdown for the price
+              // they were actually charged. Use it directly instead of
+              // re-uploading/re-slicing: the customer already paid for a
+              // real slice, redoing it here is redundant work against a
+              // real CuraEngine call, and calculateItemPricing's mock
+              // fallback (generateMockSlicerOutput) was producing near-zero
+              // garbage numbers (0.0g mass, 0.00cm³ support) whenever
+              // slicerOutput wasn't already set — found live 2026-08-19 on
+              // a real internal quote screenshot.
+              const quoteLine = item.quoteLine;
+              const hasRealSlice = quoteLine?.slicerJson && Object.keys(quoteLine.slicerJson).length > 0;
+
+              if (hasRealSlice) {
+                const cfg = quoteLine.configJson || {};
+                const matchedMaterial = quoteLine.materialId
+                  ? materials.find((m) => m.id === quoteLine.materialId)
+                  : (item.materialName ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase()) : undefined);
+                const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
+                const matchedPrecision = cfg.precisionId
+                  ? precisionOptions.find(
+                      (p) => p.id === cfg.precisionId || p.name.toLowerCase() === String(cfg.precisionId).toLowerCase()
+                    )
+                  : undefined;
+
+                updateItemConfig(item.id, {
+                  materialId: matchedMaterial?.id || defaultMaterialId,
+                  color: quoteLine.color || item.color || 'White',
+                  infillPercent: cfg.infillPercent ?? 20,
+                  precisionId: matchedPrecision?.id,
+                  quantity: item.quantity,
+                  rotationXDeg: item.rotationXDeg ?? undefined,
+                  rotationYDeg: item.rotationYDeg ?? undefined,
+                  rotationZDeg: item.rotationZDeg ?? undefined,
+                });
+
+                const breakdown = {
+                  material_cost: quoteLine.materialCost ?? 0,
+                  machineTime_price: quoteLine.machineTimeCost ?? 0,
+                  support_cost: quoteLine.supportCost ?? 0,
+                  post_processing_cost: quoteLine.laborCost ?? 0,
+                };
+                const costSum =
+                  breakdown.material_cost + breakdown.machineTime_price + breakdown.support_cost + breakdown.post_processing_cost;
+                const marginPrice = Math.max(0, quoteLine.calculatedPrice - costSum);
+
+                setItemAnalysis(item.id, quoteLine.slicerJson as SlicerOutput, {
+                  quoteLineId: quoteLine.id,
+                  calculatedPrice: quoteLine.calculatedPrice,
+                  finalPrice: quoteLine.calculatedPrice,
+                  breakdown,
+                  margin_price: marginPrice,
+                  marginPercent: costSum > 0 ? (marginPrice / costSum) * 100 : 0,
+                  resolvedMachine: undefined,
+                });
+                return;
+              }
+
+              // No linked QuoteLineItem with a real slice (legacy order, or
+              // a line item added outside the normal pricing flow) — fall
+              // back to the original re-slice/re-price. item.jobItem is the
+              // old, entirely dead Job/JobItem/CartItem system (see
+              // CLAUDE.md's P1 cleanup history) — always undefined for a
+              // real order, so every field below that used to read from it
+              // silently fell back to a wrong default (materials[0], a
+              // hardcoded 20% infill). Match against the real, denormalized
+              // OrderItem fields instead (materialName/infillLabel/
+              // precisionLabel) — found live via issue #132.
               const matchedMaterial = item.materialName
                 ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase())
                 : undefined;
@@ -248,7 +321,62 @@ export default function InternalQuoteBuilder() {
     fetchProjectForQuote();
   }, [projectId, currentInternalQuote]);
 
-  // File upload handler removed as requested
+  // Restored 2026-08-19 — the removal ("as requested", per this line's
+  // previous comment) left "New Quote" completely unable to start from a
+  // fresh STL; the only path was an existing order/project. uploadFiles/
+  // ACCEPTED_TYPES/MAX_FILE_SIZE were already imported/defined and unused.
+  // Reuses handleAnalyzeItem below for the actual slice/DFM call — same
+  // real analysis path an order/project-loaded item goes through, not a
+  // separate one.
+  const [isUploading, setIsUploading] = useState(false);
+
+  const handleFilesSelected = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    const validFiles = files.filter((f) => {
+      const ext = '.' + (f.name.split('.').pop()?.toLowerCase() || '');
+      if (!ACCEPTED_TYPES.includes(ext)) {
+        alert(`${f.name}: unsupported file type. Accepted: ${ACCEPTED_TYPES.join(', ')}`);
+        return false;
+      }
+      if (f.size > MAX_FILE_SIZE) {
+        alert(`${f.name}: file too large (max 50MB).`);
+        return false;
+      }
+      return true;
+    });
+    if (validFiles.length === 0) return;
+
+    setIsUploading(true);
+    try {
+      const uploadRes = await uploadFiles(validFiles);
+      const newFiles: AnalyzedFile[] = uploadRes.files.map((f) => ({
+        id: crypto.randomUUID(),
+        name: f.original_name,
+        size: f.size,
+        type: '.' + (f.original_name.split('.').pop()?.toLowerCase() || 'stl'),
+        url: f.url,
+        uploadedAt: new Date(),
+        geometryHash: f.geometryHash || '',
+        volumeMm3: 0,
+        surfaceAreaMm2: 0,
+        boundingBox: [10, 10, 10] as [number, number, number],
+        triangleCount: 0,
+        isManifold: true,
+        analysisStatus: 'ready' as const,
+      }));
+      addItemsToQuote(newFiles);
+      // Immediately run a real slice for each new part — matching how an
+      // order/project-loaded item is always handled, not left on
+      // addItemsToQuote's instant mock estimate.
+      for (const f of newFiles) {
+        handleAnalyzeItem(f.id, f.url, f.name);
+      }
+    } catch (err: any) {
+      alert(`Upload failed: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setIsUploading(false);
+    }
+  };
 
   const handleAddLineItem = () => {
     if (!newLineItem.description || newLineItem.unitPrice <= 0) return;
@@ -347,7 +475,18 @@ export default function InternalQuoteBuilder() {
 
   const saveQuoteToBackend = async (status: string) => {
     if (!currentInternalQuote) return null;
-    
+    if (isSavingRef.current) return null;
+    isSavingRef.current = true;
+    try {
+      return await saveQuoteToBackendImpl(status);
+    } finally {
+      isSavingRef.current = false;
+    }
+  };
+
+  const saveQuoteToBackendImpl = async (status: string) => {
+    if (!currentInternalQuote) return null;
+
     // Use the logged-in user's ID from authStore as the createdById
     const authUser = useStaffAuthStore.getState().user;
     let createdById = authUser?.id || '';
@@ -437,6 +576,11 @@ export default function InternalQuoteBuilder() {
 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    // These new/updated quotes should show up immediately on
+    // /dashboard/quotes (navigated to below) and /dashboard, not wait out
+    // useQuotesQuery's 30s staleTime — see useInternalData.ts.
+    invalidateQuotes();
+    if (orderId) invalidateOrders();
 
     if (status === 'sent') {
       const createdIds: string[] = (data.items || []).map((it: any) => it.id).filter(Boolean);
@@ -445,13 +589,23 @@ export default function InternalQuoteBuilder() {
       // stop the rest, but every failure is surfaced, not swallowed, since
       // this is the exact call that was previously skipped entirely.
       const sendFailures: string[] = [];
+      // /send can 200 with the status flipped to "sent" but no email
+      // actually delivered, if no customer/order/project had a resolvable
+      // address (see quotes.py's emailSent/recipientEmail fields, added
+      // 2026-08-19 — "no sender destination" was previously silent here).
+      const noRecipient: string[] = [];
       for (const id of createdIds) {
         try {
           const sendRes = await fetch(`${BACKEND}/api/quotes/${id}/send`, {
             method: 'POST',
             headers: getAuthHeaders(),
           });
-          if (!sendRes.ok) sendFailures.push(id);
+          if (!sendRes.ok) {
+            sendFailures.push(id);
+            continue;
+          }
+          const sendData = await sendRes.json().catch(() => null);
+          if (sendData && sendData.emailSent === false) noRecipient.push(id);
         } catch {
           sendFailures.push(id);
         }
@@ -459,6 +613,11 @@ export default function InternalQuoteBuilder() {
       if (sendFailures.length > 0) {
         console.error(`Quote saved, but ${sendFailures.length}/${createdIds.length} item(s) failed to send:`, sendFailures);
         alert(`Saved, but ${sendFailures.length} of ${createdIds.length} part(s) failed to send to the customer. Check the quote list and resend those.`);
+      } else if (noRecipient.length > 0) {
+        alert(
+          `Saved and marked sent, but ${noRecipient.length} of ${createdIds.length} part(s) have no customer email on file — ` +
+          'nothing was actually emailed. Set a customer for this quote and resend.'
+        );
       }
 
       // A "sent" quote against a Project means the lead has been formally
@@ -471,6 +630,7 @@ export default function InternalQuoteBuilder() {
             headers: getAuthHeaders(),
             body: JSON.stringify({ status: 'quoted' }),
           });
+          invalidateProjects();
         } catch (err) {
           console.warn('Quote sent, but failed to auto-flip project status to quoted:', err);
         }
@@ -656,11 +816,11 @@ export default function InternalQuoteBuilder() {
           </div>
         </div>
         <div className="flex gap-3">
-          <button onClick={handleSaveDraft} className="btn-secondary">
+          <button onClick={handleSaveDraft} disabled={isCalculating} className="btn-secondary">
             <Save className="h-4 w-4" />
             Save Draft
           </button>
-          <button onClick={handleSend} className="btn-primary group">
+          <button onClick={handleSend} disabled={isCalculating} className="btn-primary group">
             <Send className="h-4 w-4" />
             Send to Customer
             <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
@@ -732,10 +892,25 @@ export default function InternalQuoteBuilder() {
                 <Package className="h-4 w-4 text-primary" />
                 Parts ({currentInternalQuote.items.length})
               </h2>
+              <label className={cn('btn-secondary text-xs cursor-pointer', isUploading && 'opacity-50 pointer-events-none')}>
+                {isUploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                Add Part
+                <input
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_TYPES.join(',')}
+                  className="hidden"
+                  disabled={isUploading}
+                  onChange={(e) => {
+                    if (e.target.files?.length) handleFilesSelected(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
             </div>
 
             {/* Job Items */}
-            {currentInternalQuote.items.length > 0 ? (
+            {currentInternalQuote.items.length > 0 && (
               <div className="space-y-4">
                 {currentInternalQuote.items.map((item) => (
                   <InternalJobCard
@@ -752,13 +927,40 @@ export default function InternalQuoteBuilder() {
                   />
                 ))}
               </div>
-            ) : (
-              <div className="text-center py-8 border-2 border-dashed border-border rounded-lg">
-                <Package className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+            )}
+
+            {currentInternalQuote.items.length === 0 && (
+              <label
+                className={cn(
+                  'flex flex-col items-center justify-center text-center py-8 border-2 border-dashed border-border rounded-lg cursor-pointer hover:border-primary/50 transition-colors',
+                  isUploading && 'opacity-50 pointer-events-none'
+                )}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (e.dataTransfer.files?.length) handleFilesSelected(e.dataTransfer.files);
+                }}
+              >
+                {isUploading ? (
+                  <Loader2 className="h-8 w-8 text-muted-foreground mx-auto mb-2 animate-spin" />
+                ) : (
+                  <Package className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+                )}
                 <p className="text-sm text-muted-foreground">
-                  No parts loaded. Create a quote from an existing order.
+                  {isUploading ? 'Uploading…' : 'Drop an STL here, click to browse, or create a quote from an existing order.'}
                 </p>
-              </div>
+                <input
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_TYPES.join(',')}
+                  className="hidden"
+                  disabled={isUploading}
+                  onChange={(e) => {
+                    if (e.target.files?.length) handleFilesSelected(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
             )}
           </div>
 
@@ -1055,16 +1257,16 @@ export default function InternalQuoteBuilder() {
                   </>
                 )}
               </button>
-              <button 
-                onClick={handleSend} 
-                disabled={currentInternalQuote.items.some(i => !i.slicerOutput)}
+              <button
+                onClick={handleSend}
+                disabled={isCalculating || currentInternalQuote.items.some(i => !i.slicerOutput)}
                 className="w-full btn-primary"
                 title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
               >
                 <Send className="h-4 w-4 mr-2" />
                 Save & Send to Customer
               </button>
-              <button onClick={handleSaveDraft} className="w-full btn-secondary">
+              <button onClick={handleSaveDraft} disabled={isCalculating} className="w-full btn-secondary">
                 <Save className="h-4 w-4 mr-2" />
                 Save as Draft
               </button>
