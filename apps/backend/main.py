@@ -4,6 +4,16 @@ load_dotenv(override=True) # reload check
 from contextlib import asynccontextmanager
 import logging
 import os
+import tempfile
+
+# Force all temporary files to be created on E: drive workspace instead of C: drive
+LOCAL_TMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
+os.makedirs(LOCAL_TMP_DIR, exist_ok=True)
+tempfile.tempdir = LOCAL_TMP_DIR
+os.environ["TMPDIR"] = LOCAL_TMP_DIR
+os.environ["TEMP"] = LOCAL_TMP_DIR
+os.environ["TMP"] = LOCAL_TMP_DIR
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.core.db import db          # single shared Prisma instance
@@ -26,6 +36,7 @@ from app.api.routes import app_settings
 from app.api.routes import dfm
 from app.api.routes import slicer
 from app.api.routes import payments
+from app import invoices
 
 logger = logging.getLogger("uvicorn")
 
@@ -73,6 +84,7 @@ app.include_router(dfm.router,              prefix="/api/dfm",             tags=
 app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
 app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])
 app.include_router(payments.webhook_router, prefix="/api/webhooks",       tags=["payments"])
+app.include_router(invoices.router,         prefix="/api/invoices",       tags=["invoices"])
 
 def main():
     print("Hello from Backend")

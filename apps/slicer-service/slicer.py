@@ -3,6 +3,14 @@ import math
 import subprocess
 import tempfile
 import os
+
+# Force all temporary files to be created on E: drive workspace instead of C: drive
+LOCAL_TMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
+os.makedirs(LOCAL_TMP_DIR, exist_ok=True)
+tempfile.tempdir = LOCAL_TMP_DIR
+os.environ["TMPDIR"] = LOCAL_TMP_DIR
+os.environ["TEMP"] = LOCAL_TMP_DIR
+os.environ["TMP"] = LOCAL_TMP_DIR
 from typing import Any
 from fastapi import HTTPException
 

@@ -1498,7 +1498,7 @@ export default function CustomerHomePage() {
                         onConfigChange={(config) => handleConfigChange(item.id, config)}
                         onPriceCalculated={(u, t, s, d, g, q) => { handlePriceCalculated(item.id, u, t, s, d, g, q); }}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
-                        onPlaceOrder={() => {}}
+                        onPlaceOrder={() => handlePlaceProjectOrder()}
                         onGetHelp={() => handleGetHelp(item.id)}
                         isHelpLoading={submittingHelpId === item.id}
                         show3D={active3DId === item.id}

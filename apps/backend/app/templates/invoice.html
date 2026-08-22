@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Invoice {{ invoice_number }}</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 20mm;
+    }
+    body {
+      font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+      color: #1e293b;
+      margin: 0;
+      padding: 0;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .header-table {
+      width: 100%;
+      margin-bottom: 30px;
+      border-collapse: collapse;
+    }
+    .header-table td {
+      vertical-align: top;
+    }
+    .company-name {
+      font-size: 24px;
+      font-weight: 700;
+      color: #0f172a;
+      letter-spacing: -0.5px;
+    }
+    .company-sub {
+      font-size: 11px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+    .invoice-title {
+      font-size: 28px;
+      font-weight: 800;
+      color: #0f172a;
+      text-align: right;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .invoice-meta {
+      text-align: right;
+      font-size: 12px;
+      color: #475569;
+      margin-top: 6px;
+    }
+    .divider {
+      height: 2px;
+      background-color: #e2e8f0;
+      margin-bottom: 25px;
+    }
+    .details-table {
+      width: 100%;
+      margin-bottom: 30px;
+      border-collapse: collapse;
+    }
+    .details-table td {
+      width: 50%;
+      vertical-align: top;
+    }
+    .section-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #94a3b8;
+      letter-spacing: 0.5px;
+      margin-bottom: 6px;
+    }
+    .bill-name {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .bill-info {
+      font-size: 12px;
+      color: #475569;
+      margin-top: 2px;
+    }
+    .items-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 30px;
+    }
+    .items-table th {
+      background-color: #f8fafc;
+      color: #475569;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 2px solid #e2e8f0;
+    }
+    .items-table td {
+      padding: 12px;
+      border-bottom: 1px solid #f1f5f9;
+      font-size: 12px;
+      color: #334155;
+    }
+    .items-table tr:nth-child(even) {
+      background-color: #fafafa;
+    }
+    .text-right {
+      text-align: right;
+    }
+    .text-center {
+      text-align: center;
+    }
+    .summary-table {
+      width: 40%;
+      margin-left: auto;
+      border-collapse: collapse;
+      margin-bottom: 30px;
+    }
+    .summary-table td {
+      padding: 6px 12px;
+      font-size: 12px;
+      color: #475569;
+    }
+    .summary-table td.label {
+      font-weight: 600;
+    }
+    .summary-table tr.total-row td {
+      font-size: 16px;
+      font-weight: 700;
+      color: #0f172a;
+      border-top: 2px solid #e2e8f0;
+      border-bottom: 2px solid #0f172a;
+      padding-top: 10px;
+      padding-bottom: 10px;
+    }
+    .notes-box {
+      background-color: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 14px;
+      margin-top: 20px;
+    }
+    .notes-box .notes-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #64748b;
+      margin-bottom: 4px;
+    }
+    .footer {
+      margin-top: 40px;
+      text-align: center;
+      font-size: 11px;
+      color: #94a3b8;
+      border-top: 1px solid #f1f5f9;
+      padding-top: 15px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <table class="header-table">
+    <tr>
+      <td>
+        <div class="company-name">FRACKTAL WORKS</div>
+        <div class="company-sub">On-Demand 3D Printing &amp; Additive Manufacturing Platform</div>
+        <div class="company-sub">support@fracktal.in | www.fracktal.in</div>
+      </td>
+      <td>
+        <div class="invoice-title">INVOICE</div>
+        <div class="invoice-meta">
+          <strong>Invoice #:</strong> {{ invoice_number }}<br />
+          <strong>Date:</strong> {{ date }}<br />
+          {% if due_date %}
+          <strong>Due Date:</strong> {{ due_date }}<br />
+          {% endif %}
+          <strong>Status:</strong> {{ payment_status|default('Paid')|upper }}
+        </div>
+      </td>
+    </tr>
+  </table>
+
+  <div class="divider"></div>
+
+  <!-- Customer & Billing Details -->
+  <table class="details-table">
+    <tr>
+      <td>
+        <div class="section-label">Billed To</div>
+        <div class="bill-name">{{ bill_to.name|default('Valued Customer') }}</div>
+        {% if bill_to.company %}
+        <div class="bill-info"><strong>Company:</strong> {{ bill_to.company }}</div>
+        {% endif %}
+        <div class="bill-info"><strong>Email:</strong> {{ bill_to.email|default('N/A') }}</div>
+        {% if bill_to.phone %}
+        <div class="bill-info"><strong>Phone:</strong> {{ bill_to.phone }}</div>
+        {% endif %}
+        {% if bill_to.address %}
+        <div class="bill-info">
+          {{ bill_to.address }}
+          {% if bill_to.city %}, {{ bill_to.city }}{% endif %}
+          {% if bill_to.state %}, {{ bill_to.state }}{% endif %}
+          {% if bill_to.pincode %} - {{ bill_to.pincode }}{% endif %}
+        </div>
+        {% endif %}
+      </td>
+      <td>
+        <div class="section-label">Order / Quote References</div>
+        <div class="bill-info"><strong>Quote ID:</strong> {{ quote_id }}</div>
+        {% if order_number %}
+        <div class="bill-info"><strong>Order #:</strong> {{ order_number }}</div>
+        {% endif %}
+        {% if project_name %}
+        <div class="bill-info"><strong>Project:</strong> {{ project_name }}</div>
+        {% endif %}
+        {% if payment_method %}
+        <div class="bill-info"><strong>Payment Method:</strong> {{ payment_method }}</div>
+        {% endif %}
+      </td>
+    </tr>
+  </table>
+
+  <!-- Itemized Rows -->
+  <table class="items-table">
+    <thead>
+      <tr>
+        <th style="width: 5%;">#</th>
+        <th style="width: 45%;">Item / Specification</th>
+        <th style="width: 15%;" class="text-center">Qty</th>
+        <th style="width: 17%;" class="text-right">Unit Price</th>
+        <th style="width: 18%;" class="text-right">Total</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in rows %}
+      <tr>
+        <td class="text-center">{{ loop.index }}</td>
+        <td>
+          <strong>{{ item.description }}</strong>
+          {% if item.details %}
+          <div style="font-size: 10px; color: #64748b; margin-top: 2px;">
+            {{ item.details }}
+          </div>
+          {% endif %}
+        </td>
+        <td class="text-center">{{ item.qty }}</td>
+        <td class="text-right">&#8377;{{ "%.2f"|format(item.unit_price) }}</td>
+        <td class="text-right">&#8377;{{ "%.2f"|format(item.total) }}</td>
+      </tr>
+      {% else %}
+      <tr>
+        <td colspan="5" class="text-center">No items listed.</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <!-- Financial Totals -->
+  <table class="summary-table">
+    <tr>
+      <td class="label">Subtotal:</td>
+      <td class="text-right">&#8377;{{ "%.2f"|format(subtotal) }}</td>
+    </tr>
+    {% if shipping_price and shipping_price > 0 %}
+    <tr>
+      <td class="label">Shipping &amp; Handling:</td>
+      <td class="text-right">&#8377;{{ "%.2f"|format(shipping_price) }}</td>
+    </tr>
+    {% endif %}
+    {% if tax_amount and tax_amount > 0 %}
+    <tr>
+      <td class="label">Tax (GST):</td>
+      <td class="text-right">&#8377;{{ "%.2f"|format(tax_amount) }}</td>
+    </tr>
+    {% endif %}
+    <tr class="total-row">
+      <td class="label">Total Amount:</td>
+      <td class="text-right">&#8377;{{ "%.2f"|format(total_amount) }}</td>
+    </tr>
+  </table>
+
+  <!-- Notes -->
+  {% if notes %}
+  <div class="notes-box">
+    <div class="notes-title">Notes / Terms</div>
+    <div style="font-size: 11px; color: #475569;">{{ notes }}</div>
+  </div>
+  {% endif %}
+
+  <!-- Footer -->
+  <div class="footer">
+    Thank you for choosing Fracktal Works! For billing inquiries, contact billing@fracktal.in
+  </div>
+
+</body>
+</html>

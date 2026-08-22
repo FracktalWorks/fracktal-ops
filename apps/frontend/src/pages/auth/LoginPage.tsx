@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { useCustomerAuthStore } from '@/store/authStore';
+import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import { loginUser } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
@@ -21,7 +21,6 @@ export default function LoginPage() {
 
     try {
       const data = await loginUser({ email, password });
-      setCredentials(data.access_token, data.user);
       
       toast({
         title: 'Login Successful',
@@ -31,8 +30,10 @@ export default function LoginPage() {
       // Redirect based on user role
       const role = data.user.role || 'customer';
       if (role === 'admin' || role === 'internal') {
+        useStaffAuthStore.getState().setCredentials(data.access_token, data.user);
         navigate('/dashboard');
       } else {
+        setCredentials(data.access_token, data.user);
         navigate('/');
       }
     } catch (err: any) {

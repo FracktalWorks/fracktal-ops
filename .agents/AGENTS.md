@@ -9,6 +9,11 @@
 
 ## Git Workflow & Branching Guidelines
 1. **Strict GitHub PR Policy:** NEVER run `git push origin main` or push directly to `main`/`master`.
-2. **Feature Branches:** All changes, fixes, and features must be committed to feature/fix branches (e.g. `feat/...` or `fix/...`).
-3. **PR Creation:** Always push feature branches to `origin` and provide the PR creation link for review and merging via GitHub PRs.
+2. **Feature Branches:** All changes, fixes, and features must be committed to local feature/fix branches (e.g. `feat/...` or `fix/...`).
+3. **No Unrequested Pushes:** STRICT RULE: NEVER run `git push` (to any remote or branch) UNTIL the user explicitly tells or asks you to push the code. Keep all work local until instructed to push.
+
+## Storage & Disk Usage Guidelines
+1. **STRICT E: Drive Only Policy:** NEVER download, write, or install anything on the `C:` drive.
+2. **Workspace & Temp Storage:** ALL temporary files, caches (`PIP_CACHE_DIR`, `UV_CACHE_DIR`, `NPM_CONFIG_CACHE`), build artifacts, Python virtual environments (`.venv`), node modules, uploaded files, and logs MUST strictly reside on the `E:` drive (`Work (E:)`).
+
 

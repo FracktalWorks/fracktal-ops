@@ -9,6 +9,8 @@ import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
+import { ModelViewer } from '@/components/quote/ModelViewer';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -55,6 +57,7 @@ export default function InternalProjectDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
+  const [viewingModel, setViewingModel] = useState<{ url: string; name: string } | null>(null);
 
   const fetchProject = async () => {
     if (!id) return;
@@ -189,23 +192,46 @@ export default function InternalProjectDetail() {
                   const resolvedUrl = item.fileUrl ? (getCleanModelUrl(item.fileUrl) || item.fileUrl) : undefined;
                   return (
                     <div key={item.id} className="flex items-center gap-4 p-4">
-                      <div className="h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center">
+                      <div
+                        onClick={() => resolvedUrl && setViewingModel({ url: resolvedUrl, name: item.fileName })}
+                        title={resolvedUrl ? "Click to view 3D model" : undefined}
+                        className={cn(
+                          "h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center relative group",
+                          resolvedUrl && "cursor-pointer hover:ring-2 hover:ring-primary/50 transition-all"
+                        )}
+                      >
                         {resolvedUrl ? (
-                          <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full object-cover" />
+                          <>
+                            <ModelThumbnail modelUrl={resolvedUrl} className="h-full w-full object-cover" />
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded-xl">
+                              <Eye className="h-4 w-4 text-white drop-shadow-md" />
+                            </div>
+                          </>
                         ) : (
                           <Package className="h-5 w-5 text-muted-foreground" />
                         )}
                       </div>
                       <div className="flex-1 min-w-0">
-                      {item.fileUrl ? (
-                        <a href={item.fileUrl} target="_blank" rel="noreferrer" className="font-mono text-sm font-medium text-primary hover:underline truncate inline-block max-w-full">
-                          {item.fileName}
-                        </a>
-                      ) : (
-                        <p className="font-mono text-sm font-medium text-foreground truncate">
-                          {item.fileName}
-                        </p>
-                      )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => resolvedUrl && setViewingModel({ url: resolvedUrl, name: item.fileName })}
+                            className="font-mono text-sm font-medium text-foreground hover:text-primary transition-colors truncate text-left"
+                            title={resolvedUrl ? "Click to preview 3D model" : undefined}
+                          >
+                            {item.fileName}
+                          </button>
+                          {resolvedUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setViewingModel({ url: resolvedUrl, name: item.fileName })}
+                              className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-primary transition-colors shrink-0"
+                              title="View 3D Model"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       <p className="text-xs text-muted-foreground">
                         {[item.processName, item.materialName, item.color, item.infillPercent != null ? `${item.infillPercent}% infill` : null]
                           .filter(Boolean).join(' • ')}
@@ -224,8 +250,9 @@ export default function InternalProjectDetail() {
                       <p className="text-xs text-muted-foreground">Qty: {item.quantity}</p>
                     </div>
                   </div>
-                ))
-              )}
+                );
+              })
+            )}
             </div>
             {project.items.length > 0 && (project.status === 'needs_help' || project.status === 'configuring' || project.status === 'in_review') && (
               <div className="p-4 bg-muted/30 border-t border-border flex justify-end gap-3">
@@ -259,6 +286,31 @@ export default function InternalProjectDetail() {
           </div>
         </div>
       </div>
+
+      {viewingModel && (
+        <Dialog open={!!viewingModel} onOpenChange={(open) => !open && setViewingModel(null)}>
+          <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
+            <div className="flex flex-col h-[650px]">
+              <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40 pr-12">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Package className="h-5 w-5 text-primary shrink-0" />
+                  <h3 className="font-semibold text-foreground text-sm font-mono truncate">{viewingModel.name}</h3>
+                </div>
+              </div>
+              <div className="flex-1 relative bg-secondary/10">
+                <ModelViewer
+                  className="w-full h-full"
+                  fileUrl={viewingModel.url}
+                  fileName={viewingModel.name}
+                  hideFileNameBadge={true}
+                  hideCloseButton={true}
+                  onClose={() => setViewingModel(null)}
+                />
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

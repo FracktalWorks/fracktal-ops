@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
   Truck, CreditCard, Clock, CheckCircle,
-  Loader2, AlertCircle, MapPin, X, Eye,
+  Loader2, AlertCircle, MapPin, Eye,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
@@ -12,7 +12,6 @@ import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 import type { OrderItem } from '@/types/internal';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -544,20 +543,19 @@ export default function InternalOrderDetail() {
         <Dialog open={!!viewingModel} onOpenChange={(open) => !open && setViewingModel(null)}>
           <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
             <div className="flex flex-col h-[650px]">
-              <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40">
+              <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40 pr-12">
                 <div className="flex items-center gap-2 min-w-0">
                   <Package className="h-5 w-5 text-primary shrink-0" />
                   <h3 className="font-semibold text-foreground text-sm font-mono truncate">{viewingModel.name}</h3>
                 </div>
-                <Button variant="ghost" size="icon" onClick={() => setViewingModel(null)} className="h-8 w-8 shrink-0">
-                  <X className="h-4 w-4" />
-                </Button>
               </div>
               <div className="flex-1 relative bg-secondary/10">
                 <ModelViewer
                   className="w-full h-full"
                   fileUrl={viewingModel.url}
                   fileName={viewingModel.name}
+                  hideFileNameBadge={true}
+                  hideCloseButton={true}
                   onClose={() => setViewingModel(null)}
                 />
               </div>

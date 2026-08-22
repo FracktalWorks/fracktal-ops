@@ -4,7 +4,7 @@ import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelpe
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
-import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
+import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Box, Loader2, X } from 'lucide-react';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 /** A marker to plot on the model, e.g. a DFM check's problem location. */
@@ -308,8 +308,11 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
     const fitDimension = scaledMaxDim / Math.min(1, aspect);
     const distance = Math.max(2.2, fitDimension * 1.7);
 
-    // Keep the camera at a natural angle to keep the model dead-centered and visible
-    const camPos = new THREE.Vector3(distance * 0.7, distance * 0.5, distance * 1.1);
+    const scaledHeight = maxDim > 0 ? (size.y / maxDim) * 2 : 1.0;
+    const targetY = scaledHeight / 2;
+
+    // Keep the camera at a natural angle centered directly on the model's height
+    const camPos = new THREE.Vector3(distance * 0.7, distance * 0.5 + targetY, distance * 1.1);
 
     camera.position.copy(camPos);
     camera.near = Math.max(0.01, distance / 100);
@@ -317,7 +320,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
     camera.updateProjectionMatrix();
 
     if (controlsRef.current) {
-      controlsRef.current.target.set(0, 0, 0);
+      controlsRef.current.target.set(0, targetY, 0);
       controlsRef.current.update();
     }
 
@@ -479,10 +482,23 @@ export interface ModelViewerProps {
   /** The real affected triangles for the currently-selected check, painted
    * solid onto the model surface alongside the point markers above. */
   highlights?: FaceHighlight[] | null;
+  hideFileNameBadge?: boolean;
+  hideCloseButton?: boolean;
   onClose?: () => void;
 }
 
-export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, markers, highlights, onClose }: ModelViewerProps) {
+export function ModelViewer({
+  className,
+  fileUrl,
+  fileName,
+  materialDensity = 1.24,
+  rotationDeg,
+  markers,
+  highlights,
+  hideFileNameBadge = false,
+  hideCloseButton = false,
+  onClose,
+}: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [modelStats, setModelStats] = useState<{
@@ -621,56 +637,60 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       }}
     >
       <div className="card-industrial overflow-hidden h-full flex flex-col relative">
-        {/* Header */}
-        <div className="absolute top-4 left-4 right-4 z-10 flex items-center justify-between gap-4 flex-nowrap pointer-events-auto">
-          <div className="flex items-center gap-2 shrink-0 min-w-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/20 backdrop-blur shrink-0">
-              <Box className="h-4 w-4 text-primary" />
+        {/* Header Overlay */}
+        <div className="absolute top-2 left-3 right-3 z-10 flex items-center justify-between gap-4 flex-nowrap pointer-events-auto">
+          {!hideFileNameBadge ? (
+            <div className="flex items-center gap-2 shrink-0 min-w-0">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/20 backdrop-blur shrink-0">
+                <Box className="h-3.5 w-3.5 text-primary" />
+              </div>
+              {fileName && (
+                <span className="text-xs font-mono text-muted-foreground bg-background/60 backdrop-blur px-2 py-1 rounded truncate max-w-[180px]">
+                  {fileName}
+                </span>
+              )}
             </div>
-            {fileName && (
-              <span className="text-xs font-mono text-muted-foreground bg-background/60 backdrop-blur px-2 py-1 rounded truncate max-w-[80px] sm:max-w-[180px]">
-                {fileName}
-              </span>
-            )}
-          </div>
+          ) : (
+            <div />
+          )}
           
-          {/* Controls */}
-          <div className="flex items-center gap-1 bg-background/60 backdrop-blur rounded-lg p-1 shrink-0 flex-nowrap">
+          {/* Controls Toolbar */}
+          <div className="flex items-center gap-1 bg-background/70 backdrop-blur border border-border/40 rounded-lg p-1 shrink-0 flex-nowrap shadow-sm ml-auto">
             <button 
               onClick={() => setResetTrigger(prev => prev + 1)}
               title="Reset View"
               className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-3.5 w-3.5" />
             </button>
             <button 
               onClick={() => setZoomInTrigger(prev => prev + 1)}
               title="Zoom In"
               className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
             >
-              <ZoomIn className="h-4 w-4" />
+              <ZoomIn className="h-3.5 w-3.5" />
             </button>
             <button 
               onClick={() => setZoomOutTrigger(prev => prev + 1)}
               title="Zoom Out"
               className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
             >
-              <ZoomOut className="h-4 w-4" />
+              <ZoomOut className="h-3.5 w-3.5" />
             </button>
             <button 
               onClick={handleFullscreen}
               title="Fullscreen"
               className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
             >
-              <Maximize2 className="h-4 w-4" />
+              <Maximize2 className="h-3.5 w-3.5" />
             </button>
-            {onClose && (
+            {!hideCloseButton && onClose && (
               <button 
                 onClick={onClose}
                 title="Close Viewer"
                 className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors shrink-0 border border-border/40 ml-1"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
             )}
           </div>

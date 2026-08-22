@@ -51,6 +51,16 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
+# Force all service temporary files and caches to be created on E: drive workspace instead of C: drive
+$GlobalTmpDir = Join-Path $RepoRoot 'tmp'
+if (-not (Test-Path $GlobalTmpDir)) { New-Item -ItemType Directory -Path $GlobalTmpDir -Force | Out-Null }
+$env:TMPDIR          = $GlobalTmpDir
+$env:TEMP            = $GlobalTmpDir
+$env:TMP             = $GlobalTmpDir
+$env:PIP_CACHE_DIR   = "E:\.cache\pip"
+$env:UV_CACHE_DIR    = "E:\.cache\uv"
+$env:NPM_CONFIG_CACHE = "E:\.cache\npm"
+
 # ── Service definitions ─────────────────────────────────────────────────────
 # HealthPath: path used for the post-start health poll (see bottom of script).
 # Command/Args: how each service is actually launched.
@@ -60,7 +70,7 @@ $Services = @(
         Port        = 8001
         WorkDir     = Join-Path $RepoRoot 'apps/backend'
         Command     = 'uv'
-        Args        = @('run', 'uvicorn', 'main:app', '--reload', '--port', '8001')
+        Args        = @('run', 'uvicorn', 'main:app', '--reload', '--reload-dir', 'app', '--port', '8001')
         HealthPath  = '/'
         RequireFile = $null
     },
