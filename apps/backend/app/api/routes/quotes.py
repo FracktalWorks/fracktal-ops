@@ -23,40 +23,58 @@ def is_valid_uuid(val: str) -> bool:
         return False
 
 # Ownership helper — raise 403 unless current_user owns this quote via a
-# Customer-email match or Project.userId. User and Customer are
-# deliberately decoupled (no FK between them, see schema.prisma) — a
-# customer-owned QuoteLineItem is matched by comparing the caller's JWT
-# email against the linked Customer's email at check time, rather than
-# through a stored relation.
-async def _assert_quote_owner(item, current_user):
+# Customer-email match, Project.userId, or Order ownership.
+async def _assert_quote_owner(item, current_user: dict):
     """
-    item: the QuoteLineItem row returned from db
-    current_user: dict-like, expects current_user.get("id")/("sub") -> User.id,
-    current_user.get("email"), and current_user.get("role")
-    Raises HTTPException(403) if the caller is not the owner.
+    Assert that the authenticated user owns this quote line item.
+    - If caller is internal or admin: permitted.
+    - If QuoteLineItem is linked to Customer: match Customer.email with caller's User.email (case-insensitive).
+    - If QuoteLineItem is linked to Project: match Project.userId with caller's User.id.
+    - If QuoteLineItem is linked to Order: match Order.userId or Order.customer.email with caller.
+    Raises HTTPException(403) if caller is not the owner.
     """
-    jwt_sub = None
-    try:
-        jwt_sub = str(current_user.get("id") or current_user.get("sub")) if current_user else None
-    except Exception:
-        jwt_sub = None
+    if not current_user:
+        raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
+    user_role = current_user.get("role")
+    if user_role in ("internal", "admin"):
+        return
+
+    jwt_sub = str(current_user.get("id") or current_user.get("sub") or "")
     if not jwt_sub:
         raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
-    # If QuoteLineItem references a Customer, match by email (case-insensitive)
+    caller_email = (current_user.get("email") or "").strip().lower()
+    if not caller_email:
+        try:
+            user_record = await db.user.find_unique(where={"id": jwt_sub})
+            if user_record and user_record.email:
+                caller_email = user_record.email.strip().lower()
+        except Exception:
+            pass
+
+    # 1. If QuoteLineItem references a Customer, match by email (case-insensitive)
     if getattr(item, "customerId", None):
         customer = await db.customer.find_unique(where={"id": item.customerId})
-        caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
         if customer and customer.email and caller_email and customer.email.strip().lower() == caller_email:
             return
         raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
-    # If QuoteLineItem references a Project, check Project.userId
+    # 2. If QuoteLineItem references a Project, check Project.userId
     if getattr(item, "projectId", None):
         project = await db.project.find_unique(where={"id": item.projectId})
         if project and project.userId and str(project.userId) == jwt_sub:
             return
+        raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+
+    # 3. If QuoteLineItem references an Order, check Order.userId or Order.customer.email
+    if getattr(item, "orderId", None):
+        order = await db.order.find_unique(where={"id": item.orderId}, include={"customer": True})
+        if order:
+            if order.userId and str(order.userId) == jwt_sub:
+                return
+            if getattr(order, "customer", None) and order.customer.email and caller_email and order.customer.email.strip().lower() == caller_email:
+                return
         raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
     # No owner mapping → deny
