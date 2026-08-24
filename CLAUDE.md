@@ -159,6 +159,12 @@ is what it points at.
   should run in the customer flow (and a live Confirm-gate bug found in
   the process), plus the phased plan for making DFM checks process-aware
   (SLA/SLS/MJF) instead of always-FDM.
+- `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md` (2026-08-24) — full-stack
+  Big-O/memory/bandwidth/caching audit. Bottom line: a legitimate
+  sub-50MB STL can plausibly exceed 512MB (and 2GB under concurrent
+  legitimate load) since nothing caps triangle count, only byte size —
+  this directly informs the open Render tier decision below (the
+  upgrade helps but isn't sufficient alone).
 
 ## Working in this repo
 

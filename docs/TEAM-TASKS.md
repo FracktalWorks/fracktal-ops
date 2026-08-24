@@ -39,6 +39,27 @@ sizing of a `max_concurrent_slices`-style guard on `slicer-service`
 (needs to know the eventual RAM headroom) and any further infra spend
 decisions remain gated on it.
 
+**Update, 2026-08-24 — the tier upgrade alone won't fully close this.**
+A full-stack complexity audit (`docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`)
+found neither DFM nor slicer-service caps triangle count before doing
+expensive work — only the 50MB byte cap exists. A legitimate (not
+adversarial) 50MB STL is plausibly ~1,000,000 triangles, which can
+plausibly consume several hundred MB to low-single-digit GB **per
+request** once DFM's derived structures (face adjacency, ray-cast BVH)
+are populated — this is G-3's original prediction, confirmed still
+unmitigated by anything shipped this session. Worse: DFM's analysis
+cache is bounded by **entry count (50), not bytes** — several
+large-but-legitimate uploads landing within its 15-minute window can
+push cumulative memory past 2GB even without any single request being
+pathological. **Whichever tier gets chosen, a triangle-count ceiling
+(with decimation for analysis) or a byte-bounded cache eviction policy
+is still needed** — this was always G-3's own prescription and remains
+open regardless of the $/mo decision. Also found: `RLIMIT_AS` (the
+350MB memory cap added 2026-08-24) protects only the forked CuraEngine
+child process, not the Python/uvicorn parent loading the mesh — a large
+mesh can OOM the container inside Python before CuraEngine ever runs.
+Narrower, cheaper fix than the full ceiling — worth doing regardless.
+
 ---
 
 ## 👤 Per-person — what's open right now
@@ -161,6 +182,34 @@ reason each). Full detail in `PROGRESS.md`. What's left:
 - [ ] **Watch-and-raise, not a today-task**: comparing DFM engine checks
   against real pricing/order outcomes, once there's enough real order
   volume to trust the comparison
+- [ ] **New, 2026-08-24 (full-stack complexity audit) — the login rate
+  limiter's dict keys are never cleaned up**, only each key's deque
+  contents self-trim — a slow, confirmed, unbounded memory leak keyed by
+  every unique (IP, email) pair a login attempt has ever seen. Low
+  urgency (small per-entry cost) but genuinely unbounded — add a periodic
+  sweep or cap.
+- [ ] **New, 2026-08-24 — the login rate limiter and the circuit breaker
+  are both explicitly single-backend-instance-only** (both say so in
+  their own code comments) — a real, self-documented gap the moment more
+  than one backend replica is ever added: a lockout becomes "5 attempts
+  × N replicas," and the circuit breaker becomes "3 failures × N
+  replicas before the fleet stops hammering a dead dependency" — the
+  exact thing it was built to prevent. Not urgent at 1 replica; flag
+  before ever scaling horizontally.
+- [ ] **New, 2026-08-24 — one real customer flow (upload + one
+  `/pricing/calculate` call) sends the same file over the network 7
+  times** (browser→backend, backend→Supabase, backend→slicer-service ×2,
+  backend→DFM ×2, Supabase→backend) — 4 of those hops are avoidable
+  multipart re-POSTs a shared object-store reference could eliminate.
+  Real, quantified, not urgent at current traffic but worth designing
+  around before volume grows.
+- [ ] **New, 2026-08-24 — the 5 material/machine/process/precision
+  resolution lookups in `pricing.py` (`resolve_by_id_or_label`) fetch the
+  entire active-rows table and filter in Python**, not pushed into SQL —
+  invisible today (dozens of rows), becomes 5 full-table
+  transfers-and-scans per `/pricing/calculate` call if the catalog grows
+  into the thousands (e.g. per-color/per-batch material SKUs). Watch,
+  not urgent yet.
 
 ---
 
@@ -195,6 +244,32 @@ have to source, not more code:
   entirely for all real customer/internal traffic, with nothing else
   bounding concurrent expensive analyses from that trusted caller — not
   covered by wave 2
+- [ ] **New, 2026-08-24 (full-stack complexity audit,
+  `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`) — `check_cavities`
+  (`cavity.py`) has an uncapped O(C²) pairwise component loop.** The one
+  check in the whole DFM suite without an explicit ceiling on its
+  dominant loop variable, unlike every sibling check's 20,000-edge cap. A
+  real prior incident already saw the component count reach 479 on one
+  bad file. Needs the same class of cap the other checks already have.
+- [ ] **New, 2026-08-24 — `warping.py`'s `face_indices` field has no
+  cap**, unlike every sibling check's explicit `MAX_FACE_INDICES` slice —
+  on a large, legitimately flat-bottomed part (not pathological), this
+  response field alone could be several MB. Quick, isolated fix.
+- [ ] **New, 2026-08-24 — the real triangle-count ceiling G-3 has always
+  called for is still genuinely unmitigated.** A legitimate sub-50MB STL
+  is plausibly ~1M triangles and can plausibly exceed 512MB-2GB per
+  request once DFM's derived structures populate — confirmed, not
+  theoretical. See the OPEN DECISION section at the top of this doc — a
+  triangle-count ceiling (with decimation for analysis) or a
+  byte-bounded cache eviction on `analysis_cache.py` (currently bounded
+  by entry count, not bytes) is needed regardless of the Render tier
+  decision.
+- [ ] **New, 2026-08-24 — `RLIMIT_AS` (slicer-service's 350MB memory cap)
+  only protects the forked CuraEngine child**, not the Python/uvicorn
+  parent process loading the mesh (`main.py`'s `load_mesh()`,
+  `_rotate_stl`'s copy+transform+export) — a large mesh can OOM the
+  container inside Python before CuraEngine ever runs. Narrower, cheaper
+  fix than the triangle-count ceiling above — worth doing regardless.
 - [ ] Post-deployment bug bash: `slicer-service` + `dfm` end to end
   against the deployed URLs — also the natural place to close the loop
   on issue #140
@@ -233,6 +308,42 @@ permanently since no backend route exists for it to migrate to.
 - [ ] Post-deployment bug bash: drive the full customer-journey checklist
   against the deployed frontend specifically, cross-device/mobile
   included
+- [ ] **New, 2026-08-24 (full-stack complexity audit) — IndexedDB's file
+  cache (`blobRegistry.ts`) has zero eviction anywhere in the codebase.**
+  Confirmed by grep — every STL a customer has ever uploaded on that
+  browser accumulates on disk permanently, no delete/clear path exists
+  at all. The single highest-impact frontend finding — unbounded disk,
+  not memory, invisible until someone notices site-data size.
+- [ ] **New, 2026-08-24 — the customer-facing DFM material re-check
+  re-uploads the full file on every wizard-step exit, not just when the
+  material actually changes** (`InlinePartCard.tsx`'s trigger condition
+  only checks the step was exited). A customer comparing 3-4 materials —
+  completely ordinary behavior — uploads the same file 4-5× in one
+  session. Tighten the condition to fire only on a real material change.
+- [ ] **New, 2026-08-24 — `adminStore` and React Query both independently
+  own the same materials/machines/processes data, live in the actual
+  customer checkout path** (`CustomerHomePage.tsx`, `CheckoutPage.tsx`,
+  `customerJobStore.ts`), not just admin tooling — `App.tsx`
+  unconditionally fires the legacy `adminStore` fetch on every mount
+  regardless of portal. Two independent copies with divergent staleness
+  (indefinite `localStorage` persistence vs. React Query's 5-min
+  `staleTime`) — a real stale-data risk, not just wasted requests. The
+  earlier React Query migration covered `InternalQuoteBuilder.tsx` and 5
+  admin pages but not this, the highest-traffic path.
+- [ ] **New, 2026-08-24 — two `createObjectURL` calls in
+  `CustomerHomePage.tsx` (lines ~339, ~1032) have no matching
+  `revokeObjectURL`**, missed by the earlier blob-URL hardening pass
+  which fixed `InlinePartCard.tsx`/`CheckoutPage.tsx` but not this file.
+  `removeFileFromJob` also drops job items without revoking their blob
+  URL first.
+- [ ] **New, 2026-08-24 — `stlAnalyzer.ts`'s volume computation allocates
+  three `new THREE.Vector3()` per triangle** (unlike its own surface-area
+  loop two lines above, which correctly reuses pre-allocated vectors) —
+  for a 500K-triangle part, 1.5M short-lived allocations in one
+  synchronous pass. The identical pattern is duplicated in
+  `ModelViewer.tsx`, which also independently re-parses the same STL and
+  recomputes volume from scratch with no shared result cache between the
+  two files. Low urgency, easy fix (mirror the area loop's own pattern).
 
 ---
 
