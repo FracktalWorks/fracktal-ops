@@ -280,6 +280,57 @@ class TestParsePrintStatistics(unittest.TestCase):
         finally:
             os.remove(gcode_path)
 
+    def test_m83_relative_extrusion_raises_instead_of_silently_miscomputing(self):
+        """G-code extrusion parsing assumes absolute-E mode (M82, CuraEngine's
+        default) -- no vendored Fracktal profile is known to emit M83
+        (relative extrusion) today, but if one ever did, the E-delta math
+        (max_e tracking, "current_e > max_e" deltas) would silently read
+        most moves as near-zero/negative extrusion instead of raising.
+        Must fail loudly instead."""
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            "M83",
+            "G1 F600",
+            "G1 X10 Y0 E2.0",
+        ])
+        try:
+            with self.assertRaises(ValueError):
+                parse_print_statistics(log, gcode_path)
+        finally:
+            os.remove(gcode_path)
+
+    def test_m83_mid_file_still_raises(self):
+        """M83 can appear anywhere (commonly in start gcode, not necessarily
+        the first line) -- must still be caught even after some absolute-mode
+        moves have already been processed, not just when it's the first line."""
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            "G1 F600",
+            "G1 X10 Y0 E2.0",
+            "M83",
+            "G1 X20 Y0 E1.0",
+        ])
+        try:
+            with self.assertRaises(ValueError):
+                parse_print_statistics(log, gcode_path)
+        finally:
+            os.remove(gcode_path)
+
+    def test_m82_absolute_extrusion_does_not_raise(self):
+        """Sanity check: the explicit-absolute directive (M82, already the
+        implicit default) must NOT trip the new M83 guard."""
+        log = "Print time (s): 100\nFilament (mm^3): 500.0\n"
+        gcode_path = self._write_gcode([
+            "M82",
+            "G1 F600",
+            "G1 X10 Y0 E2.0",
+        ])
+        try:
+            result = parse_print_statistics(log, gcode_path)
+            self.assertEqual(result["printTimeSeconds"], 100)
+        finally:
+            os.remove(gcode_path)
+
 
 class TestMaterialLoader(unittest.TestCase):
     """Loads the real vendored .xml.fdm_material files under profiles/materials."""
@@ -482,6 +533,88 @@ class TestRotateStlRegrounding(unittest.TestCase):
                         rotated.bounds[0][axis], -1e-6,
                         msg=f"rotated mesh must be re-grounded on {name}, not left negative",
                     )
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
+
+
+class TestRotateStlMeshReuse(unittest.TestCase):
+    """
+    Regression coverage for _rotate_stl() reusing an already-loaded mesh
+    instead of re-parsing the STL from disk a second time in the same
+    request (main.py now loads the mesh once via geometry.load_mesh() and
+    threads it through slice_object() -> _rotate_stl()).
+    """
+
+    def _make_test_stl(self):
+        mesh = trimesh.creation.box(extents=[10.0, 20.0, 30.0])
+        mesh.apply_translation([-mesh.bounds[0][0], -mesh.bounds[0][1], -mesh.bounds[0][2]])
+        fd, tmp = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        mesh.export(tmp, file_type="stl")
+        return mesh, tmp
+
+    def test_passing_a_preloaded_mesh_skips_trimesh_load(self):
+        mesh, tmp = self._make_test_stl()
+        try:
+            with patch("trimesh.load") as mock_load:
+                rotated_path = _rotate_stl(tmp, 0.0, 90.0, 0.0, mesh=mesh)
+                mock_load.assert_not_called()
+            try:
+                self.assertTrue(os.path.exists(rotated_path))
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
+
+    def test_without_a_preloaded_mesh_falls_back_to_loading_the_path(self):
+        """Backward compatibility: existing callers/tests that only pass a
+        path (no mesh kwarg) must keep working exactly as before."""
+        mesh, tmp = self._make_test_stl()
+        try:
+            rotated_path = _rotate_stl(tmp, 0.0, 90.0, 0.0)
+            try:
+                self.assertTrue(os.path.exists(rotated_path))
+                rotated = trimesh.load(rotated_path)
+                self.assertAlmostEqual(rotated.volume, mesh.volume, places=3)
+            finally:
+                os.remove(rotated_path)
+        finally:
+            os.remove(tmp)
+
+    def test_reused_mesh_produces_identical_result_to_reloading(self):
+        """The mesh-reuse path and the reload-from-disk path must produce
+        the same rotated geometry -- reuse is a performance fix, not a
+        behavior change."""
+        mesh, tmp = self._make_test_stl()
+        try:
+            path_from_reload = _rotate_stl(tmp, 30.0, 45.0, 10.0)
+            path_from_reuse = _rotate_stl(tmp, 30.0, 45.0, 10.0, mesh=mesh)
+            try:
+                reloaded = trimesh.load(path_from_reload)
+                reused = trimesh.load(path_from_reuse)
+                self.assertAlmostEqual(reloaded.volume, reused.volume, places=6)
+                for a, b in zip(reloaded.bounds.flatten(), reused.bounds.flatten()):
+                    self.assertAlmostEqual(a, b, places=6)
+            finally:
+                os.remove(path_from_reload)
+                os.remove(path_from_reuse)
+        finally:
+            os.remove(tmp)
+
+    def test_reusing_mesh_does_not_mutate_callers_original_mesh(self):
+        """_rotate_stl() must copy() the passed-in mesh before transforming
+        it -- otherwise a second use of the same mesh object later in the
+        same request (e.g. re-reading its bounds/volume) would silently see
+        rotated/translated data."""
+        mesh, tmp = self._make_test_stl()
+        original_bounds = mesh.bounds.copy()
+        try:
+            rotated_path = _rotate_stl(tmp, 30.0, 45.0, 10.0, mesh=mesh)
+            try:
+                for a, b in zip(mesh.bounds.flatten(), original_bounds.flatten()):
+                    self.assertAlmostEqual(a, b, places=9)
             finally:
                 os.remove(rotated_path)
         finally:
