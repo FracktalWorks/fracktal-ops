@@ -33,10 +33,11 @@ signup and the Mailtrap SMTP signup, all require founder-level
 account/billing access — **Pavan is handling these three directly**, not
 delegating them.
 
-**What this blocks**: only the exact sizing of a `max_concurrent_slices`-
-style guard on `slicer-service`/`dfm` (needs to know the eventual RAM
-headroom) and any further infra spend decisions. Nothing else in this
-doc is blocked on this call — everything below can proceed regardless.
+**What this blocks**: as of agent-crew wave 2 (2026-08-24), almost
+everything that could proceed without this decision has — only the exact
+sizing of a `max_concurrent_slices`-style guard on `slicer-service`
+(needs to know the eventual RAM headroom) and any further infra spend
+decisions remain gated on it.
 
 ---
 
@@ -44,7 +45,9 @@ doc is blocked on this call — everything below can proceed regardless.
 
 *(The single source of truth for "what do I still have to do." Detail/
 evidence for each item lives in the topic sections further down, or in
-`PROGRESS.md` for anything already fixed.)*
+`PROGRESS.md` for anything already fixed. Reeban's and Sandhanam's
+technical backlog shrank a lot after agent-crew wave 2, 2026-08-24 — see
+that section below for full detail on what landed.)*
 
 ### Pavan
 
@@ -60,6 +63,16 @@ evidence for each item lives in the topic sections further down, or in
   `jobs`/`job_items`/`cart_items` tables and `order_items.jobItemId`
   column — confirmed live-safe already (all three tables are 0 rows,
   zero `order_items` reference a `jobItemId`), just needs DB write access
+- [ ] Apply the `@@index` migration wave 2 generated (missing indexes on
+  every grep-confirmed FK/lookup column) — the SQL is written and
+  reviewed, just needs `prisma migrate deploy` run by someone with real
+  DB credentials; bundle with the item above since both need the same
+  access
+- [ ] A local `apps/backend/.env` with real, live Supabase credentials
+  was found sitting on this machine during wave 2 (contrary to what
+  `CLAUDE.md` assumed) — confirmed it was never committed to git
+  (properly `.gitignore`d), so no leak, but worth knowing it exists and
+  deciding whether that's intentional/expected
 
 **Product/business decisions needed** (each blocks a piece of engineering
 work until decided):
@@ -105,72 +118,37 @@ work until decided):
 
 ### Sandhanam (@SandhanamK)
 
-**Monitoring & observability:**
-- [ ] Error tracking (Sentry or equivalent) across all 4 services
-- [ ] Structured logging pass — extend `pricing.py`'s slice/DFM calls and
-  `machine_selection.py`'s `explain_no_fit()` path
-- [ ] Alerting on the two failure classes that already caused real
-  incidents: a `migrate dev` run against the shared dev DB host, and a
-  Supabase file-storage upload failure
-- [ ] Basic uptime/health check wired into a scheduled run (not just
-  on-demand `scripts/smoke.py`)
-- [ ] No circuit breaker/bulkhead/retry-backoff on backend→slicer-service
-  or backend→DFM calls — a real gap that already turned two service
-  crashes into backend-visible failures this session
-- [ ] No cross-service observability (no request-ID correlation) —
-  already cost real debugging time once (the DFM-outage-as-CORS-error
-  confusion)
+**Most of your monitoring/observability and backend-correctness backlog
+is done as of agent-crew wave 2, 2026-08-24** — Sentry, structured
+logging, the two incident-alerting items, the circuit breaker, request-ID
+correlation, `SliceCache` hit-rate logging (already existed), CDN/
+`Cache-Control`, code-splitting, the sync-call offloads, the shared
+resolver, and both the DFM-double-call and `get_current_user`
+investigations (both correctly closed as "no change needed," with a real
+reason each). Full detail in `PROGRESS.md`. What's left:
 
-**Cloud deployment & architecture:**
+- [ ] Basic uptime/health check wired into a **scheduled** run (Sentry
+  now catches errors when they happen, but nothing proactively pings the
+  4 services — `scripts/smoke.py` still only runs on-demand)
 - [ ] Rotate the Supabase `service_role` key (execution — needs Pavan's
-  go-ahead first, see his section above)
-- [ ] Confirm the `DFM-Engine` submodule pin is current before/while
-  connecting Render to it
+  go-ahead first, see his section above) — also apply the new `@@index`
+  migration while you have DB access, see his section
+- [ ] Confirm the `DFM-Engine` submodule deploy story bumps the pin
+  deliberately going forward (the pin itself was just bumped to `30413a8`
+  as part of wave 2 landing, see `PROGRESS.md`)
 - [ ] Latency/performance test against the real deployed services (not
   localhost) — genuinely untracked so far; watch specifically for
   proxy/gateway timeout ceilings
 - [ ] Deployment architecture review (with Pavan) — confirm 4
   independently-deployed services with no staging/rollback story is the
   intended shape
-- [ ] Confirm the `DFM-Engine` submodule deploy story bumps the pin
-  deliberately, not accidentally
+- [ ] Redis-only-if-scaled decision, tied to the deployment-architecture
+  review above, not a standalone task
 - [ ] Post-deployment bug bash: confirm every env var actually took
   effect, CORS works from the real Cloudflare origin, the Razorpay
   webhook fires, SMTP sends (once Mailtrap creds land), plus the
   latency-test item above — own triaging anything infra-shaped others
   find
-
-**Caching & performance:**
-- [ ] Measure `SliceCache` hit rate (no instrumentation exists yet)
-- [ ] CDN / `Cache-Control` for the built frontend static assets
-- [ ] Code-splitting (single 1.8MB JS chunk today — bundle with the CDN
-  item above)
-- [ ] Redis-only-if-scaled decision, tied to the deployment-architecture
-  review, not a standalone task
-
-**Backend correctness (from the 2026-08-19 audit, not covered by wave
-1):**
-- [ ] Synchronous Supabase-client calls block the event loop on every
-  upload/price-calculation (`storage_service.py`, `pricing.py`)
-- [ ] Zero `@@index` on any FK/lookup column in the whole schema —
-  invisible now, becomes real as tables grow
-- [ ] Synchronous SMTP/Razorpay SDK calls block the event loop
-  (`email.py`, `payments.py`)
-- [ ] The same "resolve by id/label/keyword" logic is copy-pasted
-  independently in `pricing.py`/`customer.py`/`orders.py` instead of
-  shared
-- [ ] DFM is called twice per upload-to-quote lifecycle with the full
-  file re-sent both times — neither call uses `apps/dfm`'s own analysis
-  cache
-- [ ] `get_current_user` does a full DB round-trip on every request to
-  re-derive fields already in the JWT
-
-**DFM per-process plan (your half is done, see `PROGRESS.md` — the dead
-`clearance` field was removed 2026-08-20):**
-- [ ] Nothing further on your side unless Reeban's `apps/dfm` Phase 1
-  work surfaces a new backend wiring need
-
-**Other:**
 - [ ] Admin console functional testing checklist
 - [ ] Check in with the `backend` branch's author on whether its
   `pricing_configurations` table is still relevant (~10-min conversation)
@@ -178,116 +156,57 @@ work until decided):
   Pavan/finance supplying invoices/utilization/recoat times; build the
   plumbing against placeholders now
 - [ ] **Watch-and-raise, not a today-task**: every slice still runs
-  synchronously inside the HTTP request (a modest file takes 20-30+
-  seconds end to end) — fine at current traffic, but raise it once
-  concurrent uploads become common or slices regularly exceed ~10-15s.
-  Cheapest first step needs no new infra (FastAPI `BackgroundTasks` + a
-  poll endpoint) before reaching for a real queue.
+  synchronously inside the HTTP request — raise it once concurrent
+  uploads become common or slices regularly exceed ~10-15s
 - [ ] **Watch-and-raise, not a today-task**: comparing DFM engine checks
-  against real pricing/order outcomes — worth doing once there's enough
-  real order volume to trust the comparison, not before.
+  against real pricing/order outcomes, once there's enough real order
+  volume to trust the comparison
 
 ---
 
 ### Reeban (@ReebanAustrive)
 
-**This week's priority** (cuts DFM memory pressure regardless of the
-tier decision — in the separate `DFM-Engine` submodule repo, remember to
-bump the pin in `fracktal-ops` after merging there):
-- [ ] Trapped Cavities severity fix — still raw-count-based
-  (`scoring.py:165`), the exact bug class already fixed elsewhere in the
-  same hardening pass
-- [ ] Auto-orient's ~42× ray-index-rebuild cost (`checks/orientation.py`)
-  — likely the largest single OOM contributor found in the audit
-- [ ] DFM per-process plan Phase 1 — `process_family` parameter +
-  threshold table (`docs/DFM-SEQUENCING-AND-PROCESS-PLAN.md`)
+**Your technical backlog shrank a lot as of agent-crew wave 2,
+2026-08-24** — both DFM priority fixes, DFM per-process Phase 1, the
+`.3mf` decision, and nearly the entire `apps/slicer-service` and
+`apps/dfm` audit lists are done (the auto-orient fix alone measured a
+real 42-BVH-builds-to-1, 3.56s-to-1.63s improvement — full detail in
+`PROGRESS.md`). What's left is mostly blocked on real-world data you
+have to source, not more code:
 
-**Slicer/upload:**
-- [ ] `.3mf` accepted at upload, always fails at pricing — needs a
-  product call on reject-cleanly-at-upload vs. real conversion; make the
-  pragmatic call and document it
 - [ ] Real per-variant quality profiles for `julia_250`/`volterra_300_alf`
-  (currently borrowing another variant's speeds) — naming already
-  decided (`Normal`/`High`/`Ultra`), fold in the material-temp
-  reconciliation from the print-time investigation
+  (needs physical printer-speed data, not something to fabricate) — fold
+  in the material-temp reconciliation from the print-time investigation
 - [ ] Split-plan for oversize parts — the bbox-fit/dispatch half is done;
   the ceil-division split-plan into segments/seams still needs a
   schema/UX decision before it can be built
 - [ ] Seed real per-material DFM thresholds — blocked on Pavan's shop
-  calibration numbers; build the admin-entry plumbing against
-  placeholders now
+  calibration numbers; the admin-entry plumbing is ready for them
 - [ ] Support-mesh/slice pre-warming (exploratory) — same "upload once,
   toggle options" pattern `analysis_cache.py` already optimizes on the
   DFM side; worth investigating an equivalent on the slicer side
 - [ ] PETG is the one genuinely untested material in the ground-truth
-  slicer comparison (CF-Nylon covered the other engineering-material
-  profile) — the rest of that spot-check is done, see `PROGRESS.md`
-
-**`apps/slicer-service` audit findings (2026-08-19, unassigned until
-now — your domain, but flagging the volume honestly rather than
-pretending it's a quick add-on):**
-- [ ] **Likely root cause of the slicer-service memory crash**: the `-v`
-  verbose CuraEngine flag + `capture_output=True` fully materializes
-  potentially many MB of stdout as a Python string on top of CuraEngine's
-  own subprocess memory (`cura_command.py:196`, `slicer.py:197`)
-- [ ] Single uvicorn worker with no threadpool offload — the synchronous
-  `subprocess.run()` blocks the entire process including `/health` for
-  the full slice duration
-- [ ] No concurrency limit — fixing the above the natural way (threadpool)
-  without a `max_concurrent_slices` guard would unlock unbounded parallel
-  CuraEngine processes (this specific sub-item waits on the Render tier
-  call, see the OPEN DECISION above)
-- [ ] Cleanup paths live in `try/finally`, which never runs on a hard
-  crash — repeated crashes leak temp files between restarts
-- [ ] A "successful" (exit 0) slice with near-zero geometry is still
-  accepted and priced — no general post-slice sanity check
-- [ ] `def_json_resolver.py`'s full inheritance-merge is redone from
-  scratch on every `/analyze` call — only the raw per-file parse is
-  cached, the heavier merge step isn't (a sibling module already fixed
-  the identical problem)
-- [ ] `_rotate_stl` re-parses the STL independently instead of reusing
-  the mesh already loaded moments earlier in the same request
-- [ ] A real per-infill-pattern multiplier table exists but is never
-  referenced — currently inert, will silently compute wrong mass/time
-  the moment pattern selection is wired through
-- [ ] G-code parsing assumes absolute-E mode with no `M83`
-  (relative-extrusion) check — benign today, latent risk
-- [ ] Doc staleness: the slicer-service skill's nozzle-resolution
-  description no longer matches the code
-
-**`apps/dfm` audit findings beyond the two priority items above:**
-- [ ] Every check endpoint is `async def` calling fully synchronous,
-  CPU-bound geometry functions — blocks the whole single-worker process,
-  including `/health`, for the full analysis duration
-- [ ] `cavity.py`'s boundary-loop walk has no pathological-mesh safety
-  valve, unlike two structurally identical walks elsewhere that already
-  got one
-- [ ] The analysis cache has no in-flight/stampede protection — two
-  near-simultaneous uploads of the same file both pay the full expensive
-  analysis
-- [ ] The `DFM_INTERNAL_KEY` exemption (used by all real customer/
-  internal traffic) skips the per-IP rate limit entirely with nothing
-  else bounding concurrent expensive analyses
-- [ ] Doc staleness: `analysis_cache.py`/`HOW_IT_WORKS.md` claim
-  auto-orient makes network calls to slicer-service — actively
-  misleading for anyone debugging with that assumption, contradicted by
-  `orientation.py`'s own docstring
-- [ ] The rate limiter's single-replica safety assumption references a
-  `railway.json` that no longer exists in this repo — unverifiable from
-  code now
-
-**Post-deployment bug bash:**
-- [ ] `slicer-service` + `dfm` end to end against the deployed URLs —
-  also the natural place to close the loop on issue #140
+  slicer comparison — needs a real ground-truth run against actual
+  Fracktory hardware, not something an agent can do
+- [ ] `apps/slicer-service`'s concurrency-limit guard — deliberately not
+  built yet, waits on the Render tier decision to know the real RAM
+  headroom to size it against
+- [ ] The `DFM_INTERNAL_KEY` exemption still skips the per-IP rate limit
+  entirely for all real customer/internal traffic, with nothing else
+  bounding concurrent expensive analyses from that trusted caller — not
+  covered by wave 2
+- [ ] Post-deployment bug bash: `slicer-service` + `dfm` end to end
+  against the deployed URLs — also the natural place to close the loop
+  on issue #140
 
 ---
 
 ### Aniket (@aniketmukherjee-jpg)
 
-- [ ] Invoice PDF generation — the last piece of the P1-4 remainder (GST
-  reconciliation and pay-later gating are done, see `PROGRESS.md`); needs
-  a template/library decision, held back from agent-crew wave 1 for
-  exactly that reason
+**Invoice PDF generation is done** (agent-crew wave 2, 2026-08-24 —
+real itemized PDFs via reportlab, attached to the order-confirmation
+email, see `PROGRESS.md`). That closes out the entire P1-4 remainder.
+
 - [ ] Post-deployment bug bash: re-run the internal portal checklist
   (already completed once on localhost) against the deployed staff
   dashboard specifically — confirm nothing broke crossing a real network
@@ -297,16 +216,20 @@ pretending it's a quick add-on):**
 
 ### Naveen (@Naveenthesparrow)
 
+**`useReferenceData.ts` adoption is now fully done** —
+`InternalQuoteBuilder.tsx` was migrated in wave 2 (2026-08-24, with real
+care taken around a few reads that need live, not stale, values — see
+`PROGRESS.md`); the "Generic Materials" tab stays on `adminStore.ts`
+permanently since no backend route exists for it to migrate to.
+
 - [ ] **Own the product functional testing pass** (driver for the
   customer-journey checklist, coordinates the other three portal
   checklists) — still needs an actual browser-driven pass across all
-  four checklists including the required cross-device/mobile check; unit
-  test coverage alone (already merged) isn't a substitute, see
-  `PROGRESS.md` for why
-- [ ] Finish wiring `useReferenceData.ts` into the remaining
-  customer/admin consumers — 5 admin pages migrated already (wave 1,
-  see `PROGRESS.md`), `InternalQuoteBuilder.tsx` and the "Generic
-  Materials" tab (no backend route exists for it) still on `adminStore.ts`
+  four checklists including the required cross-device/mobile check; this
+  is now the single biggest remaining gap in the whole doc, more so than
+  ever now that two full agent-crew waves have changed a lot of real
+  behavior that's only been verified by tests, not a human driving the
+  app
 - [ ] Post-deployment bug bash: drive the full customer-journey checklist
   against the deployed frontend specifically, cross-device/mobile
   included
@@ -335,23 +258,43 @@ Reeban: apps/dfm Phase 1 (process_family) ──► needed before per-process DF
 
 ---
 
-## 🤖 Agent-crew execution — wave 1 done, 2026-08-20
+## 🤖 Agent-crew execution — two waves done
 
-Engineering/code-level items were executed directly via 5 parallel coding
+Engineering/code-level items were executed directly via parallel coding
 agents rather than queued for the human team — functional testing,
 credential signups, the Render tier upgrade, and anything needing a real
-product judgment call stayed with the team throughout. **~25 bugs/gaps
-fixed, pushed to `main`, verified (160/160 backend tests, 45/45 frontend
-tests, `tsc -b` clean).** Full detail — what each agent covered, the
-git-worktree-isolation failure and its shared-directory fallback, the
-cross-agent API-contract bug found at integration review — is in
-`docs/PROGRESS.md`'s 2026-08-20 "agent-crew wave 1" entry.
+product judgment call stayed with the team throughout every wave.
 
-**Wave 2, still deliberately not launched**: the DFM auto-orient/Trapped-
-Cavities fix and DFM per-process Phase 1 (cross-repo, needs the
-`DFM-Engine` submodule — Reeban, listed above), the `.3mf` upload bug and
-real quality profiles (needs physical printer-speed data — Reeban),
-invoice PDF generation (needs a template/library decision — Aniket).
+**Wave 1, 2026-08-20** (5 agents, `apps/backend`+`apps/frontend`): ~25
+bugs/gaps fixed, pushed to `main`, verified (160/160 backend tests,
+45/45 frontend tests). Full detail, including the git-worktree-isolation
+failure and its shared-directory fallback, and a cross-agent API-contract
+bug found at integration review, in `docs/PROGRESS.md`'s 2026-08-20
+entry.
+
+**Wave 2, 2026-08-24** (4 agents, one each in `apps/backend`,
+`apps/frontend`, `apps/slicer-service`, and the `DFM-Engine` submodule —
+naturally isolated by directory this time, no shared-checkout collisions
+like wave 1 hit): closed out nearly the entire remaining backend/
+observability backlog, the slicer-service audit findings, both DFM
+priority fixes (with real measured before/after numbers, not just code
+review), DFM per-process Phase 1, code-splitting, and invoice PDF
+generation. Pushed to `main` and to `FracktalWorks/DFM-Engine` directly
+(the submodule's own repo, per this doc's standard submodule mechanics).
+Verified: 204/204 backend tests, 45/45 frontend tests, 140/140
+slicer-service tests, 73/73 DFM-Engine tests. Full detail in
+`docs/PROGRESS.md`'s 2026-08-24 entry — including one flagged finding (a
+live Supabase credential `.env` found locally, confirmed never
+committed) and one flaky-not-broken test caught and re-verified during
+orchestrator review.
+
+**What's left that a coding agent genuinely can't do**: real
+per-variant quality profiles and PETG ground-truth testing (need
+physical printer/hardware data), the oversize-parts split-plan (needs a
+schema/UX decision), the `DFM_INTERNAL_KEY` rate-limit scoping and the
+slicer-service concurrency guard (the latter waits on the Render tier
+decision specifically), and everything under Product Functional Testing
+— all listed under the relevant person above.
 
 ---
 

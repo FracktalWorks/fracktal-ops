@@ -1,5 +1,122 @@
 # Fracktal OPS — Progress Log
 
+## 2026-08-24 — agent-crew wave 2: 4 parallel agents across backend, frontend, slicer-service, and the DFM-Engine submodule
+
+Pavan's call: rather than hold the remaining engineering backlog for the
+human team, run a second wave through everything that was genuinely
+code (not a credential, not a live-browser QA pass, not a decision only
+Pavan could make) — same discipline as wave 1: reproduce the bug before
+claiming it's fixed, exact test counts, no pushing until the orchestrator
+reviewed the merged result. Unlike wave 1, this batch split cleanly along
+already-separate directories/repos (`apps/backend`, `apps/frontend`,
+`apps/slicer-service`, the `apps/dfm` submodule) — no shared-file
+collisions this time, unlike wave 1's worktree-isolation failure.
+
+**Backend (11 commits, 44 new tests, 204/204 passing)**: Sentry error
+tracking (env-var gated, safe no-op if unset), a structured-logging pass
+on the slice/DFM call paths, a circuit breaker on backend→slicer-service
+and backend→DFM calls (3 consecutive 5xx → fail-fast 503 for 30s instead
+of every request waiting out the full timeout — deliberately written to
+only count 5xx as a real failure, not a legitimate 4xx rejection, which
+matters because the slicer-service agent's new `.3mf`/near-zero-geometry
+responses are both 4xx and would otherwise have wrongly tripped the
+breaker), request-ID correlation across service logs, a pre-flight guard
+against a repeat of the 2026-08-07 `migrate dev` incident (fails closed
+non-interactively, requires typing the exact host back to confirm),
+async-offloaded the synchronous Supabase/SMTP/Razorpay calls that were
+blocking the event loop, a shared `resolve_by_id_or_label` helper
+replacing 5 copy-pasted call sites in `pricing.py`, `@@index` added to
+every grep-confirmed FK/lookup column (migration SQL generated, not
+applied — needs a human with real DB access to run `prisma migrate
+deploy`), and real invoice PDF generation (reportlab) attached to the
+order-confirmation email. Three findings were correctly reported as "no
+change needed" rather than forced: `SliceCache` hit-rate logging already
+existed; `get_current_user`'s DB round-trip is a real security
+requirement, not redundant (the JWT's `role` claim can't be trusted for
+up to its 7-day TTL after a staff demotion); the DFM-double-call concern
+is already handled by `apps/dfm`'s own file-hash-keyed cache. One
+process note: while verifying independently, the orchestrator's own
+19-file test run intermittently produced one `AttributeError` inside
+Prisma's HTTP engine on the first (cold) run against the live Supabase
+DB — reproduced clean 204/204 on two immediate re-runs (11.5s vs the
+first run's 30s), consistent with a connection cold-start flake against
+the real remote DB, not a code regression.
+
+**Frontend (5 commits, 45/45 passing throughout)**: code-splitting —
+verified with a real production build, not just "should work": main
+chunk 1,848KB→1,425KB gzip-389KB (~22% smaller), three.js's `ModelViewer`
+(236KB) and 16 admin/internal pages now load lazily instead of shipping
+on every page including the public `/dfm-check` tool. A Cloudflare Pages
+`_headers` file for long-lived immutable caching on hashed assets.
+`InternalQuoteBuilder.tsx` migrated onto `useReferenceData.ts` — caught a
+real subtlety doing it: some reads happen inside async callbacks that
+need the live value at resolution time (racing a fetch), not a stale
+render-time closure, so those specific call sites use
+`queryClient.getQueryData()` instead of the hook directly, deliberately
+avoiding reintroducing staleness into real pricing behavior. Confirmed
+zero real readers before deleting `internalQuoteStore`'s two dead arrays
+and their four orphaned actions, and before deleting all 176KB of
+`.backup_design/`.
+
+**`apps/slicer-service` (6 commits, 140/140 passing)**: removed the `-v`
+CuraEngine flag entirely after confirming (by grep) nothing actually
+parses verbose-only output — likely the real root cause of the memory
+crash, not just a contributing factor; added a best-effort 350MB
+`RLIMIT_AS` cap on the CuraEngine child (POSIX-only, guarded). Offloaded
+the blocking slice call to a thread and proved `/health` stays responsive
+during a slice with a real timed test, not just a code trace. A startup
+sweep for stale temp files from crashed requests (deliberately safe
+because it only runs once, before the process serves its first request).
+A post-slice sanity check rejecting near-zero geometry that would
+otherwise silently "succeed." Cached the `.def.json` inheritance-merge
+step (mirroring an existing fix on a sibling module) and eliminated a
+redundant STL re-parse in `_rotate_stl` (careful to copy the mesh before
+mutating, so the caller's own object is never silently altered). Wired
+a previously-dead per-infill-pattern multiplier table into real use. A
+new `M83` (relative-extrusion) G-code directive now raises a clear error
+instead of silently computing wrong values. `.3mf` uploads now get a
+clear `415` instead of a generic `400`/backend `500` — documented as a
+deliberate scope choice (real conversion is a separate, bigger feature),
+not a full fix.
+
+**`apps/dfm` submodule (7 commits in its own repo, pushed to
+`FracktalWorks/DFM-Engine` directly — 73/73 passing, then the parent
+repo's submodule pin bumped to `30413a8`)**: the two most consequential
+fixes both got real before/after measurements, not just code review.
+Auto-orient's ray-index rebuild — the audit's #1 suspected OOM
+contributor — turned out to have a subtly different root cause than
+originally described (the expensive step is the embreex BVH build,
+lazily triggered on first ray query, not the `RayMeshIntersector`
+constructor itself); fixed by holding the original mesh fixed and
+transforming rays into its frame across all ~43 candidate poses instead
+of re-copying and re-rotating the mesh each time — mathematically exact,
+not an approximation. Measured: 42 real BVH builds (3.56s) → 1 build
+(1.63s) on a 20,480-face mesh, confirmed by reverting the fix and
+re-timing. Threadpool-offloading the check endpoints was measured the
+same way: `/health` during a slow analysis went from 1 response in 2.6s
+to 53 responses averaging 11ms. Also: the Trapped Cavities severity
+formula (still raw-count-based, the exact bug class already fixed
+elsewhere in this engine) now scales with trapped-volume ratio instead;
+Phase 1 of process-family-aware DFM thresholds (an optional
+`processFamily` param, defaulting to `"fdm"` for full backward
+compatibility, covering Wall Thickness and SLA's Overhang/Bridge Span
+numbers — deliberately NOT disabling FDM-only checks for powder-bed
+processes yet, that's Phase 1.5, out of scope here); a pathological-mesh
+safety cap on `cavity.py`'s boundary-loop walk, matching an existing
+pattern on two sibling checks; in-flight request coalescing so two
+near-simultaneous uploads of the same file don't both pay the full
+analysis cost; and two doc-staleness fixes (a false "auto-orient calls
+slicer-service" claim corrected in 4 places once the search started,
+and a stale reference to a deleted `railway.json`).
+
+**Held back, still not started**: real per-variant quality profiles
+(needs physical printer-speed data), the split-plan for oversize parts
+(needs a schema/UX decision), seeding real per-material DFM thresholds
+(needs Pavan's shop calibration numbers) — all genuinely blocked on
+non-code inputs, not skipped for lack of trying.
+
+---
+
 ## 2026-08-20 — agent-crew wave 1: 5 parallel coding agents, ~25 real bugs/gaps fixed across backend and frontend
 
 Pavan's call: rather than wait for the human team to pick up the batch of
