@@ -4,19 +4,20 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createBrowserRouter, RouterProvider, Outlet, Navigate, useParams } from "react-router-dom";
-import { useEffect } from "react";
+import { useEffect, lazy, Suspense } from "react";
 import { useAdminStore } from "@/store/adminStore";
 import { SplashScreen } from "@/components/ui/splash-screen";
 import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
+import { RouteLoadingFallback } from "@/components/shared/RouteLoadingFallback";
 
 // Layouts
 import { CustomerLayout } from "@/components/layout/CustomerLayout";
-import { DashboardLayout } from "@/components/layout/DashboardLayout";
 
 // Auth
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 
-// Customer pages
+// Customer pages (public flow — kept eager; these are the pages the
+// bundle-size fix below is protecting the first-load size of)
 import CustomerHomePage from "@/pages/customer/CustomerHomePage";
 import CheckoutPage from "@/pages/customer/CheckoutPage";
 import OrderPage from "@/pages/customer/OrderPage";
@@ -25,23 +26,34 @@ import CustomerQuotesPage from "@/pages/customer/CustomerQuotesPage";
 import QuoteDetailPage from "@/pages/customer/QuoteDetailPage";
 import ProjectsPage from "@/pages/customer/ProjectsPage";
 
+// Merged Internal+Admin dashboard — every page below this line (plus its
+// layout) is staff-only, reachable only after /dashboard's ProtectedRoute
+// gate. Previously all statically imported here, which meant the entire
+// dashboard (and everything it pulls in) shipped in the same single JS
+// chunk as the public /dfm-check tool and the customer/staff login pages.
+// React.lazy() + the <Suspense> around <RouterProvider> below splits each
+// into its own chunk, fetched only on first navigation into /dashboard/*.
+const DashboardLayout = lazy(() =>
+  import("@/components/layout/DashboardLayout").then((m) => ({ default: m.DashboardLayout }))
+);
+
 // Internal pages
-import InternalDashboard from "@/pages/internal/InternalDashboard";
-import InternalQuoteBuilder from "@/pages/internal/InternalQuoteBuilder";
-import InternalQuoteDetail from "@/pages/internal/InternalQuoteDetail";
-import InternalQuotesList from "@/pages/internal/InternalQuotesList";
-import InternalOrdersList from "@/pages/internal/InternalOrdersList";
-import InternalOrderDetail from "@/pages/internal/InternalOrderDetail";
-import InternalProjectsList from "@/pages/internal/InternalProjectsList";
-import InternalProjectDetail from "@/pages/internal/InternalProjectDetail";
+const InternalDashboard = lazy(() => import("@/pages/internal/InternalDashboard"));
+const InternalQuoteBuilder = lazy(() => import("@/pages/internal/InternalQuoteBuilder"));
+const InternalQuoteDetail = lazy(() => import("@/pages/internal/InternalQuoteDetail"));
+const InternalQuotesList = lazy(() => import("@/pages/internal/InternalQuotesList"));
+const InternalOrdersList = lazy(() => import("@/pages/internal/InternalOrdersList"));
+const InternalOrderDetail = lazy(() => import("@/pages/internal/InternalOrderDetail"));
+const InternalProjectsList = lazy(() => import("@/pages/internal/InternalProjectsList"));
+const InternalProjectDetail = lazy(() => import("@/pages/internal/InternalProjectDetail"));
 
 // Admin pages
-import AdminMaterials from "@/pages/admin/AdminMaterials";
-import AdminMachines from "@/pages/admin/AdminMachines";
-import AdminInfill from "@/pages/admin/AdminInfill";
-import AdminEngine from "@/pages/admin/AdminEngine";
-import AdminMachineMaterials from "@/pages/admin/AdminMachineMaterials";
-import AdminSettings from "@/pages/admin/AdminSettings";
+const AdminMaterials = lazy(() => import("@/pages/admin/AdminMaterials"));
+const AdminMachines = lazy(() => import("@/pages/admin/AdminMachines"));
+const AdminInfill = lazy(() => import("@/pages/admin/AdminInfill"));
+const AdminEngine = lazy(() => import("@/pages/admin/AdminEngine"));
+const AdminMachineMaterials = lazy(() => import("@/pages/admin/AdminMachineMaterials"));
+const AdminSettings = lazy(() => import("@/pages/admin/AdminSettings"));
 
 // Standalone public tools (no auth, no portal layout)
 import DfmCheckPage from "@/pages/DfmCheckPage";
@@ -211,7 +223,14 @@ const App = () => {
               route, including the public /dfm-check tool) shows a recovery
               screen instead of taking the whole SPA to blank white. */}
           <ErrorBoundary>
-            <RouterProvider router={router} future={{ v7_startTransition: true }} />
+            {/* Suspense boundary for the lazy-loaded /dashboard (Internal+
+                Admin) routes above — only shown on the first navigation
+                into one of them while its chunk downloads; every other
+                route (customer flow, /dfm-check, login pages) is eager and
+                never suspends. */}
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <RouterProvider router={router} future={{ v7_startTransition: true }} />
+            </Suspense>
           </ErrorBoundary>
         </TooltipProvider>
       </QueryClientProvider>

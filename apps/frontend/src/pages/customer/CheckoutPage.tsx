@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
@@ -19,6 +19,7 @@ import { CreditCard,
   Trash2,
   Eye,
   EyeOff,
+  Loader2,
 } from 'lucide-react';
 import { uploadFiles, getAuthHeaders } from '@/lib/api';
 import axios from 'axios';
@@ -33,9 +34,16 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ToastAction } from '@/components/ui/toast';
+
+// Lazy — ModelViewer pulls in three.js/@react-three/fiber/@react-three/drei,
+// and this is the public checkout route. Only mounted inside the 3D-preview
+// dialog below (opened on demand), so deferring the import keeps three.js
+// out of /checkout's initial chunk.
+const ModelViewer = lazy(() =>
+  import('@/components/quote/ModelViewer').then((m) => ({ default: m.ModelViewer }))
+);
 
 const inputShellClass =
   'w-full rounded-xl border border-border/70 bg-background/70 px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground/60 shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-0';
@@ -208,12 +216,14 @@ function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
           <div className="grid md:grid-cols-[1.5fr_1fr] h-[85vh] md:h-[600px]">
             {/* Left: 3D Viewer */}
             <div className="relative bg-secondary/10 h-full border-r border-border/50 flex items-center justify-center">
-              <ModelViewer
-                className="w-full h-full"
-                fileUrl={resolvedUrl}
-                fileName={item.name}
-                onClose={() => setIs3DActive(false)}
-              />
+              <Suspense fallback={<Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />}>
+                <ModelViewer
+                  className="w-full h-full"
+                  fileUrl={resolvedUrl}
+                  fileName={item.name}
+                  onClose={() => setIs3DActive(false)}
+                />
+              </Suspense>
             </div>
 
             {/* Right: Info */}

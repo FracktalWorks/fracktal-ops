@@ -1,8 +1,15 @@
-import { useRef, useState, useEffect, useMemo } from 'react';
+import { useRef, useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye, Zap, RotateCw } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
-import { ModelViewer } from '@/components/quote/ModelViewer';
+// Lazy — ModelViewer pulls in three.js/@react-three/fiber/@react-three/drei,
+// and this card lives in the primary public/customer upload flow
+// (CustomerHomePage). It's only ever mounted inside the 3D-preview dialog
+// below (opened on demand), so deferring the import until then keeps
+// three.js out of the flow's initial chunk entirely.
+const ModelViewer = lazy(() =>
+  import('@/components/quote/ModelViewer').then((m) => ({ default: m.ModelViewer }))
+);
 import { DEFAULT_ORIENTATION_MODE, resolveRecommendedOrientation } from '@/lib/orientationUtils';
 export { DEFAULT_ORIENTATION_MODE };
 import {
@@ -981,14 +988,22 @@ export function InlinePartCard({
                       onPointerDown={() => { isInteractingViewerRef.current = true; }}
                       onPointerUp={() => { setTimeout(() => { isInteractingViewerRef.current = false; }, 150); }}
                     >
-                      <ModelViewer
-                        className="w-full h-full"
-                        fileUrl={effectiveModelUrl || thumbnailUrl}
-                        fileName={name}
-                        materialDensity={density}
-                        rotationDeg={viewerRotationDeg}
-                        onClose={() => setIs3DActive(false)}
-                      />
+                      <Suspense
+                        fallback={
+                          <div className="flex h-full w-full items-center justify-center">
+                            <Loader2 className="h-6 w-6 animate-spin text-white/60" />
+                          </div>
+                        }
+                      >
+                        <ModelViewer
+                          className="w-full h-full"
+                          fileUrl={effectiveModelUrl || thumbnailUrl}
+                          fileName={name}
+                          materialDensity={density}
+                          rotationDeg={viewerRotationDeg}
+                          onClose={() => setIs3DActive(false)}
+                        />
+                      </Suspense>
                     </div>
                   </DialogContent>
                 </Dialog>
