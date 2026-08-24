@@ -7,9 +7,12 @@ import asyncio
 from typing import List, Optional, Tuple
 import httpx
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
+from starlette.concurrency import run_in_threadpool
 from app.api.core.supabase import supabase
 from app.api.core.db import db
 from app.services.dfm_engine import analyze_with_dfm_engine
+from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
+from app.api.core.request_context import outbound_request_id_header
 
 from app.services.storage_service import storage_service
 
@@ -29,6 +32,15 @@ DFM_THIN_WALL_LIMIT_MM = 2.0
 async def analyze_slicer(filename: str, content: bytes, content_type: str) -> Tuple[Optional[dict], Optional[str]]:
     slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{slicer_url}/analyze"
+    # Circuit breaker: shared with pricing.py/slicer.py's own slicer-service
+    # calls -- after repeated consecutive failures, every caller fails fast
+    # instead of each independently waiting out the full 300s timeout on a
+    # service that's already known to be down.
+    try:
+        SLICER_SERVICE_BREAKER.before_call()
+    except CircuitOpenError as e:
+        logger.error(f"Slicer call for {filename} skipped — {e}")
+        return None, str(e)
     try:
         async with httpx.AsyncClient() as client:
             files_data = {"file": (filename, content, content_type)}
@@ -44,12 +56,19 @@ async def analyze_slicer(filename: str, content: bytes, content_type: str) -> Tu
                 "layerHeight": "0.2"
             }
             # We might need a longer timeout since slicing can take some time
-            response = await client.post(analyze_url, files=files_data, data=data, timeout=300.0)
+            response = await client.post(
+                analyze_url, files=files_data, data=data, timeout=300.0,
+                headers=outbound_request_id_header(),
+            )
             if response.status_code == 200:
+                SLICER_SERVICE_BREAKER.record_success()
                 return response.json(), None
             else:
+                if response.status_code >= 500:
+                    SLICER_SERVICE_BREAKER.record_failure()
                 return None, f"Slicer service returned {response.status_code}: {response.text}"
     except Exception as e:
+        SLICER_SERVICE_BREAKER.record_failure()
         return None, f"Slicer service unreachable: {str(e)}"
 
 
@@ -88,7 +107,13 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     unique_filename = f"{uuid.uuid4()}{ext}"
     content_type = file.content_type or "application/octet-stream"
 
-    success, err_msg = storage_service.store_file(unique_filename, content, content_type)
+    # storage_service.store_file is a SYNCHRONOUS supabase-py call (no
+    # native async client) -- called with no await/threadpool offload, it
+    # blocks the whole single-process event loop for the full network
+    # transfer of up to a 50MB upload, stalling every other in-flight
+    # request on this backend for that duration. run_in_threadpool moves
+    # the blocking call to Starlette's worker thread pool instead.
+    success, err_msg = await run_in_threadpool(storage_service.store_file, unique_filename, content, content_type)
     if not success:
         status_code = status.HTTP_413_PAYLOAD_TOO_LARGE if (err_msg and ("413" in err_msg or "Payload too large" in err_msg or "maximum allowed size" in err_msg)) else status.HTTP_500_INTERNAL_SERVER_ERROR
         raise HTTPException(
@@ -180,7 +205,9 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 @router.get("/{filename:path}")
 async def get_file(filename: str):
     """Fetch a file using StorageService (Supabase storage or local disk fallback)."""
-    content, err_msg, status_code = storage_service.get_file_content(filename)
+    # Same event-loop-blocking concern as store_file above -- offload the
+    # synchronous supabase-py download call to the threadpool.
+    content, err_msg, status_code = await run_in_threadpool(storage_service.get_file_content, filename)
     if err_msg:
         raise HTTPException(status_code=status_code, detail=err_msg)
 

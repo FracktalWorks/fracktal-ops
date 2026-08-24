@@ -1,10 +1,17 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
-import { useAdminStore } from '@/store/adminStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
-import type { AnalyzedFile } from '@/types/customer';
+import {
+  useMachinesQuery,
+  useProcessesQuery,
+  useMaterialsQuery,
+  usePrecisionOptionsQuery,
+  QUERY_KEYS,
+} from '@/hooks/useReferenceData';
+import type { AnalyzedFile, MaterialOption, PrecisionOption } from '@/types/customer';
 import type { InternalPricing, SlicerOutput } from '@/types/internal';
 import {
   FileText,
@@ -51,7 +58,27 @@ export default function InternalQuoteBuilder() {
     updateItemSlicerOutput,
   } = useInternalQuoteStore();
 
-  const { machines, processes } = useAdminStore();
+  // Reads migrated to useReferenceData.ts's react-query hooks (was
+  // adminStore.ts's own independent fetch/localStorage-persisted store) —
+  // same pattern already applied to AdminMachines/AdminMachineMaterials/
+  // AdminMaterials/AdminInfill/AdminEngine. This component has no
+  // machine/process/material/precision mutations of its own, so unlike
+  // those pages there's no invalidate*() to wire up here.
+  const { data: machines = [] } = useMachinesQuery();
+  const { data: processes = [] } = useProcessesQuery();
+  // materials/precisionOptions are read imperatively (via queryClient
+  // .getQueryData below) everywhere they're used in this file, all inside
+  // async callbacks that need the query cache's *current* value at the
+  // exact moment they resolve — not whatever it was at the render when the
+  // enclosing effect/handler was created. Calling the hooks here (data
+  // intentionally unused) is still required so the fetch actually kicks
+  // off; nothing else guarantees these two queries populate before this
+  // page is the first one visited in a session. Mirrors the "always live"
+  // semantics useAdminStore.getState() gave these call sites before this
+  // migration.
+  useMaterialsQuery();
+  usePrecisionOptionsQuery();
+  const queryClient = useQueryClient();
   const { invalidateQuotes, invalidateProjects, invalidateOrders } = useInvalidateInternalData();
 
   const [searchParams] = useSearchParams();
@@ -132,7 +159,8 @@ export default function InternalQuoteBuilder() {
             addItemsToQuote(mappedFiles);
 
             order.items.forEach((item: any) => {
-              const { materials, precisionOptions } = useAdminStore.getState();
+              const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
+              const precisionOptions = queryClient.getQueryData<PrecisionOption[]>(QUERY_KEYS.precisionOptions) ?? [];
               // GET /api/customers/orders/{id} includes items.quoteLine —
               // the QuoteLineItem the customer's own /pricing/calculate
               // call persisted, carrying the real slicerJson (exact same
@@ -299,7 +327,7 @@ export default function InternalQuoteBuilder() {
           addItemsToQuote(mappedFiles);
 
           project.items.forEach((item: any) => {
-            const materials = useAdminStore.getState().materials;
+            const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
             const matchedMaterial = materials.find((m) => m.name === item.materialName);
             const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
             updateItemConfig(item.id, {
@@ -428,7 +456,8 @@ export default function InternalQuoteBuilder() {
       // Machine.nozzleSizeMm DB field into the slice for the first time —
       // previously nozzle size only ever came from a static profile file,
       // never the dashboard.
-      const { materials, precisionOptions } = useAdminStore.getState();
+      const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
+      const precisionOptions = queryClient.getQueryData<PrecisionOption[]>(QUERY_KEYS.precisionOptions) ?? [];
       const selectedMaterial = materials.find((m) => m.id === item.config.materialId);
       const selectedPrecision = precisionOptions.find((p) => p.id === item.config.precisionId);
       const selectedMachine = machines.find((m) => m.id === item.config.machineId);

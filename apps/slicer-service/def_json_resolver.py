@@ -425,6 +425,88 @@ def _collect_chain_files(file_path: str, _visited: set[str] | None = None) -> li
 # Public API
 # ---------------------------------------------------------------------------
 
+@lru_cache(maxsize=64)
+def _resolve_flattened_definition(
+    start_def_path: str,
+    printer_def_path: str | None,
+    nozzle_size_mm: float,
+    is_extruder: bool,
+) -> tuple[dict[str, Any], dict[str, Any], str, int, int]:
+    """
+    Cached equivalent of material_quality.py's resolve_fracktal_material_quality
+    fix, applied here to this module's own heaviest step (steps 1-6 of what
+    used to be generate_flattened_file, below): full inheritance-chain
+    collection + deep-merge + gcode-template sanitization + nested-settings
+    reconstruction for one printer or extruder definition. This was
+    previously redone from scratch on every single /analyze call even
+    though every input is a static vendored file that never changes at
+    runtime — only the raw per-file JSON parse was cached
+    (_load_and_parse_json, maxsize=8), not this much heavier reconstruction
+    built on top of it.
+
+    Deliberately does NOT include the temp-file write (the old steps 7-9,
+    still in generate_flattened_file below) -- each caller owns and deletes
+    its own returned temp file path after use (see slicer.py's finally
+    block, which unlinks generated.temp_files after every request), so
+    caching that part would hand a second caller a path the first caller
+    has already unlinked. Everything returned here is freshly built on
+    every cache miss (nested_settings comes from
+    _reconstruct_nested_settings's own copy.deepcopy of the skeleton) and
+    never mutated again once returned, so sharing it across many callers on
+    a cache hit is safe.
+
+    One accepted side effect: machine_start_gcode/machine_end_gcode's
+    {date}/{time} template tokens are resolved to wall-clock time INSIDE
+    this cached function (via _sanitize_gcode_template), so a cache hit
+    reuses whatever timestamp was current on the first call for a given
+    key, not the literal instant of each later call. That's cosmetic text
+    shown on a printer's own LCD, not a slicing input, so it's the same
+    category of tradeoff material_quality.py's cache already accepts for
+    the vendored files it reads.
+    """
+    chain = list(_collect_chain(start_def_path))
+
+    # If extruder and printer_def_path is supplied, append printer chain behind extruder definitions.
+    if is_extruder and printer_def_path and os.path.isfile(printer_def_path):
+        chain.extend(_collect_chain(printer_def_path))
+
+    flat_settings = _deep_merge_settings(chain)
+
+    # Skeleton resolution: extruders use fdmprinter skeleton when backed by printer chain.
+    fdmprinter_path = _resolve_file("fdmprinter")
+    base_file = fdmprinter_path if (is_extruder and printer_def_path) else _find_base_file(_collect_chain_files(start_def_path))
+
+    _audit_settings(flat_settings, base_file)
+
+    original_data = _load_and_parse_json(start_def_path)
+    # Falls back to the file's own basename rather than the caller's
+    # `label` — label isn't part of this function's cache key (it doesn't
+    # affect the resolved settings, only the temp filename and log text),
+    # so it must not leak into cached content either.
+    orig_name = original_data.get("name", os.path.basename(start_def_path))
+
+    for gcode_key in ("machine_start_gcode", "machine_end_gcode"):
+        if gcode_key in flat_settings:
+            gcode_entry = flat_settings[gcode_key]
+            raw_val = gcode_entry.get("default_value") or gcode_entry.get("value", "")
+            if isinstance(raw_val, str):
+                gcode_entry["default_value"] = _sanitize_gcode_template(
+                    raw_val, nozzle_size=nozzle_size_mm, machine_name=orig_name
+                )
+                gcode_entry.pop("value", None)
+
+    skeleton_to_use = fdmprinter_path if (is_extruder and printer_def_path) else base_file
+    nested_settings = _reconstruct_nested_settings(flat_settings, skeleton_to_use)
+
+    original_metadata = original_data.get("metadata", {})
+    clean_metadata = {
+        k: v for k, v in original_metadata.items()
+        if k not in ("quality_definition",)
+    }
+
+    return nested_settings, clean_metadata, orig_name, len(flat_settings), len(chain)
+
+
 def generate_flattened_file(
     start_def_path: str,
     label: str = "definition",
@@ -435,6 +517,10 @@ def generate_flattened_file(
     Resolve the full inheritance chain starting from *start_def_path*, flatten
     all settings with child-takes-precedence semantics, audit for missing
     critical settings, and write a self-contained temporary ``.def.json`` file.
+
+    The resolution/merge itself is cached (see _resolve_flattened_definition
+    above) — this function still writes a brand-new temp file on every call,
+    since each caller owns and deletes its own copy.
 
     Args:
         start_def_path:   Absolute path to starting ``.def.json`` (printer or extruder).
@@ -451,53 +537,18 @@ def generate_flattened_file(
             f"Starting definition file not found: {start_def_path}"
         )
 
-    # 1. Collect chain
-    chain = _collect_chain(start_def_path)
     is_extruder = "extruder" in os.path.basename(start_def_path).lower() or (
         "extruder" in label.lower()
     )
 
-    # If extruder and printer_def_path is supplied, append printer chain behind extruder definitions
-    if is_extruder and printer_def_path and os.path.isfile(printer_def_path):
-        printer_chain = _collect_chain(printer_def_path)
-        chain.extend(printer_chain)
+    nested_settings, clean_metadata, orig_name, n_flat_settings, chain_depth = _resolve_flattened_definition(
+        start_def_path=start_def_path,
+        printer_def_path=printer_def_path,
+        nozzle_size_mm=nozzle_size_mm,
+        is_extruder=is_extruder,
+    )
 
-    # 2. Deep merge settings
-    flat_settings = _deep_merge_settings(chain)
-
-    # 3. Skeleton resolution: extruders use fdmprinter skeleton when backed by printer chain
-    fdmprinter_path = _resolve_file("fdmprinter")
-    base_file = fdmprinter_path if (is_extruder and printer_def_path) else _find_base_file(_collect_chain_files(start_def_path))
-
-    # 4. Audit
-    _audit_settings(flat_settings, base_file)
-
-    # 5. Sanitize G-code templates
-    original_data = _load_and_parse_json(start_def_path)
-    orig_name = original_data.get("name", label)
-
-    for gcode_key in ("machine_start_gcode", "machine_end_gcode"):
-        if gcode_key in flat_settings:
-            gcode_entry = flat_settings[gcode_key]
-            raw_val = gcode_entry.get("default_value") or gcode_entry.get("value", "")
-            if isinstance(raw_val, str):
-                gcode_entry["default_value"] = _sanitize_gcode_template(
-                    raw_val, nozzle_size=nozzle_size_mm, machine_name=orig_name
-                )
-                gcode_entry.pop("value", None)
-
-    # 6. Reconstruct nested settings structure using skeleton
-    skeleton_to_use = fdmprinter_path if (is_extruder and printer_def_path) else base_file
-    nested_settings = _reconstruct_nested_settings(flat_settings, skeleton_to_use)
-
-    # 7. Metadata
-    original_metadata = original_data.get("metadata", {})
-    clean_metadata = {
-        k: v for k, v in original_metadata.items()
-        if k not in ("quality_definition",)
-    }
-
-    # 8. Build output document — NO "inherits" key
+    # Build output document — NO "inherits" key
     output: dict[str, Any] = {
         "version": 2,
         "name": f"Flattened {orig_name}",
@@ -505,7 +556,7 @@ def generate_flattened_file(
         "settings": nested_settings,
     }
 
-    # 9. Write to temp file
+    # Write to temp file — always a fresh file, never shared across callers.
     content = json.dumps(output, indent=2, ensure_ascii=False)
     path_hash = hashlib.md5(start_def_path.encode()).hexdigest()[:8]
     safe_label = label.replace(" ", "_").replace("/", "_")
@@ -531,6 +582,6 @@ def generate_flattened_file(
 
     logger.info(
         "Generated flattened definition: %s (%d settings, chain depth %d)",
-        tmp_path, len(flat_settings), len(chain),
+        tmp_path, n_flat_settings, chain_depth,
     )
     return tmp_path

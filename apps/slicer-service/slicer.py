@@ -3,7 +3,6 @@ import math
 import subprocess
 import tempfile
 import os
-
 # Force all temporary files to be created on E: drive workspace instead of C: drive
 LOCAL_TMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp")
 os.makedirs(LOCAL_TMP_DIR, exist_ok=True)
@@ -11,29 +10,42 @@ tempfile.tempdir = LOCAL_TMP_DIR
 os.environ["TMPDIR"] = LOCAL_TMP_DIR
 os.environ["TEMP"] = LOCAL_TMP_DIR
 os.environ["TMP"] = LOCAL_TMP_DIR
-from typing import Any
+from typing import Any, Optional
 from fastapi import HTTPException
 
 from cura_command import SlicerJobConfig, build_cura_command
 
 logger = logging.getLogger("uvicorn")
 
-# Mirrors fdmprinter.def.json's own infill_line_distance formula:
-#   (infill_line_width * 100) / infill_sparse_density * PATTERN_MULTIPLIER
-# Values per Cura's own definition (search infill_line_distance's "value").
-_INFILL_PATTERN_MULTIPLIER = {
-    "grid": 2,
-    "triangles": 3,
-    "trihexagon": 3,
-    "cubic": 3,
-    "cubicsubdiv": 3,
-    "tetrahedral": 2,
-    "quarter_cubic": 2,
-    "cross": 1,
-    "cross_3d": 1,
-    "lightning": 1.6,
-}
-_DEFAULT_INFILL_PATTERN = "grid"
+try:
+    # POSIX only (not available on Windows) -- this service's deploy target
+    # is a Linux container, but local/dev machines here are Windows, so this
+    # import must not be load-bearing for the module to import at all.
+    import resource
+    _HAS_RESOURCE_MODULE = True
+except ImportError:
+    _HAS_RESOURCE_MODULE = False
+
+# Caps the CuraEngine child process's own address space so a pathological
+# mesh OOMs *itself* (a clean, catchable subprocess failure) instead of
+# taking down the whole container -- this service has genuinely OOM-crashed
+# in production on Render's 512MB tier (2026-08-19). 350MB leaves headroom
+# for the Python/uvicorn process's own footprint within that same 512MB
+# ceiling; deliberately not the full 512MB.
+_CURA_ENGINE_MEMORY_LIMIT_BYTES = 350 * 1024 * 1024
+
+
+def _limit_child_memory() -> None:
+    """preexec_fn target: runs in the forked child, before exec, POSIX-only."""
+    try:
+        resource.setrlimit(
+            resource.RLIMIT_AS,
+            (_CURA_ENGINE_MEMORY_LIMIT_BYTES, _CURA_ENGINE_MEMORY_LIMIT_BYTES),
+        )
+    except Exception:
+        # Never let a memory-limit failure block the actual slice -- this is
+        # a best-effort safety net, not a correctness requirement.
+        pass
 
 
 def _rotation_matrix_3x3(rx_deg: float, ry_deg: float, rz_deg: float) -> list[list[float]]:
@@ -70,10 +82,23 @@ def _rotation_matrix_3x3(rx_deg: float, ry_deg: float, rz_deg: float) -> list[li
     return matmul(matmul(rz_m, ry_m), rx_m)
 
 
-def _rotate_stl(stl_path: str, rx_deg: float, ry_deg: float, rz_deg: float) -> str:
+def _rotate_stl(
+    stl_path: str,
+    rx_deg: float,
+    ry_deg: float,
+    rz_deg: float,
+    mesh: Optional[Any] = None,
+) -> str:
     """
     Physically rotates the mesh's vertices and writes a new temp STL file,
     returning its path. The caller is responsible for cleaning it up.
+
+    Pass `mesh` (an already-loaded trimesh.Trimesh, e.g. from
+    geometry.py's load_mesh()) to reuse it instead of re-parsing `stl_path`
+    from disk a second time in the same request — the mesh is copied before
+    any transform is applied, so the caller's own mesh object is never
+    mutated. Falls back to loading `stl_path` itself when no mesh is given
+    (kept for callers/tests that only have a path).
 
     Root cause (2026-08-04): CuraEngine's own `mesh_rotation_matrix` CLI
     setting (fdmprinter.def.json's "command_line_settings" category,
@@ -118,26 +143,40 @@ def _rotate_stl(stl_path: str, rx_deg: float, ry_deg: float, rz_deg: float) -> s
     different axis, unguarded by the Z-only translation. Re-grounding all
     three axes is the general form of the same fix, not a new one.
     """
-    import trimesh
-    mesh = trimesh.load(stl_path)
+    if mesh is not None:
+        working_mesh = mesh.copy()
+    else:
+        import trimesh
+        working_mesh = trimesh.load(stl_path)
+
     matrix_3x3 = _rotation_matrix_3x3(rx_deg, ry_deg, rz_deg)
     transform_4x4 = [row + [0] for row in matrix_3x3] + [[0, 0, 0, 1]]
-    mesh.apply_transform(transform_4x4)
-    mesh.apply_translation(-mesh.bounds[0])
+    working_mesh.apply_transform(transform_4x4)
+    working_mesh.apply_translation(-working_mesh.bounds[0])
 
-    fd, rotated_path = tempfile.mkstemp(suffix='.stl')
+    fd, rotated_path = tempfile.mkstemp(suffix='.stl', prefix='slicer_rotated_')
     os.close(fd)
-    mesh.export(rotated_path)
+    working_mesh.export(rotated_path)
     return rotated_path
 
 
-def slice_object(stl_path: str, config: dict[str, Any]) -> dict[str, Any]:
+def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = None) -> dict[str, Any]:
     """
     Slices an STL file using CuraEngine via deterministic CLI command generation.
     Returns the path to the generated G-code file and the raw engine log output.
     The caller is responsible for cleaning up the G-code file after use.
+
+    This call is synchronous and blocking (real subprocess.run against
+    CuraEngine) — callers on the FastAPI request path should offload it via
+    asyncio.to_thread/run_in_threadpool so the event loop (and /health)
+    stays responsive for the full slice duration. See main.py.
+
+    `mesh` (an already-loaded trimesh.Trimesh) is passed through to
+    _rotate_stl() when a rotation is requested, so it doesn't need to
+    re-parse `stl_path` from disk a second time — see load_mesh() in
+    geometry.py, which the caller uses to load it once.
     """
-    fd, gcode_path = tempfile.mkstemp(suffix=".gcode")
+    fd, gcode_path = tempfile.mkstemp(suffix=".gcode", prefix="slicer_gcode_")
     os.close(fd)
 
     printer_id = config.get('printerId', 'julia_200')
@@ -165,7 +204,7 @@ def slice_object(stl_path: str, config: dict[str, Any]) -> dict[str, Any]:
     rotation_z = float(config.get('rotationZDeg') or config.get('rotationZ') or 0.0)
     rotated_stl_path = None
     if rotation_x or rotation_y or rotation_z:
-        rotated_stl_path = _rotate_stl(stl_path, rotation_x, rotation_y, rotation_z)
+        rotated_stl_path = _rotate_stl(stl_path, rotation_x, rotation_y, rotation_z, mesh=mesh)
     effective_stl_path = rotated_stl_path or stl_path
 
     try:
@@ -202,7 +241,17 @@ def slice_object(stl_path: str, config: dict[str, Any]) -> dict[str, Any]:
         # (ruling out OOM) -- a hung subprocess, not a crash, explains
         # both the silence and the eventual forced restart.
         try:
-            result = subprocess.run(generated.args, capture_output=True, text=True, timeout=180)
+            result = subprocess.run(
+                generated.args,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                # POSIX-only address-space cap on the CuraEngine child (see
+                # _limit_child_memory's docstring) -- silently omitted on
+                # Windows dev machines where the `resource` module doesn't
+                # exist, since preexec_fn itself isn't supported there either.
+                preexec_fn=_limit_child_memory if _HAS_RESOURCE_MODULE else None,
+            )
         except subprocess.TimeoutExpired:
             if os.path.exists(gcode_path):
                 os.remove(gcode_path)

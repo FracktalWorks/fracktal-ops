@@ -18,6 +18,8 @@ import smtplib
 from email.message import EmailMessage
 from email.utils import formataddr
 
+from starlette.concurrency import run_in_threadpool
+
 logger = logging.getLogger("uvicorn")
 
 
@@ -64,3 +66,20 @@ def send_email(*, to: str, subject: str, body: str, attachments: list[tuple[str,
     except Exception as e:
         logger.error(f"Failed to send email to {to}: {e}")
         raise
+
+
+async def send_email_async(
+    *, to: str, subject: str, body: str, attachments: list[tuple[str, bytes, str]] | None = None
+) -> bool:
+    """
+    Async-safe wrapper for send_email() — every real call site is an async
+    FastAPI route handler, and smtplib is fully synchronous (blocking DNS
+    + TCP + TLS handshake + the send itself, no native asyncio SMTP client
+    in the stdlib). Calling send_email() directly with no await/offload
+    would block this single-process event loop for the full SMTP round
+    trip on every other in-flight request whenever the SMTP server is
+    slow or unreachable. Routes through Starlette's threadpool instead.
+    Prefer this over the sync send_email() from any async context; the
+    sync version stays available for non-async callers (scripts, tests).
+    """
+    return await run_in_threadpool(send_email, to=to, subject=subject, body=body, attachments=attachments)

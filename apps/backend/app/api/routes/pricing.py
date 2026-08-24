@@ -1,7 +1,9 @@
 import asyncio
+import logging
 import os
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.api.core.supabase import supabase
@@ -9,6 +11,9 @@ from app.services.pricing_engine import calculate_price
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
+from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
+from app.api.core.request_context import outbound_request_id_header
+from app.services.resolve import resolve_by_id_or_label
 from prisma.enums import ProcessFamily
 from prisma.types import QuoteLineItemCreateInput
 from typing import Any, Optional, cast
@@ -16,6 +21,7 @@ from app.api.routes.auth import get_current_user_optional
 
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn")
 
 # ── Pydantic Models ────────────────────────────────────────────────────────
 
@@ -192,7 +198,13 @@ async def calculate_price_endpoint(
     filename = uploaded_file.fileUrl.split("/")[-1]
     if supabase:
         try:
-            res = supabase.storage.from_("models").download(filename)
+            # supabase-py's storage client is synchronous (no native async
+            # client) -- calling it directly with no await/threadpool
+            # offload blocks the whole single-process event loop for the
+            # full network transfer of up to a 50MB file, on the single
+            # most latency-sensitive customer-facing endpoint. Offload to
+            # Starlette's threadpool instead.
+            res = await run_in_threadpool(supabase.storage.from_("models").download, filename)
             content = res
         except Exception as e:
             raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to download file: {e}")
@@ -216,10 +228,7 @@ async def calculate_price_endpoint(
     process_ref = request.config.processId
     if process_ref:
         processes = await db.process.find_many(where={"isActive": True})
-        proc_match = next(
-            (p for p in processes if p.id == process_ref or p.name.lower() == process_ref.lower()),
-            None,
-        )
+        proc_match = resolve_by_id_or_label(processes, process_ref, label_attr="name")
         if proc_match is None:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
@@ -250,10 +259,7 @@ async def calculate_price_endpoint(
     # we fetch all active materials and do the match in Python, matching the old logic.
     materials = await db.material.find_many(where={"isActive": True})
 
-    match = next(
-        (m for m in materials if m.name.lower() == material_id.lower() or m.id == material_id),
-        None,
-    )
+    match = resolve_by_id_or_label(materials, material_id, label_attr="name")
     # An unmatched materialId used to silently fall back to materials[0] —
     # whatever the DB happened to return first — so a stale/typo'd/deleted
     # material id quoted using a COMPLETELY DIFFERENT material's rate/density/
@@ -293,10 +299,7 @@ async def calculate_price_endpoint(
     machine_id = request.config.machineId
     if machine_id:
         machines = await db.machine.find_many(where={"isAvailable": True})
-        machine_match = next(
-            (m for m in machines if m.id == machine_id or m.name.lower() == machine_id.lower()),
-            None,
-        )
+        machine_match = resolve_by_id_or_label(machines, machine_id, label_attr="name")
         if machine_match is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown machine '{machine_id}'.")
         if machine_match.family != effective_family:
@@ -362,6 +365,14 @@ async def calculate_price_endpoint(
                     process_family=effective_family,
                     material_print_temp_c=match.printTemperatureC if match else None,
                 )
+                # A "nothing fits" 400 is customer-facing, but production
+                # (whoever's on call) needs a traceable log line too --
+                # this was previously silent server-side, indistinguishable
+                # in the logs from any other 400.
+                logger.warning(
+                    f"No machine fit for uploadedFileId={file_id} bbox={upload_bbox} "
+                    f"family={effective_family} material={match.name if match else None}: {reason}"
+                )
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
         # else: bbox genuinely unknown (upload-time analysis incomplete) —
         # a data-quality gap, not a "doesn't fit" fact, so this falls back
@@ -386,10 +397,7 @@ async def calculate_price_endpoint(
     precision_ref = request.config.precisionId
     if precision_ref:
         precisions = await db.precisionoption.find_many(where={"isActive": True})
-        prec_match = next(
-            (p for p in precisions if p.id == precision_ref or p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
-            None,
-        )
+        prec_match = resolve_by_id_or_label(precisions, precision_ref, label_attr="label", allow_substring=True)
         if prec_match:
             resolved_precision = {
                 "id": prec_match.id,
@@ -409,9 +417,8 @@ async def calculate_price_endpoint(
             param_sets = await db.parameterset.find_many(
                 where={"processId": str(resolved_process["id"]), "isActive": True}
             )
-            ps_match = next(
-                (p for p in param_sets if p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
-                None,
+            ps_match = resolve_by_id_or_label(
+                param_sets, precision_ref, label_attr="label", match_id=False, allow_substring=True
             )
             if ps_match:
                 resolved_precision = {
@@ -500,6 +507,18 @@ async def calculate_price_endpoint(
     )
 
     async def _run_slicer() -> dict:
+        # Circuit breaker: after repeated consecutive slicer-service
+        # failures, fail fast with a clear 503 instead of making this
+        # (the single most latency-sensitive customer-facing endpoint)
+        # wait out the full 300s timeout on a service that's already known
+        # to be down. Shared breaker instance with upload.py/slicer.py's
+        # own slicer-service calls -- one outage should trip it for all
+        # callers, not just whichever one happened to notice first.
+        try:
+            SLICER_SERVICE_BREAKER.before_call()
+        except CircuitOpenError as e:
+            logger.error(f"Slicer call for {uploaded_file.originalName} skipped — {e}")
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e))
         try:
             async with httpx.AsyncClient() as client:
                 files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
@@ -524,7 +543,10 @@ async def calculate_price_endpoint(
                     "rotationZDeg": str(request.config.rotationZDeg),
                     "supportEnabled": "true" if request.config.supportEnabled else "false"
                 }
-                slicer_response = await client.post(analyze_url, files=files_data, data=slicer_data, timeout=300.0)
+                slicer_response = await client.post(
+                    analyze_url, files=files_data, data=slicer_data, timeout=300.0,
+                    headers=outbound_request_id_header(),
+                )
                 if slicer_response.status_code != 200:
                     # A real slicer-service error is JSON with a "detail" field.
                     # A platform-level failure (Render's own 502 proxy page
@@ -533,17 +555,27 @@ async def calculate_price_endpoint(
                     # wall of raw HTML + base64 font data into the
                     # customer-facing UI as the error message. Found live
                     # 2026-08-19 during a real slicer-service restart.
+                    if slicer_response.status_code >= 500:
+                        # 5xx means slicer-service itself is unhealthy --
+                        # counts toward the breaker. A 4xx means it's up
+                        # and rejecting this specific request.
+                        SLICER_SERVICE_BREAKER.record_failure()
                     try:
                         detail = slicer_response.json().get("detail") or slicer_response.text
                     except ValueError:
                         detail = f"Slicer service is temporarily unavailable (HTTP {slicer_response.status_code}). Please try again in a moment."
+                    logger.error(
+                        f"Slicer failed for {uploaded_file.originalName} "
+                        f"(HTTP {slicer_response.status_code}): {detail}"
+                    )
                     raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {detail}")
+                SLICER_SERVICE_BREAKER.record_success()
                 return slicer_response.json()
         except HTTPException:
             raise
         except Exception as e:
-            import traceback
-            traceback.print_exc()
+            SLICER_SERVICE_BREAKER.record_failure()
+            logger.exception(f"Slicer service error for {uploaded_file.originalName}: {e}")
             raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {repr(e)}")
 
     async def _run_dfm() -> "tuple[Optional[dict], Optional[str]]":
@@ -556,6 +588,7 @@ async def calculate_price_endpoint(
             )
             return result, None
         except Exception as e:
+            logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
             return None, str(e)
 
     slicer_result, (dfm_result, dfm_error) = await asyncio.gather(_run_slicer(), _run_dfm())

@@ -1,11 +1,25 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, lazy, Suspense } from 'react';
 import {
   UploadCloud, Loader2, CheckCircle2, AlertTriangle, XCircle,
   RotateCcw, Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { ModelViewer, type ModelMarker, type FaceHighlight, MARKER_KIND_COLORS, MARKER_KIND_LABELS } from '@/components/quote/ModelViewer';
+// ModelMarker/FaceHighlight/MARKER_KIND_COLORS/MARKER_KIND_LABELS are read
+// from modelViewerTypes.ts (no three.js dependency) rather than
+// ModelViewer.tsx itself, since these are used at module scope below —
+// importing them from ModelViewer.tsx would force that whole module to be
+// resolved eagerly regardless of the lazy() call just below.
+import type { ModelMarker, FaceHighlight } from '@/components/quote/modelViewerTypes';
+import { MARKER_KIND_COLORS, MARKER_KIND_LABELS } from '@/components/quote/modelViewerTypes';
 import { analyzeDfm, type DFMReport, type Verdict } from '@/lib/dfmCheckerApi';
+
+// This is the public, unauthenticated /dfm-check tool — ModelViewer pulls in
+// three.js/@react-three/fiber/@react-three/drei, so it's lazy-loaded
+// (deferred until a file is actually picked, see the `{file && (...)}`
+// block below) instead of shipping in this route's initial chunk.
+const ModelViewer = lazy(() =>
+  import('@/components/quote/ModelViewer').then((m) => ({ default: m.ModelViewer }))
+);
 
 const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> = {
   pass: { icon: CheckCircle2, color: 'text-success', bg: 'bg-success/10' },
@@ -337,14 +351,22 @@ export default function DfmCheckPage() {
         {file && (
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="card-industrial overflow-hidden h-[400px]">
-              <ModelViewer
-                fileUrl={fileUrl || undefined}
-                fileName={file.name}
-                className="w-full h-full"
-                rotationDeg={showRecommendedPose ? recommendedRotationDeg : undefined}
-                markers={markers}
-                highlights={highlights}
-              />
+              <Suspense
+                fallback={
+                  <div className="flex h-full w-full items-center justify-center">
+                    <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                  </div>
+                }
+              >
+                <ModelViewer
+                  fileUrl={fileUrl || undefined}
+                  fileName={file.name}
+                  className="w-full h-full"
+                  rotationDeg={showRecommendedPose ? recommendedRotationDeg : undefined}
+                  markers={markers}
+                  highlights={highlights}
+                />
+              </Suspense>
             </div>
 
             <div className="space-y-4">

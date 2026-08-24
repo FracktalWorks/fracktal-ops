@@ -1,44 +1,45 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
 import { useAdminStore } from './adminStore';
 import { calculatePrice } from '@/lib/api';
 import { GST_RATE } from '@/lib/money';
 import type {
   InternalQuote,
   InternalQuoteItem,
-  InternalQuoteStatus,
   InternalJobItemConfig,
   InternalPricing,
   SlicerOutput,
   CustomLineItem,
   QuoteRevision,
   CustomerAssignment,
-  InternalOrder,
 } from '@/types/internal';
 import type { AnalyzedFile } from '@/types/customer';
 
 // ===========================================
 // INTERNAL QUOTE STORE
 // ===========================================
+//
+// Was previously zustand's `persist` middleware backing two extra arrays,
+// `internalQuotes`/`internalOrders`, that every action kept in sync
+// alongside `currentInternalQuote` and wrote unbounded to localStorage on
+// every createQuote()/item update. Confirmed dead 2026-08-24: grepped for
+// real readers of either field (and of the loadQuote/deleteQuote/
+// convertToOrder/updateOrderStatus actions that only existed to operate on
+// them) across the whole frontend — zero, both list pages moved to
+// useInternalData.ts's react-query hooks in an earlier pass. Removed
+// entirely rather than capped, since nothing reads them at all; only
+// `currentInternalQuote` (which was never persisted in the first place —
+// the old persist() config's partialize excluded it) is live state.
 
 interface InternalQuoteState {
-  // All quotes
-  internalQuotes: InternalQuote[];
-  
   // Current quote being edited
   currentInternalQuote: InternalQuote | null;
-  
-  // Orders
-  internalOrders: InternalOrder[];
 }
 
 interface InternalQuoteActions {
   // Quote CRUD
   createQuote: (customer?: CustomerAssignment) => InternalQuote;
-  loadQuote: (quoteId: string) => void;
   updateQuote: (updates: Partial<InternalQuote>) => void;
-  deleteQuote: (quoteId: string) => void;
-  
+
   // Quote items
   addItemsToQuote: (files: AnalyzedFile[]) => void;
   removeItemFromQuote: (itemId: string) => void;
@@ -49,28 +50,24 @@ interface InternalQuoteActions {
   setItemAnalysis: (itemId: string, slicerOutput: SlicerOutput, pricing: InternalPricing) => void;
   updateItemPricing: (itemId: string, pricing: InternalPricing) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
-  
+
   // Custom line items
   addCustomLineItem: (item: Omit<CustomLineItem, 'id'>) => void;
   removeCustomLineItem: (itemId: string) => void;
   updateCustomLineItem: (itemId: string, updates: Partial<CustomLineItem>) => void;
-  
+
   // Pricing controls
   setDiscount: (percent: number, reason?: string) => void;
   recalculateTotals: () => void;
-  
+
   // Quote actions
   saveQuoteDraft: () => void;
   submitForReview: () => void;
   approveQuote: (approvedBy: string) => void;
   sendToCustomer: () => void;
-  
+
   // Revisions
   createRevision: (changes: string) => void;
-  
-  // Orders
-  convertToOrder: (quoteId: string) => InternalOrder | null;
-  updateOrderStatus: (orderId: string, status: InternalOrder['status']) => void;
 }
 
 // Generate quote number
@@ -87,10 +84,10 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   const volumeCm3 = file.volumeMm3 / 1000;
   const infillVolume = volumeCm3 * (config.infillPercent / 100) * 0.8;
   const shellVolume = volumeCm3 * 0.15;
-  const supportVolume = file.slicer?.supportVolumeMm3 !== undefined 
-    ? (file.slicer.supportVolumeMm3 / 1000) 
+  const supportVolume = file.slicer?.supportVolumeMm3 !== undefined
+    ? (file.slicer.supportVolumeMm3 / 1000)
     : (config.supportType !== 'none' ? volumeCm3 * 0.1 : 0);
-  
+
   const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
   const density = material?.density ?? 1.24;
 
@@ -159,577 +156,455 @@ const calculateRealInternalPricing = async (
 };
 
 export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteActions>()(
-  persist(
-    (set, get) => ({
-      // Initial state
-      internalQuotes: [],
-      currentInternalQuote: null,
-      internalOrders: [],
+  (set, get) => ({
+    // Initial state
+    currentInternalQuote: null,
 
-      // Quote CRUD
-      createQuote: (customer) => {
-        const newQuote: InternalQuote = {
-          id: crypto.randomUUID(),
-          quoteNumber: generateQuoteNumber(),
-          status: 'draft',
-          customer: {
-            existingCustomerId: customer?.existingCustomerId ?? '',
-            name: customer?.name ?? '',
-            email: customer?.email ?? '',
-            company: customer?.company ?? '',
-            phone: customer?.phone ?? '',
-          },
-          items: [],
-          customLineItems: [],
-          subtotal: 0,
-          discount: 0,
-          discountPercent: 0,
-          tax: 0,
-          total: 0,
-          margin: 0,
-          marginPercent: 0,
-          createdBy: 'Current User',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-          validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days
-          revisions: [],
+    // Quote CRUD
+    createQuote: (customer) => {
+      const newQuote: InternalQuote = {
+        id: crypto.randomUUID(),
+        quoteNumber: generateQuoteNumber(),
+        status: 'draft',
+        customer: {
+          existingCustomerId: customer?.existingCustomerId ?? '',
+          name: customer?.name ?? '',
+          email: customer?.email ?? '',
+          company: customer?.company ?? '',
+          phone: customer?.phone ?? '',
+        },
+        items: [],
+        customLineItems: [],
+        subtotal: 0,
+        discount: 0,
+        discountPercent: 0,
+        tax: 0,
+        total: 0,
+        margin: 0,
+        marginPercent: 0,
+        createdBy: 'Current User',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days
+        revisions: [],
+      };
+
+      set({ currentInternalQuote: newQuote });
+
+      return newQuote;
+    },
+
+    updateQuote: (updates) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const updated = {
+        ...currentInternalQuote,
+        ...updates,
+        updatedAt: new Date(),
+      };
+
+      set({ currentInternalQuote: updated });
+    },
+
+    // Quote items
+    addItemsToQuote: (files) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const newItems: InternalQuoteItem[] = files.map((file) => {
+        const config: InternalJobItemConfig = {
+          materialId: 'PLA',
+          color: 'White',
+          infillPercent: 20,
+          precisionId: '2',
+          quantity: 1,
+          supportType: 'normal',
+          supportDensity: 15,
         };
-        
-        set((state) => ({
-          internalQuotes: [...state.internalQuotes, newQuote],
-          currentInternalQuote: newQuote,
-        }));
-        
-        return newQuote;
-      },
 
-      loadQuote: (quoteId) => {
-        const quote = get().internalQuotes.find((q) => q.id === quoteId);
-        if (quote) {
-          set({ currentInternalQuote: quote });
-        }
-      },
+        const slicerOutput = generateMockSlicerOutput(file, config);
 
-      updateQuote: (updates) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const updated = {
-          ...currentInternalQuote,
-          ...updates,
-          updatedAt: new Date(),
+        return {
+          id: file.id || crypto.randomUUID(),
+          file,
+          config,
+          pricing: ZERO_PRICING,
+          slicerOutput,
+          addedAt: new Date(),
         };
-        
-        set((state) => ({
-          currentInternalQuote: updated,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updated.id ? updated : q
-          ),
-        }));
-      },
+      });
 
-      deleteQuote: (quoteId) => {
-        set((state) => ({
-          internalQuotes: state.internalQuotes.filter((q) => q.id !== quoteId),
-          currentInternalQuote:
-            state.currentInternalQuote?.id === quoteId
-              ? null
-              : state.currentInternalQuote,
-        }));
-      },
+      const updatedQuote = {
+        ...currentInternalQuote,
+        items: [...currentInternalQuote.items, ...newItems],
+        updatedAt: new Date(),
+      };
 
-      // Quote items
-      addItemsToQuote: (files) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const newItems: InternalQuoteItem[] = files.map((file) => {
-          const config: InternalJobItemConfig = {
-            materialId: 'PLA',
-            color: 'White',
-            infillPercent: 20,
-            precisionId: '2',
-            quantity: 1,
-            supportType: 'normal',
-            supportDensity: 15,
-          };
-          
-          const slicerOutput = generateMockSlicerOutput(file, config);
+      set({ currentInternalQuote: updatedQuote });
 
+      // Recalculate totals
+      get().recalculateTotals();
+
+      // Fetch the real price for each new item asynchronously (fire-and-forget —
+      // the reactive store update is what the UI actually watches).
+      newItems.forEach((item) => {
+        get().calculateItemPricing(item.id);
+      });
+    },
+
+    updateItemFile: (itemId, fileUpdate) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const updatedItems = currentInternalQuote.items.map((item) => {
+        if (item.id === itemId) {
           return {
-            id: file.id || crypto.randomUUID(),
-            file,
-            config,
-            pricing: ZERO_PRICING,
-            slicerOutput,
-            addedAt: new Date(),
+            ...item,
+            file: { ...item.file, ...fileUpdate }
           };
-        });
-
-        const updatedQuote = {
-          ...currentInternalQuote,
-          items: [...currentInternalQuote.items, ...newItems],
-          updatedAt: new Date(),
-        };
-
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
-
-        // Recalculate totals
-        get().recalculateTotals();
-
-        // Fetch the real price for each new item asynchronously (fire-and-forget —
-        // the reactive store update is what the UI actually watches).
-        newItems.forEach((item) => {
-          get().calculateItemPricing(item.id);
-        });
-      },
-
-      updateItemFile: (itemId, fileUpdate) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const updatedItems = currentInternalQuote.items.map((item) => {
-          if (item.id === itemId) {
-            return {
-              ...item,
-              file: { ...item.file, ...fileUpdate }
-            };
-          }
-          return item;
-        });
-        
-        get().updateQuote({ items: updatedItems });
-        // After updating the file (which likely has new geometry), recalculate pricing
-        get().calculateItemPricing(itemId);
-      },
-
-      updateItemSlicerOutput: async (itemId, slicerOutput) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-
-        const item = currentInternalQuote.items.find((i) => i.id === itemId);
-        if (!item) return;
-
-        let pricing: InternalPricing;
-        try {
-          pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
-        } catch (err) {
-          console.error(`Failed to price "${item.file.name}":`, err);
-          // Keep the slicerOutput update even if pricing failed — don't lose the real analysis.
-          pricing = item.pricing;
         }
+        return item;
+      });
 
-        const latest = get().currentInternalQuote;
-        if (!latest) return;
+      get().updateQuote({ items: updatedItems });
+      // After updating the file (which likely has new geometry), recalculate pricing
+      get().calculateItemPricing(itemId);
+    },
 
-        const updatedQuote = {
-          ...latest,
-          items: latest.items.map((i) =>
-            i.id === itemId ? { ...i, slicerOutput, pricing } : i
-          ),
-          updatedAt: new Date(),
-        };
+    updateItemSlicerOutput: async (itemId, slicerOutput) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
 
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
+      const item = currentInternalQuote.items.find((i) => i.id === itemId);
+      if (!item) return;
 
-        get().recalculateTotals();
-      },
+      let pricing: InternalPricing;
+      try {
+        pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
+      } catch (err) {
+        console.error(`Failed to price "${item.file.name}":`, err);
+        // Keep the slicerOutput update even if pricing failed — don't lose the real analysis.
+        pricing = item.pricing;
+      }
 
-      removeItemFromQuote: (itemId) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const updatedQuote = {
-          ...currentInternalQuote,
-          items: currentInternalQuote.items.filter((i) => i.id !== itemId),
-          updatedAt: new Date(),
-        };
-        
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
-        
-        get().recalculateTotals();
-      },
+      const latest = get().currentInternalQuote;
+      if (!latest) return;
 
-      updateItemConfig: (itemId, config) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const updatedQuote = {
-          ...currentInternalQuote,
-          items: currentInternalQuote.items.map((item) =>
-            item.id === itemId
-              ? { ...item, config: { ...item.config, ...config } }
-              : item
-          ),
-          updatedAt: new Date(),
-        };
-        
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
-      },
+      const updatedQuote = {
+        ...latest,
+        items: latest.items.map((i) =>
+          i.id === itemId ? { ...i, slicerOutput, pricing } : i
+        ),
+        updatedAt: new Date(),
+      };
 
-      calculateItemPricing: async (itemId) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
+      set({ currentInternalQuote: updatedQuote });
 
-        const item = currentInternalQuote.items.find((i) => i.id === itemId);
-        if (!item) return;
+      get().recalculateTotals();
+    },
 
-        const slicerOutput = item.slicerOutput || generateMockSlicerOutput(item.file, item.config);
+    removeItemFromQuote: (itemId) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
 
-        let pricing: InternalPricing;
-        try {
-          pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
-        } catch (err) {
-          console.error(`Failed to price "${item.file.name}":`, err);
-          return;
-        }
+      const updatedQuote = {
+        ...currentInternalQuote,
+        items: currentInternalQuote.items.filter((i) => i.id !== itemId),
+        updatedAt: new Date(),
+      };
 
-        const latest = get().currentInternalQuote;
-        if (!latest) return;
+      set({ currentInternalQuote: updatedQuote });
 
-        const updatedQuote = {
-          ...latest,
-          items: latest.items.map((i) =>
-            i.id === itemId ? { ...i, slicerOutput, pricing } : i
-          ),
-          updatedAt: new Date(),
-        };
+      get().recalculateTotals();
+    },
 
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
+    updateItemConfig: (itemId, config) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
 
-        get().recalculateTotals();
-      },
+      const updatedQuote = {
+        ...currentInternalQuote,
+        items: currentInternalQuote.items.map((item) =>
+          item.id === itemId
+            ? { ...item, config: { ...item.config, ...config } }
+            : item
+        ),
+        updatedAt: new Date(),
+      };
 
-      // Sets slicerOutput + pricing directly from data the caller already
-      // has (e.g. an Order/Project item's linked QuoteLineItem, which
-      // persists the real slicerJson + cost breakdown from the customer's
-      // own /pricing/calculate call) -- no network call, unlike
-      // calculateItemPricing/updateItemSlicerOutput, which both re-run the
-      // pricing engine (and calculateItemPricing falls back to a MOCK
-      // slicerOutput -- generateMockSlicerOutput's rough pre-slice
-      // estimate, not real physics -- whenever slicerOutput isn't already
-      // set, which produced ~0g mass on real orders). The customer was
-      // already charged a real, server-computed price; re-deriving it here
-      // is redundant at best and wrong at worst if inputs drift.
-      setItemAnalysis: (itemId, slicerOutput, pricing) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
+      set({ currentInternalQuote: updatedQuote });
+    },
 
-        const updatedQuote = {
-          ...currentInternalQuote,
-          items: currentInternalQuote.items.map((i) =>
-            i.id === itemId ? { ...i, slicerOutput, pricing } : i
-          ),
-          updatedAt: new Date(),
-        };
+    calculateItemPricing: async (itemId) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
 
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
+      const item = currentInternalQuote.items.find((i) => i.id === itemId);
+      if (!item) return;
 
-        get().recalculateTotals();
-      },
+      const slicerOutput = item.slicerOutput || generateMockSlicerOutput(item.file, item.config);
 
-      updateItemPricing: (itemId, pricing) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const updatedQuote = {
-          ...currentInternalQuote,
-          items: currentInternalQuote.items.map((i) =>
-            i.id === itemId ? { ...i, pricing } : i
-          ),
-          updatedAt: new Date(),
-        };
-        
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
-        
-        get().recalculateTotals();
-      },
+      let pricing: InternalPricing;
+      try {
+        pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
+      } catch (err) {
+        console.error(`Failed to price "${item.file.name}":`, err);
+        return;
+      }
 
-      overrideItemPrice: (itemId, price) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const updatedQuote = {
-          ...currentInternalQuote,
-          items: currentInternalQuote.items.map((item) =>
-            item.id === itemId
-              ? {
-                  ...item,
-                  pricing: {
-                    ...item.pricing,
-                    overridePrice: price,
-                    finalPrice: price,
-                  },
-                }
-              : item
-          ),
-          updatedAt: new Date(),
-        };
-        
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
-        
-        get().recalculateTotals();
-      },
+      const latest = get().currentInternalQuote;
+      if (!latest) return;
 
-      // Custom line items
-      addCustomLineItem: (item) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const newItem: CustomLineItem = {
-          ...item,
-          id: crypto.randomUUID(),
-        };
-        
-        const updatedQuote = {
-          ...currentInternalQuote,
-          customLineItems: [...currentInternalQuote.customLineItems, newItem],
-          updatedAt: new Date(),
-        };
-        
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
-        
-        get().recalculateTotals();
-      },
+      const updatedQuote = {
+        ...latest,
+        items: latest.items.map((i) =>
+          i.id === itemId ? { ...i, slicerOutput, pricing } : i
+        ),
+        updatedAt: new Date(),
+      };
 
-      removeCustomLineItem: (itemId) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const updatedQuote = {
-          ...currentInternalQuote,
-          customLineItems: currentInternalQuote.customLineItems.filter(
-            (i) => i.id !== itemId
-          ),
-          updatedAt: new Date(),
-        };
-        
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
-        
-        get().recalculateTotals();
-      },
+      set({ currentInternalQuote: updatedQuote });
 
-      updateCustomLineItem: (itemId, updates) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const updatedQuote = {
-          ...currentInternalQuote,
-          customLineItems: currentInternalQuote.customLineItems.map((item) =>
-            item.id === itemId ? { ...item, ...updates } : item
-          ),
-          updatedAt: new Date(),
-        };
-        
-        set((state) => ({
-          currentInternalQuote: updatedQuote,
-          internalQuotes: state.internalQuotes.map((q) =>
-            q.id === updatedQuote.id ? updatedQuote : q
-          ),
-        }));
-        
-        get().recalculateTotals();
-      },
+      get().recalculateTotals();
+    },
 
-      // Pricing controls
-      setDiscount: (percent, reason) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        get().updateQuote({
-          discountPercent: percent,
-          discountReason: reason,
-        });
-        
-        get().recalculateTotals();
-      },
+    // Sets slicerOutput + pricing directly from data the caller already
+    // has (e.g. an Order/Project item's linked QuoteLineItem, which
+    // persists the real slicerJson + cost breakdown from the customer's
+    // own /pricing/calculate call) -- no network call, unlike
+    // calculateItemPricing/updateItemSlicerOutput, which both re-run the
+    // pricing engine (and calculateItemPricing falls back to a MOCK
+    // slicerOutput -- generateMockSlicerOutput's rough pre-slice
+    // estimate, not real physics -- whenever slicerOutput isn't already
+    // set, which produced ~0g mass on real orders). The customer was
+    // already charged a real, server-computed price; re-deriving it here
+    // is redundant at best and wrong at worst if inputs drift.
+    setItemAnalysis: (itemId, slicerOutput, pricing) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
 
-      recalculateTotals: () => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const itemsTotal = currentInternalQuote.items.reduce(
-          (sum, item) => sum + item.pricing.finalPrice,
-          0
-        );
-        const customTotal = currentInternalQuote.customLineItems.reduce(
-          (sum, item) => sum + item.totalPrice,
-          0
-        );
-        
-        const subtotal = itemsTotal + customTotal;
-        const discount = subtotal * (currentInternalQuote.discountPercent / 100);
-        const afterDiscount = subtotal - discount;
-        const tax = afterDiscount * GST_RATE;
-        const total = afterDiscount + tax;
-        
-        const totalMargin = currentInternalQuote.items.reduce(
-          (sum, item) => sum + item.pricing.margin_price,
-          0
-        );
-        const marginPercent = subtotal > 0 ? (totalMargin / subtotal) * 100 : 0;
-        
-        get().updateQuote({
-          subtotal,
-          discount,
-          tax,
-          total,
-          margin: totalMargin,
-          marginPercent,
-        });
-      },
+      const updatedQuote = {
+        ...currentInternalQuote,
+        items: currentInternalQuote.items.map((i) =>
+          i.id === itemId ? { ...i, slicerOutput, pricing } : i
+        ),
+        updatedAt: new Date(),
+      };
 
-      // Quote actions
-      saveQuoteDraft: () => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        get().updateQuote({ status: 'draft' });
-      },
+      set({ currentInternalQuote: updatedQuote });
 
-      submitForReview: () => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        get().createRevision('Submitted for review');
-        get().updateQuote({ status: 'pending_review' });
-      },
+      get().recalculateTotals();
+    },
 
-      approveQuote: (approvedBy) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        get().createRevision(`Approved by ${approvedBy}`);
-        get().updateQuote({
-          status: 'approved',
-          approvedAt: new Date(),
-          approvedBy,
-        });
-      },
+    updateItemPricing: (itemId, pricing) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
 
-      sendToCustomer: () => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        get().createRevision('Sent to customer');
-        get().updateQuote({
-          status: 'sent',
-          sentAt: new Date(),
-        });
-      },
+      const updatedQuote = {
+        ...currentInternalQuote,
+        items: currentInternalQuote.items.map((i) =>
+          i.id === itemId ? { ...i, pricing } : i
+        ),
+        updatedAt: new Date(),
+      };
 
-      // Revisions
-      createRevision: (changes) => {
-        const { currentInternalQuote } = get();
-        if (!currentInternalQuote) return;
-        
-        const revision: QuoteRevision = {
-          id: crypto.randomUUID(),
-          version: currentInternalQuote.revisions.length + 1,
-          changes,
-          createdBy: 'Current User',
-          createdAt: new Date(),
-          snapshot: {
-            items: [...currentInternalQuote.items],
-            customLineItems: [...currentInternalQuote.customLineItems],
-            subtotal: currentInternalQuote.subtotal,
-            discount: currentInternalQuote.discount,
-            total: currentInternalQuote.total,
-          },
-        };
-        
-        get().updateQuote({
-          revisions: [...currentInternalQuote.revisions, revision],
-        });
-      },
+      set({ currentInternalQuote: updatedQuote });
 
-      // Orders
-      convertToOrder: (quoteId) => {
-        const quote = get().internalQuotes.find((q) => q.id === quoteId);
-        if (!quote || quote.status !== 'accepted') return null;
-        
-        const order: InternalOrder = {
-          id: crypto.randomUUID(),
-          orderNumber: `FW-${Date.now().toString(36).toUpperCase()}`,
-          quoteId: quote.id,
-          customer: quote.customer,
-          items: quote.items,
-          status: 'pending',
-          total: quote.total,
-          placedAt: new Date(),
-        };
-        
-        set((state) => ({
-          internalOrders: [...state.internalOrders, order],
-        }));
-        
-        return order;
-      },
+      get().recalculateTotals();
+    },
 
-      updateOrderStatus: (orderId, status) => {
-        set((state) => ({
-          internalOrders: state.internalOrders.map((o) =>
-            o.id === orderId ? { ...o, status } : o
-          ),
-        }));
-      },
-    }),
-    {
-      name: 'fracktal-internal-store',
-      partialize: (state) => ({
-        internalQuotes: state.internalQuotes,
-        internalOrders: state.internalOrders,
-      }),
-    }
-  )
+    overrideItemPrice: (itemId, price) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const updatedQuote = {
+        ...currentInternalQuote,
+        items: currentInternalQuote.items.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                pricing: {
+                  ...item.pricing,
+                  overridePrice: price,
+                  finalPrice: price,
+                },
+              }
+            : item
+        ),
+        updatedAt: new Date(),
+      };
+
+      set({ currentInternalQuote: updatedQuote });
+
+      get().recalculateTotals();
+    },
+
+    // Custom line items
+    addCustomLineItem: (item) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const newItem: CustomLineItem = {
+        ...item,
+        id: crypto.randomUUID(),
+      };
+
+      const updatedQuote = {
+        ...currentInternalQuote,
+        customLineItems: [...currentInternalQuote.customLineItems, newItem],
+        updatedAt: new Date(),
+      };
+
+      set({ currentInternalQuote: updatedQuote });
+
+      get().recalculateTotals();
+    },
+
+    removeCustomLineItem: (itemId) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const updatedQuote = {
+        ...currentInternalQuote,
+        customLineItems: currentInternalQuote.customLineItems.filter(
+          (i) => i.id !== itemId
+        ),
+        updatedAt: new Date(),
+      };
+
+      set({ currentInternalQuote: updatedQuote });
+
+      get().recalculateTotals();
+    },
+
+    updateCustomLineItem: (itemId, updates) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const updatedQuote = {
+        ...currentInternalQuote,
+        customLineItems: currentInternalQuote.customLineItems.map((item) =>
+          item.id === itemId ? { ...item, ...updates } : item
+        ),
+        updatedAt: new Date(),
+      };
+
+      set({ currentInternalQuote: updatedQuote });
+
+      get().recalculateTotals();
+    },
+
+    // Pricing controls
+    setDiscount: (percent, reason) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      get().updateQuote({
+        discountPercent: percent,
+        discountReason: reason,
+      });
+
+      get().recalculateTotals();
+    },
+
+    recalculateTotals: () => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const itemsTotal = currentInternalQuote.items.reduce(
+        (sum, item) => sum + item.pricing.finalPrice,
+        0
+      );
+      const customTotal = currentInternalQuote.customLineItems.reduce(
+        (sum, item) => sum + item.totalPrice,
+        0
+      );
+
+      const subtotal = itemsTotal + customTotal;
+      const discount = subtotal * (currentInternalQuote.discountPercent / 100);
+      const afterDiscount = subtotal - discount;
+      const tax = afterDiscount * GST_RATE;
+      const total = afterDiscount + tax;
+
+      const totalMargin = currentInternalQuote.items.reduce(
+        (sum, item) => sum + item.pricing.margin_price,
+        0
+      );
+      const marginPercent = subtotal > 0 ? (totalMargin / subtotal) * 100 : 0;
+
+      get().updateQuote({
+        subtotal,
+        discount,
+        tax,
+        total,
+        margin: totalMargin,
+        marginPercent,
+      });
+    },
+
+    // Quote actions
+    saveQuoteDraft: () => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      get().updateQuote({ status: 'draft' });
+    },
+
+    submitForReview: () => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      get().createRevision('Submitted for review');
+      get().updateQuote({ status: 'pending_review' });
+    },
+
+    approveQuote: (approvedBy) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      get().createRevision(`Approved by ${approvedBy}`);
+      get().updateQuote({
+        status: 'approved',
+        approvedAt: new Date(),
+        approvedBy,
+      });
+    },
+
+    sendToCustomer: () => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      get().createRevision('Sent to customer');
+      get().updateQuote({
+        status: 'sent',
+        sentAt: new Date(),
+      });
+    },
+
+    // Revisions
+    createRevision: (changes) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const revision: QuoteRevision = {
+        id: crypto.randomUUID(),
+        version: currentInternalQuote.revisions.length + 1,
+        changes,
+        createdBy: 'Current User',
+        createdAt: new Date(),
+        snapshot: {
+          items: [...currentInternalQuote.items],
+          customLineItems: [...currentInternalQuote.customLineItems],
+          subtotal: currentInternalQuote.subtotal,
+          discount: currentInternalQuote.discount,
+          total: currentInternalQuote.total,
+        },
+      };
+
+      get().updateQuote({
+        revisions: [...currentInternalQuote.revisions, revision],
+      });
+    },
+  })
 );

@@ -3,10 +3,18 @@ import math
 import trimesh
 from pathlib import Path
 
+# M83 = relative extrusion mode. Matched as its own G-code word (not a
+# substring of some other Mxxx code) with an optional trailing comment.
+_RELATIVE_EXTRUSION_RE = re.compile(r'^M83(\s|;|$)', re.IGNORECASE)
 
-def analyze_geometry(stl_path: str) -> dict:
+
+def load_mesh(stl_path: str) -> "trimesh.Trimesh":
     """
-    Analyzes an STL mesh and returns geometric properties.
+    Loads and validates an STL mesh. Split out of analyze_geometry() so a
+    caller that needs the mesh object itself (e.g. main.py, which used to
+    hand slice_object() a bare file path and let _rotate_stl() load the
+    same file a second time from scratch) can load it once and reuse it —
+    see slicer.py's _rotate_stl() for the reuse side of this.
     """
     mesh = trimesh.load(stl_path, force='mesh')
 
@@ -19,7 +27,15 @@ def analyze_geometry(stl_path: str) -> dict:
             "The STL file has no valid geometry (empty or corrupted mesh) — "
             "re-export the STL and try again."
         )
+    return mesh
 
+
+def analyze_geometry_from_mesh(mesh: "trimesh.Trimesh") -> dict:
+    """
+    Same output as analyze_geometry(), but for a mesh that's already been
+    loaded (and validated) via load_mesh() — avoids a second trimesh.load()
+    of the same file.
+    """
     try:
         volume = float(mesh.volume)
     except Exception:
@@ -32,6 +48,14 @@ def analyze_geometry(stl_path: str) -> dict:
         "triangleCount": len(mesh.faces),
         "isManifold": bool(mesh.is_watertight) #
     }
+
+
+def analyze_geometry(stl_path: str) -> dict:
+    """
+    Analyzes an STL mesh and returns geometric properties.
+    """
+    mesh = load_mesh(stl_path)
+    return analyze_geometry_from_mesh(mesh)
 
 
 def parse_print_statistics(
@@ -185,6 +209,25 @@ def parse_print_statistics(
                         current_state = "SHELL"
                     else:
                         current_state = "SHELL"  # unrecognized type -> fold into wall bucket
+                elif _RELATIVE_EXTRUSION_RE.match(line):
+                    # All the E-axis math below (max_e tracking, "current_e >
+                    # max_e -> delta_e" deltas, G92 E resets) assumes absolute
+                    # extrusion mode (M82, CuraEngine's default) -- every E
+                    # value is a cumulative position, not a per-move amount.
+                    # In relative mode (M83) each E value already IS the
+                    # delta, so this parser would silently read most moves as
+                    # near-zero or negative extrusion (current_e > max_e
+                    # rarely holds once E keeps resetting toward 0 each line)
+                    # and undercount mass/time. No vendored Fracktal profile
+                    # sets M83 today, so this hasn't fired in production --
+                    # raising here instead of quietly computing wrong numbers
+                    # if that ever changes (e.g. a future profile or material
+                    # override introduces it).
+                    raise ValueError(
+                        "G-code uses M83 (relative extrusion mode), which this parser's "
+                        "absolute-E (M82) assumption does not support -- extrusion volume/mass "
+                        "would be computed incorrectly if this proceeded silently."
+                    )
                 elif line.startswith('G1 ') or line.startswith('G0 '):
                     parts = line.split()
                     new_x, new_y, new_z = pos_x, pos_y, pos_z

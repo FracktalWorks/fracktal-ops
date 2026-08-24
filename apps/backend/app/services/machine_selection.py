@@ -23,8 +23,11 @@ authoritative slice uses it directly instead of the machine's display
 name, which never matched a real .def.json id.
 """
 
+import logging
 from itertools import permutations
 from typing import Optional
+
+logger = logging.getLogger("uvicorn")
 
 # No machine in the seeded catalog states an explicit temperature ceiling
 # unless it's a special heated-chamber tier (Volterra 300 ALF, 450C — see
@@ -117,24 +120,37 @@ async def explain_no_fit(
     """
     machines = await db.machine.find_many(where={"isAvailable": True, "family": process_family})
     if not machines:
-        return f"No {process_family.upper()} machines are currently available."
+        reason = f"No {process_family.upper()} machines are currently available."
+        logger.warning(
+            f"explain_no_fit: {reason} (bbox={bounding_box}, material_print_temp_c={material_print_temp_c})"
+        )
+        return reason
 
     fits_size = [m for m in machines if _fits_any_orientation(bounding_box, [m.buildVolumeX, m.buildVolumeY, m.buildVolumeZ])]
     if not fits_size:
         largest = max(machines, key=lambda m: m.buildVolumeX * m.buildVolumeY * m.buildVolumeZ)
-        return (
+        reason = (
             f"This part doesn't fit in any orientation on our available {process_family.upper()} "
             f"machines. The largest build volume we have is {largest.name} "
             f"({largest.buildVolumeX:.0f} x {largest.buildVolumeY:.0f} x {largest.buildVolumeZ:.0f} mm)."
         )
+        logger.warning(f"explain_no_fit: {reason} (bbox={bounding_box}, candidates={[m.name for m in machines]})")
+        return reason
 
     if material_print_temp_c is not None:
         fits_temp = [m for m in fits_size if _is_temp_compatible(material_print_temp_c, m.maxNozzleTempC)]
         if not fits_temp:
-            return (
+            reason = (
                 f"This material requires a print temperature of {material_print_temp_c:.0f}°C, "
                 f"which exceeds every size-compatible machine's rated ceiling."
             )
+            logger.warning(
+                f"explain_no_fit: {reason} (bbox={bounding_box}, "
+                f"size-fitting candidates={[m.name for m in fits_size]})"
+            )
+            return reason
 
-    return "No available machine currently satisfies both this part's size and this material's requirements."
+    reason = "No available machine currently satisfies both this part's size and this material's requirements."
+    logger.warning(f"explain_no_fit: {reason} (bbox={bounding_box}, material_print_temp_c={material_print_temp_c})")
+    return reason
 

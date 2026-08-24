@@ -12,14 +12,41 @@ abuse of the public /dfm-check tool) would otherwise throttle real customer
 uploads the same way, and a shared secret can't safely live in frontend JS to
 exempt it there. Routing through apps/backend lets this reuse the same
 internal-key exemption upload.py already relies on.
+
+Investigated 2026-08-24 — "DFM called twice, does apps/dfm's own cache
+already solve it?": upload.py's analyze_dfm (preview, at upload time) and
+pricing.py's _run_dfm (the real, pricing-determining call) both send the
+same uploaded file's raw bytes here. Read apps/dfm/analysis_cache.py and
+main.py (read-only — that's a separate repo/submodule, not this one) to
+trace the cache key: it's `hash_file(data)`, the SHA-256 of the raw upload
+bytes ONLY — no threshold/autoOrient/materialKey component. The two real
+backend call sites differ in overhang/thin-wall thresholds (upload.py
+hardcodes 45deg/2mm; pricing.py resolves DB-configured DfmRule values,
+which can differ) and in `auto_orient` (True at upload, False at
+calculate) — NEITHER difference matters: apps/dfm's /analyze recomputes
+every threshold-dependent check (overhang, wall thickness, support risk,
+warping) fresh on every call regardless of cache hit/miss, using THAT
+call's own threshold args; only the expensive, threshold-independent work
+(mesh parse, mesh integrity, cavity, sharp corners, and auto-orient's
+candidate search) is reused from the cache. So as long as both calls land
+within the 15-minute TTL (analysis_cache.CACHE_TTL_SECONDS) — true for the
+real upload-then-configure customer flow — the second call already hits
+the cache with zero backend-side change needed. No fix applied here; this
+was a real "investigate before inventing a fix" case, and the audit's
+concern turned out to be unfounded.
 """
 
+import logging
 import os
 from typing import Optional
 
 import httpx
 
 from app.services.dfm_adapter import adapt_dfm_response_to_legacy_shape
+from app.services.circuit_breaker import DFM_SERVICE_BREAKER, CircuitOpenError
+from app.api.core.request_context import outbound_request_id_header
+
+logger = logging.getLogger("uvicorn")
 
 
 async def analyze_with_dfm_engine(
@@ -68,7 +95,21 @@ async def analyze_with_dfm_engine(
     }
     # Filter out None values
     data = {k: v for k, v in data.items() if v is not None}
-    headers = {"X-Internal-Key": os.environ.get("DFM_INTERNAL_KEY", "")}
+    headers = {
+        "X-Internal-Key": os.environ.get("DFM_INTERNAL_KEY", ""),
+        **outbound_request_id_header(),
+    }
+
+    # Circuit breaker: after repeated consecutive failures, fail fast
+    # instead of waiting out the full `timeout` on a service that's
+    # already known to be down — this already turned one real DFM-service
+    # outage into every in-flight backend request hanging for the full
+    # timeout instead of failing fast (see CLAUDE.md's DFM incident note).
+    try:
+        DFM_SERVICE_BREAKER.before_call()
+    except CircuitOpenError as e:
+        logger.error(f"DFM call for {filename} skipped — {e}")
+        raise RuntimeError(str(e))
 
     try:
         async with httpx.AsyncClient() as client:
@@ -76,6 +117,7 @@ async def analyze_with_dfm_engine(
                 f"{dfm_url}/analyze", files=files, data=data, headers=headers, timeout=timeout
             )
     except Exception as e:
+        DFM_SERVICE_BREAKER.record_failure()
         raise RuntimeError(f"DFM service unreachable: {e}")
 
     if response.status_code != 200:
@@ -85,10 +127,17 @@ async def analyze_with_dfm_engine(
         # passed straight through as the exception message. Same class of
         # bug fixed the same day in pricing.py/slicer.py's slicer-service
         # error handling.
+        if response.status_code >= 500:
+            # A 5xx (including a proxy's own restart page) means the
+            # service itself is unhealthy -- counts toward the breaker.
+            # A 4xx means the service is up and rejecting THIS request
+            # (bad input), which isn't evidence the service is down.
+            DFM_SERVICE_BREAKER.record_failure()
         try:
             detail = response.json().get("detail") or response.text
         except ValueError:
             detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
         raise RuntimeError(f"DFM service returned {response.status_code}: {detail}")
 
+    DFM_SERVICE_BREAKER.record_success()
     return adapt_dfm_response_to_legacy_shape(response.json())

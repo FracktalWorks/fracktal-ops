@@ -38,15 +38,50 @@ from def_json_resolver import generate_flattened_file
 
 logger = logging.getLogger("uvicorn")
 
+# Mirrors fdmprinter.def.json's own infill_line_distance formula:
+#   (infill_line_width * 100) / infill_sparse_density * PATTERN_MULTIPLIER
+# Values per Cura's own definition (search infill_line_distance's "value").
+# Moved here from slicer.py (2026-08-24) — it was defined there but never
+# referenced by anything, since the actual distance calculation has always
+# lived in this module. calculate_infill_line_distance() below now branches
+# on it.
+_INFILL_PATTERN_MULTIPLIER = {
+    "grid": 2,
+    "triangles": 3,
+    "trihexagon": 3,
+    "cubic": 3,
+    "cubicsubdiv": 3,
+    "tetrahedral": 2,
+    "quarter_cubic": 2,
+    "cross": 1,
+    "cross_3d": 1,
+    "lightning": 1.6,
+}
+_DEFAULT_INFILL_PATTERN = "grid"
 
-def calculate_infill_line_distance(infill_percent: float, nozzle_size_mm: float) -> float:
+
+def calculate_infill_line_distance(
+    infill_percent: float,
+    nozzle_size_mm: float,
+    infill_pattern: str = _DEFAULT_INFILL_PATTERN,
+) -> float:
     """
     Computes exact infill_line_distance for CuraEngine.
-    Formula: round((nozzle_size * 100) / infill_percent * 2, 3) for grid pattern.
+    Formula: round((nozzle_size * 100) / infill_percent * PATTERN_MULTIPLIER, 3).
+
+    `infill_pattern` selects the multiplier from _INFILL_PATTERN_MULTIPLIER
+    above; an unset or unrecognized pattern falls back to the grid
+    multiplier (2), which is today's only behavior — no caller passes a
+    non-default infill_pattern yet (SlicerJobConfig.infill_pattern defaults
+    to "grid"), so this is a no-op change for every existing caller until
+    pattern selection is actually wired through from a request.
     """
     if infill_percent <= 0:
         return 0.0
-    return round((nozzle_size_mm * 100.0) / infill_percent * 2.0, 3)
+    multiplier = _INFILL_PATTERN_MULTIPLIER.get(
+        infill_pattern, _INFILL_PATTERN_MULTIPLIER[_DEFAULT_INFILL_PATTERN]
+    )
+    return round((nozzle_size_mm * 100.0) / infill_percent * multiplier, 3)
 
 
 @dataclass
@@ -151,6 +186,7 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     infill_distance = calculate_infill_line_distance(
         infill_percent=float(config.infill_percent),
         nozzle_size_mm=resolved_nozzle,
+        infill_pattern=config.infill_pattern,
     )
 
     # 6.5. Generate Flattened Definition Files
@@ -190,10 +226,21 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         raise
 
     # 7. Assemble Command Tokens with Strict Scoping
+    #
+    # No "-v" (verbose): the only stdout this service actually parses is
+    # geometry.py's "Print time (s):"/"Filament (mm^3):"/"Filament N:"
+    # summary lines, which CuraEngine's CLI frontend emits unconditionally
+    # at the end of a slice, not gated behind -v. -v instead adds per-layer/
+    # per-mesh debug tracing whose volume scales with model complexity --
+    # combined with subprocess.run(capture_output=True), that's fully
+    # materialized as a Python string in memory on top of CuraEngine's own
+    # subprocess memory, inside the same 512MB container budget this
+    # service has already OOM-crashed in (2026-08-19). Confirmed via
+    # test_geometry.py/test_cura_command.py: nothing here asserts on or
+    # depends on -v's output.
     cmd: List[str] = [
         config.cura_engine_bin,
         "slice",
-        "-v",
         "-p",
     ]
 

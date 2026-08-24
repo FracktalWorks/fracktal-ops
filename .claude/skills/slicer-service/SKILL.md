@@ -77,9 +77,16 @@ CLAUDE.md backlog #20):
 | twin_dragon_600 | julia_extended (shim, no dedicated profile yet) |
 | volterra_dual | julia_pro_dual (shim, no dedicated profile yet) |
 
-Nozzle size is regex-parsed from the printer definition's
-`preferred_variant_name` (e.g. `"Model 0.4 mm"` → 0.4), not a separate
-config field.
+Nozzle size is NOT regex-parsed from `preferred_variant_name` (that
+description is stale — corrected 2026-08-24). The live path
+(`extruders.py::resolve_extruder_setup` → `nozzle_selector.py::select_nozzle`)
+resolves it via a quality-tier/layer-height compatibility matrix
+(`NOZZLE_MATRIX` in `nozzle_selector.py`: each nozzle size has a valid
+layer-height range and FDM physics bounds, `h_min = 0.20 × d_nozzle` /
+`h_max = 0.75 × d_nozzle`), then matches the resolved nozzle size directly
+against a `.inst.cfg` filename pattern
+(`profiles.py::resolve_variant_path`, `{variant_prefix}_model_{nozzle}.inst.cfg`)
+— not by reading/regexing `preferred_variant_name` at all.
 
 ## Admin config — verified, not assumed (2026-07-27)
 

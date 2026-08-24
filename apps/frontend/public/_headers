@@ -1,0 +1,25 @@
+# Cloudflare Pages headers file (docs/CLOUDFLARE-PAGES-DEPLOY.md deploys
+# apps/frontend here). Copied verbatim into dist/ by Vite's public/ handling,
+# so it ships alongside index.html at the site root, which is where
+# Cloudflare Pages looks for it.
+#
+# Rules are additive by matched path, with a more specific path overriding
+# a less specific one for the same header — https://developers.cloudflare.com/pages/configuration/headers/
+#
+# Default: everything (every SPA route -- "/", "/dashboard", "/checkout",
+# "/dfm-check", plus index.html itself if ever requested directly, and any
+# unhashed static file copied verbatim from public/ like /fonts/* or the
+# logo PNGs) gets a short/no-cache instruction. This matters most for
+# index.html: it references the CURRENT build's content-hashed asset
+# filenames, so a stale cached copy would point at JS/CSS a later deploy
+# may have already deleted.
+/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Override: Vite content-hashes every filename under /assets/ (confirmed via
+# `npm run build` -- e.g. index-CRdFwJR3.js, AdminEngine-D6DZ2GmQ.js,
+# index-BmNRtlQa.css). Any content change always produces a new filename, so
+# these are safe to cache for a full year and treat as immutable -- the hash
+# itself is the cache-buster, never the old file being overwritten in place.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

@@ -45,7 +45,17 @@ class StorageService:
                 logger.info(f"Successfully uploaded {filename} to Supabase storage bucket '{self.bucket_name}'")
                 return True, None
             except Exception as e:
-                logger.error(f"Supabase storage upload failed for {filename}: {e}")
+                # ERROR level + exc_info=True: this is the actual
+                # silent-fallback-to-disk bug's failure site — the caller
+                # (upload.py) already fails loudly in the HTTP response,
+                # but nothing paged anyone when this happened until now.
+                # Once SENTRY_DSN is configured (main.py), sentry-sdk's
+                # LoggingIntegration turns every ERROR-level log record
+                # into a Sentry event on its own — no separate paging
+                # mechanism needed. exc_info=True attaches the real
+                # traceback/exception object so Sentry groups and displays
+                # this as a proper exception event, not just a bare string.
+                logger.error(f"Supabase storage upload failed for {filename}: {e}", exc_info=True)
                 return False, f"Supabase storage upload failed: {str(e)}"
 
         # Local storage fallback (used only when no cloud client is configured)

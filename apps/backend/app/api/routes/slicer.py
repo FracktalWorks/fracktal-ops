@@ -8,6 +8,8 @@ from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File
 from app.api.core.db import db
 from prisma.models import SliceCache
 from prisma import Json, types
+from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
+from app.api.core.request_context import outbound_request_id_header
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -82,14 +84,28 @@ async def analyze_slicer(
     logger.info(f"Slice cache miss for key {cache_key[:8]}... Forwarding to slicer-service")
     slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{slicer_url}/analyze"
-    
+
+    # Circuit breaker: shared with upload.py/pricing.py's own slicer-service
+    # calls -- fail fast with a clear 503 instead of waiting out the full
+    # timeout once slicer-service is known to be down.
+    try:
+        SLICER_SERVICE_BREAKER.before_call()
+    except CircuitOpenError as e:
+        logger.error(f"Slicer call for key {cache_key[:8]} skipped — {e}")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e))
+
     try:
         async with httpx.AsyncClient(timeout=300.0) as client:
             files_data = {"file": (file.filename, file_bytes, file.content_type)}
             data = config_params
-            
-            resp = await client.post(analyze_url, files=files_data, data=data)
+
+            resp = await client.post(
+                analyze_url, files=files_data, data=data,
+                headers=outbound_request_id_header(),
+            )
             if resp.status_code != 200:
+                if resp.status_code >= 500:
+                    SLICER_SERVICE_BREAKER.record_failure()
                 logger.error(f"Slicer service error: {resp.status_code} {resp.text}")
                 # A real error from slicer-service itself (FastAPI) is JSON
                 # with a "detail" field. A platform-level failure (Render's
@@ -105,7 +121,15 @@ async def analyze_slicer(
                 raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service failed: {detail}")
                 
             slicer_result = resp.json()
+            SLICER_SERVICE_BREAKER.record_success()
+    except HTTPException:
+        raise
     except Exception as e:
+        # A genuine transport-level failure (connection refused, DNS,
+        # timeout) — not the resp.status_code != 200 branch above, which
+        # already records its own failure/success and raises its own
+        # HTTPException before this except block would ever see it.
+        SLICER_SERVICE_BREAKER.record_failure()
         logger.exception("Failed to connect to slicer-service")
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Could not connect to slicer: {str(e)}")
         

@@ -1,0 +1,235 @@
+"""
+Slicer Service — main.py endpoint tests
+==========================================
+Covers the request-handling-layer fixes: .3mf rejection (415, not a raw
+400/500), the general post-slice near-zero sanity check, the startup
+temp-file cleanup sweep, and (as an integration-level check) that a slow
+slice no longer blocks /health.
+
+slice_object() itself is always mocked here — it's a real subprocess call
+against the vendored CuraEngine binary, which isn't available in this
+dev/test environment (and shouldn't be needed to test main.py's own
+request-handling logic). Geometry loading (load_mesh/analyze_geometry_from_mesh)
+is NOT mocked — it runs for real against test_box.stl, a small real STL
+already checked into this directory for exactly this purpose.
+"""
+
+import os
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+import main
+
+TEST_STL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_box.stl")
+
+_HEALTHY_LOG_OUTPUT = "Print time (s): 3600\nFilament (mm^3): 5000.0\n"
+_NEAR_ZERO_LOG_OUTPUT = "Print time (s): 0\nFilament (mm^3): 0\n"
+
+
+def _fake_slice_result(log_output: str) -> dict:
+    return {
+        # Deliberately a path that doesn't exist -- parse_print_statistics
+        # handles a missing gcode file gracefully (falls back to stdout-only
+        # parsing), and main.py's cleanup ("if os.path.exists(...)") is a
+        # no-op for a path that was never created, so this never touches
+        # anything on disk.
+        "gcodePath": os.path.join(tempfile.gettempdir(), "slicer_gcode_test_missing_ok.gcode"),
+        "logOutput": log_output,
+        "command": "fake command",
+    }
+
+
+class TestAnalyzeFileValidation(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(main.app)
+
+    def test_3mf_upload_returns_415_not_a_raw_400_or_500(self):
+        """Both file pickers list .3mf as accepted and apps/backend stores it
+        successfully, but real 3MF->STL conversion doesn't exist here --
+        this must be a clean, distinctly-typed 415 apps/backend's pricing
+        endpoint can recognize, not the generic 400 (which upstream turns
+        into an unconditional 500)."""
+        files = {"file": ("part.3mf", b"fake 3mf bytes", "application/octet-stream")}
+        resp = self.client.post("/analyze", files=files)
+        self.assertEqual(resp.status_code, 415)
+        self.assertIn("3MF", resp.json()["detail"])
+
+    def test_non_stl_non_3mf_extension_still_returns_400(self):
+        """Every other unsupported extension keeps the original, generic
+        400 -- only .3mf gets the special-cased 415."""
+        files = {"file": ("part.obj", b"fake obj bytes", "application/octet-stream")}
+        resp = self.client.post("/analyze", files=files)
+        self.assertEqual(resp.status_code, 400)
+
+
+class TestPostSliceSanityCheck(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(main.app)
+
+    def _post_real_stl(self):
+        with open(TEST_STL_PATH, "rb") as fh:
+            stl_bytes = fh.read()
+        files = {"file": ("test_box.stl", stl_bytes, "application/octet-stream")}
+        return self.client.post("/analyze", files=files)
+
+    def test_near_zero_slice_output_returns_a_clear_error_not_200(self):
+        """Regression coverage for the general form of the fix: ANY cause of
+        CuraEngine 'succeeding' (exit 0) on near-zero geometry must be
+        caught, not just the one specific rotated-mesh trigger that's
+        already fixed elsewhere."""
+        with patch("main.slice_object", return_value=_fake_slice_result(_NEAR_ZERO_LOG_OUTPUT)):
+            resp = self._post_real_stl()
+        self.assertEqual(resp.status_code, 422)
+        detail = resp.json()["detail"]
+        self.assertIn("near-zero", detail)
+
+    def test_healthy_slice_output_returns_200(self):
+        """Sanity check on the sanity check: a normal, non-trivial slice
+        result must NOT be flagged."""
+        with patch("main.slice_object", return_value=_fake_slice_result(_HEALTHY_LOG_OUTPUT)) as mock_slice:
+            resp = self._post_real_stl()
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["slicer"]["printTimeSeconds"], 3600)
+        self.assertGreater(body["geometry"]["volumeMm3"], 0)
+        # The mesh loaded once by main.py must be threaded through to
+        # slice_object() (task: _rotate_stl reuse), not just the raw path.
+        mock_slice.assert_called_once()
+        call_args = mock_slice.call_args
+        self.assertIsNotNone(call_args.args[2] if len(call_args.args) > 2 else call_args.kwargs.get("mesh"))
+
+
+class TestSliceOffloadedToThreadpool(unittest.TestCase):
+    """
+    slice_object() is a genuinely blocking, synchronous subprocess.run()
+    call. It must be offloaded (asyncio.to_thread) so the event loop --
+    and /health -- stays responsive for the full slice duration, instead of
+    the whole single-worker process going dark (previously indistinguishable
+    from a hang to Render's platform-level health check).
+    """
+
+    def setUp(self):
+        self.client = TestClient(main.app)
+
+    def test_slice_object_runs_on_a_worker_thread_not_the_caller(self):
+        """Deterministic proof of the offload itself: slice_object() must
+        execute on a different thread than whatever thread issued the
+        request (asyncio.to_thread's whole mechanism), not just 'behave
+        the same but slower'."""
+        caller_thread_name = threading.current_thread().name
+        recorded = {}
+
+        def recording_slice_object(stl_path, config, mesh=None):
+            recorded["thread_name"] = threading.current_thread().name
+            return _fake_slice_result(_HEALTHY_LOG_OUTPUT)
+
+        with open(TEST_STL_PATH, "rb") as fh:
+            stl_bytes = fh.read()
+        files = {"file": ("test_box.stl", stl_bytes, "application/octet-stream")}
+
+        with patch("main.slice_object", side_effect=recording_slice_object):
+            resp = self.client.post("/analyze", files=files)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("thread_name", recorded, "slice_object was never called")
+        self.assertNotEqual(
+            recorded["thread_name"], caller_thread_name,
+            "slice_object() ran on the caller's own thread -- asyncio.to_thread offload isn't happening",
+        )
+
+    def test_health_stays_responsive_during_a_slow_slice(self):
+        """Integration-level check: /health must respond promptly even
+        while a slow /analyze request is genuinely in flight, proving the
+        event loop isn't starved for the slice's duration."""
+        slice_started = threading.Event()
+
+        def slow_slice_object(stl_path, config, mesh=None):
+            slice_started.set()
+            time.sleep(1.5)
+            return _fake_slice_result(_HEALTHY_LOG_OUTPUT)
+
+        with open(TEST_STL_PATH, "rb") as fh:
+            stl_bytes = fh.read()
+        files = {"file": ("test_box.stl", stl_bytes, "application/octet-stream")}
+
+        results = {}
+
+        def do_analyze():
+            with patch("main.slice_object", side_effect=slow_slice_object):
+                results["resp"] = self.client.post("/analyze", files=files)
+
+        t = threading.Thread(target=do_analyze)
+        t.start()
+        started = slice_started.wait(timeout=5)
+        self.assertTrue(started, "slice never started within 5s")
+        time.sleep(0.1)  # let the offloaded call actually be mid-sleep
+
+        start = time.monotonic()
+        health_resp = self.client.get("/health")
+        elapsed = time.monotonic() - start
+
+        t.join(timeout=5)
+
+        self.assertEqual(health_resp.status_code, 200)
+        self.assertLess(
+            elapsed, 1.0,
+            "/health took too long to respond while a slice was in flight -- "
+            "the event loop may still be blocked",
+        )
+        self.assertEqual(results.get("resp").status_code, 200)
+
+
+class TestStartupTempFileCleanup(unittest.TestCase):
+    """
+    Every cleanup path in this service lives in try/finally, which never
+    runs on a hard crash (SIGKILL/OOM). This sweep runs once at process
+    startup to clean up debris a prior crashed instance left behind.
+    """
+
+    def test_old_matching_files_are_removed_new_ones_and_unrelated_files_survive(self):
+        tmp_dir = tempfile.gettempdir()
+        old_path = os.path.join(tmp_dir, "slicer_upload_cleanup_test_old.stl")
+        new_path = os.path.join(tmp_dir, "slicer_upload_cleanup_test_new.stl")
+        unrelated_path = os.path.join(tmp_dir, "totally_unrelated_cleanup_test_file.stl")
+
+        for p in (old_path, new_path, unrelated_path):
+            with open(p, "w") as f:
+                f.write("x")
+
+        old_time = time.time() - 3600  # 1 hour old, well past any threshold used here
+        os.utime(old_path, (old_time, old_time))
+
+        try:
+            main._cleanup_stale_temp_files(max_age_seconds=600)
+            self.assertFalse(
+                os.path.exists(old_path),
+                "an old file matching this service's own temp-file naming should be swept",
+            )
+            self.assertTrue(
+                os.path.exists(new_path),
+                "a fresh matching file must survive -- it could belong to a request that's actually in flight",
+            )
+            self.assertTrue(
+                os.path.exists(unrelated_path),
+                "a filename that doesn't match this service's own prefixes must never be touched",
+            )
+        finally:
+            for p in (old_path, new_path, unrelated_path):
+                if os.path.exists(p):
+                    os.remove(p)
+
+    def test_no_matching_files_is_a_silent_no_op(self):
+        """Must not raise/log spuriously when there's nothing to clean up."""
+        try:
+            main._cleanup_stale_temp_files(max_age_seconds=600)
+        except Exception as e:  # pragma: no cover - failure path
+            self.fail(f"_cleanup_stale_temp_files raised unexpectedly: {e}")
+
+
+if __name__ == "__main__":
+    unittest.main()
