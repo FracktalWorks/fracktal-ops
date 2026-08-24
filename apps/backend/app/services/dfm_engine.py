@@ -12,6 +12,28 @@ abuse of the public /dfm-check tool) would otherwise throttle real customer
 uploads the same way, and a shared secret can't safely live in frontend JS to
 exempt it there. Routing through apps/backend lets this reuse the same
 internal-key exemption upload.py already relies on.
+
+Investigated 2026-08-24 — "DFM called twice, does apps/dfm's own cache
+already solve it?": upload.py's analyze_dfm (preview, at upload time) and
+pricing.py's _run_dfm (the real, pricing-determining call) both send the
+same uploaded file's raw bytes here. Read apps/dfm/analysis_cache.py and
+main.py (read-only — that's a separate repo/submodule, not this one) to
+trace the cache key: it's `hash_file(data)`, the SHA-256 of the raw upload
+bytes ONLY — no threshold/autoOrient/materialKey component. The two real
+backend call sites differ in overhang/thin-wall thresholds (upload.py
+hardcodes 45deg/2mm; pricing.py resolves DB-configured DfmRule values,
+which can differ) and in `auto_orient` (True at upload, False at
+calculate) — NEITHER difference matters: apps/dfm's /analyze recomputes
+every threshold-dependent check (overhang, wall thickness, support risk,
+warping) fresh on every call regardless of cache hit/miss, using THAT
+call's own threshold args; only the expensive, threshold-independent work
+(mesh parse, mesh integrity, cavity, sharp corners, and auto-orient's
+candidate search) is reused from the cache. So as long as both calls land
+within the 15-minute TTL (analysis_cache.CACHE_TTL_SECONDS) — true for the
+real upload-then-configure customer flow — the second call already hits
+the cache with zero backend-side change needed. No fix applied here; this
+was a real "investigate before inventing a fix" case, and the audit's
+concern turned out to be unfounded.
 """
 
 import logging
