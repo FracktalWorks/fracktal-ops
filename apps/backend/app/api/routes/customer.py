@@ -489,7 +489,7 @@ async def place_order(
         if customer.email:
             try:
                 import os as _os
-                from app.services.email import send_email
+                from app.services.email import send_email_async
                 # This was previously the ONLY thing a guest (no account) got
                 # after checkout with no way to find their order status
                 # again -- the email had no link at all, and the promised
@@ -500,7 +500,27 @@ async def place_order(
                 # route's own docstring, CRIT-11), so this link works
                 # without login. Found live 2026-08-19.
                 frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                send_email(
+                invoice_attachment = None
+                try:
+                    from app.services.invoice import generate_invoice_pdf
+
+                    order_for_invoice = order if getattr(order, "items", None) is not None else (
+                        await db.order.find_unique(where={"id": order.id}, include={"items": True})
+                    )
+                    invoice_pdf_bytes = generate_invoice_pdf(
+                        order_for_invoice, customer_name=customer.name, customer_email=customer.email
+                    )
+                    invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
+                except Exception as invoice_err:
+                    # Best-effort, same spirit as the email send itself below --
+                    # a PDF-generation failure must never block order confirmation
+                    # or even the plain-text email; the customer still gets the
+                    # email, just without the attachment.
+                    logger.error(
+                        f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
+                    )
+
+                await send_email_async(
                     to=customer.email,
                     subject=f"Order confirmed — {order.orderNumber}",
                     body=(
@@ -514,6 +534,7 @@ async def place_order(
                         f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
                     ),
+                    attachments=invoice_attachment,
                 )
             except Exception as e:
                 logger.error(f"Order {order.orderNumber} placed, but confirmation email failed: {e}")
@@ -942,7 +963,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
 async def send_order_to_production(order_id: str, current_user: dict = Depends(get_current_user)):
     from datetime import datetime
     from app.api.routes.app_settings import get_app_setting
-    from app.services.email import send_email
+    from app.services.email import send_email_async
 
     order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
     if not order:
@@ -993,7 +1014,7 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     lines.append(f"Sent by {current_user.get('name') or current_user.get('email') or current_user.get('id')} via Fracktal Quotes.")
 
     try:
-        sent_via_smtp = send_email(
+        sent_via_smtp = await send_email_async(
             to=recipient,
             subject=f"[Production] Order {order.orderNumber} ready",
             body="\n".join(lines),
