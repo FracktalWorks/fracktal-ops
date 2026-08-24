@@ -13,11 +13,14 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import def_json_resolver
 from def_json_resolver import (
     _collect_chain_files,
     _collect_chain,
     _resolve_file,
+    _resolve_flattened_definition,
     generate_flattened_file,
 )
 from extruders import resolve_extruder_setup
@@ -130,6 +133,82 @@ class TestDefJsonResolver(unittest.TestCase):
         finally:
             if os.path.isfile(tmp_path):
                 os.unlink(tmp_path)
+
+
+class TestFlattenedDefinitionCaching(unittest.TestCase):
+    """
+    Regression coverage for the caching fix: the full inheritance-merge
+    (_collect_chain + _deep_merge_settings + reconstruction) was previously
+    redone from scratch on every generate_flattened_file() call, even
+    though the source .def.json files are static -- material_quality.py
+    already fixed the identical problem on a sibling module
+    (resolve_fracktal_material_quality, lru_cache maxsize=256); this
+    applies the equivalent fix here via _resolve_flattened_definition.
+    """
+
+    def setUp(self):
+        _resolve_flattened_definition.cache_clear()
+
+    def test_repeat_calls_for_same_definition_hit_the_cache(self):
+        setup = resolve_extruder_setup("Julia 200", "normal")
+        info = _resolve_flattened_definition.cache_info()
+        self.assertEqual(info.hits, 0)
+
+        tmp1 = generate_flattened_file(setup.machine_definition_path, label="cache_test_1")
+        tmp2 = generate_flattened_file(setup.machine_definition_path, label="cache_test_2")
+        try:
+            info = _resolve_flattened_definition.cache_info()
+            self.assertEqual(info.misses, 1, "first call should be a cache miss")
+            self.assertEqual(info.hits, 1, "second call for the same definition should hit the cache")
+            # Each call must still get its OWN, independently-owned temp file
+            # (the caching must not extend to the file-write step -- see the
+            # module docstring on _resolve_flattened_definition).
+            self.assertNotEqual(tmp1, tmp2)
+            self.assertTrue(os.path.isfile(tmp1))
+            self.assertTrue(os.path.isfile(tmp2))
+            with open(tmp1) as f1, open(tmp2) as f2:
+                self.assertEqual(json.load(f1)["settings"], json.load(f2)["settings"])
+        finally:
+            for p in (tmp1, tmp2):
+                if os.path.isfile(p):
+                    os.unlink(p)
+
+    def test_heavy_merge_step_is_not_recomputed_on_cache_hit(self):
+        """Directly verifies the expensive step (_deep_merge_settings) only
+        runs once for two calls against the same definition -- the whole
+        point of this fix, not just an indirect timing observation."""
+        setup = resolve_extruder_setup("Julia 200", "normal")
+
+        with patch(
+            "def_json_resolver._deep_merge_settings",
+            wraps=def_json_resolver._deep_merge_settings,
+        ) as spy_merge:
+            tmp1 = generate_flattened_file(setup.machine_definition_path, label="spy_test_1")
+            tmp2 = generate_flattened_file(setup.machine_definition_path, label="spy_test_2")
+            try:
+                self.assertEqual(
+                    spy_merge.call_count, 1,
+                    "_deep_merge_settings should only run once across two calls for the same definition",
+                )
+            finally:
+                for p in (tmp1, tmp2):
+                    if os.path.isfile(p):
+                        os.unlink(p)
+
+    def test_different_nozzle_size_is_a_cache_miss(self):
+        """The cache key includes nozzle_size_mm -- a genuinely different
+        input must not reuse another size's result."""
+        setup = resolve_extruder_setup("Julia 200", "normal")
+        tmp1 = generate_flattened_file(setup.machine_definition_path, label="nozzle_04", nozzle_size_mm=0.4)
+        tmp2 = generate_flattened_file(setup.machine_definition_path, label="nozzle_06", nozzle_size_mm=0.6)
+        try:
+            info = _resolve_flattened_definition.cache_info()
+            self.assertEqual(info.misses, 2)
+            self.assertEqual(info.hits, 0)
+        finally:
+            for p in (tmp1, tmp2):
+                if os.path.isfile(p):
+                    os.unlink(p)
 
 
 if __name__ == "__main__":
