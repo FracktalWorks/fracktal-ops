@@ -16,6 +16,7 @@ import typing
 
 import razorpay
 from fastapi import HTTPException, status
+from starlette.concurrency import run_in_threadpool
 
 from app.api.core.db import db
 
@@ -59,13 +60,19 @@ async def create_payment_intent(order_id: str) -> dict:
 
     client = _client()
     try:
-        razorpay_order = client.order.create(
+        # razorpay-python is a synchronous SDK (requests under the hood) --
+        # calling it directly with no await/offload from this async route
+        # handler blocks the whole event loop for the full Razorpay API
+        # round trip, stalling every other in-flight request whenever
+        # Razorpay is slow or unreachable.
+        razorpay_order = await run_in_threadpool(
+            client.order.create,
             {
                 "amount": amount_paise,
                 "currency": "INR",
                 "receipt": order.orderNumber,
                 "payment_capture": 1,
-            }
+            },
         )
     except Exception as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Payment gateway error: {e}")
@@ -105,7 +112,13 @@ async def handle_webhook(raw_body: bytes, signature: str) -> None:
 
     client = razorpay.Client(auth=("", ""))
     try:
-        client.utility.verify_webhook_signature(raw_body.decode("utf-8"), signature, webhook_secret)
+        # Synchronous SDK call (HMAC verification, no network I/O) --
+        # still offloaded for consistency with the rest of this module and
+        # to keep this webhook handler's event-loop behavior uniform, even
+        # though this specific call is CPU-only and fast.
+        await run_in_threadpool(
+            client.utility.verify_webhook_signature, raw_body.decode("utf-8"), signature, webhook_secret
+        )
     except razorpay.errors.SignatureVerificationError:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid webhook signature.")
 
