@@ -351,6 +351,10 @@ model UploadedFile {
   uploadedAt       DateTime          @default(now())
   dfmShadowResults DfmShadowResult[]
 
+  // geometryHash is a real, grep-confirmed lookup key -- orders.py and
+  // customer.py both resolve a QuoteLineItem/OrderItem's original
+  // filename back to its UploadedFile via find_first(where={"geometryHash": ...}).
+  @@index([geometryHash])
   @@map("uploaded_files")
 }
 
@@ -411,6 +415,17 @@ model Order {
   projectName       String?
   payments          Payment[]
 
+  // No @@index existed anywhere in this schema before 2026-08-24 — fine at
+  // today's data volume, becomes real as tables grow. These three are the
+  // FK/lookup columns confirmed by grep to actually be queried on: userId
+  // (customer.py's guest/logged-in order-history ownership_conditions
+  // filter), projectId (orders.py's "existing confirmed order for this
+  // project" lookup), customerId (customer.py's GET /customers list,
+  // include={"orders": True} — Prisma generates a customerId-filtered
+  // query per customer under the hood).
+  @@index([userId])
+  @@index([projectId])
+  @@index([customerId])
   @@map("orders")
 }
 
@@ -444,6 +459,10 @@ model OrderItem {
   actualsCapturedAt        DateTime?
   actualsCapturedBy        String?   @db.Uuid
 
+  // orderId is the single most heavily traversed FK in this schema --
+  // include={"items": True} on an Order fetch happens on nearly every
+  // order-detail/list/production-handoff read in customer.py/orders.py.
+  @@index([orderId])
   @@map("order_items")
 }
 
@@ -509,6 +528,13 @@ model QuoteLineItem {
 
   orderItems       OrderItem[]
 
+  // customerId/orderId/projectId are all real, grep-confirmed filter
+  // params on GET /api/quotes/ (quotes.py's list_quote_line_items) —
+  // an admin/internal filter that was doing a full table scan on every
+  // one of the three.
+  @@index([customerId])
+  @@index([orderId])
+  @@index([projectId])
   @@map("quote_line_items")
 }
 
@@ -634,6 +660,9 @@ model ProjectItem {
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
+  // projectId: real, grep-confirmed usage — projects.py deletes/reads a
+  // project's items via delete_many/find_many(where={"projectId": ...}).
+  @@index([projectId])
   @@map("project_items")
 }
 
@@ -748,6 +777,12 @@ model Payment {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
+  // orderId: standard FK-index hygiene for the natural "all payments for
+  // this order" access pattern (a Payment always belongs to exactly one
+  // Order) -- no live call site does this lookup yet, but it's the
+  // obvious next admin/support need once more than a handful of Payment
+  // rows exist, and there's no reason to defer it to a second migration.
+  @@index([orderId])
   @@map("payments")
 }
 
