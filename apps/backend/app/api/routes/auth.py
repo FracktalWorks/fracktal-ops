@@ -144,6 +144,40 @@ async def get_current_user(request: Request) -> dict:
     """
     Extract and validate JWT from the Authorization header.
     Returns a dict with user info: { id, name, email, phone, company, role }
+
+    Investigated 2026-08-24 (CLAUDE.md's backend hardening batch, Task 9):
+    does every caller genuinely need the full DB row on every request, or
+    only `phone`/`company`? Findings, and why this DB round trip was left
+    as-is rather than trimmed:
+
+    - The JWT payload itself only ever carries `sub` (user id) and `role`
+      (see create_access_token's callers below) — `name`/`email` are NOT
+      already present in the token the way this investigation's premise
+      assumed, so "return the JWT-only fields directly" doesn't skip a DB
+      call for those either; only `sub`/`role` are actually free.
+    - grep across every route file confirms `phone`/`company` are read
+      from `current_user` ONLY by GET /me (which returns this dict
+      verbatim) — no other route touches either field.
+    - BUT this DB fetch is also what makes `role` trustworthy: the code
+      deliberately returns `user.role` (fresh from the DB) rather than
+      `payload.get("role")` (the value baked into the JWT at login time).
+      Given ACCESS_TOKEN_EXPIRE_MINUTES is 7 days, trusting the JWT's role
+      claim instead would mean a demoted/deactivated admin or internal
+      account — the exact role that controls engine_config.py's pricing
+      writes — keeps that access for up to a week after being revoked,
+      not until their next request. That is a real security regression,
+      not a redundant safety net, so it wasn't removed.
+    - A single indexed-PK Postgres lookup is not a meaningful latency cost
+      on its own; the actual concern (DB connection-pool pressure under
+      concurrency) would be better addressed by a short-TTL (a few
+      seconds) in-memory cache keyed by user id if this ever shows up as a
+      real bottleneck — not by dropping the freshness check outright.
+      Nothing in this codebase's current traffic profile indicates that's
+      needed yet, so no cache was added speculatively either.
+
+    Net: left unchanged. Trimming this would either not save a DB call
+    (if role freshness is kept) or reopen a real security gap (if it
+    isn't) — neither is a net win over leaving it as one indexed lookup.
     """
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
