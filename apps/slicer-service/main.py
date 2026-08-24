@@ -1,23 +1,94 @@
+import asyncio
+import glob
 import logging
 import os
 import tempfile
+import time
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
 from slicer import slice_object
-from geometry import analyze_geometry, parse_print_statistics
+from geometry import load_mesh, analyze_geometry_from_mesh, parse_print_statistics
 from materials import load_material
 from profiles import resolve_printer_profile
 
-app = FastAPI()
-
 logger = logging.getLogger("uvicorn")
+
+# --- Startup temp-file sweep (crash-cleanup mitigation) -------------------
+#
+# Every temp-file cleanup path in this service (uploaded STL, rotated-STL
+# copy, gcode file, flattened printer/extruder def files) lives in
+# try/finally, which never runs on a hard crash (SIGKILL/OOM — the exact
+# failure mode this service has genuinely hit in production, 2026-08-19).
+# Repeated crashes leak one of each per crashed request, accumulating disk
+# debris across restarts.
+#
+# This sweep runs exactly once, at process startup, before this process has
+# served a single request — anything matching these service-specific
+# prefixes that already exists at that moment cannot belong to an in-flight
+# request of THIS process (it has none yet), so deleting it can't race a
+# live slice. The prefixes below are unique to this service (not "tmp",
+# which could collide with unrelated system temp files); each mkstemp()
+# call that creates one of these file kinds now uses the matching prefix
+# (see slicer.py, def_json_resolver.py, and analyze_file() below).
+_TEMP_FILE_SWEEP_PATTERNS = [
+    "slicer_upload_*.stl",
+    "slicer_rotated_*.stl",
+    "slicer_gcode_*.gcode",
+    "temp_printer_*.def.json",
+    "temp_extruder_*.def.json",
+]
+# Well past the 180s slice timeout — only matters as extra insurance
+# against a fast hot-reload racing a still-finishing prior process on a
+# shared temp dir; this service runs as a single instance today, so no
+# other concurrently-running copy of it should ever be sharing this
+# directory in the first place.
+_TEMP_FILE_SWEEP_MIN_AGE_SECONDS = 600
+
+
+def _cleanup_stale_temp_files(max_age_seconds: int = _TEMP_FILE_SWEEP_MIN_AGE_SECONDS) -> None:
+    tmp_dir = tempfile.gettempdir()
+    now = time.time()
+    removed = 0
+    for pattern in _TEMP_FILE_SWEEP_PATTERNS:
+        for path in glob.glob(os.path.join(tmp_dir, pattern)):
+            try:
+                age = now - os.path.getmtime(path)
+                if age >= max_age_seconds:
+                    os.remove(path)
+                    removed += 1
+            except OSError:
+                pass
+    if removed:
+        logger.info("Startup cleanup: removed %d stale temp file(s) from %s", removed, tmp_dir)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    _cleanup_stale_temp_files()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 # No size cap existed here at all previously — an unbounded stream could
 # fill disk with a temp file of arbitrary size. Matches apps/dfm/main.py's
 # and apps/backend/upload.py's/dfm.py's cap, all of which match Supabase's
 # real bucket file_size_limit (50MB, decimal) — see upload.py's comment.
 MAX_UPLOAD_BYTES = 50 * 1000 * 1000  # 50MB
+
+# A "successful" (exit 0) CuraEngine slice with near-zero output is still a
+# failure in every way that matters — the one specific known trigger (a
+# rotated mesh landing outside the printable bed region) is already fixed
+# in slicer.py's _rotate_stl(), but nothing general catches any OTHER cause
+# of the same "exit 0, empty G-code" shape. A real, even tiny, printable
+# part's print time and filament volume are never this low — a single
+# retraction/prime move alone typically exceeds both floors — so these
+# thresholds should never trigger on genuine output, only on empty/failed
+# geometry silently reported as a success.
+MIN_SANE_PRINT_TIME_S = 1
+MIN_SANE_FILAMENT_VOLUME_MM3 = 1.0
 
 # CORS_ALLOWED_ORIGINS (comma-separated) makes this configurable for a real
 # deployment, mirroring apps/backend/main.py's pattern — unset defaults to
@@ -52,7 +123,22 @@ async def analyze_file(
     rotationYDeg: float = Form(0.0),     # e.g. from DFM's auto-orient best_orientation
     rotationZDeg: float = Form(0.0),     # composition order MUST match apps/dfm's Rz*Ry*Rx convention — see slicer.py's _rotate_stl()
 ):
-    if not file.filename.lower().endswith(".stl"):
+    filename_lower = file.filename.lower()
+    if filename_lower.endswith(".3mf"):
+        # Both file pickers (customer + internal) list .3mf as an accepted
+        # upload type, and apps/backend's upload endpoint stores it
+        # successfully — but real .3mf-to-STL conversion is a bigger
+        # feature this service doesn't have yet. Rejecting it here with a
+        # distinct, correctly-typed 415 (rather than falling through to the
+        # generic 400 below) lets apps/backend's pricing endpoint surface a
+        # clean "not supported yet" message instead of turning an
+        # undifferentiated 400 into its own unconditional 500. Deliberate
+        # scope choice, not a fix for 3MF support itself.
+        raise HTTPException(
+            status_code=415,
+            detail="3MF files aren't supported yet — please upload an STL.",
+        )
+    if not filename_lower.endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
 
     # Validate and resolve printer profile according to Task 1 whitelist and defaults.
@@ -74,7 +160,7 @@ async def analyze_file(
     effective_nozzle = nozzleSizeMm if (nozzleSizeMm and nozzleSizeMm > 0) else None
     effective_density = materialDensity if (materialDensity and materialDensity > 0) else material_profile.density_g_cm3
 
-    fd, temp_path = tempfile.mkstemp(suffix=".stl")
+    fd, temp_path = tempfile.mkstemp(suffix=".stl", prefix="slicer_upload_")
     try:
         size = 0
         with os.fdopen(fd, 'wb') as f:
@@ -84,7 +170,11 @@ async def analyze_file(
                     raise HTTPException(status_code=413, detail="File exceeds the 50MB limit.")
                 f.write(chunk)
 
-        geometry_data = analyze_geometry(temp_path)
+        # Loaded once here and threaded through to slice_object()/_rotate_stl()
+        # below, instead of _rotate_stl() re-parsing the same file from disk
+        # a second time moments later in the same request.
+        mesh = load_mesh(temp_path)
+        geometry_data = analyze_geometry_from_mesh(mesh)
 
         config = {
             "printerId": resolved_profile.definition_filename.replace(".def.json", ""),
@@ -103,8 +193,19 @@ async def analyze_file(
             "rotationZDeg": rotationZDeg,
         }
 
-        # Slice the object (returns gcode path + raw logs)
-        slice_result = slice_object(temp_path, config)
+        # Slice the object (returns gcode path + raw logs). Offloaded to a
+        # worker thread — slice_object() is a genuinely blocking, synchronous
+        # subprocess.run() call against CuraEngine that can legitimately take
+        # up to the full 180s timeout. Running it inline on this single
+        # uvicorn worker's event loop previously blocked EVERY request,
+        # including /health, for that whole duration — indistinguishable
+        # from a hang to Render's platform-level health check, which force-
+        # restarts the container once it goes dark for long enough. This
+        # doesn't cap how many slices can run at once (that's a deliberate,
+        # separate follow-up gated on the Render tier/RAM-sizing decision —
+        # see docs/TEAM-TASKS.md's OPEN DECISION) — it only stops one slice
+        # from starving requests that don't need CuraEngine at all.
+        slice_result = await asyncio.to_thread(slice_object, temp_path, config, mesh)
         gcode_path = slice_result["gcodePath"]
 
         try:
@@ -119,7 +220,26 @@ async def analyze_file(
             # Clean up the temporary G-code file
             if os.path.exists(gcode_path):
                 os.remove(gcode_path)
-        
+
+        # General post-slice sanity check: a "successful" (exit 0) slice
+        # with near-zero print time/filament is not actually a valid quote
+        # input — see MIN_SANE_* constants' comment above.
+        if (
+            slicer_data["printTimeSeconds"] < MIN_SANE_PRINT_TIME_S
+            or slicer_data["filamentVolumeMm3"] < MIN_SANE_FILAMENT_VOLUME_MM3
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "CuraEngine reported a successful slice but produced near-zero output "
+                    f"(printTimeSeconds={slicer_data['printTimeSeconds']}, "
+                    f"filamentVolumeMm3={slicer_data['filamentVolumeMm3']:.3f}). This usually means "
+                    "the part landed outside the printable bed region or the geometry is otherwise "
+                    "unprintable as oriented — not that the print is genuinely this small. Re-check "
+                    "orientation and geometry rather than trusting this result."
+                ),
+            )
+
         return AnalyzeResponse(
             geometry=geometry_data,
             slicer=slicer_data
