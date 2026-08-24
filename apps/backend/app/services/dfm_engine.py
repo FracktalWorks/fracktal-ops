@@ -14,12 +14,17 @@ exempt it there. Routing through apps/backend lets this reuse the same
 internal-key exemption upload.py already relies on.
 """
 
+import logging
 import os
 from typing import Optional
 
 import httpx
 
 from app.services.dfm_adapter import adapt_dfm_response_to_legacy_shape
+from app.services.circuit_breaker import DFM_SERVICE_BREAKER, CircuitOpenError
+from app.api.core.request_context import outbound_request_id_header
+
+logger = logging.getLogger("uvicorn")
 
 
 async def analyze_with_dfm_engine(
@@ -68,7 +73,21 @@ async def analyze_with_dfm_engine(
     }
     # Filter out None values
     data = {k: v for k, v in data.items() if v is not None}
-    headers = {"X-Internal-Key": os.environ.get("DFM_INTERNAL_KEY", "")}
+    headers = {
+        "X-Internal-Key": os.environ.get("DFM_INTERNAL_KEY", ""),
+        **outbound_request_id_header(),
+    }
+
+    # Circuit breaker: after repeated consecutive failures, fail fast
+    # instead of waiting out the full `timeout` on a service that's
+    # already known to be down — this already turned one real DFM-service
+    # outage into every in-flight backend request hanging for the full
+    # timeout instead of failing fast (see CLAUDE.md's DFM incident note).
+    try:
+        DFM_SERVICE_BREAKER.before_call()
+    except CircuitOpenError as e:
+        logger.error(f"DFM call for {filename} skipped — {e}")
+        raise RuntimeError(str(e))
 
     try:
         async with httpx.AsyncClient() as client:
@@ -76,6 +95,7 @@ async def analyze_with_dfm_engine(
                 f"{dfm_url}/analyze", files=files, data=data, headers=headers, timeout=timeout
             )
     except Exception as e:
+        DFM_SERVICE_BREAKER.record_failure()
         raise RuntimeError(f"DFM service unreachable: {e}")
 
     if response.status_code != 200:
@@ -85,10 +105,17 @@ async def analyze_with_dfm_engine(
         # passed straight through as the exception message. Same class of
         # bug fixed the same day in pricing.py/slicer.py's slicer-service
         # error handling.
+        if response.status_code >= 500:
+            # A 5xx (including a proxy's own restart page) means the
+            # service itself is unhealthy -- counts toward the breaker.
+            # A 4xx means the service is up and rejecting THIS request
+            # (bad input), which isn't evidence the service is down.
+            DFM_SERVICE_BREAKER.record_failure()
         try:
             detail = response.json().get("detail") or response.text
         except ValueError:
             detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
         raise RuntimeError(f"DFM service returned {response.status_code}: {detail}")
 
+    DFM_SERVICE_BREAKER.record_success()
     return adapt_dfm_response_to_legacy_shape(response.json())
