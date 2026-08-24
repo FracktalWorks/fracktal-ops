@@ -400,27 +400,12 @@ async def calculate_price_endpoint(
             ps_match = resolve_by_id_or_label(
                 param_sets, precision_ref, label_attr="label", match_id=False, allow_substring=True
             )
-            
-        if param_match:
-            resolved_precision = {
-                "id": param_match.id,
-                "label": param_match.label,
-                "multiplier": param_match.multiplier,
-                "layerHeightMm": param_match.layerHeightMm,
-            }
-        else:
-            # 2. Fall back to the global PrecisionOption
-            precisions = await db.precisionoption.find_many(where={"isActive": True})
-            prec_match = next(
-                (p for p in precisions if p.id == precision_ref or p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
-                None,
-            )
-            if prec_match:
+            if ps_match:
                 resolved_precision = {
-                    "id": prec_match.id,
-                    "label": prec_match.label,
-                    "multiplier": prec_match.multiplier,
-                    "layerHeightMm": prec_match.layerHeightMm,
+                    "id": ps_match.id,
+                    "label": ps_match.label,
+                    "multiplier": ps_match.multiplier,
+                    "layerHeightMm": ps_match.layerHeightMm,
                 }
 
     # 2. Run Slicer and DFM in parallel
