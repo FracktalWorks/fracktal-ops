@@ -324,6 +324,102 @@ class TestCuraCommandGeneration(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_cura_command(SlicerJobConfig(stl_path="/tmp/in.stl", gcode_path="", printer_id="Julia 200"))
 
+    def test_no_verbose_flag_in_command(self):
+        """
+        Regression test: -v (verbose) previously made CuraEngine emit
+        per-layer/per-mesh debug tracing whose volume scales with model
+        complexity, fully materialized in memory by
+        subprocess.run(capture_output=True) on top of CuraEngine's own
+        process memory — a likely contributor to this service's real
+        production OOM crash (2026-08-19). Nothing this service parses
+        (geometry.py's "Print time (s):"/"Filament" summary lines) needs
+        -v; CuraEngine emits those unconditionally.
+        """
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 200",
+            material_key="PLA",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        self.assertNotIn("-v", cmd.args)
+        # "-p" (progress) and "slice" should still be present — only -v was removed.
+        self.assertIn("-p", cmd.args)
+        self.assertIn("slice", cmd.args)
+
+
+class TestInfillPatternMultiplier(unittest.TestCase):
+    """
+    Regression coverage for wiring the previously-dead
+    _INFILL_PATTERN_MULTIPLIER table into calculate_infill_line_distance().
+    """
+
+    def test_grid_pattern_matches_previous_hardcoded_behavior(self):
+        # Same formula/result as before this fix: (0.40 * 100) / 20 * 2 = 4.0
+        self.assertEqual(calculate_infill_line_distance(20.0, 0.40, "grid"), 4.0)
+        # Default (no pattern passed) must still behave exactly like "grid".
+        self.assertEqual(calculate_infill_line_distance(20.0, 0.40), 4.0)
+
+    def test_triangles_pattern_uses_multiplier_3_not_grids_2(self):
+        # (0.40 * 100) / 20 * 3 = 6.0 -- would be 4.0 if the grid multiplier
+        # were still hardcoded regardless of pattern.
+        dist = calculate_infill_line_distance(20.0, 0.40, "triangles")
+        self.assertEqual(dist, 6.0)
+        self.assertNotEqual(dist, calculate_infill_line_distance(20.0, 0.40, "grid"))
+
+    def test_cross_pattern_uses_multiplier_1(self):
+        # (0.40 * 100) / 20 * 1 = 2.0
+        self.assertEqual(calculate_infill_line_distance(20.0, 0.40, "cross"), 2.0)
+
+    def test_lightning_pattern_uses_fractional_multiplier(self):
+        # (0.40 * 100) / 20 * 1.6 = 3.2
+        self.assertEqual(calculate_infill_line_distance(20.0, 0.40, "lightning"), 3.2)
+
+    def test_unknown_pattern_falls_back_to_grid_multiplier(self):
+        """An unrecognized pattern must not silently compute a wrong (e.g.
+        1x) multiplier -- it falls back to the same grid behavior every
+        existing caller already relies on today."""
+        self.assertEqual(
+            calculate_infill_line_distance(20.0, 0.40, "some_future_pattern"),
+            calculate_infill_line_distance(20.0, 0.40, "grid"),
+        )
+
+    def test_build_cura_command_wires_configured_pattern_through(self):
+        """End-to-end: SlicerJobConfig.infill_pattern actually reaches
+        calculate_infill_line_distance() via build_cura_command(), not just
+        the -s infill_pattern= CLI flag (which was already wired)."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 200",
+            material_key="PLA",
+            quality_tier="normal",
+            infill_percent=20.0,
+            infill_pattern="triangles",
+        )
+        cmd = build_cura_command(config)
+        # 6.0 for triangles at 20%/0.40mm -- would be 4.0 (grid) if the
+        # pattern weren't actually threaded through.
+        self.assertEqual(cmd.infill_line_distance, 6.0)
+        self.assertIn("infill_line_distance=6.0", cmd.args)
+        self.assertIn("infill_pattern=triangles", cmd.args)
+
+    def test_default_pattern_still_grid_when_unspecified(self):
+        """No existing caller sets infill_pattern today (SlicerJobConfig
+        defaults it to "grid") -- confirms the default end-to-end path is
+        byte-for-byte unchanged by this wiring."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 200",
+            material_key="PLA",
+            quality_tier="normal",
+            infill_percent=20.0,
+        )
+        cmd = build_cura_command(config)
+        self.assertEqual(cmd.infill_line_distance, 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()
