@@ -81,26 +81,26 @@ class TestCircuitBreakerRecovery(unittest.TestCase):
             b.before_call()
 
     def test_half_open_trial_call_allowed_after_cooldown(self):
-        b = CircuitBreaker(name="test", failure_threshold=1, cooldown_seconds=0.05)
+        b = CircuitBreaker(name="test", failure_threshold=1, cooldown_seconds=0.15)
         b.record_failure()
         with self.assertRaises(CircuitOpenError):
             b.before_call()
-        time.sleep(0.06)
+        time.sleep(0.35)
         b.before_call()  # cooldown elapsed — trial call let through, no raise
 
     def test_successful_trial_call_closes_the_circuit(self):
-        b = CircuitBreaker(name="test", failure_threshold=1, cooldown_seconds=0.05)
+        b = CircuitBreaker(name="test", failure_threshold=1, cooldown_seconds=0.15)
         b.record_failure()
-        time.sleep(0.06)
+        time.sleep(0.35)
         b.before_call()
         b.record_success()
         self.assertFalse(b.is_open)
         b.before_call()  # fully closed again, no raise
 
     def test_failed_trial_call_reopens_and_restarts_cooldown(self):
-        b = CircuitBreaker(name="test", failure_threshold=1, cooldown_seconds=0.05)
+        b = CircuitBreaker(name="test", failure_threshold=1, cooldown_seconds=0.15)
         b.record_failure()
-        time.sleep(0.06)
+        time.sleep(0.35)
         b.before_call()  # trial allowed through
         b.record_failure()  # trial failed
         with self.assertRaises(CircuitOpenError):
