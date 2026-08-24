@@ -376,36 +376,37 @@ async def calculate_price_endpoint(
     resolved_precision: Optional[dict[str, Any]] = None
     precision_ref = request.config.precisionId
     if precision_ref:
-        precisions = await db.precisionoption.find_many(where={"isActive": True})
-        prec_match = resolve_by_id_or_label(precisions, precision_ref, label_attr="label", allow_substring=True)
-        if prec_match:
-            resolved_precision = {
-                "id": prec_match.id,
-                "label": prec_match.label,
-                "multiplier": prec_match.multiplier,
-                "layerHeightMm": prec_match.layerHeightMm,
-            }
-        # A ParameterSet scoped to this specific resolved process wins over
-        # the flat, technology-agnostic PrecisionOption above when both
-        # exist for the same label — real per-process quality tiers
-        # (docs/PRICING-ENGINE-SPEC.md) instead of one global precision list
-        # shared across every process. Falls back to the flat match above
-        # (or None) when no ParameterSet has been configured for this
-        # process yet, so this is additive, not a behavior change for any
-        # process without one.
+        param_match = None
+        # 1. Try resolving an exact ParameterSet for this specific process
         if resolved_process and resolved_process.get("id"):
             param_sets = await db.parameterset.find_many(
                 where={"processId": resolved_process["id"], "isActive": True}
             )
-            ps_match = resolve_by_id_or_label(
-                param_sets, precision_ref, label_attr="label", match_id=False, allow_substring=True
+            param_match = next(
+                (p for p in param_sets if p.id == precision_ref or p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
+                None,
             )
-            if ps_match:
+            
+        if param_match:
+            resolved_precision = {
+                "id": param_match.id,
+                "label": param_match.label,
+                "multiplier": param_match.multiplier,
+                "layerHeightMm": param_match.layerHeightMm,
+            }
+        else:
+            # 2. Fall back to the global PrecisionOption
+            precisions = await db.precisionoption.find_many(where={"isActive": True})
+            prec_match = next(
+                (p for p in precisions if p.id == precision_ref or p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
+                None,
+            )
+            if prec_match:
                 resolved_precision = {
-                    "id": ps_match.id,
-                    "label": ps_match.label,
-                    "multiplier": ps_match.multiplier,
-                    "layerHeightMm": ps_match.layerHeightMm,
+                    "id": prec_match.id,
+                    "label": prec_match.label,
+                    "multiplier": prec_match.multiplier,
+                    "layerHeightMm": prec_match.layerHeightMm,
                 }
 
     # 2. Run Slicer and DFM in parallel
@@ -443,28 +444,7 @@ async def calculate_price_endpoint(
                     headers=outbound_request_id_header(),
                 )
                 if slicer_response.status_code != 200:
-                    # A real slicer-service error is JSON with a "detail" field.
-                    # A platform-level failure (Render's own 502 proxy page
-                    # while the service restarts) is a full HTML document
-                    # instead -- previously passed straight through, dumping a
-                    # wall of raw HTML + base64 font data into the
-                    # customer-facing UI as the error message. Found live
-                    # 2026-08-19 during a real slicer-service restart.
-                    if slicer_response.status_code >= 500:
-                        # 5xx means slicer-service itself is unhealthy --
-                        # counts toward the breaker. A 4xx means it's up
-                        # and rejecting this specific request.
-                        SLICER_SERVICE_BREAKER.record_failure()
-                    try:
-                        detail = slicer_response.json().get("detail") or slicer_response.text
-                    except ValueError:
-                        detail = f"Slicer service is temporarily unavailable (HTTP {slicer_response.status_code}). Please try again in a moment."
-                    logger.error(
-                        f"Slicer failed for {uploaded_file.originalName} "
-                        f"(HTTP {slicer_response.status_code}): {detail}"
-                    )
-                    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {detail}")
-                SLICER_SERVICE_BREAKER.record_success()
+                    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {slicer_response.text}")
                 return slicer_response.json()
         except HTTPException:
             raise
