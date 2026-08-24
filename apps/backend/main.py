@@ -7,6 +7,37 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.core.db import db          # single shared Prisma instance
+from app.api.core.request_context import RequestIDMiddleware, install_request_id_logging
+
+# ── Sentry (error tracking) ─────────────────────────────────────────────
+# Safe no-op when SENTRY_DSN is unset (the common case: local dev, tests,
+# and any environment where a DSN hasn't been provisioned yet) — no
+# import-time or startup-time failure either way, no real DSN required to
+# run the app or the test suite. Initialized before the FastAPI app is
+# constructed so sentry-sdk's FastAPI/Starlette integrations (bundled with
+# the base sentry-sdk package, auto-detected from the installed packages)
+# attach cleanly and capture unhandled exceptions from every route.
+_sentry_dsn = os.getenv("SENTRY_DSN")
+if _sentry_dsn:
+    import sentry_sdk
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
+    sentry_sdk.init(
+        dsn=_sentry_dsn,
+        environment=os.getenv("SENTRY_ENVIRONMENT", "development"),
+        # Off by default — tracing/perf sampling is a separate, deliberate
+        # opt-in (SENTRY_TRACES_SAMPLE_RATE), not something this task asked
+        # for. Unhandled-exception capture (the actual requirement) doesn't
+        # depend on this being nonzero.
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.0")),
+        # Every ERROR-level (or above) logging.* call across this backend
+        # (logger = logging.getLogger("uvicorn"), the convention every
+        # module here already follows) becomes a Sentry event, not just
+        # raised exceptions — this is what makes Task 6's storage_service.py
+        # ERROR log line, and every other logger.error() call already in
+        # this codebase, actually page/alert once a DSN is configured.
+        integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
+    )
 from app.api.routes import upload
 from app.api.routes import materials
 from app.api.routes import processes
@@ -28,6 +59,11 @@ from app.api.routes import slicer
 from app.api.routes import payments
 
 logger = logging.getLogger("uvicorn")
+install_request_id_logging()
+if _sentry_dsn:
+    logger.info("Sentry error tracking initialized")
+else:
+    logger.info("SENTRY_DSN not set — Sentry error tracking disabled (safe no-op)")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -50,8 +86,12 @@ app.add_middleware(
     allow_origins=_cors_origins,  # set CORS_ALLOWED_ORIGINS (comma-separated) in .env for prod
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
+# Added after CORS so it's the outermost layer (Starlette builds the
+# middleware stack in reverse add-order) — every request gets a
+# correlation id, including ones CORS itself short-circuits.
+app.add_middleware(RequestIDMiddleware)
 
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
 app.include_router(materials.router,  prefix="/api/admin/materials",   tags=["materials"])
