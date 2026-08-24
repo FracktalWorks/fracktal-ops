@@ -9,6 +9,7 @@ from app.api.core.db import db
 from app.api.core.supabase import supabase
 from app.services.pricing_engine import calculate_price
 from app.services import config as engine_config
+from app.services.dfm_engine import analyze_with_dfm_engine
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
@@ -66,28 +67,22 @@ class JobConfig(BaseModel):
     quantity: int = Field(default=1, ge=1, le=1000, description="Number of copies")
     machineId: Optional[str] = Field(default=None, description="Machine ID or name — machine cost comes from its costPerHour")
     processId: Optional[str] = Field(default=None, description="Process ID, name, or keyword (FDM/SLA/DLP/SLS/MJF/PolyJet/Vacuum Casting). Defaults to FDM.")
-    rotationXDeg: float = Field(default=0.0, description="Rotation X in degrees")
-    rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
-    rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
-    supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
+    rotationXDeg: float = 0.0
+    rotationYDeg: float = 0.0
+    rotationZDeg: float = 0.0
+    supportEnabled: bool = False
     color: Optional[str] = Field(default=None, description="Color name or hex code")
 
 
 class DfmMeasurements(BaseModel):
     overhang: float = 0.0
-    thin_wall: float = 0.0
+    thin_wall: float = 999.0
     manifold: bool = True
     support_burn: float = 0.0
     oversize: bool = False
-    trapped_volume: float = 0.0
-    powder_escape: float = 9999.0
-    # "clearance" field removed 2026-08-20 — no caller (frontend or
-    # otherwise) ever populated it with a real measurement; it was always
-    # the hardcoded 999.0 default that could never violate any threshold.
-    # See dfm_policy.py's _BELOW_THRESHOLD_CHECKS comment for the full
-    # reasoning. A caller that still sends "clearance" in its JSON body
-    # (none do today) has it silently ignored by Pydantic rather than
-    # rejected, so this is not a breaking change for any existing client.
+    trapped_volume: Optional[float] = None
+    powder_escape: Optional[float] = None
+    clearance: Optional[float] = None
 
 
 class PriceRequest(BaseModel):
@@ -133,31 +128,13 @@ class PriceResponse(BaseModel):
     # break_down.* is unaffected since that shape is untouched.
     processBreakdown: Optional[dict] = None
     dfmVerdict: Optional[str] = None
-    charges: Optional[list] = None
-    fitReport: Optional[list] = None
-    # The real slice's own geometry + slicer stats — added so /calculate is
-    # the single authoritative slice for a quote. The frontend previously
-    # made its own separate slicerAnalyze() call before this one purely to
-    # get these numbers for the viewer/debug panel, slicing the same part
-    # twice with two chances for the preview and the priced result to
-    # diverge (and no way to keep applied rotation in sync between them).
+    dfmScore: Optional[int] = None
     geometry: Optional[dict] = None
     slicer: Optional[dict] = None
-    # Which real machine (auto-selected or explicit) this price and slice
-    # are actually based on. {"id", "name", "buildVolumeMm"} when resolved
-    # AND the caller is staff; None both in the data-quality-gap case
-    # (upload-time geometry incomplete — a genuine "nothing fits" is a 400,
-    # not a null here) and, deliberately, for every non-staff caller — see
-    # calculate_price_endpoint's staff check below. Which machine actually
-    # produces a part is shop-floor/operational detail, not something a
-    # customer needs or should see; internal/admin still gets it, e.g. when
-    # re-running a quote in the internal builder.
-    # Re-declared 2026-08-17 -- was dropped from this model while the code
-    # below kept setting it, so response_model=PriceResponse (Pydantic's
-    # default "strip unknown fields" behavior) silently discarded it from
-    # every real response with no error anywhere.
     resolvedMachine: Optional[dict] = None
 
+
+# ── Endpoints ──────────────────────────────────────────────────────────────
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
 
@@ -294,7 +271,8 @@ async def calculate_price_endpoint(
     # Resolve the machine so machine cost comes from the machine's own
     # economics (Machine.costPerHour per Julia variant), not a material-level
     # constant. Matches by DB id or (case-insensitive) name.
-    resolved_machine: Optional[dict[str, Any]] = None
+    resolved_machine = None
+    machine_match = None
     machine_match = None
     machine_id = request.config.machineId
     if machine_id:
@@ -382,7 +360,7 @@ async def calculate_price_endpoint(
     if resolved_machine and match:
         override = await db.machinematerial.find_first(
             where={
-                "machineId": resolved_machine["id"],
+                "machineId": str(resolved_machine["id"]),
                 "materialId": match.id,
             }
         )
@@ -415,96 +393,37 @@ async def calculate_price_endpoint(
         # process without one.
         if resolved_process and resolved_process.get("id"):
             param_sets = await db.parameterset.find_many(
-                where={"processId": str(resolved_process["id"]), "isActive": True}
+                where={"processId": resolved_process["id"], "isActive": True}
             )
             ps_match = resolve_by_id_or_label(
                 param_sets, precision_ref, label_attr="label", match_id=False, allow_substring=True
             )
-            if ps_match:
+            
+        if param_match:
+            resolved_precision = {
+                "id": param_match.id,
+                "label": param_match.label,
+                "multiplier": param_match.multiplier,
+                "layerHeightMm": param_match.layerHeightMm,
+            }
+        else:
+            # 2. Fall back to the global PrecisionOption
+            precisions = await db.precisionoption.find_many(where={"isActive": True})
+            prec_match = next(
+                (p for p in precisions if p.id == precision_ref or p.label.lower() == precision_ref.lower() or precision_ref.lower() in p.label.lower()),
+                None,
+            )
+            if prec_match:
                 resolved_precision = {
-                    "id": ps_match.id,
-                    "label": ps_match.label,
-                    "multiplier": ps_match.multiplier,
-                    "layerHeightMm": ps_match.layerHeightMm,
+                    "id": prec_match.id,
+                    "label": prec_match.label,
+                    "multiplier": prec_match.multiplier,
+                    "layerHeightMm": prec_match.layerHeightMm,
                 }
 
-    # 2. Resolve custom DFM thresholds — computed before the two network
-    # calls below since it depends only on already-resolved process/material
-    # context (not on the slicer's response), so both calls can start with
-    # everything they need.
-    from app.services.dfm_engine import analyze_with_dfm_engine
-    from app.services.config import get_config, dfm_rules_for
-
-    db_config = await get_config()
-    process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
-    mat_id = match.id if match else None
-    proc_id = str(resolved_process["id"]) if resolved_process else None
-
-    resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
-
-    overhang_threshold = 45.0
-    thin_wall_limit = 2.0
-    trapped_volume_limit = 1000.0
-    powder_escape_limit = 3.0
-    for rule in resolved_rules:
-        if rule["check"] == "overhang" and rule.get("threshold") is not None:
-            overhang_threshold = rule["threshold"]
-        elif rule["check"] == "thin_wall" and rule.get("threshold") is not None:
-            thin_wall_limit = rule["threshold"]
-        elif rule["check"] == "trapped_volume" and rule.get("threshold") is not None:
-            trapped_volume_limit = rule["threshold"]
-        elif rule["check"] == "powder_escape" and rule.get("threshold") is not None:
-            powder_escape_limit = rule["threshold"]
-        # "clearance" removed 2026-08-20 — see dfm_policy.py's
-        # _BELOW_THRESHOLD_CHECKS comment; it was a dead field with no real
-        # measurement ever backing it.
-
-    # 3. Run Slicer + DFM concurrently — the ONE real slice for this quote
-    # (single-slice architecture: this response's geometry/slicer stats are
-    # also returned to the caller below so the frontend never needs its own
-    # separate pre-price slicerAnalyze() call, which used to slice the same
-    # part twice with two chances for the preview and the priced result to
-    # diverge) alongside the real server-side DFM measurement. The two calls
-    # are independent — DFM analyzes the same raw file bytes and doesn't
-    # depend on the slicer's response — so they're gathered concurrently
-    # instead of run as two sequential `await`s, mirroring upload.py's
-    # process_single_file. This is the single most latency-sensitive
-    # customer-facing endpoint; running them sequentially was roughly
-    # doubling its wall-clock time for no reason.
-    #
-    # printerId MUST be resolved_machine's real slicerPrinterId
-    # ("julia_250"/"volterra_300_alf"), never its DB display name
-    # ("Julia 250"/"Volterra 300 ALF") — the vendored .def.json files and
-    # slicer.py's _PRINTER_QUALITY_DIR dict are keyed by the lowercase id,
-    # not the human-readable Machine.name. Same class of bug as
-    # materialKey below (display label vs. real key) and the exact thing
-    # that would have 500'd every auto-selected quote once real per-machine
-    # definitions existed.
+    # 2. Run Slicer and DFM in parallel
     slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{slicer_url}/analyze"
-    resolved_printer_id = (
-        (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
-        or "julia_250"
-    )
-    resolved_material_key = (
-        (resolved_material.get("slicerMaterialKey") if resolved_material else None)
-        or (resolved_material["label"] if resolved_material else "PLA")
-    )
-    # qualityType was never sent alongside layerHeight — slicer-service's
-    # main.py defaults it to "normal" (main.py:48), so every real quote
-    # got its correct numeric layer height (0.3/0.2/0.12mm from the DB
-    # PrecisionOption) but was internally validated/nozzle-selected as if
-    # it were always a "normal"-tier job, regardless of whether the
-    # customer picked Draft or High. Same 3-bucket mapping the frontend
-    # already uses (InlinePartCard/InternalQuoteBuilder) for consistency —
-    # "low" is nozzle_selector.py's canonical tier name (its _QUALITY_ALIAS
-    # also accepts "draft" as a synonym, but this avoids the extra hop).
-    resolved_layer_height = resolved_precision["layerHeightMm"] if resolved_precision else 0.2
-    resolved_quality_type = (
-        "high" if resolved_layer_height < 0.15
-        else "low" if resolved_layer_height > 0.25
-        else "normal"
-    )
 
     async def _run_slicer() -> dict:
         # Circuit breaker: after repeated consecutive slicer-service
@@ -523,24 +442,13 @@ async def calculate_price_endpoint(
             async with httpx.AsyncClient() as client:
                 files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
                 slicer_data = {
-                    "printerId": resolved_printer_id,
-                    "materialKey": resolved_material_key,
+                    "printerId": resolved_machine["name"] if resolved_machine else "julia_basic",
+                    "materialKey": resolved_material["label"] if resolved_material else "PLA",
                     "infillPercent": str(request.config.infillPercent),
-                    "layerHeight": str(resolved_layer_height),
-                    "qualityType": resolved_quality_type,
-                    # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
-                    # main.py declares its Form params with that exact name
-                    # (see AnalyzeParams in api.ts, which sends both names
-                    # defensively). The old "rotationX"/"rotationY"/"rotationZ"
-                    # keys here never matched anything on the receiving end —
-                    # FastAPI just silently defaulted them to 0.0, meaning this
-                    # backend's own re-slice call NEVER actually rotated the
-                    # mesh, regardless of what the frontend sent. Found live
-                    # 2026-08-08 by slicing the same rotation twice and getting
-                    # byte-identical print time/layers both times.
-                    "rotationXDeg": str(request.config.rotationXDeg),
-                    "rotationYDeg": str(request.config.rotationYDeg),
-                    "rotationZDeg": str(request.config.rotationZDeg),
+                    "layerHeight": str(resolved_precision["layerHeightMm"] if resolved_precision else 0.2),
+                    "rotationX": str(request.config.rotationXDeg),
+                    "rotationY": str(request.config.rotationYDeg),
+                    "rotationZ": str(request.config.rotationZDeg),
                     "supportEnabled": "true" if request.config.supportEnabled else "false"
                 }
                 slicer_response = await client.post(
@@ -582,15 +490,14 @@ async def calculate_price_endpoint(
         try:
             result = await analyze_with_dfm_engine(
                 content, uploaded_file.originalName, "application/octet-stream",
-                overhang_threshold, thin_wall_limit, False,
-                trapped_volume_limit=trapped_volume_limit,
-                powder_escape_limit=powder_escape_limit,
+                auto_orient=False,
             )
             return result, None
         except Exception as e:
             logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
             return None, str(e)
 
+    db_config = await engine_config.get_config()
     slicer_result, (dfm_result, dfm_error) = await asyncio.gather(_run_slicer(), _run_dfm())
 
     dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
@@ -765,11 +672,7 @@ async def calculate_price_endpoint(
         "folderPath": uploaded_file.fileUrl,
         "materialId": match.id if match else None,
         "processId": str(resolved_process["id"]) if resolved_process else None,
-        # machine_match is only set on an explicit machineId; an
-        # auto-selected machine (the real customer-flow path) previously
-         # left this null even though a machine WAS chosen and priced —
-        # the snapshot should reflect what actually determined the price.
-        "machineId": machine_match.id if machine_match else (resolved_machine.get("id") if resolved_machine else None),
+        "machineId": machine_match.id if machine_match else None,
         "printTimeSeconds": int((slicer_result.get("slicer") or {}).get("printTimeSeconds", 0)),
         "filamentGrams": float((slicer_result.get("slicer") or {}).get("filamentGrams", 0)),
         "layers": int((slicer_result.get("slicer") or {}).get("layers", 0)),
@@ -792,11 +695,8 @@ async def calculate_price_endpoint(
     price_data["quoteLineId"] = quote_line.id
     price_data["dfmVerdict"] = dfm_verdict
     price_data["dfmScore"] = dfm_score
-    # Single-slice architecture: hand back this request's own real geometry
-    # + slicer stats so the frontend can render the viewer/debug panel from
-    # THIS slice instead of running its own separate one beforehand.
-    price_data["geometry"] = slicer_result.get("geometry") or {}
-    price_data["slicer"] = slicer_result.get("slicer") or {}
+    price_data["geometry"] = slicer_result.get("geometry")
+    price_data["slicer"] = slicer_result.get("slicer")
     if resolved_machine:
         price_data["resolvedMachine"] = {
             "id": resolved_machine.get("id"),
