@@ -377,6 +377,35 @@ class TestMaterialLoader(unittest.TestCase):
     def test_none_key_returns_default(self):
         self.assertEqual(load_material(None).source, "default")
 
+    def test_machine_override_block_applies_for_matching_printer(self):
+        """Issue #140 part 2: <machine> override blocks were previously
+        parsed-out-of-scope entirely. fracktal_cf-nylon_175 has a real one
+        for volterra_300_alf (ring heater lets it hold a lower bed temp
+        than CF-Nylon's generic 90C baseline)."""
+        baseline = load_material("cf-nylon")
+        self.assertEqual(baseline.bed_temperature_c, 90.0)
+        self.assertNotIn("ring_heater_enable", baseline.extra_settings)
+
+        volterra = load_material("cf-nylon", printer_id="volterra_300_alf")
+        self.assertEqual(volterra.bed_temperature_c, 70.0)
+        self.assertEqual(volterra.extra_settings.get("ring_heater_enable"), "False")
+        # Keys the <machine> block doesn't mention stay at the material's
+        # own baseline -- overriding must not clear unrelated settings.
+        self.assertEqual(volterra.extra_settings.get("speed_print"), "60")
+
+    def test_machine_override_does_not_apply_to_other_printers(self):
+        """The same material XML's <machine> block for volterra_300_alf
+        must not leak onto an unrelated printer_id."""
+        other = load_material("cf-nylon", printer_id="julia_250")
+        self.assertEqual(other.bed_temperature_c, 90.0)
+        self.assertNotIn("ring_heater_enable", other.extra_settings)
+
+    def test_machine_override_no_printer_id_is_unchanged(self):
+        """Omitting printer_id entirely (every existing caller before this
+        fix) must be byte-identical to before -- no regression for
+        material_quality.py's call site, which never passes one."""
+        self.assertEqual(load_material("cf-nylon"), load_material("cf-nylon", printer_id=None))
+
     def test_real_fracktal_branded_files_win_over_generic(self):
         """Regression test: content-only matching (no filename check) sent
         petg/pc/hips/pva/bvoh to the generic file even though a real

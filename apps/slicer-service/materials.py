@@ -133,10 +133,17 @@ def _normalize_text(s: str | None) -> str:
     return s.strip().lower().replace("-", "").replace("_", "").replace(" ", "") if s else ""
 
 
-def load_material(raw_key: str | None) -> MaterialProfile:
+def load_material(raw_key: str | None, printer_id: str | None = None) -> MaterialProfile:
     """
     Resolve a material key by filename convention first, falling back to
     parsing <metadata><name><material>/<label> out of the XML itself.
+
+    printer_id, when given, additionally applies that material's <machine>
+    override block if one exists for this printer (issue #140 part 2:
+    these blocks were previously parsed-out-of-scope entirely — see
+    _apply_machine_override's own docstring for why they're real and not
+    optional). Not every material XML has one; most don't, in which case
+    this is a no-op.
 
     Filename-stem matching restored 2026-08-17 after finding this PR's
     XML-content-only matching silently broke most of the real catalog:
@@ -184,7 +191,7 @@ def load_material(raw_key: str | None) -> MaterialProfile:
             path = os.path.join(sdir, fname)
             if os.path.isfile(path):
                 try:
-                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
+                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname, printer_id))
                 except Exception:
                     continue  # malformed file — try the next candidate
 
@@ -216,7 +223,7 @@ def load_material(raw_key: str | None) -> MaterialProfile:
                 label_text = _normalize_text(label_el.text if label_el is not None else None)
 
                 if lookup_key == label_text:
-                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname))
+                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname, printer_id))
                 if lookup_key == mat_text:
                     is_generic = fname.lower().startswith("generic")
                     if is_generic:
@@ -229,7 +236,7 @@ def load_material(raw_key: str | None) -> MaterialProfile:
 
     chosen = best_branded_match or best_generic_match
     if chosen:
-        return _with_support_angle_fallback(_parse_fdm_material(chosen[0], key, chosen[1]))
+        return _with_support_angle_fallback(_parse_fdm_material(chosen[0], key, chosen[1], printer_id))
 
     # Fallback if nothing matches
     raise ValueError(f"Invalid material id: '{raw_key}'. No matching XML configuration found.")
@@ -250,7 +257,7 @@ def _with_support_angle_fallback(profile: MaterialProfile) -> MaterialProfile:
     return replace(profile, extra_settings={**profile.extra_settings, "support_angle": str(angle)})
 
 
-def _parse_fdm_material(path: str, key: str, fname: str) -> MaterialProfile:
+def _parse_fdm_material(path: str, key: str, fname: str, printer_id: str | None = None) -> MaterialProfile:
     tree = ET.parse(path)
     root = tree.getroot()
 
@@ -274,18 +281,83 @@ def _parse_fdm_material(path: str, key: str, fname: str) -> MaterialProfile:
     # <cura:setting> entries are raw CuraEngine setting names (speed_print,
     # cool_fan_speed, brim_line_count, ...) — a different XML namespace than
     # the <m:setting key="print temperature"> style entries above. Only
-    # direct children of <settings> are read, which naturally excludes
-    # anything nested inside a <machine> override block (machine-specific
-    # tuning is out of scope for now — this covers the material's own
-    # baseline behavior).
+    # direct children of <settings> are read here — <machine> override
+    # blocks (nested one level deeper) are handled separately below by
+    # _apply_machine_override, not lost.
     extra_settings: dict[str, str] = {}
     for setting in root.findall("m:settings/cura:setting", _NS):
         skey = setting.get("key", "")
         if skey and setting.text:
             extra_settings[skey] = setting.text.strip()
 
-    return MaterialProfile(
+    profile = MaterialProfile(
         key=key, name=name, density_g_cm3=density, diameter_mm=diameter,
         print_temperature_c=print_temp, bed_temperature_c=bed_temp, source=fname,
         extra_settings=extra_settings,
     )
+    return _apply_machine_override(profile, root, printer_id)
+
+
+def _apply_machine_override(profile: MaterialProfile, root, printer_id: str | None) -> MaterialProfile:
+    """
+    Applies a material XML's <machine> override block, if the file has one
+    for this specific printer_id (issue #140 part 2, confirmed real and
+    previously entirely unparsed — materials.py used to only read direct
+    children of <settings>, which structurally skips anything nested one
+    level deeper inside a <machine> block).
+
+    Real example (fracktal_cf-nylon_175.xml.fdm_material):
+        <machine>
+            <machine_identifier manufacturer="Volterra ALF Series" product="volterra_300_alf" />
+            <setting key="build volume temperature">0</setting>
+            <setting key="heated bed temperature">70</setting>
+            <cura:setting key="ring_heater_enable">False</cura:setting>
+        </machine>
+    i.e. Volterra's ring heater lets it hold a heated build chamber, so
+    CF-Nylon's bed temp for that one printer (70C) genuinely differs from
+    its generic baseline (90C) — a real, physically-meaningful override,
+    not a hypothetical case.
+
+    Machine-specific settings win over the material's own generic
+    baseline for the same key (more specific always overrides less
+    specific — the same precedence direction the material's own
+    <cura:setting> block already has over the quality profile, per
+    slicer.py's docstring). Keys the <machine> block doesn't mention are
+    left at their baseline value, not cleared.
+
+    Most material XMLs have no <machine> block at all, and any given file
+    that does have one won't have it for every printer — both are the
+    common case, not the exception; this is a no-op for those, most of
+    the time.
+    """
+    if not printer_id:
+        return profile
+
+    for machine_el in root.findall("m:settings/m:machine", _NS):
+        ident = machine_el.find("m:machine_identifier", _NS)
+        if ident is None or ident.get("product") != printer_id:
+            continue
+
+        print_temp = profile.print_temperature_c
+        bed_temp = profile.bed_temperature_c
+        for setting in machine_el.findall("m:setting", _NS):
+            skey = setting.get("key", "")
+            if skey == "print temperature" and setting.text:
+                print_temp = float(setting.text.strip())
+            elif skey == "heated bed temperature" and setting.text:
+                bed_temp = float(setting.text.strip())
+
+        overridden_extra = dict(profile.extra_settings)
+        for setting in machine_el.findall("cura:setting", _NS):
+            skey = setting.get("key", "")
+            if skey and setting.text:
+                overridden_extra[skey] = setting.text.strip()
+
+        return replace(
+            profile,
+            print_temperature_c=print_temp,
+            bed_temperature_c=bed_temp,
+            extra_settings=overridden_extra,
+        )
+
+    return profile  # no <machine> block for this printer — baseline stands

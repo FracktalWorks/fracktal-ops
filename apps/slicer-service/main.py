@@ -150,7 +150,10 @@ async def analyze_file(
 
         # Validate and resolve Fracktal material physical profile dynamically from XML
         raw_mat_key = materialKey or "fracktal_pla_175"
-        material_profile = load_material(raw_mat_key)
+        material_profile = load_material(
+            raw_mat_key,
+            printer_id=resolved_profile.definition_filename.replace(".def.json", ""),
+        )
             
     except (ValueError, FileNotFoundError) as e:
         raise HTTPException(status_code=400, detail=str(e))
