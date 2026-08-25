@@ -28,10 +28,28 @@ bounded by **entry count (50), not bytes** — several large-but-legitimate
 uploads landing within its 15-minute TTL window can push cumulative
 resident memory past 2GB even without any one request being pathological.
 **The tier upgrade alone is not a complete fix; a triangle-count ceiling
-(with decimation for analysis) or a byte-bounded cache eviction policy is
-still needed regardless of which tier is chosen.** This was always G-3's
-own prescription — it's now confirmed still open, not superseded by the
-tier decision.
+or a byte-bounded cache eviction policy is still needed regardless of
+which tier is chosen.** This was always G-3's own prescription — it's
+now confirmed still open, not superseded by the tier decision.
+
+**Correction, 2026-08-25**: this section originally floated "decimation
+for analysis" as part of the ceiling — that's wrong and worth being
+precise about why. Decimating a mesh before DFM's real checks run
+distorts the result regardless of *where* the decimation happens, client
+or server — Sharp Corners measures the exact angle decimation smooths
+away, Wall Thickness/Overhang/Cavity checks all operate on fine local
+geometry a simplified mesh no longer represents, and aggressive
+decimation can itself introduce non-manifold artifacts that don't exist
+in the real part. A part that would genuinely pass or fail on the real
+file can flip either direction on a simplified one. The actual
+constraint isn't client-vs-server, it's exact-vs-approximate: a
+triangle-count ceiling should mean **reject or flag for manual review
+above N triangles**, not silently simplify and score the simplified
+version — unless a specific check is proven insensitive to it (Build
+Volume's bounding-box check is a plausible candidate; auto-orient's
+candidate *ranking*, not its final verdict, might tolerate it since it's
+a relative comparison across ~43 poses — neither should be assumed
+without empirical validation first).
 
 Separately: `RLIMIT_AS` (the 350MB memory cap added 2026-08-24) protects
 **only the forked CuraEngine child process** — the Python/uvicorn parent

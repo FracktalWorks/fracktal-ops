@@ -60,9 +60,13 @@ cache is bounded by **entry count (50), not bytes** — several
 large-but-legitimate uploads landing within its 15-minute window can
 push cumulative memory past 2GB even without any single request being
 pathological. **Whichever tier gets chosen, a triangle-count ceiling
-(with decimation for analysis) or a byte-bounded cache eviction policy
-is still needed** — this was always G-3's own prescription and remains
-open regardless of the $/mo decision. Also found: `RLIMIT_AS` (the
+(reject/flag above N triangles, NOT silently decimate-then-score — see
+`docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`'s 2026-08-25 correction on
+why decimating before DFM's real checks run distorts the result exactly
+like running them on a spoofed geometry would, wherever the decimation
+happens) or a byte-bounded cache eviction policy is still needed** —
+this was always G-3's own prescription and remains open regardless of
+the $/mo decision. Also found: `RLIMIT_AS` (the
 350MB memory cap added 2026-08-24) protects only the forked CuraEngine
 child process, not the Python/uvicorn parent loading the mesh — a large
 mesh can OOM the container inside Python before CuraEngine ever runs.
@@ -268,7 +272,10 @@ have to source, not more code:
   is plausibly ~1M triangles and can plausibly exceed 512MB-2GB per
   request once DFM's derived structures populate — confirmed, not
   theoretical. See the OPEN DECISION section at the top of this doc — a
-  triangle-count ceiling (with decimation for analysis) or a
+  triangle-count ceiling (reject/flag above N triangles, not silent
+  decimate-then-score — decimating before the real checks run distorts
+  the result the same way regardless of where it happens, see
+  `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`'s 2026-08-25 correction) or a
   byte-bounded cache eviction on `analysis_cache.py` (currently bounded
   by entry count, not bytes) is needed regardless of the Render tier
   decision.
