@@ -22,14 +22,14 @@ class TestFracktalMaterialResolution(unittest.TestCase):
 
     def test_all_14_fracktal_materials_resolved(self):
         valid_materials = {
-            "PLA": "fracktal_pla_175",
-            "ABS": "fracktal_abs_175",
-            "CF-Nylon": "fracktal_cf-nylon_175",
-            "PETG": "fracktal_petg_175",
-            "PC": "fracktal_pc_175",
-            "TPU 85A": "fracktal_tpu85a_175",
-            "TPU 95A": "fracktal_tpu95a_175",
-            "ULTEM 9085": "fracktal_ultem9085_175",
+            "fracktal_pla": "fracktal_pla_175",
+            "fracktal_abs": "fracktal_abs_175",
+            "fracktal_cf-nylon": "fracktal_cf-nylon_175",
+            "fracktal_petg": "fracktal_petg_175",
+            "fracktal_pc": "fracktal_pc_175",
+            "fracktal_tpu85a": "fracktal_tpu85a_175",
+            "fracktal_tpu95a": "fracktal_tpu95a_175",
+            "fracktal_ultem9085": "fracktal_ultem9085_175",
         }
         for key, expected_display in valid_materials.items():
             with self.subTest(key=key):
@@ -52,7 +52,7 @@ class TestMaterialQualityResolution(unittest.TestCase):
     """Tests resolution of global and material-specific quality configuration files."""
 
     def test_pla_normal_quality_resolved(self):
-        mq = resolve_fracktal_material_quality("PLA", "normal", 0.40)
+        mq = resolve_fracktal_material_quality("fracktal_pla", "normal", 0.40)
         self.assertEqual(mq.material.source.replace(".xml.fdm_material", ""), "fracktal_pla_175")
         self.assertEqual(mq.quality_tier, "normal")
         self.assertEqual(mq.nozzle_size_mm, 0.40)
@@ -62,7 +62,7 @@ class TestMaterialQualityResolution(unittest.TestCase):
         self.assertIn("base_fracktal_printer_model_0.4_pla_normal.inst.cfg", mq.material_quality_path)
 
     def test_cf_nylon_high_quality_resolved(self):
-        mq = resolve_fracktal_material_quality("CF-Nylon", "high", 0.40)
+        mq = resolve_fracktal_material_quality("fracktal_cf-nylon", "high", 0.40)
         self.assertEqual(mq.material.source.replace(".xml.fdm_material", ""), "fracktal_cf-nylon_175")
         self.assertEqual(mq.print_temperature, 260.0)
         self.assertEqual(mq.bed_temperature, 90.0)
@@ -71,7 +71,7 @@ class TestMaterialQualityResolution(unittest.TestCase):
         self.assertIn("base_fracktal_printer_model_0.4_cf-nylon_high.inst.cfg", mq.material_quality_path)
 
     def test_abs_ultra_quality_resolved(self):
-        mq = resolve_fracktal_material_quality("ABS", "ultra", 0.25)
+        mq = resolve_fracktal_material_quality("fracktal_abs", "ultra", 0.25)
         self.assertEqual(mq.print_temperature, 240.0)
         self.assertEqual(mq.bed_temperature, 100.0)
         self.assertTrue(os.path.isfile(mq.material_quality_path))
@@ -154,7 +154,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Julia 200",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
             infill_percent=25.0,
         )
@@ -177,7 +177,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Twin Dragon 300",
-            material_key="ABS",
+            material_key="fracktal_abs",
             quality_tier="high",
             infill_percent=30.0,
         )
@@ -204,7 +204,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Volterra 400 Dual",
-            material_key="CF-Nylon",
+            material_key="fracktal_cf-nylon",
             quality_tier="ultra",
         )
         cmd = build_cura_command(config)
@@ -226,7 +226,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Dragon 400",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
             support_enabled=True,
             support_angle=45.0,
@@ -257,7 +257,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Dragon 400",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
             support_enabled=True,
         )
@@ -275,7 +275,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Twin Dragon 300",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
             support_enabled=True,
         )
@@ -296,7 +296,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Dragon 400",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
             support_enabled=False,
         )
@@ -309,7 +309,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Julia 200",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
         )
         cmd = build_cura_command(config)
@@ -339,7 +339,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Julia 200",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
         )
         cmd = build_cura_command(config)
@@ -393,7 +393,7 @@ class TestInfillPatternMultiplier(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Julia 200",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
             infill_percent=20.0,
             infill_pattern="triangles",
@@ -413,7 +413,7 @@ class TestInfillPatternMultiplier(unittest.TestCase):
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
             printer_id="Julia 200",
-            material_key="PLA",
+            material_key="fracktal_pla",
             quality_tier="normal",
             infill_percent=20.0,
         )

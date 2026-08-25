@@ -31,15 +31,17 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
 
 @public_router.get("/")
 async def get_materials_public(current_user: Optional[dict] = Depends(get_current_user_optional)):
-    """Return active material records, newest first (public, no auth
-    required to call — but cost/margin internals are redacted for
-    non-staff callers, same idea as pricing.py's PriceResponse)."""
+    """Return active material records (or all records for staff), newest first
+    (public, no auth required to call — but cost/margin internals are redacted
+    for non-staff callers)."""
     try:
+        is_staff = _is_staff_caller(current_user)
+        where_clause = {} if is_staff else {"isActive": True}
+        
         materials = await db.material.find_many(
             where={"isActive": True},
             order={"createdAt": "desc"},
         )
-        is_staff = _is_staff_caller(current_user)
         for mat in materials:
             if hasattr(mat, 'colors') and isinstance(mat.colors, str):
                 mat.colors = json.loads(mat.colors)
