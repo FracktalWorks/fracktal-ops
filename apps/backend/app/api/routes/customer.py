@@ -23,7 +23,7 @@ import uuid
 import typing
 from typing import List, Optional
 from prisma.enums import QuoteStatus
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, status, Depends, Query
 from app.services.money import to_paise, DEFAULT_GST_RATE
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
@@ -326,6 +326,7 @@ async def confirm_order(
 async def place_order(
     body: CheckoutRequest,
     current_user: Optional[dict] = Depends(get_current_user_optional),
+    ids: Optional[str] = Query(None),
 ):
     """
     If orderId is provided, updates the existing confirmed order to order_placed.
@@ -344,11 +345,10 @@ async def place_order(
                 if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
             else:
-                # Guest order ownership verification
-                if existing_order.customerId:
-                    existing_customer = await db.customer.find_unique(where={"id": existing_order.customerId})
-                    if existing_customer and existing_customer.email.lower() != body.customer.email.lower():
-                        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
+                # Guest order ownership verification (CRIT-8 fix using ids)
+                valid_ids = [i.strip() for i in (ids or "").split(",") if i.strip()]
+                if existing_order.id not in valid_ids:
+                    raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
 
         # ── 2. Upsert Customer ────────────────────────────────────────────────
         existing_customer = await db.customer.find_unique(
@@ -915,7 +915,11 @@ async def list_orders(
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.get("/orders/{order_id}")
-async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+async def get_order(
+    order_id: str, 
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+    ids: Optional[str] = Query(None),
+):
     """Fetch one order by UUID including customer info and line items.
 
     Ownership check (CRIT-11): a guest order (no userId — the accepted
@@ -940,10 +944,15 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Order '{order_id}' not found.",
             )
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if order.userId:
-            is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
+        else:
+            if not is_staff:
+                valid_ids = [i.strip() for i in (ids or "").split(",") if i.strip()]
+                if order.id not in valid_ids:
+                    raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
         o_dict["placedAt"] = o_dict.get("createdAt")
         # Surface the CUSTOMER's original orientation (from the linked
@@ -983,7 +992,12 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.delete("/orders/{order_id}/items/{item_id}")
-async def remove_item_from_order(order_id: str, item_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+async def remove_item_from_order(
+    order_id: str, 
+    item_id: str, 
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+    ids: Optional[str] = Query(None),
+):
     """Remove a specific item from an order and recalculate totals.
 
     Ownership check (CRIT-10): same rule as get_order's CRIT-11 fix — a
@@ -1006,10 +1020,15 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 detail=f"Order '{order_id}' not found.",
             )
 
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if order.userId:
-            is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
+        else:
+            if not is_staff:
+                valid_ids = [i.strip() for i in (ids or "").split(",") if i.strip()]
+                if order.id not in valid_ids:
+                    raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
 
         # Optional: Prevent modifying completed/shipped orders
         # For now, allow modifying if it's placed/confirmed/configuring

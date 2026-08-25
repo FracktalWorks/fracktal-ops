@@ -455,9 +455,26 @@ async def calculate_price_endpoint(
 
     async def _run_dfm() -> "tuple[Optional[dict], Optional[str]]":
         try:
+            cfg = await engine_config.get_config()
+            process_family = resolved_process["family"] if resolved_process else None
+            mat_id = resolved_material["id"] if resolved_material else None
+            mat_key = resolved_material["label"] if resolved_material else None
+            rules = engine_config.dfm_rules_for(cfg, process_family, mat_id)
+            
+            limits = {}
+            for rule in rules:
+                if rule.get("threshold") is not None:
+                    limits[rule["check"]] = float(rule["threshold"])
+
             result = await analyze_with_dfm_engine(
                 content, uploaded_file.originalName, "application/octet-stream",
                 auto_orient=False,
+                overhang_threshold=limits.get("overhang", 45.0),
+                thin_wall_limit=limits.get("thin_wall", 2.0),
+                trapped_volume_limit=limits.get("trapped_volume", 1000.0),
+                powder_escape_limit=limits.get("powder_escape", 3.0),
+                material_key=mat_key,
+                process_family=process_family,
             )
             return result, None
         except Exception as e:

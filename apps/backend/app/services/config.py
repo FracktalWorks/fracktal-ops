@@ -43,7 +43,7 @@ async def _load() -> dict:
             "updatedAt": r.updatedAt,
         })
 
-    dfm_rules: dict[str, list] = {}
+    dfm_rules: dict[str | None, list] = {}
     for r in rule_rows:
         dfm_rules.setdefault(r.processFamily, []).append({
             "check": r.check, "threshold": r.threshold,
@@ -91,7 +91,7 @@ def invalidate() -> None:
 
 
 def dfm_rules_for(
-    config: dict, family: str, material_id: str | None = None, process_id: str | None = None,
+    config: dict, family: str | None, material_id: str | None = None, process_id: str | None = None,
 ) -> list:
     """
     Resolve the effective rule per check, precedence low-to-high:
@@ -130,7 +130,7 @@ def dfm_rules_for(
     return list(rules.values())
 
 
-def process_params_for(config: dict, family: str, process_id: str | None = None) -> dict[str, float]:
+def process_params_for(config: dict, family: str | None, process_id: str | None = None) -> dict[str, float]:
     """
     Resolve effective ProcessParameter values per key, precedence low-to-high:
       this family, no process (family-wide default)  →  this family, this
