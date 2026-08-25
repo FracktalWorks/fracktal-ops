@@ -53,12 +53,12 @@ async def analyze_with_dfm_engine(
     content: bytes,
     filename: str,
     content_type: str = "application/octet-stream",
-    overhang_threshold: float = 45.0,
-    thin_wall_limit: float = 2.0,
+    overhang_threshold: Optional[float] = None,
+    thin_wall_limit: Optional[float] = None,
     auto_orient: bool = True,
     timeout: float = 120.0,
-    trapped_volume_limit: float = 1000.0,
-    powder_escape_limit: float = 3.0,
+    trapped_volume_limit: Optional[float] = None,
+    powder_escape_limit: Optional[float] = None,
     material_key: Optional[str] = None,
     process_family: Optional[str] = None,
 ) -> dict:
@@ -88,8 +88,8 @@ async def analyze_with_dfm_engine(
     dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8006")
     files = {"file": (filename, content, content_type)}
     data = {
-        "overhangThreshold": str(overhang_threshold),
-        "thinWallLimit": str(thin_wall_limit),
+        "overhangThreshold": str(overhang_threshold) if overhang_threshold is not None else None,
+        "thinWallLimit": str(thin_wall_limit) if thin_wall_limit is not None else None,
         "autoOrient": str(auto_orient),
         "powderEscapeLimit": str(powder_escape_limit) if powder_escape_limit is not None else None,
         "trappedVolumeLimit": str(trapped_volume_limit) if trapped_volume_limit is not None else None,

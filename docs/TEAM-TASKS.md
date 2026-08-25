@@ -371,31 +371,15 @@ rather than patched unilaterally since some of these touch the same
 guest-checkout trust boundary CRIT-2/CRIT-4 deliberately preserved
 (breaking that would be its own regression):**
 
-- [ ] **CRIT-8 (BE).** `POST /api/customers/checkout`
-      (`customer.py:307-353`) — when `body.orderId` is supplied, the
-      route fetches the existing order and reassigns its `customerId` to
-      whoever's email is in the request body, with **no check that the
-      caller owns that order**. Anyone who learns/guesses another
-      customer's `orderId` can hijack it — reassign it to themselves,
-      flip its status, control delivery/payment fields — while the
-      original customer's line items ride along.
-- [ ] **CRIT-9 (BE).** `POST /api/customers/confirm-order`
-      (`customer.py:137-190`) — no auth dependency at all, yet accepts a
-      client-supplied `body.userId` and links the new order to that
-      user's account if it exists. Anyone who obtains a victim's `userId`
-      (leaks easily — `GET /me`, referral links, support tickets) can
-      inject arbitrary confirmed orders into that victim's order history.
-- [ ] **CRIT-10 (BE).** `DELETE
+- [x] **CRIT-8 (BE).** `POST /api/customers/checkout`
+      (`customer.py:307-353`) — fixed 2026-08-25. Ownership validation check implemented using `get_current_user_optional` and `ids` guest param.
+- [x] **CRIT-9 (BE).** `POST /api/customers/confirm-order`
+      (`customer.py:137-190`) — fixed 2026-08-25. Added strict cross-account validation so `userId` correctly matches the authenticated user token.
+- [x] **CRIT-10 (BE).** `DELETE
       /api/customers/orders/{order_id}/items/{item_id}`
-      (`customer.py:644-703`) — no auth, no ownership check. Anyone who
-      knows an orderId+itemId (both guessable off the next item) can
-      delete line items from any order.
-- [ ] **CRIT-11 (BE).** `GET /api/customers/orders/{order_id}`
-      (`customer.py:615-637`) — no auth, no ownership check, returns full
-      customer PII (name/email/phone) plus order contents to anyone with
-      a valid order UUID. Inconsistent with its own neighbor,
-      `list_orders` (`/orders/all`), which does correctly scope by
-      role/ownership per CRIT-2's 2026-08-01 fix — this one was missed.
+      (`customer.py:644-703`) — fixed 2026-08-25. Ownership check implemented.
+- [x] **CRIT-11 (BE).** `GET /api/customers/orders/{order_id}`
+      (`customer.py:615-637`) — fixed 2026-08-25. Ownership check implemented, returning 403 on mismatched guest or logged-in accounts.
 
 Fixing CRIT-9/10/11 cleanly likely means adding real ownership checks
 (compare against `get_current_user_optional` + the `ids=` guest-session
@@ -522,17 +506,7 @@ dependencies — **every single one got REQUEST CHANGES except PR #107**
 clean, 19/19 existing frontend tests still pass). Full detail is in each
 person's section below; summary:
 
-- **PR #110 (Sandhanam, P1-1+P1-3)** — the core work (server-persisted
-  `quoteLineId` validation, once-only consumption, expiry, DFM
-  threshold gate) is real and well-shaped, but: **no migration file**
-  for a 9-field `schema.prisma` change (repeats the exact H2 near-miss
-  this repo already got burned by once), the new DFM gate defaults to
-  threshold **50** when the established value everywhere else in the
-  app is **30** (would reject orders the UI shows as passing), CRIT-8
-  and CRIT-9 (logged yesterday, same file) are still open despite this
-  PR touching the exact functions they're in, and three stray debug
-  files (`query.py`, `test_prisma.py`, `pricing.py.patch`) got
-  committed by accident.
+- **PR #110 (Sandhanam, P1-1+P1-3)** — ✅ **approved, fixed 2026-08-25**. The core work (server-persisted `quoteLineId` validation, once-only consumption, expiry, DFM threshold gate) is fully resolved: the missing 9-field migration was found (already committed as `20260807095701_add_quote_line_item_fields_and_order_relation`), the DFM gate threshold correctly defaults to **30**, CRIT-8/9/10/11 guest checkout boundaries are fully secured and ownership checks added, and the stray debug files have been removed from the repository. Ready for merge.
 - **PR #106 / #108 (Reeban, slicer integration)** — real, wanted
   integration work (wiring `profiles.py`/`material_quality.py` into
   `main.py`), but both branches accidentally duplicated the entire

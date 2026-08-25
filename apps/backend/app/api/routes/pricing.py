@@ -469,10 +469,10 @@ async def calculate_price_endpoint(
             result = await analyze_with_dfm_engine(
                 content, uploaded_file.originalName, "application/octet-stream",
                 auto_orient=False,
-                overhang_threshold=limits.get("overhang", 45.0),
-                thin_wall_limit=limits.get("thin_wall", 2.0),
-                trapped_volume_limit=limits.get("trapped_volume", 1000.0),
-                powder_escape_limit=limits.get("powder_escape", 3.0),
+                overhang_threshold=limits.get("overhang"),
+                thin_wall_limit=limits.get("thin_wall"),
+                trapped_volume_limit=limits.get("trapped_volume"),
+                powder_escape_limit=limits.get("powder_escape"),
                 material_key=mat_key,
                 process_family=process_family,
             )
