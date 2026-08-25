@@ -159,6 +159,10 @@ is what it points at.
   should run in the customer flow (and a live Confirm-gate bug found in
   the process), plus the phased plan for making DFM checks process-aware
   (SLA/SLS/MJF) instead of always-FDM.
+- `docs/RENDER-VS-GCP-COMPARISON.md` (2026-08-25) — GCP Cloud Run vs.
+  Render Standard for `slicer-service`+`dfm` only. Recommendation: Cloud
+  Run — likely ~$0/mo at current traffic vs. Render's $50/mo, and more
+  memory headroom per request than Render's fixed 2GB.
 - `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md` (2026-08-24) — full-stack
   Big-O/memory/bandwidth/caching audit. Bottom line: a legitimate
   sub-50MB STL can plausibly exceed 512MB (and 2GB under concurrent

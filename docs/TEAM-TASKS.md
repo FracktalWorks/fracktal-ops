@@ -33,6 +33,14 @@ signup and the Mailtrap SMTP signup, all require founder-level
 account/billing access — **Pavan is handling these three directly**, not
 delegating them.
 
+**New option, 2026-08-25**: `docs/RENDER-VS-GCP-COMPARISON.md` — GCP
+Cloud Run for `slicer-service`+`dfm` only, likely ~$0/mo at current
+traffic vs. Render's $50/mo, with more memory headroom per request than
+Render's fixed 2GB (directly targets the actual crash mechanism, not
+just cheaper hosting). Real one-time migration cost. Recommended over
+the Render upgrade above if Pavan's open to the migration effort —
+folded into the same decision, not a separate one.
+
 **What this blocks**: as of agent-crew wave 2 (2026-08-24), almost
 everything that could proceed without this decision has — only the exact
 sizing of a `max_concurrent_slices`-style guard on `slicer-service`
