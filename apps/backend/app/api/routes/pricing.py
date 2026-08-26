@@ -482,21 +482,11 @@ async def calculate_price_endpoint(
     # definitions existed.
     slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{slicer_url}/analyze"
-<<<<<<< HEAD
-=======
-<<<<<<< HEAD
-=======
->>>>>>> 55ac986f (Resolves task 1,5,10 & 11)
+
     resolved_printer_id = (
         (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
         or "julia_250"
     )
-<<<<<<< HEAD
-    resolved_material_key = (
-        (resolved_material.get("slicerMaterialKey") if resolved_material else None)
-        or (resolved_material["label"] if resolved_material else "PLA")
-    )
-=======
     raw_slicer_mat_key = (
         (resolved_material.get("slicerMaterialKey") if resolved_material else None)
         or (resolved_material["label"] if resolved_material else "PLA")
@@ -505,7 +495,6 @@ async def calculate_price_endpoint(
         raw_slicer_mat_key if raw_slicer_mat_key.startswith("fracktal_")
         else f"fracktal_{raw_slicer_mat_key}"
     )
->>>>>>> 55ac986f (Resolves task 1,5,10 & 11)
     # qualityType was never sent alongside layerHeight — slicer-service's
     # main.py defaults it to "normal" (main.py:48), so every real quote
     # got its correct numeric layer height (0.3/0.2/0.12mm from the DB
@@ -521,10 +510,7 @@ async def calculate_price_endpoint(
         else "low" if resolved_layer_height > 0.25
         else "normal"
     )
-<<<<<<< HEAD
-=======
->>>>>>> 66c220d4 (Resolves task 1,5,10 & 11)
->>>>>>> 55ac986f (Resolves task 1,5,10 & 11)
+
 
     async def _run_slicer() -> dict:
         # Circuit breaker: after repeated consecutive slicer-service

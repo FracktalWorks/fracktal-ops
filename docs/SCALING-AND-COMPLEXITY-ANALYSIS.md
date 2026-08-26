@@ -51,7 +51,7 @@ candidate *ranking*, not its final verdict, might tolerate it since it's
 a relative comparison across ~43 poses — neither should be assumed
 without empirical validation first).
 
-Separately: `RLIMIT_AS` (the 350MB memory cap added 2026-08-24) protects
+Separately: `RLIMIT_AS` (the 450MB memory cap bumped 2026-08-25) protects
 **only the forked CuraEngine child process** — the Python/uvicorn parent
 process itself (loading the mesh, `_rotate_stl`'s copy+transform+export)
 runs unconstrained. A large mesh can OOM the container inside Python,
