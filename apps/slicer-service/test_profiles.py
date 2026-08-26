@@ -1,5 +1,6 @@
 import os
 import unittest
+import configparser
 from profiles import (
     validate_printer_id,
     resolve_printer_profile,
@@ -155,6 +156,23 @@ class TestPrinterProfileResolution(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             resolve_printer_profile("invalid_printer")
         self.assertEqual(str(ctx.exception), "Invalid Printer_id")
+
+import tempfile
+from material_quality import _parse_inst_cfg_values
+
+class TestStrictErrorHandling(unittest.TestCase):
+    def test_corrupted_quality_profile_fails_loudly(self):
+        """Regression test for strict error handling: a malformed INI file must
+        now crash with configparser.Error rather than silently returning {}."""
+        with tempfile.NamedTemporaryFile("w", suffix=".inst.cfg", delete=False) as f:
+            f.write("[general\ncorrupt=true\n")
+            temp_path = f.name
+        
+        try:
+            with self.assertRaises(configparser.Error):
+                _parse_inst_cfg_values(temp_path)
+        finally:
+            os.remove(temp_path)
 
 
 if __name__ == "__main__":

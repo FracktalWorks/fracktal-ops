@@ -69,12 +69,9 @@ def _parse_variant_settings(file_path: str) -> dict[str, str]:
         return {}
     cfg = configparser.ConfigParser()
     cfg.optionxform = str  # Preserve casing of keys
-    try:
-        cfg.read(file_path, encoding="utf-8")
-        if "values" in cfg:
-            return dict(cfg["values"])
-    except Exception:
-        pass
+    cfg.read(file_path, encoding="utf-8")
+    if "values" in cfg:
+        return dict(cfg["values"])
     return {}
 
 
@@ -512,19 +509,7 @@ def resolve_variant_path(
         rel_path = os.path.join(model_meta.variant_dir, expected_filename)
         return rel_path, os.path.abspath(candidate_path)
 
-    # If exact match not found, check all available variants for this model
-    available_files = [f for f in os.listdir(variants_dir) if f.endswith(".inst.cfg")]
-    if not available_files:
-        raise FileNotFoundError(f"No variant configuration files found in: {variants_dir}")
-
-    # Fallback to default 0.4mm variant if available
-    default_04 = f"{model_meta.variant_prefix}_model_0.4.inst.cfg"
-    if default_04 in available_files:
-        return os.path.join(model_meta.variant_dir, default_04), os.path.abspath(os.path.join(variants_dir, default_04))
-
-    # Fallback to first available variant
-    fallback_file = sorted(available_files)[0]
-    return os.path.join(model_meta.variant_dir, fallback_file), os.path.abspath(os.path.join(variants_dir, fallback_file))
+    raise FileNotFoundError(f"Requested nozzle size {nozzle_str}mm for '{model_meta.canonical_name}' not found at: {candidate_path}")
 
 
 def resolve_extruder_setup(
