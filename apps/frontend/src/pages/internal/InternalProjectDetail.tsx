@@ -8,6 +8,10 @@ import {
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
+import { ModelViewer } from '@/components/quote/ModelViewer';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { useProjectDetailQuery, useInvalidateInternalData } from '@/hooks/useInternalData';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -54,6 +58,7 @@ export default function InternalProjectDetail() {
   const project = (data || null) as Project | null;
   const error = queryError ? (queryError as Error).message || 'Failed to load project' : null;
   const [updating, setUpdating] = useState(false);
+  const [viewingModel, setViewingModel] = useState<{ url: string; name: string } | null>(null);
   const { invalidateProject, invalidateProjects } = useInvalidateInternalData();
 
   const handleStatusUpdate = async (newStatus: string) => {
@@ -166,40 +171,63 @@ export default function InternalProjectDetail() {
                   No items found in this project.
                 </div>
               ) : (
-                project.items.map((item) => (
-                  <div key={item.id} className="flex items-center gap-4 p-4">
-                    <div className="h-12 w-12 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                      <Package className="h-5 w-5 text-muted-foreground" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      {item.fileUrl ? (
-                        <a href={item.fileUrl} target="_blank" rel="noreferrer" className="font-mono text-sm font-medium text-primary hover:underline truncate inline-block max-w-full">
-                          {item.fileName}
-                        </a>
-                      ) : (
-                        <p className="font-mono text-sm font-medium text-foreground truncate">
-                          {item.fileName}
+                project.items.map((item) => {
+                  const modelUrl = item.fileUrl ? (getCleanModelUrl(item.fileUrl) || item.fileUrl) : undefined;
+                  return (
+                    <div key={item.id} className="flex items-center gap-4 p-4">
+                      <div
+                        onClick={() => modelUrl && setViewingModel({ url: modelUrl, name: item.fileName })}
+                        title={modelUrl ? 'Click to view 3D model' : undefined}
+                        className={cn(
+                          'h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center relative group',
+                          modelUrl && 'cursor-pointer hover:ring-2 hover:ring-primary/50 transition-all'
+                        )}
+                      >
+                        {modelUrl ? (
+                          <>
+                            <ModelThumbnail modelUrl={modelUrl} className="h-full w-full object-cover" />
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded-xl">
+                              <Eye className="h-4 w-4 text-white drop-shadow-md" />
+                            </div>
+                          </>
+                        ) : (
+                          <Package className="h-5 w-5 text-muted-foreground" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        {modelUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setViewingModel({ url: modelUrl, name: item.fileName })}
+                            className="font-mono text-sm font-medium text-foreground hover:text-primary transition-colors truncate inline-block max-w-full text-left"
+                          >
+                            {item.fileName}
+                          </button>
+                        ) : (
+                          <p className="font-mono text-sm font-medium text-foreground truncate">
+                            {item.fileName}
+                          </p>
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          {[item.processName, item.materialName, item.color, item.infillPercent != null ? `${item.infillPercent}% infill` : null]
+                            .filter(Boolean).join(' • ')}
                         </p>
-                      )}
-                      <p className="text-xs text-muted-foreground">
-                        {[item.processName, item.materialName, item.color, item.infillPercent != null ? `${item.infillPercent}% infill` : null]
-                          .filter(Boolean).join(' • ')}
-                      </p>
-                      {item.dfmVerdict && (
-                        <p className={cn('text-xs font-medium mt-0.5', verdictColor[item.dfmVerdict])}>
-                          DFM score: {item.dfmScore}/100
-                          {item.dfmVerdict === 'fail' && ' — needs review'}
+                        {item.dfmVerdict && (
+                          <p className={cn('text-xs font-medium mt-0.5', verdictColor[item.dfmVerdict])}>
+                            DFM score: {item.dfmScore}/100
+                            {item.dfmVerdict === 'fail' && ' — needs review'}
+                          </p>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono font-semibold text-foreground">
+                          ₹{(item.totalPrice || 0).toLocaleString()}
                         </p>
-                      )}
+                        <p className="text-xs text-muted-foreground">Qty: {item.quantity}</p>
+                      </div>
                     </div>
-                    <div className="text-right shrink-0">
-                      <p className="font-mono font-semibold text-foreground">
-                        ₹{(item.totalPrice || 0).toLocaleString()}
-                      </p>
-                      <p className="text-xs text-muted-foreground">Qty: {item.quantity}</p>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
             {project.items.length > 0 && (project.status === 'needs_help' || project.status === 'configuring' || project.status === 'in_review') && (
@@ -237,6 +265,28 @@ export default function InternalProjectDetail() {
           </div>
         </div>
       </div>
+
+      {viewingModel && (
+        <Dialog open={!!viewingModel} onOpenChange={(open) => !open && setViewingModel(null)}>
+          <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
+            <div className="flex flex-col h-[650px]">
+              <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40 pr-12">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Package className="h-5 w-5 text-primary shrink-0" />
+                  <h3 className="font-semibold text-foreground text-sm font-mono truncate">{viewingModel.name}</h3>
+                </div>
+              </div>
+              <div className="flex-1 relative bg-secondary/10">
+                <ModelViewer
+                  className="w-full h-full"
+                  fileUrl={viewingModel.url}
+                  onClose={() => setViewingModel(null)}
+                />
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

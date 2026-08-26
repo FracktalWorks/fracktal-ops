@@ -15,7 +15,12 @@ import {
   Edit3,
   AlertTriangle,
   Loader2,
+  Eye,
 } from 'lucide-react';
+import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
+import { ModelViewer } from '@/components/quote/ModelViewer';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 
 interface InternalJobCardProps {
   item: InternalQuoteItem;
@@ -41,7 +46,9 @@ export function InternalJobCard({
   const [isExpanded, setIsExpanded] = useState(false);
   const [showPricingDebug, setShowPricingDebug] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [is3DModalOpen, setIs3DModalOpen] = useState(false);
 
+  const modelUrl = item.file.url ? (getCleanModelUrl(item.file.url) || item.file.url) : undefined;
   const volumeCm3 = item.file.volumeMm3 / 1000;
   const selectedMachine = machines.find((m) => m.id === item.config.machineId);
 
@@ -63,16 +70,49 @@ export function InternalJobCard({
       {/* Main content */}
       <div className="p-4">
         <div className="flex items-start gap-4">
-          {/* Thumbnail */}
-          <div className="h-16 w-16 rounded-lg bg-gradient-to-br from-muted to-muted/50 flex items-center justify-center shrink-0">
-            <Package className="h-7 w-7 text-muted-foreground/50" />
+          {/* Thumbnail (clickable to open 3D preview) */}
+          <div
+            onClick={() => modelUrl && setIs3DModalOpen(true)}
+            title={modelUrl ? 'Click to view 3D model' : undefined}
+            className={cn(
+              'h-16 w-16 rounded-xl bg-card border border-border overflow-hidden flex items-center justify-center shrink-0 shadow-sm relative group',
+              modelUrl && 'cursor-pointer hover:ring-2 hover:ring-primary/50 transition-all'
+            )}
+          >
+            {modelUrl ? (
+              <>
+                <ModelThumbnail modelUrl={modelUrl} className="h-full w-full object-cover" />
+                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded-xl">
+                  <Eye className="h-5 w-5 text-white drop-shadow-md" />
+                </div>
+              </>
+            ) : (
+              <Package className="h-7 w-7 text-muted-foreground/50" />
+            )}
           </div>
 
           {/* Info */}
           <div className="flex-1 min-w-0">
-            <p className="font-mono text-sm font-medium text-foreground truncate">
-              {item.file.name}
-            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => modelUrl && setIs3DModalOpen(true)}
+                className="font-mono text-sm font-medium text-foreground hover:text-primary transition-colors truncate text-left"
+                title={modelUrl ? 'Click to preview 3D model' : undefined}
+              >
+                {item.file.name}
+              </button>
+              {modelUrl && (
+                <button
+                  type="button"
+                  onClick={() => setIs3DModalOpen(true)}
+                  className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-primary transition-colors shrink-0"
+                  title="View 3D Model"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
             <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
               <span className="flex items-center gap-1">
                 <Ruler className="h-3 w-3" />
@@ -333,6 +373,28 @@ export function InternalJobCard({
             </div>
           </div>
         </div>
+      )}
+
+      {is3DModalOpen && modelUrl && (
+        <Dialog open={is3DModalOpen} onOpenChange={setIs3DModalOpen}>
+          <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
+            <div className="flex flex-col h-[650px]">
+              <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40 pr-12">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Package className="h-5 w-5 text-primary shrink-0" />
+                  <h3 className="font-semibold text-foreground text-sm font-mono truncate">{item.file.name}</h3>
+                </div>
+              </div>
+              <div className="flex-1 relative bg-secondary/10">
+                <ModelViewer
+                  className="w-full h-full"
+                  fileUrl={modelUrl}
+                  onClose={() => setIs3DModalOpen(false)}
+                />
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );
