@@ -537,10 +537,17 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         const positions = loadedGeometry.getAttribute('position');
         let realVolumeMm3 = 0;
         for (let i = 0; i < positions.count; i += 3) {
-          const p1 = new THREE.Vector3(positions.getX(i), positions.getY(i), positions.getZ(i));
-          const p2 = new THREE.Vector3(positions.getX(i + 1), positions.getY(i + 1), positions.getZ(i + 1));
-          const p3 = new THREE.Vector3(positions.getX(i + 2), positions.getY(i + 2), positions.getZ(i + 2));
-          realVolumeMm3 += p1.dot(p2.clone().cross(p3)) / 6.0;
+          const x1 = positions.getX(i);
+          const y1 = positions.getY(i);
+          const z1 = positions.getZ(i);
+          const x2 = positions.getX(i + 1);
+          const y2 = positions.getY(i + 1);
+          const z2 = positions.getZ(i + 1);
+          const x3 = positions.getX(i + 2);
+          const y3 = positions.getY(i + 2);
+          const z3 = positions.getZ(i + 2);
+
+          realVolumeMm3 += (x1 * (y2 * z3 - z2 * y3) + y1 * (z2 * x3 - x2 * z3) + z1 * (x2 * y3 - y2 * x3)) / 6.0;
         }
         realVolumeMm3 = Math.abs(realVolumeMm3);
         const realVolumeCm3 = realVolumeMm3 / 1000; // mm³ → cm³

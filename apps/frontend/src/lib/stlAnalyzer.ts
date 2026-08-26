@@ -10,18 +10,6 @@ export interface STLAnalysisResult {
   geometryHash: string;
 }
 
-/**
- * Compute the signed volume contribution of a single triangle.
- * Used to compute the total volume of a closed (manifold) mesh via
- * the divergence theorem.
- */
-function signedVolumeOfTriangle(
-  p1: THREE.Vector3,
-  p2: THREE.Vector3,
-  p3: THREE.Vector3
-): number {
-  return p1.dot(p2.cross(p3)) / 6.0;
-}
 
 /**
  * Generate a fast hash from geometry vertex data using a simple
@@ -121,10 +109,17 @@ export function analyzeSTLFile(file: File): Promise<STLAnalysisResult> {
         // --- Volume (signed volume via divergence theorem) ---
         let volume = 0;
         for (let i = 0; i < positions.count; i += 3) {
-          const p1 = new THREE.Vector3(positions.getX(i), positions.getY(i), positions.getZ(i));
-          const p2 = new THREE.Vector3(positions.getX(i + 1), positions.getY(i + 1), positions.getZ(i + 1));
-          const p3 = new THREE.Vector3(positions.getX(i + 2), positions.getY(i + 2), positions.getZ(i + 2));
-          volume += signedVolumeOfTriangle(p1, p2, p3);
+          const x1 = positions.getX(i);
+          const y1 = positions.getY(i);
+          const z1 = positions.getZ(i);
+          const x2 = positions.getX(i + 1);
+          const y2 = positions.getY(i + 1);
+          const z2 = positions.getZ(i + 1);
+          const x3 = positions.getX(i + 2);
+          const y3 = positions.getY(i + 2);
+          const z3 = positions.getZ(i + 2);
+
+          volume += (x1 * (y2 * z3 - z2 * y3) + y1 * (z2 * x3 - x2 * z3) + z1 * (x2 * y3 - y2 * x3)) / 6.0;
         }
         volume = Math.abs(volume); // mm³
 
