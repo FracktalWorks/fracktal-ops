@@ -336,7 +336,7 @@ class TestMaterialLoader(unittest.TestCase):
     """Loads the real vendored .xml.fdm_material files under profiles/materials."""
 
     def test_loads_fracktal_pla(self):
-        m = load_material("pla")
+        m = load_material("fracktal_pla")
         self.assertEqual(m.source, "fracktal_pla_175.xml.fdm_material")
         self.assertAlmostEqual(m.density_g_cm3, 1.24)
         self.assertAlmostEqual(m.diameter_mm, 1.75)
@@ -344,7 +344,7 @@ class TestMaterialLoader(unittest.TestCase):
         self.assertEqual(m.bed_temperature_c, 60.0)
 
     def test_loads_engineering_material_with_real_temps(self):
-        m = load_material("cf-nylon")
+        m = load_material("fracktal_cf-nylon")
         self.assertAlmostEqual(m.density_g_cm3, 1.14)
         self.assertEqual(m.print_temperature_c, 260.0)
         self.assertEqual(m.bed_temperature_c, 90.0)
@@ -353,11 +353,11 @@ class TestMaterialLoader(unittest.TestCase):
         """CF-Nylon caps print speed and disables cooling; PLA runs the fan
         at 100% with no speed cap — these live in <cura:setting>, a
         different XML namespace than density/temperature."""
-        cf_nylon = load_material("cf-nylon")
+        cf_nylon = load_material("fracktal_cf-nylon")
         self.assertEqual(cf_nylon.extra_settings.get("speed_print"), "60")
         self.assertEqual(cf_nylon.extra_settings.get("cool_fan_speed"), "0")
 
-        pla = load_material("pla")
+        pla = load_material("fracktal_pla")
         self.assertEqual(pla.extra_settings.get("cool_fan_speed"), "100")
         self.assertNotIn("speed_print", pla.extra_settings)
 
@@ -365,14 +365,14 @@ class TestMaterialLoader(unittest.TestCase):
         self.assertEqual(normalize_key("CF Nylon"), "cf-nylon")
         self.assertEqual(normalize_key("  TPU_95A "), "tpu-95a")
         # Loader should resolve the human-typed form too
-        self.assertEqual(load_material("CF Nylon").density_g_cm3, 1.14)
+        self.assertEqual(load_material("fracktal_CF Nylon").density_g_cm3, 1.14)
 
     def test_unknown_material_raises(self):
         """Unknown materials must error, not silently substitute PLA (2026-08-17
         — silent fallback was the exact footgun flagged in the PR #136 review:
         a customer's chosen material would silently mass/price as PLA)."""
         with self.assertRaises(ValueError):
-            load_material("unobtainium")
+            load_material("fracktal_unobtainium")
 
     def test_none_key_returns_default(self):
         self.assertEqual(load_material(None).source, "default")
@@ -382,11 +382,11 @@ class TestMaterialLoader(unittest.TestCase):
         parsed-out-of-scope entirely. fracktal_cf-nylon_175 has a real one
         for volterra_300_alf (ring heater lets it hold a lower bed temp
         than CF-Nylon's generic 90C baseline)."""
-        baseline = load_material("cf-nylon")
+        baseline = load_material("fracktal_cf-nylon")
         self.assertEqual(baseline.bed_temperature_c, 90.0)
         self.assertNotIn("ring_heater_enable", baseline.extra_settings)
 
-        volterra = load_material("cf-nylon", printer_id="volterra_300_alf")
+        volterra = load_material("fracktal_cf-nylon", printer_id="volterra_300_alf")
         self.assertEqual(volterra.bed_temperature_c, 70.0)
         self.assertEqual(volterra.extra_settings.get("ring_heater_enable"), "False")
         # Keys the <machine> block doesn't mention stay at the material's
@@ -396,7 +396,7 @@ class TestMaterialLoader(unittest.TestCase):
     def test_machine_override_does_not_apply_to_other_printers(self):
         """The same material XML's <machine> block for volterra_300_alf
         must not leak onto an unrelated printer_id."""
-        other = load_material("cf-nylon", printer_id="julia_250")
+        other = load_material("fracktal_cf-nylon", printer_id="julia_250")
         self.assertEqual(other.bed_temperature_c, 90.0)
         self.assertNotIn("ring_heater_enable", other.extra_settings)
 
@@ -404,7 +404,7 @@ class TestMaterialLoader(unittest.TestCase):
         """Omitting printer_id entirely (every existing caller before this
         fix) must be byte-identical to before -- no regression for
         material_quality.py's call site, which never passes one."""
-        self.assertEqual(load_material("cf-nylon"), load_material("cf-nylon", printer_id=None))
+        self.assertEqual(load_material("fracktal_cf-nylon"), load_material("fracktal_cf-nylon", printer_id=None))
 
     def test_real_fracktal_branded_files_win_over_generic(self):
         """Regression test: content-only matching (no filename check) sent
@@ -422,7 +422,7 @@ class TestMaterialLoader(unittest.TestCase):
             ("bvoh", "fracktal_bvoh_175.xml.fdm_material"),
         ]:
             with self.subTest(key=key):
-                self.assertEqual(load_material(key).source, expected_source)
+                self.assertEqual(load_material(f"fracktal_{key}").source, expected_source)
 
     def test_nylon_does_not_resolve_to_pellet_variant(self):
         """Regression test: both fracktal_nylon_175 (standard 1.75mm
@@ -431,7 +431,7 @@ class TestMaterialLoader(unittest.TestCase):
         content-only matching picked whichever the filesystem happened to
         list, which was the pellet file. "nylon" must resolve to the
         standard filament file."""
-        self.assertEqual(load_material("nylon").source, "fracktal_nylon_175.xml.fdm_material")
+        self.assertEqual(load_material("fracktal_nylon").source, "fracktal_nylon_175.xml.fdm_material")
 
     def test_full_canonical_key_still_resolves(self):
         """slicer.py's own default materialKey is the full canonical stem

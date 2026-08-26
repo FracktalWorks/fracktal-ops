@@ -157,10 +157,9 @@ pathological. **Whichever tier gets chosen, a triangle-count ceiling
 why decimating before DFM's real checks run distorts the result exactly
 like running them on a spoofed geometry would, wherever the decimation
 happens) or a byte-bounded cache eviction policy is still needed** —
-this was always G-3's own prescription, and moving to Cloud Run doesn't
-close it — more headroom per request just makes the wall further away,
-not gone. Also found: `RLIMIT_AS` (the
-350MB memory cap added 2026-08-24) protects only the forked CuraEngine
+this was always G-3's own prescription and remains open regardless of
+the $/mo decision. Also found: `RLIMIT_AS` (the
+450MB memory cap added 2026-08-24) protects only the forked CuraEngine
 child process, not the Python/uvicorn parent loading the mesh — a large
 mesh can OOM the container inside Python before CuraEngine ever runs.
 Narrower, cheaper fix than the full ceiling — worth doing regardless.

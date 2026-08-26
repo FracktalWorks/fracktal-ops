@@ -163,7 +163,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
             path = os.path.join(sdir, fname)
             if os.path.isfile(path):
                 try:
-                    profile = _with_support_angle_fallback(_parse_fdm_material(path, raw_key, fname))
+                    profile = _with_support_angle_fallback(_parse_fdm_material(path, raw_key, fname, printer_id))
                     if fname.lower().startswith("generic_"):
                         logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {fname}")
                     else:
@@ -195,7 +195,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
                 label_text = _normalize_text(label_el.text if label_el is not None else None)
 
                 if lookup_key == label_text:
-                    profile = _with_support_angle_fallback(_parse_fdm_material(path, raw_key, fname))
+                    profile = _with_support_angle_fallback(_parse_fdm_material(path, raw_key, fname, printer_id))
                     if fname.lower().startswith("generic_"):
                         logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {fname}")
                     return profile
@@ -213,7 +213,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
     if chosen:
         if chosen[1].lower().startswith("generic_"):
             logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {chosen[1]}")
-        return _with_support_angle_fallback(_parse_fdm_material(chosen[0], raw_key, chosen[1]))
+        return _with_support_angle_fallback(_parse_fdm_material(chosen[0], raw_key, chosen[1], printer_id))
 
     # Fallback if nothing matches
     raise ValueError(f"Invalid material id: '{raw_key}'. No matching XML configuration found.")
