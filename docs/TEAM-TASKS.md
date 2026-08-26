@@ -39,14 +39,22 @@ to go faster distorts DFM's real checks regardless of where it runs, see
 fix was always going to be server capacity, and Cloud Run is the cheaper
 way to get it.
 
-**Migration work, now unblocked — needs an owner**: GCP project/IAM
-setup, Artifact Registry for the two Docker images, a new deploy runbook
-(mirroring `docs/RENDER-DEPLOY.md`'s structure), env var migration
-(`SLICER_SERVICE_URL`/`DFM_SERVICE_URL` on `backend` point at the new
-Cloud Run URLs once live), and a real smoke-test pass against the
-migrated services before cutting over. Razorpay test-mode key signup and
-Mailtrap SMTP signup remain separate, founder-access-gated items —
-**Pavan is handling those two directly**, not part of this migration.
+**Migration work — runbook written, execution in progress as of
+2026-08-26.** Full step-by-step in `docs/GCP-CLOUD-RUN-DEPLOY.md`
+(mirrors `docs/RENDER-DEPLOY.md`'s structure). Done so far: project
+(`calm-segment-184114`, `fracktal-works`), billing account created
+("Fracktal-Ops billing", ICICI standing instruction registered, ₹75,000
+cap), region decided (`asia-south1`/Mumbai), Cloud Run/Artifact
+Registry/Cloud Build APIs enabled. **Billing was then deliberately
+unlinked from the project again pending Finance sign-off** — confirm
+it's relinked (`gcloud billing projects describe calm-segment-184114`)
+before the Artifact Registry repo / actual deploy steps run. Remaining:
+create the Artifact Registry repo, build+push both images, deploy both
+Cloud Run services, wire `SLICER_SERVICE_URL`/`DFM_SERVICE_URL` on
+`backend` to the new URLs, smoke-test, then decommission the Render
+services once verified. Razorpay test-mode key signup and Mailtrap SMTP
+signup remain separate, founder-access-gated items — **Pavan is handling
+those two directly**, not part of this migration.
 
 **Still needed regardless of the platform** — the tier decision was
 never the whole fix:
@@ -201,17 +209,14 @@ resolver, and both the DFM-double-call and `get_current_user`
 investigations (both correctly closed as "no change needed," with a real
 reason each). Full detail in `PROGRESS.md`. What's left:
 
-- [ ] **New, 2026-08-26 — GCP Cloud Run migration for `slicer-service` +
-  `dfm`, decision finalized, execution not started.** See the OPEN
-  DECISION section at the top of this doc and
-  `docs/RENDER-VS-GCP-COMPARISON.md`. Scope: GCP project + IAM setup,
-  Artifact Registry for both Docker images, a new deploy runbook
-  (mirroring `docs/RENDER-DEPLOY.md`'s structure), migrate
-  `SLICER_SERVICE_URL`/`DFM_SERVICE_URL` on `backend` to the new Cloud
-  Run URLs, then a real smoke-test pass before cutting traffic over.
-  `frontend`/`backend` are explicitly not moving. This is now the
-  highest-priority infra item — everything else in this list is
-  secondary to it.
+- [ ] **GCP Cloud Run migration for `slicer-service` + `dfm` — runbook
+  written, project/billing/region set up, execution in progress as of
+  2026-08-26.** Full detail: `docs/GCP-CLOUD-RUN-DEPLOY.md`. Project
+  (`fracktal-works`) and region (`asia-south1`) are decided; billing is
+  currently unlinked pending Finance sign-off — relink it, then work
+  through the runbook's §2 onward (Artifact Registry repo, build+push,
+  deploy, wire `backend`'s env vars, smoke-test, decommission Render
+  once verified). This is still the highest-priority infra item.
 - [ ] Basic uptime/health check wired into a **scheduled** run (Sentry
   now catches errors when they happen, but nothing proactively pings the
   4 services — `scripts/smoke.py` still only runs on-demand)

@@ -163,7 +163,11 @@ is what it points at.
   GCP Cloud Run vs. Render Standard for `slicer-service`+`dfm` only.
   **Decided: Cloud Run** — likely ~$0/mo at current traffic vs. Render's
   $50/mo, and more memory headroom per request than Render's fixed 2GB.
-  Migration execution tracked in `docs/TEAM-TASKS.md`, not started yet.
+- `docs/GCP-CLOUD-RUN-DEPLOY.md` (2026-08-26) — the actual migration
+  runbook (mirrors `docs/RENDER-DEPLOY.md`'s structure): project/billing/
+  region setup (done), Artifact Registry, build+push, `gcloud run
+  deploy`, wiring `backend`'s env vars, smoke-test, Render decommission.
+  Execution in progress, tracked in `docs/TEAM-TASKS.md`.
 - `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md` (2026-08-24) — full-stack
   Big-O/memory/bandwidth/caching audit. Bottom line: a legitimate
   sub-50MB STL can plausibly exceed 512MB (and 2GB under concurrent
