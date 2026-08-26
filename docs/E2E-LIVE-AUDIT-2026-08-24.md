@@ -22,6 +22,18 @@
 
 ## 2. Test Execution Details
 
+### Manual Audit Script Execution
+To re-run this audit manually, use the provided utility script. Credentials must be passed via environment variables (no hardcoded passwords are permitted in the source).
+
+```bash
+# Required environment variables
+export INTERNAL_USER_EMAIL=internal-test@fracktal.in
+export INTERNAL_USER_PASSWORD=...
+
+# Run the audit script
+uv run python apps/backend/scripts/manual_portal_audit.py
+```
+
 ### Authentication & Token Verification
 - **Endpoint**: `POST /api/auth/login`
 - **Request**: `{"email": "internal-test@fracktal.in", "password": "..."}`

@@ -1,8 +1,19 @@
 """
 Automated Bug-Bash Audit Script for Internal Staff Portal
 =========================================================
+
+Note: This is a MANUAL live-audit utility script, not an automated test suite.
+
+Usage:
+  INTERNAL_USER_EMAIL=you@company.com INTERNAL_USER_PASSWORD=... \
+    uv run python scripts/manual_portal_audit.py
+
+Required Environment Variables:
+  - INTERNAL_USER_EMAIL: The email of the internal staff user.
+  - INTERNAL_USER_PASSWORD: The password for the internal staff user.
+  
 Tests:
-1. Staff Authentication (internal-test@fracktal.in / Fracktal@Internal2026)
+1. Staff Authentication
 2. Staff JWT Token Validation & Role Enforcement
 3. Internal Orders List & Status Filtering (GET /api/customers/orders/all)
 4. Order Detail & Part Configuration Breakdown (Material, Process, Infill, Precision, File URL)
@@ -13,12 +24,18 @@ Tests:
 """
 
 import sys
+import os
 import json
 import httpx
 
-BACKEND_URL = "http://localhost:8001"
-STAFF_EMAIL = "internal-test@fracktal.in"
-STAFF_PASSWORD = "Fracktal@Internal2026"
+BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:8001")
+STAFF_EMAIL = os.environ.get("INTERNAL_USER_EMAIL")
+STAFF_PASSWORD = os.environ.get("INTERNAL_USER_PASSWORD")
+
+if not STAFF_EMAIL or not STAFF_PASSWORD:
+    print("Set INTERNAL_USER_EMAIL and INTERNAL_USER_PASSWORD environment variables before running.")
+    print('Example: INTERNAL_USER_EMAIL=internal-test@fracktal.in INTERNAL_USER_PASSWORD="a-real-password" uv run python scripts/manual_portal_audit.py')
+    sys.exit(1)
 
 def log_pass(msg):
     print(f"  [PASS] {msg}")
