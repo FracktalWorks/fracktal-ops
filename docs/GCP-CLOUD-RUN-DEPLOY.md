@@ -34,6 +34,29 @@ history, no reason to add migration risk to either. Decision record:
   expose the billing account's tax/payment-profile fields. Confirm
   manually at console.cloud.google.com/billing → the billing account →
   Payment settings → Payment profile → Tax info.
+- **Spend guard, built 2026-08-26**: GCP has no native hard spending cap
+  — budgets alone only notify, they don't block usage. Built the real
+  enforcement pattern instead: a Cloud Billing Budget
+  (`fracktal-ops-5usd-cap`, ₹450 ≈ $4.73 at the time this was set up,
+  scoped to this project only) with alert thresholds at 50/90/100%,
+  publishing to Pub/Sub topic `billing-budget-kill-switch`, consumed by
+  Cloud Function `billing-kill-switch` (region `asia-south1`, source in
+  this session's scratchpad, not committed to this repo — small enough
+  to just redeploy from the description in this doc if it's ever lost).
+  The function unlinks billing from the project (`projects.
+  updateBillingInfo` with an empty `billingAccountName`) once real spend
+  reaches 90% of the ₹450 budget (~₹405 / ~$4.25) — deliberately below
+  100%, since Cloud Billing's cost data lags real usage by hours and
+  waiting for the exact threshold risks the kill firing after the
+  overage already happened. **This is a genuine circuit breaker, not a
+  soft throttle** — it takes the services down entirely (billing
+  disabled ⇒ Cloud Run stops serving) and needs to be manually relinked
+  (`gcloud billing projects link`) to restore service. Runs on a
+  dedicated service account (`billing-kill-switch@...`) with only
+  `roles/billing.projectManager` on this one project — can't touch
+  anything else. Complements, doesn't replace, the `--max-instances`
+  cap on the Cloud Run deploys below, which bounds the burn *rate*
+  immediately with no lag.
 
 ## 1. Real limits, stated plainly
 
@@ -101,6 +124,7 @@ gcloud run deploy slicer-service \
   --memory=4Gi \
   --cpu=2 \
   --timeout=180s \
+  --max-instances=2 \
   --allow-unauthenticated \
   --port=8002
 
@@ -110,10 +134,17 @@ gcloud run deploy dfm \
   --memory=4Gi \
   --cpu=2 \
   --timeout=120s \
+  --max-instances=2 \
   --set-env-vars=DFM_INTERNAL_KEY=<same value backend already uses> \
   --allow-unauthenticated \
   --port=8006
 ```
+
+`--max-instances=2` on each is deliberate, not just a default left in —
+it bounds the worst-case concurrent compute (and therefore worst-case
+burn rate) independent of the billing kill-switch above, which reacts to
+lagged cost data rather than instantaneously. Revisit upward only once
+real traffic patterns justify it.
 
 `--allow-unauthenticated` matches Render's current posture (no private
 networking there either — `backend` already calls both over the public
