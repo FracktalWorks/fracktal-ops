@@ -123,11 +123,16 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
 
     proxy_url = str(request.url_for("get_file", filename=unique_filename))
 
+    # file.filename is Optional[str] per the UploadFile type — fall back to
+    # the generated unique_filename (never None) so these calls don't pass
+    # None through to code that assumes a real filename string.
+    filename = file.filename or unique_filename
+
     # Run slicer and DFM analysis concurrently — they're independent calls to
     # separate services, no reason to make one wait on the other.
     (analysis_result, analysis_error), (dfm_result, dfm_error) = await asyncio.gather(
-        analyze_slicer(file.filename, content, content_type),
-        analyze_dfm(file.filename, content, content_type, ext),
+        analyze_slicer(filename, content, content_type),
+        analyze_dfm(filename, content, content_type, ext),
     )
 
     if analysis_error:
@@ -208,8 +213,8 @@ async def get_file(filename: str):
     # Same event-loop-blocking concern as store_file above -- offload the
     # synchronous supabase-py download call to the threadpool.
     content, err_msg, status_code = await run_in_threadpool(storage_service.get_file_content, filename)
-    if err_msg:
-        raise HTTPException(status_code=status_code, detail=err_msg)
+    if err_msg or content is None:
+        raise HTTPException(status_code=status_code, detail=err_msg or "File not found")
 
     from fastapi.responses import StreamingResponse
     import io
