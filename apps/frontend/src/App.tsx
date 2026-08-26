@@ -2,10 +2,11 @@ import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { createBrowserRouter, RouterProvider, Outlet, Navigate, useParams } from "react-router-dom";
-import { useEffect, lazy, Suspense } from "react";
-import { useAdminStore } from "@/store/adminStore";
+import { lazy, Suspense } from "react";
+import { queryClient } from "@/lib/queryClient";
+import { useAllReferenceData } from "@/hooks/useReferenceData";
 import { SplashScreen } from "@/components/ui/splash-screen";
 import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { RouteLoadingFallback } from "@/components/shared/RouteLoadingFallback";
@@ -66,8 +67,6 @@ import InternalRegister from "@/pages/internal/InternalRegister";
 import InternalLoginPage from "@/pages/internal/InternalLoginPage";
 import AdminLoginPage from "@/pages/admin/AdminLoginPage";
 import AdminRegisterPage from "@/pages/admin/AdminRegisterPage";
-
-const queryClient = new QueryClient();
 
 /** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
 function ParamRedirect({ to }: { to: string }) {
@@ -205,17 +204,25 @@ const router = createBrowserRouter(
   }
 );
 
+/**
+ * Pre-fetches materials/machines/processes/infill/precision into the React
+ * Query cache on first mount, ahead of any route needing it — replaces the
+ * old useAdminStore().fetchConfigurations() global fetch now that every
+ * consumer reads this data via React Query instead. Rendered inside
+ * QueryClientProvider (below), not in App itself, since useQuery needs a
+ * QueryClientProvider ancestor.
+ */
+const ReferenceDataPrefetch = () => {
+  useAllReferenceData();
+  return null;
+};
+
 const App = () => {
-  const fetchConfigs = useAdminStore((state) => state.fetchConfigurations);
-
-  useEffect(() => {
-    fetchConfigs();
-  }, [fetchConfigs]);
-
   return (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
       <SplashScreen />
       <QueryClientProvider client={queryClient}>
+        <ReferenceDataPrefetch />
         <TooltipProvider>
           <Toaster />
           <Sonner />

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { useAdminStore } from './adminStore';
+import { queryClient } from '@/lib/queryClient';
+import { QUERY_KEYS } from '@/hooks/useReferenceData';
 import { calculatePrice } from '@/lib/api';
 import { GST_RATE } from '@/lib/money';
 import type {
@@ -16,6 +17,7 @@ import type {
   OrderStatus,
   UnitType,
   ViewerState,
+  MaterialOption,
 } from '@/types/customer';
 
 // ===========================================
@@ -97,7 +99,7 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
   // yet" case rather than guessing at specific placeholder strings like
   // '1'. Same "not ready yet" shape as the !file.slicer guard above — a
   // skip, not an error, since this was never a real request.
-  const knownMaterials = useAdminStore.getState().materials;
+  const knownMaterials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) || [];
   const materialIsReal = knownMaterials.some(
     (m) => m.id === config.materialId || m.name.toLowerCase() === config.materialId.toLowerCase()
   );

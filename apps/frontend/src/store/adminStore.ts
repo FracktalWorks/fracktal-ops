@@ -4,6 +4,8 @@ import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/cust
 import type { MachineOption, ProcessOption, MachineMaterial } from '@/types/internal';
 import axios from 'axios';
 import { useStaffAuthStore } from '@/store/authStore';
+import { queryClient } from '@/lib/queryClient';
+import { QUERY_KEYS } from '@/hooks/useReferenceData';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL;
 
@@ -181,6 +183,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           console.error("Failed to add material in backend:", err);
         }
         set((state) => ({ materials: [...state.materials, material] }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
       },
       updateMaterial: async (id, updates) => {
         try {
@@ -204,6 +207,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             m.id === id ? { ...m, ...updates } : m
           ),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
       },
       deleteMaterial: async (id) => {
         try {
@@ -214,6 +218,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         set((state) => ({
           materials: state.materials.filter((m) => m.id !== id),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
       },
 
       // Generic Materials
@@ -249,6 +254,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               description: created.description || undefined,
             }],
           }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
         } catch (err) {
           console.error("Failed to add infill option in backend:", err);
         }
@@ -268,6 +274,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             o.id === id ? { ...o, ...updates } : o
           ),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
       },
       deleteInfillOption: async (id) => {
         try {
@@ -278,6 +285,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         set((state) => ({
           infillOptions: state.infillOptions.filter((o) => o.id !== id),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
       },
 
       // Precision
@@ -299,6 +307,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               description: created.description || undefined,
             }],
           }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
         } catch (err) {
           console.error("Failed to add precision option in backend:", err);
         }
@@ -318,6 +327,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             o.id === id ? { ...o, ...updates } : o
           ),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
       },
       deletePrecisionOption: async (id) => {
         try {
@@ -328,6 +338,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         set((state) => ({
           precisionOptions: state.precisionOptions.filter((o) => o.id !== id),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
       },
 
       // Machines
@@ -358,6 +369,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           console.error("Failed to add machine in backend:", err);
         }
         set((state) => ({ machines: [...state.machines, machine] }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
       },
       updateMachine: async (id, updates) => {
         try {
@@ -385,6 +397,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             m.id === id ? { ...m, ...updates } : m
           ),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
       },
       deleteMachine: async (id) => {
         try {
@@ -395,6 +408,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         set((state) => ({
           machines: state.machines.filter((m) => m.id !== id),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
       },
 
       // Processes
@@ -420,6 +434,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             isActive: pr.isActive,
           };
           set((state) => ({ processes: [...state.processes, created] }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
           return created;
         } catch (err) {
           console.error("Failed to add process in backend:", err);
@@ -443,6 +458,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             p.id === id ? { ...p, ...updates } : p
           ),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
       },
       deleteProcess: async (id) => {
         try {
@@ -453,6 +469,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         set((state) => ({
           processes: state.processes.filter((p) => p.id !== id),
         }));
+        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
       },
 
       // Machine Materials
@@ -465,6 +482,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           });
           const created = res.data.machineMaterial;
           set((state) => ({ machineMaterials: [...state.machineMaterials, created] }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machineMaterials });
         } catch (err) {
           console.error("Failed to add machine material in backend:", err);
           throw err;
@@ -481,6 +499,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
               m.id === id ? { ...m, ...updates } : m
             ),
           }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machineMaterials });
         } catch (err) {
           console.error("Failed to update machine material in backend:", err);
           throw err;
@@ -492,6 +511,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           set((state) => ({
             machineMaterials: state.machineMaterials.filter((m) => m.id !== id),
           }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machineMaterials });
         } catch (err) {
           console.error("Failed to delete machine material in backend:", err);
           throw err;

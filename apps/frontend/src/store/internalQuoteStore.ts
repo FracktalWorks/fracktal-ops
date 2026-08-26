@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { useAdminStore } from './adminStore';
+import { queryClient } from '@/lib/queryClient';
+import { QUERY_KEYS } from '@/hooks/useReferenceData';
 import { calculatePrice } from '@/lib/api';
 import { GST_RATE } from '@/lib/money';
 import type {
@@ -12,7 +13,7 @@ import type {
   QuoteRevision,
   CustomerAssignment,
 } from '@/types/internal';
-import type { AnalyzedFile } from '@/types/customer';
+import type { AnalyzedFile, MaterialOption } from '@/types/customer';
 
 // ===========================================
 // INTERNAL QUOTE STORE
@@ -88,7 +89,8 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
     ? (file.slicer.supportVolumeMm3 / 1000)
     : (config.supportType !== 'none' ? volumeCm3 * 0.1 : 0);
 
-  const material = useAdminStore.getState().materials.find((m) => m.id === config.materialId);
+  const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) || [];
+  const material = materials.find((m) => m.id === config.materialId);
   const density = material?.density ?? 1.24;
 
   const estimatedMassGrams = Math.round((infillVolume + shellVolume + supportVolume) * density);
