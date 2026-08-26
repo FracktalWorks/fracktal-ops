@@ -3,14 +3,26 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
   Truck, CreditCard, Clock, CheckCircle,
-  Loader2, AlertCircle, MapPin,
+  Loader2, AlertCircle, MapPin, Eye,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
+import { ModelViewer } from '@/components/quote/ModelViewer';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { useOrderDetailQuery, useInvalidateInternalData } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+
+function resolveItemModelUrl(item: OrderItem): string | undefined {
+  const urlCandidate = item.folderPath || item.jobItem?.file?.url;
+  if (urlCandidate) {
+    return getCleanModelUrl(urlCandidate) || urlCandidate;
+  }
+  return undefined;
+}
 
 interface Order {
   id: string;
@@ -84,6 +96,7 @@ export default function InternalOrderDetail() {
   const error = queryError ? (queryError as Error).message || 'Failed to load order' : null;
   const [updating, setUpdating] = useState(false);
   const [sending, setSending]   = useState(false);
+  const [viewingModel, setViewingModel] = useState<{ url: string; name: string } | null>(null);
   const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
   const refetchOrder = () => {
@@ -406,24 +419,44 @@ export default function InternalOrderDetail() {
                 </div>
               ) : (
                 order.items.map((item) => {
+                  const modelUrl = resolveItemModelUrl(item);
                   const fileName = item.fileName || item.jobItem?.file?.originalName || `Item ${item.id.slice(0, 6)}`;
                   const material = item.materialName || item.jobItem?.material?.name;
                   const color    = item.color || item.jobItem?.color;
                   const process   = item.processName || item.jobItem?.processName || 'FDM';
                   const infill    = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}%` : undefined);
                   const precision = item.precisionLabel;
-                  const url       = item.folderPath || item.jobItem?.file?.url;
 
                   return (
                     <div key={item.id} className="flex items-center gap-4 p-4">
-                      <div className="h-12 w-12 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                        <Package className="h-5 w-5 text-muted-foreground" />
+                      <div
+                        onClick={() => modelUrl && setViewingModel({ url: modelUrl, name: fileName })}
+                        title={modelUrl ? 'Click to view 3D model' : undefined}
+                        className={cn(
+                          'h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center relative group',
+                          modelUrl && 'cursor-pointer hover:ring-2 hover:ring-primary/50 transition-all'
+                        )}
+                      >
+                        {modelUrl ? (
+                          <>
+                            <ModelThumbnail modelUrl={modelUrl} className="h-full w-full object-cover" />
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded-xl">
+                              <Eye className="h-4 w-4 text-white drop-shadow-md" />
+                            </div>
+                          </>
+                        ) : (
+                          <Package className="h-5 w-5 text-muted-foreground" />
+                        )}
                       </div>
                       <div className="flex-1 min-w-0">
-                        {url ? (
-                          <a href={url} target="_blank" rel="noreferrer" className="font-mono text-sm font-medium text-primary hover:underline truncate inline-block max-w-full">
+                        {modelUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setViewingModel({ url: modelUrl, name: fileName })}
+                            className="font-mono text-sm font-medium text-foreground hover:text-primary transition-colors truncate inline-block max-w-full text-left"
+                          >
                             {fileName}
-                          </a>
+                          </button>
                         ) : (
                           <p className="font-mono text-sm font-medium text-foreground truncate">
                             {fileName}
@@ -529,6 +562,28 @@ export default function InternalOrderDetail() {
           </div>
         </div>
       </div>
+
+      {viewingModel && (
+        <Dialog open={!!viewingModel} onOpenChange={(open) => !open && setViewingModel(null)}>
+          <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
+            <div className="flex flex-col h-[650px]">
+              <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40 pr-12">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Package className="h-5 w-5 text-primary shrink-0" />
+                  <h3 className="font-semibold text-foreground text-sm font-mono truncate">{viewingModel.name}</h3>
+                </div>
+              </div>
+              <div className="flex-1 relative bg-secondary/10">
+                <ModelViewer
+                  className="w-full h-full"
+                  fileUrl={viewingModel.url}
+                  onClose={() => setViewingModel(null)}
+                />
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }

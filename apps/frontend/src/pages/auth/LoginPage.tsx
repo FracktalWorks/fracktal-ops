@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { useCustomerAuthStore } from '@/store/authStore';
+import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import { loginUser } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
@@ -21,18 +21,25 @@ export default function LoginPage() {
 
     try {
       const data = await loginUser({ email, password });
-      setCredentials(data.access_token, data.user);
-      
+
       toast({
         title: 'Login Successful',
         description: `Welcome back, ${data.user.name}!`,
       });
-      
-      // Redirect based on user role
+
+      // /auth/login (loginUser) is role-agnostic -- it authenticates any
+      // User regardless of role, so a staff member who lands on this
+      // customer-facing page still logs in successfully here. Write the
+      // session into the store that matches their actual role, not always
+      // the customer one -- ProtectedRoute's /dashboard gate reads from
+      // useStaffAuthStore, so writing a staff session to the customer
+      // store left them bounced straight back out after a "successful" login.
       const role = data.user.role || 'customer';
       if (role === 'admin' || role === 'internal') {
+        useStaffAuthStore.getState().setCredentials(data.access_token, data.user);
         navigate('/dashboard');
       } else {
+        setCredentials(data.access_token, data.user);
         navigate('/');
       }
     } catch (err: any) {
