@@ -1,6 +1,6 @@
 # Render vs. GCP Cloud Run — `slicer-service` + `dfm` only
 
-**Recommendation: move `slicer-service`+`dfm` to Cloud Run. Leave `frontend` (Cloudflare Pages) and `backend` (Render) alone.**
+**Decided 2026-08-26: moving `slicer-service`+`dfm` to Cloud Run.** `frontend` (Cloudflare Pages) and `backend` (Render) are staying where they are. Migration execution tracked in `docs/TEAM-TASKS.md`'s OPEN DECISION section — not started yet.
 
 | | Render Standard | GCP Cloud Run |
 |---|---|---|

@@ -18,36 +18,38 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
-## 🔴 OPEN DECISION — Render reliability, read before assigning anything new
+## ✅ DECIDED, 2026-08-26 — `slicer-service` + `dfm` move to GCP Cloud Run
 
-`slicer-service` and `dfm` both genuinely OOM-crashed on Render's free
-512MB tier on 2026-08-19 (auto-recovered in under a minute each time).
-**The $50/mo (`slicer-service`+`dfm` only) vs $75/mo (all three
-services) Render Standard upgrade call is still open — Pavan is taking
-deliberate time on this, not being pushed.** Client-side rendering was
-researched and rejected as an alternative fix (`docs/
-CLIENT-SIDE-RENDERING-RESEARCH.md` — pricing must stay
-server-authoritative, upgrading the tier is cheaper and faster than any
-migration). The Render upgrade itself, plus the Razorpay test-mode key
-signup and the Mailtrap SMTP signup, all require founder-level
-account/billing access — **Pavan is handling these three directly**, not
-delegating them.
+Was an open decision (Render Standard $50-75/mo vs. GCP Cloud Run) —
+**finalized 2026-08-26: Cloud Run.** Full comparison in
+`docs/RENDER-VS-GCP-COMPARISON.md`. `frontend` (Cloudflare Pages) and
+`backend` (Render) are explicitly staying where they are — neither has
+crash history, no reason to add migration risk to either.
 
-**New option, 2026-08-25**: `docs/RENDER-VS-GCP-COMPARISON.md` — GCP
-Cloud Run for `slicer-service`+`dfm` only, likely ~$0/mo at current
-traffic vs. Render's $50/mo, with more memory headroom per request than
-Render's fixed 2GB (directly targets the actual crash mechanism, not
-just cheaper hosting). Real one-time migration cost. Recommended over
-the Render upgrade above if Pavan's open to the migration effort —
-folded into the same decision, not a separate one.
+**Why**: `slicer-service` and `dfm` both genuinely OOM-crashed on
+Render's free 512MB tier on 2026-08-19. Cloud Run's free tier plausibly
+covers current test-mode traffic at ~$0/mo vs. Render Standard's $50/mo
+flat, and its configurable per-instance memory (vs. Render's fixed 2GB)
+directly targets the actual crash mechanism, not just a bigger version
+of the same ceiling. Client-side rendering was researched and rejected
+as an alternative first (`docs/CLIENT-SIDE-RENDERING-RESEARCH.md` —
+pricing must stay server-authoritative; separately, decimating geometry
+to go faster distorts DFM's real checks regardless of where it runs, see
+`docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`'s 2026-08-25 correction) — the
+fix was always going to be server capacity, and Cloud Run is the cheaper
+way to get it.
 
-**What this blocks**: as of agent-crew wave 2 (2026-08-24), almost
-everything that could proceed without this decision has — only the exact
-sizing of a `max_concurrent_slices`-style guard on `slicer-service`
-(needs to know the eventual RAM headroom) and any further infra spend
-decisions remain gated on it.
+**Migration work, now unblocked — needs an owner**: GCP project/IAM
+setup, Artifact Registry for the two Docker images, a new deploy runbook
+(mirroring `docs/RENDER-DEPLOY.md`'s structure), env var migration
+(`SLICER_SERVICE_URL`/`DFM_SERVICE_URL` on `backend` point at the new
+Cloud Run URLs once live), and a real smoke-test pass against the
+migrated services before cutting over. Razorpay test-mode key signup and
+Mailtrap SMTP signup remain separate, founder-access-gated items —
+**Pavan is handling those two directly**, not part of this migration.
 
-**Update, 2026-08-24 — the tier upgrade alone won't fully close this.**
+**Still needed regardless of the platform** — the tier decision was
+never the whole fix:
 A full-stack complexity audit (`docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`)
 found neither DFM nor slicer-service caps triangle count before doing
 expensive work — only the 50MB byte cap exists. A legitimate (not
@@ -65,8 +67,9 @@ pathological. **Whichever tier gets chosen, a triangle-count ceiling
 why decimating before DFM's real checks run distorts the result exactly
 like running them on a spoofed geometry would, wherever the decimation
 happens) or a byte-bounded cache eviction policy is still needed** —
-this was always G-3's own prescription and remains open regardless of
-the $/mo decision. Also found: `RLIMIT_AS` (the
+this was always G-3's own prescription, and moving to Cloud Run doesn't
+close it — more headroom per request just makes the wall further away,
+not gone. Also found: `RLIMIT_AS` (the
 350MB memory cap added 2026-08-24) protects only the forked CuraEngine
 child process, not the Python/uvicorn parent loading the mesh — a large
 mesh can OOM the container inside Python before CuraEngine ever runs.
@@ -160,6 +163,17 @@ resolver, and both the DFM-double-call and `get_current_user`
 investigations (both correctly closed as "no change needed," with a real
 reason each). Full detail in `PROGRESS.md`. What's left:
 
+- [ ] **New, 2026-08-26 — GCP Cloud Run migration for `slicer-service` +
+  `dfm`, decision finalized, execution not started.** See the OPEN
+  DECISION section at the top of this doc and
+  `docs/RENDER-VS-GCP-COMPARISON.md`. Scope: GCP project + IAM setup,
+  Artifact Registry for both Docker images, a new deploy runbook
+  (mirroring `docs/RENDER-DEPLOY.md`'s structure), migrate
+  `SLICER_SERVICE_URL`/`DFM_SERVICE_URL` on `backend` to the new Cloud
+  Run URLs, then a real smoke-test pass before cutting traffic over.
+  `frontend`/`backend` are explicitly not moving. This is now the
+  highest-priority infra item — everything else in this list is
+  secondary to it.
 - [ ] Basic uptime/health check wired into a **scheduled** run (Sentry
   now catches errors when they happen, but nothing proactively pings the
   4 services — `scripts/smoke.py` still only runs on-demand)
