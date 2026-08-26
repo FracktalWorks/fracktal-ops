@@ -76,6 +76,45 @@ Narrower, cheaper fix than the full ceiling — worth doing regardless.
 
 ---
 
+## ✅ Open PR backlog cleared, 2026-08-26
+
+All 6 PRs open as of this session (#141, #142, #144, #146→closed
+separately below, #147, #148, #149) are now resolved — 5 merged, 1
+closed without merging:
+
+- **#144** (Aniket), **#147/#148/#149** (Naveen) — reviewed and merged
+  as-is after verification.
+- **#141** (Naveen, React Query wiring) and **#142** (Aniket, invoice
+  PDF + hardening) — both had drifted too far from `main` for a clean
+  merge (two full agent-crew waves had rewritten large parts of what
+  they touched), so each was reviewed file-by-file, the still-needed
+  parts reapplied fresh, and the PRs closed with credit. #141 turned out
+  to still need the customer-side React Query migration (see Naveen's
+  section above). #142 turned out to be almost entirely redundant/would
+  have reverted #147-#149, but had two real, non-redundant pieces: a
+  live bug where staff logging in via the customer `/login` page had
+  their session written to the wrong auth store, and a 3D-model-preview
+  feature (now on `InternalOrderDetail`/`InternalProjectDetail`/
+  `InternalJobCard`) that wasn't tracked anywhere in this doc before
+  because it was never scoped as a ticket — just a genuinely useful
+  addition found while reviewing.
+- **#139** (Sandhanam, dynamic DFM cavity thresholds) — closed without
+  merging. Its core feature conflicts with a deliberate decision
+  (`clearanceLimit` was removed as dead code two days after this PR
+  opened, since the DFM engine's real `/analyze` never read it), its
+  `machine_materials.py` addition was already shipped differently, and
+  it's the branch tied to the 2026-08-24 incident's byte-identical
+  migration file — that question is still open with Sandhanam,
+  independent of the PR's fate (see the incident section further down).
+- **#146** (Reeban) — separately still open, waiting on his reply to a
+  flagged conflict-marker/memory-limit-validation comment; not part of
+  this cleanup.
+
+Full evidence for each in the PR comments themselves (GitHub), not
+duplicated here.
+
+---
+
 ## 👤 Per-person — what's open right now
 
 *(The single source of truth for "what do I still have to do." Detail/
@@ -377,42 +416,35 @@ permanently since no backend route exists for it to migrate to.
 - [ ] Post-deployment bug bash: drive the full customer-journey checklist
   against the deployed frontend specifically, cross-device/mobile
   included
+**4 of the 5 "New, 2026-08-24" findings below are now fixed** — closed
+2026-08-26 while reviewing/resolving PRs #141/#142/#147/#148/#149 (full
+detail in `PROGRESS.md`). Only the IndexedDB eviction item is still open.
+
 - [ ] **New, 2026-08-24 (full-stack complexity audit) — IndexedDB's file
   cache (`blobRegistry.ts`) has zero eviction anywhere in the codebase.**
   Confirmed by grep — every STL a customer has ever uploaded on that
   browser accumulates on disk permanently, no delete/clear path exists
   at all. The single highest-impact frontend finding — unbounded disk,
-  not memory, invisible until someone notices site-data size.
-- [ ] **New, 2026-08-24 — the customer-facing DFM material re-check
-  re-uploads the full file on every wizard-step exit, not just when the
-  material actually changes** (`InlinePartCard.tsx`'s trigger condition
-  only checks the step was exited). A customer comparing 3-4 materials —
-  completely ordinary behavior — uploads the same file 4-5× in one
-  session. Tighten the condition to fire only on a real material change.
-- [ ] **New, 2026-08-24 — `adminStore` and React Query both independently
-  own the same materials/machines/processes data, live in the actual
-  customer checkout path** (`CustomerHomePage.tsx`, `CheckoutPage.tsx`,
-  `customerJobStore.ts`), not just admin tooling — `App.tsx`
-  unconditionally fires the legacy `adminStore` fetch on every mount
-  regardless of portal. Two independent copies with divergent staleness
-  (indefinite `localStorage` persistence vs. React Query's 5-min
-  `staleTime`) — a real stale-data risk, not just wasted requests. The
-  earlier React Query migration covered `InternalQuoteBuilder.tsx` and 5
-  admin pages but not this, the highest-traffic path.
-- [ ] **New, 2026-08-24 — two `createObjectURL` calls in
-  `CustomerHomePage.tsx` (lines ~339, ~1032) have no matching
-  `revokeObjectURL`**, missed by the earlier blob-URL hardening pass
-  which fixed `InlinePartCard.tsx`/`CheckoutPage.tsx` but not this file.
-  `removeFileFromJob` also drops job items without revoking their blob
-  URL first.
-- [ ] **New, 2026-08-24 — `stlAnalyzer.ts`'s volume computation allocates
-  three `new THREE.Vector3()` per triangle** (unlike its own surface-area
-  loop two lines above, which correctly reuses pre-allocated vectors) —
-  for a 500K-triangle part, 1.5M short-lived allocations in one
-  synchronous pass. The identical pattern is duplicated in
-  `ModelViewer.tsx`, which also independently re-parses the same STL and
-  recomputes volume from scratch with no shared result cache between the
-  two files. Low urgency, easy fix (mirror the area loop's own pattern).
+  not memory, invisible until someone notices site-data size. **Still
+  open** — no PR touched this.
+- [x] ~~The customer-facing DFM material re-check re-uploads the full
+  file on every wizard-step exit~~ — **fixed 2026-08-26**, PR #149
+  (Naveen): `InlinePartCard.tsx` now also requires `materialId !==
+  lastDfmMaterialIdRef.current` before re-running the report.
+- [x] ~~`adminStore` and React Query both independently own the same
+  materials/machines/processes data in the customer checkout path~~ —
+  **fixed 2026-08-26**, extracted from PR #141 (Naveen) and reapplied
+  fresh: `CheckoutPage.tsx`/`CustomerHomePage.tsx` now read via
+  `useAllReferenceData()`, `App.tsx`'s prefetch replaced the old global
+  `adminStore.fetchConfigurations()` call, and `adminStore.ts`'s
+  mutations now call `queryClient.invalidateQueries(...)` so admin edits
+  still propagate to the React Query cache.
+- [x] ~~Two `createObjectURL` calls in `CustomerHomePage.tsx` have no
+  matching `revokeObjectURL`~~ — **fixed 2026-08-26**, PR #148 (Naveen).
+- [x] ~~`stlAnalyzer.ts`'s volume computation allocates three
+  `new THREE.Vector3()` per triangle~~ — **fixed 2026-08-26**, PR #147
+  (Naveen): both `stlAnalyzer.ts` and `ModelViewer.tsx` now use the
+  scalar triple-product formula, allocation-free.
 
 ---
 
