@@ -260,6 +260,7 @@ export function InlinePartCard({
   // Recommendation"/"Reset" before React has re-rendered with
   // isCalculating=true). See handleCalculate below.
   const isCalculatingRef = useRef(false);
+  const lastDfmMaterialIdRef = useRef<string | null>(null);
   const localDfm = dfm;
 
   // ── Full DFM Report (apps/dfm's raw report, incl. cavity/build-volume) —
@@ -429,6 +430,7 @@ export function InlinePartCard({
       }
       
       setDfmV2Report(report);
+      lastDfmMaterialIdRef.current = materialId;
     } catch (err: any) {
       setDfmV2Error(err?.response?.data?.detail || 'Full DFM report failed — try again.');
     } finally {
@@ -542,7 +544,7 @@ export function InlinePartCard({
   useEffect(() => {
     const prevSection = prevActiveSectionRef.current;
     prevActiveSectionRef.current = activeSection;
-    if (prevSection === 'material' && activeSection !== 'material' && rawFile && !dfmV2Loading) {
+    if (prevSection === 'material' && activeSection !== 'material' && rawFile && !dfmV2Loading && materialId !== lastDfmMaterialIdRef.current) {
       runFullDfmReport();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
