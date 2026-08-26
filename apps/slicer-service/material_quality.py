@@ -43,12 +43,9 @@ def _parse_inst_cfg_values(file_path: str) -> dict[str, str]:
 
     cfg = configparser.ConfigParser()
     cfg.optionxform = str  # Preserve casing of keys
-    try:
-        cfg.read(file_path, encoding="utf-8")
-        if "values" in cfg:
-            return dict(cfg["values"])
-    except Exception:
-        pass
+    cfg.read(file_path, encoding="utf-8")
+    if "values" in cfg:
+        return dict(cfg["values"])
     return {}
 
 
@@ -59,12 +56,9 @@ def _parse_inst_cfg_metadata(file_path: str) -> dict[str, str]:
 
     cfg = configparser.ConfigParser()
     cfg.optionxform = str
-    try:
-        cfg.read(file_path, encoding="utf-8")
-        if "metadata" in cfg:
-            return dict(cfg["metadata"])
-    except Exception:
-        pass
+    cfg.read(file_path, encoding="utf-8")
+    if "metadata" in cfg:
+        return dict(cfg["metadata"])
     return {}
 
 

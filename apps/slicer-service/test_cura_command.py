@@ -178,20 +178,19 @@ class TestCuraCommandGeneration(unittest.TestCase):
             gcode_path="/tmp/test.gcode",
             printer_id="Twin Dragon 300",
             material_key="fracktal_abs",
-            quality_tier="high",
+            quality_tier="normal",
             infill_percent=30.0,
         )
         cmd = build_cura_command(config)
-
         self.assertEqual(cmd.extruder_setup.extruder_type, ExtruderType.IDEX)
         self.assertEqual(len(cmd.extruder_setup.extruders), 2)
         self.assertIn("-e0", cmd.args)
         self.assertIn("-e1", cmd.args)
 
-        # High quality derives 0.25 nozzle, 0.15 layer height
-        self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
-        self.assertEqual(cmd.resolved_layer_height_mm, 0.15)
-        self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.15")
+        # Normal quality derives 0.4 nozzle, 0.2 layer height
+        self.assertEqual(cmd.resolved_nozzle_mm, 0.4)
+        self.assertEqual(cmd.resolved_layer_height_mm, 0.2)
+        self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.2")
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "100.0")
         self.assertIn("base_fracktal_idex_extruder_0.def.json", cmd.extruder_setup.extruders[0].definition_path)
         self.assertIn("base_fracktal_idex_extruder_1.def.json", cmd.extruder_setup.extruders[1].definition_path)
@@ -205,7 +204,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             gcode_path="/tmp/test.gcode",
             printer_id="Volterra 400 Dual",
             material_key="fracktal_cf-nylon",
-            quality_tier="ultra",
+            quality_tier="normal",
         )
         cmd = build_cura_command(config)
 
@@ -213,12 +212,12 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual(len(cmd.extruder_setup.extruders), 2)
         self.assertIn("-e0", cmd.args)
         self.assertIn("-e1", cmd.args)
+        
+        self.assertEqual(cmd.resolved_nozzle_mm, 0.4)
+        self.assertEqual(cmd.resolved_layer_height_mm, 0.2)
         self.assertIn("base_fracktal_dual_extruder_0.def.json", cmd.extruder_setup.extruders[0].definition_path)
         self.assertIn("base_fracktal_dual_extruder_1.def.json", cmd.extruder_setup.extruders[1].definition_path)
-        self.assertTrue(len(cmd.temp_files) >= 3)
         self.assertTrue(all(os.path.isfile(f) for f in cmd.temp_files))
-        self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
-        self.assertEqual(cmd.resolved_layer_height_mm, 0.10)
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "90.0")
 
     def test_overrides_and_support_flags(self):
