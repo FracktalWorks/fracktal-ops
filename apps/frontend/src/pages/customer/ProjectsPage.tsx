@@ -159,14 +159,12 @@ function ProjectCard({ project }: { project: SavedProject }) {
     });
 
     // Populate current job
-    useCustomerJobStore.setState({
-      currentJob: {
-        id: project.id,
-        status: 'configuring',
-        items: cartItems.map(c => c.jobItem),
-        createdAt: new Date(project.savedAt),
-        updatedAt: new Date(),
-      }
+    useCustomerJobStore.getState().setCurrentJob({
+      id: project.id,
+      status: 'configuring',
+      items: cartItems.map(c => c.jobItem),
+      createdAt: new Date(project.savedAt),
+      updatedAt: new Date(),
     });
 
     // Populate cart

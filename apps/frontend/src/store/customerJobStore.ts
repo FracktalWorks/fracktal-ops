@@ -53,6 +53,7 @@ interface CustomerJobActions {
   /** Patch the file object on a job item (e.g. after background upload gives us a persistent URL) */
   updateFileInJob: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
   clearJob: () => void;
+  setCurrentJob: (job: Job | null) => void;
 
   // Cart actions
   addToCart: (itemIds: string[]) => void;
@@ -259,6 +260,12 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         const { currentJob } = get();
         if (!currentJob) return;
 
+        // Revoke the blob URL to prevent memory leaks
+        const itemToRemove = currentJob.items.find((item) => item.id === itemId || item.file.id === itemId);
+        if (itemToRemove && itemToRemove.file.url && itemToRemove.file.url.startsWith('blob:')) {
+          URL.revokeObjectURL(itemToRemove.file.url);
+        }
+
         set({
           currentJob: {
             ...currentJob,
@@ -387,7 +394,30 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
       },
 
       clearJob: () => {
+        const { currentJob } = get();
+        if (currentJob) {
+          currentJob.items.forEach((item) => {
+            if (item.file.url && item.file.url.startsWith('blob:')) {
+              URL.revokeObjectURL(item.file.url);
+            }
+          });
+        }
         set({ currentJob: null });
+      },
+
+      setCurrentJob: (job) => {
+        const { currentJob } = get();
+        if (currentJob) {
+          currentJob.items.forEach((item) => {
+            if (item.file.url && item.file.url.startsWith('blob:')) {
+              const stillExists = job ? job.items.some((newItem) => newItem.file.url === item.file.url) : false;
+              if (!stillExists) {
+                URL.revokeObjectURL(item.file.url);
+              }
+            }
+          });
+        }
+        set({ currentJob: job });
       },
 
       updateFileInJob: (itemId, fileUpdate) => {

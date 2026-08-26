@@ -247,14 +247,12 @@ export default function CustomerHomePage() {
       addedAt: new Date(),
     }));
 
-    useCustomerJobStore.setState({
-      currentJob: {
-        id: selectedProjId,
-        status: 'configuring',
-        items: dedupeById([...reconstructedItems, ...newItems]),
-        createdAt: new Date(proj.savedAt),
-        updatedAt: new Date(),
-      },
+    useCustomerJobStore.getState().setCurrentJob({
+      id: selectedProjId,
+      status: 'configuring',
+      items: dedupeById([...reconstructedItems, ...newItems]),
+      createdAt: new Date(proj.savedAt),
+      updatedAt: new Date(),
     });
 
     toast({
@@ -294,15 +292,13 @@ export default function CustomerHomePage() {
       addedAt: new Date(),
     }));
 
-    useCustomerJobStore.setState({
-      currentJob: {
-        id: crypto.randomUUID(),
-        name: projectName || undefined,
-        status: 'configuring',
-        items: newItems,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
+    useCustomerJobStore.getState().setCurrentJob({
+      id: crypto.randomUUID(),
+      name: projectName || undefined,
+      status: 'configuring',
+      items: newItems,
+      createdAt: new Date(),
+      updatedAt: new Date(),
     });
 
     toast({
@@ -665,6 +661,11 @@ export default function CustomerHomePage() {
         if (fileUrl) {
           updateItemConfig(itemId, { fileUrl } as any);
 
+          // Revoke the old blob URL to prevent memory leaks
+          if (item.file.url && item.file.url.startsWith('blob:')) {
+            URL.revokeObjectURL(item.file.url);
+          }
+
           // Also update the main file URL so that subsequent renders immediately use the backend URL
           useCustomerJobStore.setState((state) => {
             if (!state.currentJob) return {};
@@ -766,6 +767,10 @@ export default function CustomerHomePage() {
             const res = await uploadFiles([item.file.rawFile]);
             const persistentUrl = res.files?.[0]?.url;
             if (persistentUrl) {
+              // Revoke the old blob URL to prevent memory leaks
+              if (item.file.url && item.file.url.startsWith('blob:')) {
+                URL.revokeObjectURL(item.file.url);
+              }
               store.updateFileInJob(item.file.id, { url: persistentUrl });
               store.updateItemConfig(item.file.id, { fileUrl: persistentUrl } as any);
               item.config.fileUrl = persistentUrl;
@@ -1123,14 +1128,12 @@ export default function CustomerHomePage() {
 
         // Set the state in job store
         const dedupedItems = dedupeById(reconstructedItems);
-        useCustomerJobStore.setState({
-          currentJob: {
-            id: activeSessionProjectId,
-            status: projData.status || 'configuring',
-            items: dedupedItems,
-            createdAt: new Date(projData.savedAt || new Date()),
-            updatedAt: new Date(),
-          }
+        useCustomerJobStore.getState().setCurrentJob({
+          id: activeSessionProjectId,
+          status: projData.status || 'configuring',
+          items: dedupedItems,
+          createdAt: new Date(projData.savedAt || new Date()),
+          updatedAt: new Date(),
         });
 
         // A reconstructed item's `pricing` above (line ~1033) is built
