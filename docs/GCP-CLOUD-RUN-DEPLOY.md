@@ -176,26 +176,128 @@ Redeploy `backend` after changing these (Render env var changes need a
 redeploy to take effect, same as every other var change documented in
 `docs/RENDER-DEPLOY.md`).
 
-## 6. Verify
+## 6. Verify — real results (2026-08-27)
 
-1. Each service's `/health` returns `200` from its own `*.run.app`
-   domain directly (`curl https://<service>-<hash>-el.a.run.app/health`).
-2. `uv run python scripts/smoke.py` from `apps/backend` locally, `.env`
-   pointed at Render's real `DATABASE_URL`/`DIRECT_URL`, with the
-   script's `SLICER`/`DFM` constants edited to the new `*.run.app` URLs.
-3. Full browser walkthrough against the real deployed frontend: upload →
-   DFM check → configure → Calculate → checkout — the same check
-   `docs/RENDER-DEPLOY.md` §7 already requires, re-run now that two of
-   the four services moved.
-4. **Latency test against the real deployed services** — genuinely
-   untracked on Render too (`TEAM-TASKS.md`, Sandhanam's open item).
-   Time a real upload → DFM check → Calculate pass end to end. Watch
-   specifically for anything approaching Cloudflare's or the frontend
-   proxy's own timeout ceiling, and for how Cloud Run cold starts compare
-   to Render's sleep-then-wake behavior QA has already been living with.
-5. Confirm a genuinely large/complex STL (the class of file that
-   previously OOM'd `dfm` on Render 2026-08-19) now completes instead of
-   502ing.
+Re-run with actual HTTP requests against the live `*.run.app` URLs (not
+just the checklist below) — see method and full numbers first, checklist
+status after.
+
+**Method**: generated a genuinely complex watertight test mesh with
+`trimesh.creation.icosphere(subdivisions=6, radius=40mm)` plus radial
+vertex noise — 81,920 triangles, 40,962 vertices, 3.91MB, well into the
+"tens of thousands of triangles" range the OOM incident was about (not a
+toy box). Ran it directly against both services' real `/analyze` request
+shapes, then 5 sequential realistic-parameter requests against each with
+a small box STL (mirrors `scripts/smoke.py`'s exact shapes), then one
+real cutover request through `backend` on Render.
+
+**Results:**
+
+- **Health**: both `/health` return `200` instantly
+  (`{"status":"ok"}` / `{"status":"ok","service":"dfm-checker",...}`).
+- **Sequential latency, realistic small part (5 runs each, box STL,
+  `printerId=julia_250`/`materialKey=cf-nylon`/`supportEnabled=true` for
+  slicer; `autoOrient=true` for dfm)** — both far faster than anything
+  documented for Render (no comparable number exists in
+  `docs/RENDER-DEPLOY.md`/`TEAM-TASKS.md`/`docs/PROGRESS.md`, so this is
+  the first real baseline captured for either service):
+  - `slicer-service`: `[0.50s, 0.23s, 0.30s, 0.50s, 0.28s]` — min 0.23s,
+    max 0.50s, avg 0.36s. `cf-nylon` mass/volume implied density came
+    back at 1.140 g/cm³ (exact match, confirms density-correct re-massing
+    survived the move).
+  - `dfm`: `[0.43s, 0.12s, 0.13s, 0.14s, 0.13s]` — min 0.12s, max 0.43s,
+    avg 0.19s. Score 100/9-checks-pass on the trivial box, as expected.
+  - No cold starts observed in either run of 5 — both instances were
+    already warm from the health check immediately before. A genuine
+    cold start (`Starting new instance... AUTOSCALING` → app startup) was
+    observed once, separately, at ~10s (health-check round trip) —
+    real, but not the common case once traffic is flowing.
+- **Complex STL (81,920 triangles) — `dfm`**: **succeeded**, 6.89s,
+  well inside its 120s Cloud Run timeout. Score 65/100 with substantive,
+  correct-looking findings (`Trapped Overhang: fail`, `Wall Thickness:
+  fail`, `Sharp Corners: warn` — a noisy, dented sphere genuinely has
+  those issues; the trivial box scored a clean 100 by contrast, so the
+  scoring is discriminating real geometry, not just returning a constant).
+  **This is the actual OOM-motivation service from 2026-08-19, and it now
+  handles a file an order of magnitude more complex than the box smoke
+  test in single-digit seconds with no memory pressure** — confirmed via
+  Cloud Run logs for the request window: no `OOM`/`Killed`/memory-limit
+  entries at all, just the request's own `INFO` lines.
+- **Complex STL (81,920 triangles) — `slicer-service`**: **failed**,
+  consistently, with a `504 Gateway Timeout` / `upstream request timeout`
+  at ~181s — i.e. it hit Cloud Run's own `--timeout=180s` ceiling, not a
+  crash. Confirmed via `gcloud logging read` for the exact request
+  window: the only `ERROR`-severity entries are Cloud Run's own
+  `"The request has been terminated because it has reached the maximum
+  request timeout"` — **no OOM/memory-kill signal anywhere in the logs**.
+  CuraEngine was still genuinely slicing (visible via its own `CURA
+  COMMAND` log line with `support_enable=true`, `material_crystallinity=
+  true`, CF-Nylon profile) when the proxy gave up. Root cause is CPU-time,
+  not memory: support generation over a highly irregular, all-overhang
+  organic surface (every facet on a noisy sphere is a potential
+  overhang) is a genuinely harder case for CuraEngine's support algorithm
+  than most flat/mostly-planar real parts of the same triangle count —
+  this is a legitimate stress case, but not proven representative of
+  typical customer geometry. **This is a new finding, not a re-occurrence
+  of the documented 2026-08-19 incident** (that incident was `dfm`
+  OOMing on Render's 512MB tier; this is `slicer-service` timing out on
+  Cloud Run's 180s request ceiling, a different mechanism entirely, and
+  one that would have hit Render's own request timeout too, or worse,
+  its 2GB memory ceiling on the CuraEngine child process, had it been
+  tested there). **Anomaly during first attempt**: an earlier
+  (backgrounded, later killed) run of this same request appeared to
+  retry/re-queue itself roughly every 180s for ~14 minutes before being
+  manually killed — Cloud Run logs show five distinct `CURA COMMAND` /
+  504 cycles from that single client call between 05:24–05:40 UTC. Not
+  fully root-caused (plausibly a proxy/connection-reuse retry against a
+  container that was still busy from the prior attempt, since
+  `--max-instances=2` bounds concurrency); flagging as a genuine open
+  question rather than asserting a cause. The isolated, single retryless
+  attempt run afterward reproduced the same 504-at-~181s outcome cleanly.
+- **`scripts/smoke.py` request-shape replication (steps 3–4, direct
+  against Cloud Run)**: both pass. Slicer: cf-nylon density check
+  (1.140 g/cm³, matches exactly) and `filamentVolumeMm3` present.
+  DFM: `autoOrient=true` analyze completed in well under smoke.py's own
+  30s budget (0.43s on the first/coldest of the 5 runs above).
+- **Full cutover through `backend` (Render) → Cloud Run**: `POST
+  /api/files/upload` with a real STL returned `200`, `analysisError`
+  and `dfmError` both `null`, `analysis` and `dfm` both populated.
+  `massGrams=2.011` / `filamentVolumeMm3=1622` implies 1.24 g/cm³ — a
+  correct PLA density (upload.py's preview call hardcodes PLA, no
+  materialKey, matching the known gap documented elsewhere in this repo).
+  Took 56.17s end-to-end for a trivial box — noticeably slower than the
+  sub-second direct-to-Cloud-Run numbers above, consistent with Render
+  cold start plus a Render(→wherever Render is hosted)→Mumbai
+  cross-region hop stacked on top of the direct-call latency; not
+  re-measured on a second call to separate cold-start from steady-state
+  since a repeat upload wasn't warranted for this check.
+
+**Checklist status:**
+
+1. ✅ Both `/health` endpoints return `200` directly.
+2. ⚠️ Not run as the literal `scripts/smoke.py` script (needs
+   `DATABASE_URL`/admin credentials this session didn't have) — its two
+   *direct* slicer/dfm request shapes (steps 3–4) were replicated exactly
+   and both pass, see above.
+3. ⬜ Full browser walkthrough not re-run this session (no browser
+   access) — the equivalent API-level path (upload → slicer → dfm →
+   backend) was verified end-to-end via the cutover check above instead.
+4. ✅ Latency measured directly, real numbers above — no Render baseline
+   existed to compare against (confirmed absent from `RENDER-DEPLOY.md`/
+   `TEAM-TASKS.md`/`PROGRESS.md`), so these numbers are now the first
+   baseline for either service on either platform.
+5. ⚠️ **Partially confirmed, with a real caveat, not a clean pass.**
+   `dfm` — the service with the actual documented OOM history — now
+   handles a genuinely complex file that's an order of magnitude past the
+   smoke-test box, fast, with no memory pressure. `slicer-service` was
+   NOT proven fixed for its own worst case: a complex, support-heavy
+   part reliably 504s at the 180s request-timeout ceiling. This is a
+   compute-time problem, not the memory problem the migration targeted,
+   and per this doc's own guardrails was not "fixed" here (no
+   `gcloud run deploy`/timeout changes were made) — it's reported as an
+   open finding for a deliberate follow-up decision (raise
+   `--timeout`? cap triangle count pre-slice? both remain **1. Real
+   limits** and **§8**'s open items, not closed by this pass).
 
 ## 7. Decommission the Render services (only after §6 passes)
 
