@@ -418,17 +418,30 @@ permanently since no backend route exists for it to migrate to.
 - [ ] Post-deployment bug bash: drive the full customer-journey checklist
   against the deployed frontend specifically, cross-device/mobile
   included
-**4 of the 5 "New, 2026-08-24" findings below are now fixed** — closed
-2026-08-26 while reviewing/resolving PRs #141/#142/#147/#148/#149 (full
-detail in `PROGRESS.md`). Only the IndexedDB eviction item is still open.
+**All 5 of the "New, 2026-08-24" findings below are now fixed** — the first
+4 closed 2026-08-26 while reviewing/resolving PRs #141/#142/#147/#148/#149
+(full detail in `PROGRESS.md`); the IndexedDB eviction item closed
+2026-08-27 via PR #150.
 
-- [ ] **New, 2026-08-24 (full-stack complexity audit) — IndexedDB's file
+- [x] ~~**New, 2026-08-24 (full-stack complexity audit) — IndexedDB's file
   cache (`blobRegistry.ts`) has zero eviction anywhere in the codebase.**
   Confirmed by grep — every STL a customer has ever uploaded on that
   browser accumulates on disk permanently, no delete/clear path exists
   at all. The single highest-impact frontend finding — unbounded disk,
-  not memory, invisible until someone notices site-data size. **Still
-  open** — no PR touched this.
+  not memory, invisible until someone notices site-data size.~~ —
+  **fixed 2026-08-27**, PR #150 (Naveen): `LocalFileCache.saveFile` now
+  runs `evictOldFiles` before every write (age cap 7 days, plus a
+  20-entry/200MB size cap, oldest-first), stored entries carry a
+  `timestamp` (with backward-compatible reads for old raw-`File`
+  entries already on disk), and `removeFileFromJob` in
+  `customerJobStore.ts` now calls `LocalFileCache.deleteFile` so
+  removing an item from the job also clears its IndexedDB entry — the
+  delete path that never existed before. Verified: eviction is invoked
+  from a real write path (not dead code), `getFile` callers
+  (`CheckoutPage.tsx`/`CustomerHomePage.tsx`'s rehydration) already
+  fall back to the persisted backend URL when a cached file is missing
+  so an eviction can't hard-break the flow, and both `tsc -b` and the
+  full Vitest suite (45/45) pass unchanged.
 - [x] ~~The customer-facing DFM material re-check re-uploads the full
   file on every wizard-step exit~~ — **fixed 2026-08-26**, PR #149
   (Naveen): `InlinePartCard.tsx` now also requires `materialId !==
