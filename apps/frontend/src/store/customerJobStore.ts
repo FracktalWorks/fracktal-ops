@@ -4,6 +4,7 @@ import { queryClient } from '@/lib/queryClient';
 import { QUERY_KEYS } from '@/hooks/useReferenceData';
 import { calculatePrice } from '@/lib/api';
 import { GST_RATE } from '@/lib/money';
+import { LocalFileCache } from '@/lib/blobRegistry';
 import type {
   Job,
   JobItem,
@@ -266,6 +267,13 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         const itemToRemove = currentJob.items.find((item) => item.id === itemId || item.file.id === itemId);
         if (itemToRemove && itemToRemove.file.url && itemToRemove.file.url.startsWith('blob:')) {
           URL.revokeObjectURL(itemToRemove.file.url);
+        }
+
+        // Delete from local IndexedDB cache to prevent cache leak
+        if (itemToRemove) {
+          LocalFileCache.deleteFile(itemToRemove.file.id).catch(console.warn);
+        } else {
+          LocalFileCache.deleteFile(itemId).catch(console.warn);
         }
 
         set({

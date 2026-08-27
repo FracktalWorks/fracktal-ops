@@ -64,6 +64,9 @@ export const LocalFileCache = {
   storeName: 'files',
   
   async init(): Promise<IDBDatabase> {
+    if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+      throw new Error('IndexedDB is not supported or defined in this environment');
+    }
     return new Promise((resolve, reject) => {
       const request = indexedDB.open(this.dbName, 1);
       request.onupgradeneeded = () => {
@@ -79,10 +82,13 @@ export const LocalFileCache = {
   async saveFile(id: string, file: File): Promise<void> {
     try {
       const db = await this.init();
+      // Proactively evict stale or excess files before saving a new one
+      await this.evictOldFiles(db);
+
       return new Promise((resolve, reject) => {
         const tx = db.transaction(this.storeName, 'readwrite');
         const store = tx.objectStore(this.storeName);
-        store.put(file, id);
+        store.put({ file, timestamp: Date.now() }, id);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
@@ -98,12 +104,112 @@ export const LocalFileCache = {
         const tx = db.transaction(this.storeName, 'readonly');
         const store = tx.objectStore(this.storeName);
         const request = store.get(id);
-        request.onsuccess = () => resolve(request.result);
+        request.onsuccess = () => {
+          const res = request.result;
+          if (!res) {
+            resolve(undefined);
+          } else if (res instanceof File) {
+            // Backward compatibility with raw File objects
+            resolve(res);
+          } else if (res && res.file instanceof File) {
+            resolve(res.file);
+          } else {
+            resolve(undefined);
+          }
+        };
         request.onerror = () => reject(request.error);
       });
     } catch (e) {
       console.warn('Failed to get file from IndexedDB', e);
       return undefined;
     }
+  },
+
+  async deleteFile(id: string): Promise<void> {
+    try {
+      const db = await this.init();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(this.storeName, 'readwrite');
+        const store = tx.objectStore(this.storeName);
+        store.delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (e) {
+      console.warn('Failed to delete file from IndexedDB', e);
+    }
+  },
+
+  async evictOldFiles(db: IDBDatabase): Promise<void> {
+    return new Promise((resolve) => {
+      const tx = db.transaction(this.storeName, 'readwrite');
+      const store = tx.objectStore(this.storeName);
+      const request = store.openCursor();
+      const entries: Array<{ id: IDBValidKey; timestamp: number; size: number }> = [];
+
+      request.onsuccess = (event) => {
+        const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
+        if (cursor) {
+          const val = cursor.value;
+          let timestamp = 0;
+          let size = 0;
+          if (val instanceof File) {
+            // Legacy format: assign 1 day old timestamp so it is kept but evaluated
+            timestamp = Date.now() - 24 * 60 * 60 * 1000;
+            size = val.size;
+          } else if (val && val.file instanceof File) {
+            timestamp = val.timestamp || Date.now();
+            size = val.file.size;
+          }
+          entries.push({ id: cursor.primaryKey, timestamp, size });
+          cursor.continue();
+        } else {
+          const ONE_WEEK = 7 * 24 * 60 * 60 * 1000;
+          const now = Date.now();
+          const toDelete: IDBValidKey[] = [];
+
+          // 1. Evict anything older than 7 days
+          entries.forEach((entry) => {
+            if (now - entry.timestamp > ONE_WEEK) {
+              toDelete.push(entry.id);
+            }
+          });
+
+          // 2. Evict oldest if count > 20 or total size > 200MB
+          const remaining = entries.filter((e) => !toDelete.includes(e.id));
+          remaining.sort((a, b) => a.timestamp - b.timestamp); // oldest first
+
+          const MAX_ENTRIES = 20;
+          const MAX_TOTAL_SIZE = 200 * 1024 * 1024; // 200MB
+          let currentSize = remaining.reduce((sum, e) => sum + e.size, 0);
+
+          let i = 0;
+          while (
+            (remaining.length - toDelete.length > MAX_ENTRIES || currentSize > MAX_TOTAL_SIZE) &&
+            i < remaining.length
+          ) {
+            const entry = remaining[i];
+            if (!toDelete.includes(entry.id)) {
+              toDelete.push(entry.id);
+              currentSize -= entry.size;
+            }
+            i++;
+          }
+
+          // Run deletes
+          if (toDelete.length > 0) {
+            console.log(`Evicting ${toDelete.length} stale/excess files from IndexedDB cache`);
+            toDelete.forEach((id) => {
+              store.delete(id);
+            });
+          }
+          resolve();
+        }
+      };
+      request.onerror = () => {
+        console.warn('Error scanning IndexedDB for eviction');
+        resolve();
+      };
+    });
   }
 };
