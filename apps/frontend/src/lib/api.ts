@@ -418,10 +418,22 @@ export const analyzeDFM = async (
 // ── Reference Data APIs (React Query endpoints) ────────────────────────────
 
 export const fetchMaterialsApi = async () => {
-  const response = await apiClient.get('/admin/materials/');
+  // /materials/ (no "admin" prefix) is the genuinely public, no-auth route
+  // materials.py's public_router exposes for exactly this call — /admin/
+  // materials/ requires a staff bearer token and was 401ing every
+  // anonymous customer session. Found live 2026-08-27: confirmed via a
+  // direct unauthenticated curl against the deployed backend.
+  const response = await apiClient.get('/materials/');
   return response.data;
 };
 
+// machines.py/processes.py have no public route at all (GET / is
+// require_role(["internal","admin"]) on both, unlike materials.py) --
+// unlike fetchMaterialsApi above, there's no public endpoint to redirect
+// these to. Kept pointed at /admin/... since these are only ever called
+// from useMachinesQuery/useProcessesQuery, which are now gated to staff
+// callers only (see useReferenceData.ts) -- a non-staff caller never
+// invokes these functions at all.
 export const fetchMachinesApi = async () => {
   const response = await apiClient.get('/admin/machines/');
   return response.data;

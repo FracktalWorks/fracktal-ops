@@ -50,7 +50,18 @@ export function useMaterialsQuery() {
 }
 
 // ── Machines Hook ──────────────────────────────────────────────────────────
+// Staff-only, like useMachineMaterialsQuery below -- machines.py's GET /
+// is require_role(["internal","admin"]) with no public equivalent
+// (deliberate: it would otherwise leak every machine's costPerHour to
+// anyone). Customers never pick a printer anyway (auto-selected
+// server-side during pricing), so gating this to staff callers costs
+// nothing on the customer side and avoids a 401 poisoning
+// useAllReferenceData()'s aggregate isError for every anonymous session.
+// Found live 2026-08-27 alongside the fetchMaterialsApi fix in api.ts.
 export function useMachinesQuery() {
+  const user = useStaffAuthStore((state) => state.user);
+  const isStaff = user?.role === 'admin' || user?.role === 'internal';
+
   return useQuery({
     queryKey: QUERY_KEYS.machines,
     queryFn: async () => {
@@ -76,12 +87,21 @@ export function useMachinesQuery() {
         maxNozzleTempC: m.maxNozzleTempC ?? undefined,
       }));
     },
+    enabled: isStaff,
     staleTime: DEFAULT_STALE_TIME,
   });
 }
 
 // ── Processes Hook ─────────────────────────────────────────────────────────
+// Staff-only, same reasoning as useMachinesQuery above -- processes.py's
+// GET / is also require_role(["internal","admin"]) with no public
+// equivalent, and no customer-facing component actually reads this data
+// (confirmed: InlinePartCard.tsx destructures a `processes` prop but never
+// references it). Found live 2026-08-27.
 export function useProcessesQuery() {
+  const user = useStaffAuthStore((state) => state.user);
+  const isStaff = user?.role === 'admin' || user?.role === 'internal';
+
   return useQuery({
     queryKey: QUERY_KEYS.processes,
     queryFn: async () => {
@@ -96,6 +116,7 @@ export function useProcessesQuery() {
         isActive: pr.isActive ?? true,
       }));
     },
+    enabled: isStaff,
     staleTime: DEFAULT_STALE_TIME,
   });
 }
