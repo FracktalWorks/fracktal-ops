@@ -233,7 +233,21 @@ reason each). Full detail in `PROGRESS.md`. What's left:
   independently-deployed services with no staging/rollback story is the
   intended shape
 - [ ] Redis-only-if-scaled decision, tied to the deployment-architecture
-  review above, not a standalone task
+  review above, not a standalone task — **audited 2026-08-27,
+  `docs/BACKEND-CACHING-ARCHITECTURE.md`**: proposes an in-process
+  TTL+invalidation cache (same proven shape as `app/services/config.py`)
+  over the reference/catalog tables (`Material`/`Machine`/`Process`/
+  `InfillOption`/`PrecisionOption`/`MachineMaterial`), explicitly **not**
+  Redis — `backend` is single-instance on Render today, confirmed via
+  `docs/RENDER-DEPLOY.md`, so Redis has no replica-sharing problem to
+  solve yet; re-open specifically when backend goes multi-instance, not
+  before. Also verifies (with file:line citations) both the
+  `resolve_by_id_or_label` full-table-scan finding below and the 7×
+  file-transfer finding, and separately flags a live bug (out of scope
+  for that doc to fix): the customer-facing material/machine/process
+  reference-data calls are wired to the staff-only `/api/admin/*`
+  endpoints instead of the public ones, so they 401 for anonymous
+  customers today. Proposal-stage only, not yet built.
 - [ ] Post-deployment bug bash: confirm every env var actually took
   effect, CORS works from the real Cloudflare origin, the Razorpay
   webhook fires, SMTP sends (once Mailtrap creds land), plus the
