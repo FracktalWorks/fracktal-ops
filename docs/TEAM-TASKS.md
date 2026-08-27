@@ -343,48 +343,44 @@ have to source, not more code:
   `_rotate_stl`'s copy+transform+export) — a large mesh can OOM the
   container inside Python before CuraEngine ever runs. Narrower, cheaper
   fix than the triangle-count ceiling above — worth doing regardless.
-- [ ] **Issue #140 — G-code/pricing mismatch vs. Fracktory-5.9, reviewed
-  and split 2026-08-25.** Three real, distinct findings, all re-verified
-  against current code (nothing has moved since the original 2026-08-18
-  investigation):
-  - [ ] **Ready to build now, no blockers**: `<machine>` override blocks
-    in material XML are parsed-and-ignored (`materials.py:278`) — a
-    deliberate scoping choice at the time, not a bug, but worth doing
-    now. Parse `<machine>` blocks and merge them into the material
-    profile when the `printer_id` matches.
-  - [ ] **Blocked on data, not code**: intent profiles (`_eng`/`_visual`
-    `.inst.cfg` files) are skipped by `material_quality.py`'s suffix
-    regex — but fixing the regex alone won't help, since the actual
-    intent-suffixed files live in a directory tree
-    (`resources/base-configs/...`) the search path never scans
-    (`QUALITY_ROOT_DIR` only covers `resources/quality/...`, which has
-    zero intent variants). Needs the real files located/vendored into
-    the right place first.
-  - [ ] **Blocked on an empirical call, not code**: `cura_command.py`
-    applies quality settings before material overrides — matches the
-    issue's description, but this was a deliberate earlier choice (a
-    vendor-tuned material value, e.g. CF-Nylon's hand-set print speed,
-    was made to win over a generic quality tier's guess on purpose).
-    Reversing it needs the same real-Fracktory ground-truth comparison
-    methodology already used elsewhere this session, re-run with the
-    order flipped, before committing to a change.
-- [ ] **Issue #145 — PETG (and possibly other materials) lost its
-  configured pricing rate in the 2026-08-24 database incident.**
-  Reported as "Base Material shows ₹2.50/g, not the configured ₹15/g" —
-  verified live: PETG's `pricePerGram` is genuinely ₹2.50 right now,
-  the generic vendored default `seed_catalog.py` restores, not a
-  business rate. ₹15/gram was very likely configured through Admin →
-  Materials before this morning's DB wipe, and that override was lost
-  along with everything else (the catalog reseed done to recover from
-  the incident had no way to know about a since-deleted admin value).
-  **Needs a real-data fix, not code**: re-enter PETG's real rate, and
-  check whether any other materials had similar admin-configured
-  overrides before today that also need re-entering. The
-  line-items-don't-sum-to-total half of the same issue is confirmed
-  **not a bug** — it's margin (25%), deliberately excluded from the
-  customer-facing breakdown by an existing, intentional design decision
-  in `InlinePartCard.tsx`. See the GitHub issue for the full verified
-  math.
+- [x] **Issue #140 — G-code/pricing mismatch vs. Fracktory-5.9 — closed
+  2026-08-27.** Re-verified all three findings against current code one
+  more time before closing (nothing had moved since the 2026-08-25 split
+  below, except the fix itself landing):
+  - [x] `<machine>` override blocks in material XML — **fixed and
+    shipped**, commit `e0cd1a4`. `load_material()`/`_parse_fdm_material()`
+    take an optional `printer_id`; `_apply_machine_override()` merges a
+    material's `<machine>` block (real example: `fracktal_cf-nylon_175`'s
+    Volterra-300-ALF override) on top of its generic baseline. 143/143
+    `apps/slicer-service` tests pass, including 3 new ones for this.
+  - [ ] Intent profiles (`_eng`/`_visual`/`_quick`) — **re-investigated,
+    corrected, moved to #151.** The files are already vendored in-repo
+    (`resources/base-configs/...`), so "blocked on data" was imprecise —
+    the real blocker is that those files' values use Cura relative-value
+    formulas (`=default_material_print_temperature + 10`, etc.) that only
+    Cura's own Python layer evaluates; this codebase calls `CuraEngine -s
+    key=value` directly with no formula evaluator, so naively merging
+    them would emit invalid settings, not a no-op. Needs a small formula
+    resolver plus a new `intent` parameter end-to-end — a scoped feature.
+    Tracked in #151, not left to rot inside a closed issue.
+  - [ ] Quality-before-material inheritance order — confirmed unchanged
+    (`cura_command.py`), confirmed still deliberate, confirmed still
+    untested either way. Still needs the real-Fracktory ground-truth
+    comparison re-run with the order flipped before anyone reverses it.
+    Also tracked in #151.
+- [x] **Issue #145 — PETG pricing rate + breakdown-sum question — closed
+  2026-08-27.** Queried the live Supabase DB directly: PETG's
+  `pricePerGram` is now ₹15.0/g (`updatedAt` 2026-08-25, a day after the
+  post-incident reseed's `createdAt`) — someone already re-entered the
+  correct business rate via Admin → Materials, exactly the fix this issue
+  needed. Verified the ₹2.50/g the reporter saw really was the generic
+  vendored default (PETG's own XML: `cost=2500`/`weight=1000`), not a
+  seed-script bug. Did not set the number myself — only confirmed it's
+  now correct live, since there's no `EngineConfigAudit` trail to
+  independently confirm ₹15/g beyond the original report. The
+  line-items-don't-sum-to-total half remains confirmed **not a bug** — 
+  `InlinePartCard.tsx`'s "No 'Margin' row here, deliberately" comment is
+  still in place, margin math still checks out to the cent.
 - [ ] Post-deployment bug bash: `slicer-service` + `dfm` end to end
   against the deployed URLs
 
