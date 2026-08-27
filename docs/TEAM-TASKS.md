@@ -56,6 +56,27 @@ services once verified. Razorpay test-mode key signup and Mailtrap SMTP
 signup remain separate, founder-access-gated items — **Pavan is handling
 those two directly**, not part of this migration.
 
+- [ ] **New, 2026-08-27 — read `docs/COMPUTE-SCALING-ARCHITECTURE.md`
+  before scaling either Cloud Run service up.** Founder asked what it
+  takes to handle 50-100 concurrent users bulk-uploading mid-to-large
+  STLs. Audit found the real bottleneck is `apps/backend` itself, not
+  Cloud Run: `upload.py` already accepts up to 50 files/request and fans
+  every one out **unthrottled** via `asyncio.gather` (one file = one
+  concurrent slicer + one concurrent dfm call), while `backend` still
+  runs single-instance on Render's **Free 512MB tier** and reads each
+  file's full bytes into memory before forwarding them anywhere — that
+  saturates around single-digit concurrent requests, well before either
+  Cloud Run service is stressed. Proposal: async ingestion (backend
+  returns 202 immediately) + a Cloud Tasks queue in front of
+  `slicer-service`/`dfm` (native per-queue dispatch-rate caps double as
+  the "concurrency-limit guard" already flagged below as deferred), plus
+  the triangle-ceiling/byte-bounded-cache-eviction guardrails this doc
+  already calls out. Also reconciles the tension with the $5 GCP
+  spend-guard — even a modest real-traffic scenario needs it resized.
+  Proposal-stage only, nothing built yet — needs founder sign-off before
+  any of it (including the `backend` Render tier bump, the cheapest/
+  highest-leverage single fix found) gets built.
+
 **Still needed regardless of the platform** — the tier decision was
 never the whole fix:
 A full-stack complexity audit (`docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`)
