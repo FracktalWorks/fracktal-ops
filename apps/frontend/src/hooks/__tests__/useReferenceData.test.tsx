@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -12,6 +12,7 @@ import {
   QUERY_KEYS,
 } from '../useReferenceData';
 import * as apiModule from '@/lib/api';
+import { useStaffAuthStore } from '@/store/authStore';
 
 vi.mock('@/lib/api', async () => {
   const actual = await vi.importActual('@/lib/api');
@@ -42,6 +43,13 @@ function createWrapper() {
 describe('useReferenceData React Query Hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    // useMachinesQuery/useProcessesQuery are staff-gated (enabled: isStaff)
+    // -- reset between tests so a staff session set for one test doesn't
+    // leak into the next.
+    useStaffAuthStore.setState({ token: null, user: null, isAuthenticated: false });
   });
 
   it('fetches and maps materials query correctly', async () => {
@@ -81,6 +89,14 @@ describe('useReferenceData React Query Hooks', () => {
   });
 
   it('fetches and maps machines query correctly', async () => {
+    // useMachinesQuery is staff-gated -- machines.py's GET / requires
+    // internal/admin (would otherwise leak costPerHour to anyone), so the
+    // query never fires without a staff session.
+    useStaffAuthStore.setState({
+      token: 'test-token',
+      user: { id: 'staff-1', name: 'Staff', email: 'staff@fracktal.in', role: 'internal' },
+      isAuthenticated: true,
+    });
     vi.mocked(apiModule.fetchMachinesApi).mockResolvedValueOnce({
       machines: [
         {
@@ -119,6 +135,12 @@ describe('useReferenceData React Query Hooks', () => {
   });
 
   it('fetches and maps processes query correctly', async () => {
+    // useProcessesQuery is staff-gated for the same reason as machines above.
+    useStaffAuthStore.setState({
+      token: 'test-token',
+      user: { id: 'staff-1', name: 'Staff', email: 'staff@fracktal.in', role: 'internal' },
+      isAuthenticated: true,
+    });
     vi.mocked(apiModule.fetchProcessesApi).mockResolvedValueOnce({
       processes: [
         {
