@@ -215,3 +215,16 @@ derived structures populate), and `dfm`'s `analysis_cache.py` is bounded
 by entry count (50), not bytes. More memory per instance makes the wall
 further away, not gone — track that work separately, not as a side effect
 of this migration landing.
+
+## 9. Real per-request cost
+
+`docs/GCP-CLOUD-RUN-COST-ANALYSIS.md` — pulled from Cloud Run's own
+billing metrics (`billable_instance_time`, CPU/memory utilization, request
+count) and Cloud Billing Catalog pricing on 2026-08-27, against the first
+real test traffic both services received. Headline: individual requests
+cost fractions of a rupee at this 2vCPU/4Gi sizing, but a 1,000/day
+combined traffic level projects to ~$4.58/month — close enough to the
+existing $5 spend-guard cap to matter for sizing it once real traffic
+exists. Read that doc's §6 caveats before treating any number there as a
+forecast — the only real requests measured so far were trivially small
+test files, not representative customer STLs.
