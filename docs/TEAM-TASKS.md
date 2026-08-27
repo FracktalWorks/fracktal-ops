@@ -18,6 +18,38 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
+## ✅ FIXED, 2026-08-27 — every anonymous customer session was 401ing on reference data
+
+Found while reviewing `docs/BACKEND-CACHING-ARCHITECTURE.md`'s audit,
+confirmed live via direct unauthenticated `curl`: `api.ts`'s
+`fetchMaterialsApi`/`fetchMachinesApi`/`fetchProcessesApi` all called the
+staff-gated `/admin/...` routes, not the genuinely public ones —
+`/api/admin/materials/` returned 401 with no auth, `/api/materials/`
+(the real public route, already built, just never wired to) returned
+200. `machines.py`/`processes.py` have no public route at all
+(deliberate — would otherwise leak `costPerHour`). Since
+`useAllReferenceData()`'s `isError` is the OR of all five reference
+queries, every anonymous customer session had `isError: true`
+permanently, which — combined with this session's earlier
+`CustomerHomePage.tsx`/`CheckoutPage.tsx` migration to
+`useAllReferenceData()` — meant `configsLoaded` likely never became
+`true` for a real customer visiting the site. **Fixed**: `fetchMaterialsApi`
+now calls the real `/materials/` route; `useMachinesQuery`/
+`useProcessesQuery` are now `enabled: isStaff` (neither is actually
+customer-facing — machine selection is server-side-only, `processes` is
+an unused prop in `InlinePartCard.tsx`). Verified live and via
+`tsc -b`/45 frontend tests. Commit `53ce81d7`.
+
+**Open question, not yet answered**: how long was this broken, and did
+it predate this session? The old `adminStore.fetchConfigurations()` path
+(replaced earlier this session) called the exact same wrong `/admin/...`
+endpoints, so this looks pre-existing, not something introduced today —
+but nobody has confirmed exactly when, or whether it explains any of the
+"why didn't a customer complain about an empty material list" gap in
+past QA passes. Worth a deliberate look, not urgent to resolve today.
+
+---
+
 ## ✅ DECIDED, 2026-08-26 — `slicer-service` + `dfm` move to GCP Cloud Run
 
 Was an open decision (Render Standard $50-75/mo vs. GCP Cloud Run) —
