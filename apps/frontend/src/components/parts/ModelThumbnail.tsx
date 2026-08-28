@@ -15,19 +15,32 @@ interface ModelThumbnailProps {
 // Cache for rendered thumbnails to avoid re-rendering
 const thumbnailCache = new Map<string, string>();
 
-// Render queue to process one at a time and avoid WebGL context issues
+// Render queue to process one at a time and avoid WebGL context issues.
+// Previously declared but never actually used -- every thumbnail's
+// fetch+parse+render+GPU-readback ran independently and immediately, so
+// several parts loading together (the common case: a customer uploads a
+// multi-part project) all did their synchronous scene-setup/render/
+// toDataURL work back-to-back on the main thread with nothing to spread
+// it across frames, which is exactly what "laggy" rendering looks like.
+// Also fixed a real bug in this queue itself: `isRendering` used to be
+// released synchronously right after calling `task()`, before an async
+// task's fetch/parse/render had actually finished -- that never
+// serialized anything, it just looked like it did. Now genuinely awaits
+// each task before releasing the lock and starting the next.
 let isRendering = false;
-const renderQueue: Array<() => void> = [];
+const renderQueue: Array<() => Promise<void>> = [];
 
-function processRenderQueue() {
+async function processRenderQueue() {
   if (isRendering || renderQueue.length === 0) return;
   isRendering = true;
   const task = renderQueue.shift();
   if (task) {
-    task();
+    await task();
   }
   isRendering = false;
-  // Process next in queue after a small delay
+  // Process next in queue after a small delay -- gives the browser a
+  // frame to actually paint/respond between renders instead of pegging
+  // the main thread through the whole batch.
   if (renderQueue.length > 0) {
     setTimeout(processRenderQueue, 50);
   }
@@ -69,6 +82,12 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     const cached = thumbnailCache.get(cacheKey);
     if (cached) {
       setThumbnailUrl(cached);
+      // A prior load for a different modelUrl (e.g. before the blob:->
+      // persistent URL swap) may have left hasError=true -- clear it so a
+      // cache hit for this url always renders instead of silently staying
+      // on the error/fallback icon.
+      setHasError(false);
+      setIsLoading(false);
       return;
     }
 
@@ -79,12 +98,19 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
       return;
     }
 
-    // Load the model directly - STLLoader will handle errors
+    // Load the model directly - STLLoader will handle errors. Deliberately
+    // does NOT clear the previous thumbnailUrl here (stale-while-revalidate)
+    // -- item.file.url swaps from a blob: URL to the real persistent backend
+    // URL once a background upload finishes, which re-triggers this effect
+    // for what's visually the same model. Clearing thumbnailUrl on every
+    // such swap flashed the already-rendered thumbnail back to a loading
+    // spinner for no reason; keeping the last good image visible until the
+    // new one is ready removes that flicker. Found live 2026-08-28.
     const loadModel = async () => {
       setIsLoading(true);
       setHasError(false);
 
-      loadStlSafely(
+      const renderTask = () => loadStlSafely(
         cleanUrl,
         (geometry) => {
           if (!mountedRef.current) {
@@ -195,6 +221,9 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
           }
         }
       );
+
+      renderQueue.push(renderTask);
+      processRenderQueue();
     };
 
     loadModel();
@@ -214,21 +243,21 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
       <div className="hud-corner hud-corner-bl" />
       <div className="hud-corner hud-corner-br" />
 
-      {isLoading ? (
+      {/* thumbnailUrl takes priority over isLoading (stale-while-revalidate)
+          -- item.file.url swaps blob:->persistent mid-lifecycle, which
+          re-triggers a load for what's visually the same model; keeping the
+          last rendered image up during that reload avoids flashing back to
+          a spinner for a model that already rendered fine a moment ago. */}
+      {thumbnailUrl && !hasError ? (
+        <img
+          src={thumbnailUrl}
+          alt="Model preview"
+          className="absolute inset-0 w-full h-full object-contain group-hover:scale-110 group-hover:rotate-2 transition-transform duration-500"
+        />
+      ) : isLoading ? (
         <div className="w-6 h-6 border-2 border-gray-500 border-t-transparent rounded-full animate-spin" />
       ) : (
-        <>
-          {thumbnailUrl && !hasError ? (
-            <img
-              src={thumbnailUrl}
-              alt="Model preview"
-              className="absolute inset-0 w-full h-full object-contain group-hover:scale-110 group-hover:rotate-2 transition-transform duration-500"
-            />
-          ) : (
-            <Box className="h-12 w-12 text-purple-500 group-hover:text-primary/70 transition-colors" />
-          )}
-
-        </>
+        <Box className="h-12 w-12 text-purple-500 group-hover:text-primary/70 transition-colors" />
       )}
     </button>
   );
