@@ -1,11 +1,11 @@
 import { Suspense, useRef, useState, useEffect, useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport, Html } from '@react-three/drei';
-import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
 import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { loadStlSafely } from '@/lib/safeStlLoad';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 // ModelMarker/FaceHighlight/MARKER_KIND_COLORS/MARKER_KIND_LABELS moved to
 // modelViewerTypes.ts (2026-08-24, code-splitting pass) so callers that only
@@ -516,9 +516,8 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
     }
 
     setIsLoading(true);
-    const loader = new STLLoader();
 
-    loader.load(
+    loadStlSafely(
       cleanUrl,
       (loadedGeometry) => {
         if (!isCurrent) {
@@ -587,7 +586,6 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         setTransform(loadedTransform);
         setIsLoading(false);
       },
-      undefined,
       (error) => {
         if (!isCurrent) return; // stale load's failure — a newer load is already in flight
         console.error('Error loading STL:', error);

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, useMemo } from 'react';
 import { Box, RotateCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
-import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { loadStlSafely } from '@/lib/safeStlLoad';
 
 interface ModelThumbnailProps {
   modelUrl?: string;
@@ -84,9 +84,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
       setIsLoading(true);
       setHasError(false);
 
-      const loader = new STLLoader();
-
-      loader.load(
+      loadStlSafely(
         cleanUrl,
         (geometry) => {
           if (!mountedRef.current) {
@@ -189,7 +187,6 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             }
           }
         },
-        undefined,
         (err) => {
           console.error('Error loading STL for thumbnail:', err);
           if (mountedRef.current) {
