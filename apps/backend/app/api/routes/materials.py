@@ -6,6 +6,7 @@ import typing
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
 from prisma.enums import ProcessFamily
+from prisma.types import MaterialWhereInput
 
 router = APIRouter()
 
@@ -36,10 +37,10 @@ async def get_materials_public(current_user: Optional[dict] = Depends(get_curren
     for non-staff callers)."""
     try:
         is_staff = _is_staff_caller(current_user)
-        where_clause = {} if is_staff else {"isActive": True}
+        where_clause = typing.cast(MaterialWhereInput, {} if is_staff else {"isActive": True})
         
         materials = await db.material.find_many(
-            where={"isActive": True},
+            where=where_clause,
             order={"createdAt": "desc"},
         )
         for mat in materials:
