@@ -334,14 +334,24 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
     # parallelism ─────────────────────────────────────────────────────────
 
     async def test_pricing_calculate_dfm_gate_reads_configured_threshold_and_runs_concurrently(self):
-        """Combined regression test for Task 4 and Task 6.
+        """Combined regression test for Task 4 and Task 6, updated for the
+        2026-08-28 fix that folds the score-based gate into dfm_policy.py's
+        verdict system instead of a separate hard HTTPException(400).
 
         Task 4: pricing.py's /calculate DFM gate used to hardcode `< 30`.
         This drives a DFM score of 50 (which would have cleared the old
         hardcoded 30) against a mocked EngineSetting.DFM_MIN_SCORE of 90 —
-        the request must now 400, with the message reflecting the
-        configured 90, not a hardcoded 30. Would have returned 200 before
-        the fix.
+        the request must be gated on the configured 90, not a hardcoded 30.
+
+        Below-threshold behavior itself changed: previously this raised a
+        bare 400 with no price data at all, a different (worse) UX than
+        every other "needs manual review" outcome (a dfm_policy.py rule
+        firing `consult`/`block`), which returns 200 with the full computed
+        price and lets the frontend show it with Confirm disabled and Get
+        Help promoted. Now a below-threshold score returns 200 too, with
+        dfmVerdict forced to "block" (dfm_policy.py's own most severe
+        action) and a synthetic `overall_score` entry in fitReport — same
+        graceful path, not a separate cruder one.
 
         Task 6: the mocked slicer call and DFM call each sleep 0.2s. Total
         wall time must stay well under the ~0.4s two sequential `await`s
@@ -394,9 +404,38 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
         fake_config = {"settings": {"DFM_MIN_SCORE": 90.0}, "dfmRules": {}, "processParams": {}, "charges": []}
 
+        # calculate_price (the real pricing_engine) is mocked here -- this
+        # test's job is the DFM gate + concurrency, not the cost formula
+        # (see test_pricing_engine.py for that). Below-threshold now falls
+        # through past the gate into this call and the quoteLineItem
+        # snapshot, which it never used to reach.
+        # side_effect (not a static return_value) because the real
+        # calculate_price() echoes payload["fitReport"]/["dfmCharges"] straight
+        # into its return (pricing_engine.py:279-280) -- a static mock would
+        # silently hide whether pricing.py's own fitReport/dfmVerdict plumbing
+        # (what this test is actually verifying) ever reached the payload.
+        def fake_calculate_price(payload):
+            return {
+                "unit_price": 500.0,
+                "total_price": 500.0,
+                "shipping_price": 50.0,
+                "break_down": {
+                    "material_cost": 100.0,
+                    "machineTime_price": 200.0,
+                    "support_cost": 0.0,
+                    "post_processing_cost": 0.0,
+                },
+                "calculatedPrice": 500.0,
+                "minimumApplied": False,
+                "fitReport": payload.get("fitReport"),
+                "charges": payload.get("dfmCharges"),
+            }
+        quote_line_mock = MagicMock(id="ql-test-1")
+
         with patch("app.api.routes.pricing.db") as mock_db, \
              patch("app.api.routes.pricing.supabase") as mock_supabase, \
              patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
+             patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
 
@@ -405,6 +444,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             mock_db.material.find_many = AsyncMock(return_value=[pla])
             mock_db.precisionoption.find_many = AsyncMock(return_value=[])
             mock_db.parameterset.find_many = AsyncMock(return_value=[])
+            mock_db.quotelineitem.create = AsyncMock(return_value=quote_line_mock)
             mock_supabase.storage.from_.return_value.download.return_value = b"fake-stl-bytes"
             mock_client_cls.return_value = FakeAsyncClient()
 
@@ -416,10 +456,14 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 })
             elapsed = time.monotonic() - start
 
-        self.assertEqual(res.status_code, 400)
-        detail = res.json().get("detail", "")
-        self.assertIn("50", detail)
-        self.assertIn("90", detail)
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["dfmVerdict"], "block")
+        self.assertEqual(body["unit_price"], 500.0)
+        self.assertTrue(
+            any(v.get("check") == "overall_score" for v in (body.get("fitReport") or [])),
+            f"expected an overall_score entry in fitReport, got {body.get('fitReport')}",
+        )
         self.assertLess(elapsed, 0.35, "slicer + DFM calls do not appear to have run concurrently")
 
 

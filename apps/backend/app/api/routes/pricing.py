@@ -606,8 +606,23 @@ async def calculate_price_endpoint(
     # calculation and project-routing diverge from what checkout actually
     # enforces.
     dfm_threshold = float(db_config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
-    if dfm_score is not None and dfm_score < dfm_threshold:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"DFM score {dfm_score} is below the acceptable threshold ({dfm_threshold}).")
+    # Previously this raised a hard HTTPException(400) right here, before any
+    # price was ever computed -- the customer got a bare error string ("DFM
+    # score 22 is below the acceptable threshold (30.0)."), no price, no
+    # print-time/mass, nothing to act on. Contrast every OTHER "needs manual
+    # review" outcome from dfm_policy.py below (e.g. a `manifold` rule firing
+    # a `consult` verdict at score 45): those return a normal 200 with the
+    # computed price/dfmVerdict, and the frontend (InlinePartCard.tsx) shows
+    # the full breakdown with Confirm disabled and Get Help promoted -- the
+    # graceful path. Git history (a1b63149, 2026-08-08) shows this hard gate
+    # was added in the same PR that first wired dfm_score into pricing, with
+    # no rationale recorded for why it bypasses the verdict system entirely;
+    # dfm_policy.py already existed by then (2026-07-18). Folding it into the
+    # same verdict system below instead of a second, cruder gate: a
+    # below-threshold score now forces dfm_verdict to "block" (the same worst
+    # action dfm_policy.py itself uses) but still lets the request fall
+    # through to calculate_price() and return 200.
+    score_below_threshold = dfm_score is not None and dfm_score < dfm_threshold
 
     # Construct payload for calculate_price
     payload = {
@@ -704,6 +719,20 @@ async def calculate_price_endpoint(
                 c_dict = c.model_dump()
                 c_dict["label"] = c.name  # Map name to label for frontend compatibility
                 dfm_charges.append(c_dict)
+
+    # Merge the score-based gate into the same verdict severity system dfm_
+    # policy.py uses, rather than a separate hardcoded check (see the
+    # score_below_threshold comment above). "block" is already the most
+    # severe action dfm_policy.py itself produces, so this only escalates,
+    # never downgrades, whatever the rule-based evaluation found.
+    if score_below_threshold and dfm_verdict != "block":
+        dfm_verdict = "block"
+        dfm_violations = dfm_violations + [{
+            "check": "overall_score",
+            "action": "block",
+            "severity": "hard",
+            "threshold": dfm_threshold,
+        }]
 
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
