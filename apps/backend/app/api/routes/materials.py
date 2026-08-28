@@ -6,6 +6,7 @@ import typing
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
 from prisma.enums import ProcessFamily
+from prisma.types import MaterialWhereInput
 
 router = APIRouter()
 
@@ -31,15 +32,25 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
 
 @public_router.get("/")
 async def get_materials_public(current_user: Optional[dict] = Depends(get_current_user_optional)):
-    """Return active material records, newest first (public, no auth
-    required to call — but cost/margin internals are redacted for
-    non-staff callers, same idea as pricing.py's PriceResponse)."""
+    """Return active material records (or all records for staff), newest
+    first (public, no auth required to call — but cost/margin internals
+    are redacted for non-staff callers, same idea as pricing.py's
+    PriceResponse).
+
+    fetchMaterialsApi (frontend) points every caller, staff included, at
+    this one public route (api.ts, 2026-08-27 fix for the customer-401
+    bug) — there's no separate staff-only materials list in the live app
+    any more, so a staff caller filtered down to isActive-only here would
+    never see an inactive material to re-enable it. Staff get an
+    unfiltered where clause instead; non-staff keep the isActive filter.
+    """
     try:
+        is_staff = _is_staff_caller(current_user)
+        where_clause = typing.cast(MaterialWhereInput, {} if is_staff else {"isActive": True})
         materials = await db.material.find_many(
-            where={"isActive": True},
+            where=where_clause,
             order={"createdAt": "desc"},
         )
-        is_staff = _is_staff_caller(current_user)
         for mat in materials:
             if hasattr(mat, 'colors') and isinstance(mat.colors, str):
                 mat.colors = json.loads(mat.colors)

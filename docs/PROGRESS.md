@@ -989,7 +989,6 @@ green. Full writeup, the pricing-structure walkthrough (margin/GST/
 shipping), and the machine-selection test matrix are in a private internal
 artifact (ask for the link) — not published for customer or public
 sharing, since it documents the shop's actual markup structure.
->>>>>>> origin/main
 
 ---
 
