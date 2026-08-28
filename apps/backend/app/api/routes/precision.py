@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.services import reference_cache
 
 router = APIRouter()
 
@@ -18,10 +19,7 @@ public_router = APIRouter()
 async def get_precision_options_public():
     """Return all active precision levels ordered by layerHeightMm ascending (public, no auth)."""
     try:
-        precision_levels = await db.precisionoption.find_many(
-            where={"isActive": True},
-            order={"layerHeightMm": "asc"},
-        )
+        precision_levels = sorted(await reference_cache.get_active_precision_options(), key=lambda o: o.layerHeightMm)
         return {"precisionLevels": precision_levels}
     except Exception as e:
         raise HTTPException(
@@ -99,6 +97,7 @@ async def create_precision_level(body: PrecisionCreate):
                 "isActive": body.isActive,
             }
         )
+        reference_cache.invalidate("precision_options")
         return {
             "message": "Precision level created successfully",
             "precisionLevel": precision_level,
@@ -166,6 +165,7 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate):
             where={"id": precision_id},
             data=typing.cast(typing.Any, update_data),
         )
+        reference_cache.invalidate("precision_options")
         return {
             "message": "Precision level updated successfully",
             "precisionLevel": precision_level,
@@ -200,6 +200,7 @@ async def delete_precision_level(precision_id: str):
             )
 
         await db.precisionoption.delete(where={"id": precision_id})
+        reference_cache.invalidate("precision_options")
         return {"message": f"Precision level '{existing.label}' deleted successfully."}
     except HTTPException:
         raise

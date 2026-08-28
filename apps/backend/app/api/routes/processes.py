@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.services import reference_cache
 from prisma.enums import ProcessFamily
 
 router = APIRouter()
@@ -71,6 +72,7 @@ async def create_process(body: ProcessCreate):
                 "isActive": body.isActive,
             }
         )
+        reference_cache.invalidate("processes")
         return {"message": "Process created successfully", "process": process}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -112,6 +114,7 @@ async def update_process(process_id: str, body: ProcessUpdate):
             where={"id": process_id},
             data=typing.cast(typing.Any, update_data),
         )
+        reference_cache.invalidate("processes")
         return {"message": "Process updated successfully", "process": process}
     except HTTPException:
         raise
@@ -143,6 +146,7 @@ async def delete_process(process_id: str):
             )
 
         await db.process.delete(where={"id": process_id})
+        reference_cache.invalidate("processes")
         return {"message": f"Process '{existing.name}' deleted successfully."}
     except HTTPException:
         raise

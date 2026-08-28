@@ -5,6 +5,7 @@ import json
 import typing
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
+from app.services import reference_cache
 from prisma.enums import ProcessFamily
 from prisma.types import MaterialWhereInput
 
@@ -163,6 +164,7 @@ async def create_material(body: MaterialCreate):
         )
         if material and hasattr(material, 'colors') and isinstance(material.colors, str):
             setattr(material, 'colors', json.loads(material.colors))
+        reference_cache.invalidate("materials")
         return {"message": "Material created successfully", "material": material}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -217,6 +219,7 @@ async def update_material(material_id: str, body: MaterialUpdate):
         )
         if material and hasattr(material, 'colors') and getattr(material, 'colors') and isinstance(getattr(material, 'colors'), str):
             setattr(material, 'colors', json.loads(getattr(material, 'colors')))
+        reference_cache.invalidate("materials")
         return {"message": "Material updated successfully", "material": material}
     except HTTPException:
         raise
@@ -248,6 +251,7 @@ async def delete_material(material_id: str):
             )
 
         await db.material.delete(where={"id": material_id})
+        reference_cache.invalidate("materials")
         return {"message": f"Material '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
