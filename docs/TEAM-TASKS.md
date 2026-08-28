@@ -195,6 +195,51 @@ when `backend` ever also moves off Render.
 
 ---
 
+## ✅ FIXED, 2026-08-28 (later same day) — latency pass + a same-day regression
+
+Founder asked to reduce backend response latency under concurrent/moderate
+load. First concrete step:
+
+- **In-process reference-data cache** (`app/services/reference_cache.py`,
+  commit `9f7dceda`) — TTL(60s)+invalidate() cache for `Material`/
+  `Machine`/`Process`/`PrecisionOption`/`InfillOption`/`MachineMaterial`/
+  `ParameterSet`, mirroring `config.py`'s existing pattern. Cuts 5-7 DB
+  round trips off every `/pricing/calculate` call plus the public
+  `infill`/`precision` GETs; all 21 admin write endpoints across
+  `materials.py`/`machines.py`/`processes.py`/`infill.py`/`precision.py`/
+  `engine_config.py` invalidate the relevant key on write. Deliberately
+  left `machine_selection.py` uncached after routing it through the cache
+  broke `test_machine_selection.py`'s dependency-injected mocking design
+  for a smaller win (one query/request there, not repeated) — reverted.
+  Deliberately did not cache `materials.py`'s public GET (mutates fetched
+  rows in place per-request; would corrupt a shared cached object).
+- **Same-day regression, found and fixed within the hour**: right after
+  deploying the cache, live verification (`POST /pricing/calculate` with
+  `materialId: "PLA"`) started 400ing with "Unknown material 'PLA'" on
+  every call, even though `/api/materials/` showed PLA active. Root
+  cause was **not the cache** — a material row's `name` was literally
+  `"PLA "` (trailing space, edited earlier the same day), so
+  `resolve_by_id_or_label`'s exact case-insensitive match failed while
+  UUID-based lookups still worked (confirmed by testing both). Same bug
+  existed on `"ABS "`. Fixed in `resolve.py` (commit `fead9af8`): both
+  sides of the comparison are now `.strip()`ped, so stray whitespace in
+  any label can't silently break resolution again, for any of the five
+  callers (material/machine/process/precision/ParameterSet) that share
+  this helper. Verified live: `materialId: "PLA"` now returns 200 with
+  the same price as the UUID-based call. 111/111 backend tests green.
+  **Still open, cosmetic only**: the `"PLA "`/`"ABS "` rows themselves
+  still have the trailing space in the DB (shows in admin dropdowns) —
+  matching works regardless now, but worth a quick admin-panel rename
+  when convenient.
+- **Not yet done, flagged not built**: `docs/COMPUTE-SCALING-ARCHITECTURE.md`'s
+  two safe, no-new-cost Cloud Run tuning items — `--concurrency=2` for
+  `slicer-service`/`--concurrency=4` for `dfm` (down from the live
+  default of 80) and `--min-instances=1` on both to remove cold-start
+  tax. Render backend tier upgrade and the async-ingestion/queue redesign
+  remain explicitly gated on Pavan's budget sign-off, not silently built.
+
+---
+
 ## ✅ Open PR backlog cleared, 2026-08-26
 
 All 6 PRs open as of this session (#141, #142, #144, #146, #147, #148,
