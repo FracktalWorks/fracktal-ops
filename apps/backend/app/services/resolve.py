@@ -49,13 +49,13 @@ def resolve_by_id_or_label(
     """
     if not ref:
         return None
-    ref_lower = ref.lower()
+    ref_lower = ref.strip().lower()
     for item in items:
         if match_id and getattr(item, "id", None) == ref:
             return item
         label = getattr(item, label_attr, None)
         if label is not None:
-            label_lower = label.lower()
+            label_lower = label.strip().lower()
             if label_lower == ref_lower:
                 return item
             if allow_substring and ref_lower in label_lower:
