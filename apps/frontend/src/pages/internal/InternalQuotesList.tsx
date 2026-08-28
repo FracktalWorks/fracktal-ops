@@ -7,7 +7,16 @@ import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 interface QuoteItem {
   id: string;
   customer: { name: string; company?: string; email: string } | null;
-  order: { orderNumber: string } | null;
+  order: { id: string; orderNumber: string } | null;
+  // Present whenever this line item was built from a "Get Help"/needs_help
+  // Project (quotes.py's list_quote_line_items already `include`s this
+  // relation and _serialize_line_item already returns it — it just wasn't
+  // in this component's own type or rendered as a column). A multi-part
+  // customer Project produces one QuoteLineItem per part, each carrying the
+  // same projectId, but with no visible link back to that grouping this
+  // list showed them as unrelated one-off rows with no way to tell they
+  // came from the same customer request.
+  project: { id: string; name: string; status?: string } | null;
   calculatedPrice: number;
   taxAmount: number;
   shippingPrice: number;
@@ -49,6 +58,27 @@ export default function InternalQuotesList() {
       key: 'material',
       header: 'Material',
       render: (q) => <span className="text-sm font-medium">{q.material?.name || '—'} (x{q.quantity})</span>,
+    },
+    {
+      // Surfaces the grouping that already exists in the data
+      // (QuoteLineItem.projectId / .orderId) but was previously invisible
+      // here — every part of the same multi-part customer submission
+      // showed up as an unrelated row with no way to tell they belonged
+      // together.
+      key: 'source',
+      header: 'From',
+      render: (q) =>
+        q.project ? (
+          <Link to={`/dashboard/projects/${q.project.id}`} className="text-xs text-primary hover:underline">
+            Project: {q.project.name}
+          </Link>
+        ) : q.order ? (
+          <Link to={`/dashboard/orders/${q.order.id}`} className="text-xs text-muted-foreground hover:text-primary hover:underline">
+            Order {q.order.orderNumber}
+          </Link>
+        ) : (
+          <span className="text-xs text-muted-foreground">—</span>
+        ),
     },
     {
       key: 'total',
