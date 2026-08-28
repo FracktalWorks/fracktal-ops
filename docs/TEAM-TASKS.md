@@ -197,9 +197,8 @@ when `backend` ever also moves off Render.
 
 ## ✅ Open PR backlog cleared, 2026-08-26
 
-All 6 PRs open as of this session (#141, #142, #144, #146→closed
-separately below, #147, #148, #149) are now resolved — 5 merged, 1
-closed without merging:
+All 6 PRs open as of this session (#141, #142, #144, #146, #147, #148,
+#149) are now resolved — 5 merged, 2 closed without merging:
 
 - **#144** (Aniket), **#147/#148/#149** (Naveen) — reviewed and merged
   as-is after verification.
@@ -225,9 +224,35 @@ closed without merging:
   it's the branch tied to the 2026-08-24 incident's byte-identical
   migration file — that question is still open with Sandhanam,
   independent of the PR's fate (see the incident section further down).
-- **#146** (Reeban) — separately still open, waiting on his reply to a
-  flagged conflict-marker/memory-limit-validation comment; not part of
-  this cleanup.
+- **#146** (Reeban) — closed 2026-08-28 without merging, after a fresh
+  file-by-file diff against that day's `main` tip (not GitHub's own
+  "Mergeable" status, which was misleadingly clean). Branch predated
+  three same-day fixes and, where it touched the same files, silently
+  reverted each one: `pricing.py`'s DFM-gate verdict-merge (`066410ab`,
+  back to a bare `HTTPException(400)`, regression test reverted too),
+  `CustomerHomePage.tsx`'s Get Help email capture (`911ed12c`), and
+  `InternalQuotesList.tsx`'s Project/Order "From" column + `order.id`
+  type fix (`712f9d6d`). Its headline claimed fix — auto-prepending
+  `fracktal_` to `materialKey` in `api.ts` — was reproduced and confirmed
+  *broken* against current `main`: `load_material('fracktal_pla')`
+  raises `ValueError`, while the bare `'pla'` it used to send already
+  resolves correctly (`materials.py`'s filename-stem matching was
+  independently restored 2026-08-17 to accept bare keys). The PR's own
+  `apps/slicer-service/materials.py` rewrite would have made the prefix
+  mandatory everywhere, a backward-incompatible contract change, not an
+  additive fix — and its test-suite diff quietly downgraded `high`/
+  `ultra` quality-tier assertions to `normal` rather than making them
+  pass under the new contract. Two more unexplained changes rode along:
+  `slicer.py`'s CuraEngine memory cap raised 350MB→450MB (no comment
+  update, guts the deliberate Render-512MB headroom from the 2026-08-19
+  incident) and `extruders.py`/`material_quality.py` dropping their
+  config-parse error handling and nozzle-size fallback with no rationale
+  or new test coverage. One genuinely correct, isolated piece was kept:
+  `materials.py`'s `where_clause` dead-code fix (staff callers now see
+  inactive materials through the one shared public route every caller,
+  staff included, actually uses) — extracted and pushed straight to
+  `main` (`dbaf5ef8`), credited to Reeban, 111/111 backend tests green.
+  Full evidence in the PR close comment.
 
 Full evidence for each in the PR comments themselves (GitHub), not
 duplicated here.
