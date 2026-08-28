@@ -71,22 +71,24 @@ to go faster distorts DFM's real checks regardless of where it runs, see
 fix was always going to be server capacity, and Cloud Run is the cheaper
 way to get it.
 
-**Migration work — runbook written, execution in progress as of
-2026-08-26.** Full step-by-step in `docs/GCP-CLOUD-RUN-DEPLOY.md`
-(mirrors `docs/RENDER-DEPLOY.md`'s structure). Done so far: project
-(`calm-segment-184114`, `fracktal-works`), billing account created
-("Fracktal-Ops billing", ICICI standing instruction registered, ₹75,000
-cap), region decided (`asia-south1`/Mumbai), Cloud Run/Artifact
-Registry/Cloud Build APIs enabled. **Billing was then deliberately
-unlinked from the project again pending Finance sign-off** — confirm
-it's relinked (`gcloud billing projects describe calm-segment-184114`)
-before the Artifact Registry repo / actual deploy steps run. Remaining:
-create the Artifact Registry repo, build+push both images, deploy both
-Cloud Run services, wire `SLICER_SERVICE_URL`/`DFM_SERVICE_URL` on
-`backend` to the new URLs, smoke-test, then decommission the Render
-services once verified. Razorpay test-mode key signup and Mailtrap SMTP
-signup remain separate, founder-access-gated items — **Pavan is handling
-those two directly**, not part of this migration.
+**Migration DONE, 2026-08-27.** Full record in `docs/GCP-CLOUD-RUN-DEPLOY.md`
+(mirrors `docs/RENDER-DEPLOY.md`'s structure) and `docs/GCP-CLOUD-RUN-COST-ANALYSIS.md`.
+Both services live on Cloud Run (`asia-south1`), `backend`'s
+`SLICER_SERVICE_URL`/`DFM_SERVICE_URL` repointed and verified end-to-end
+(real slice + DFM results flowing through the deployed stack, confirmed
+against both a synthetic stress case and a real 112K-triangle Stanford
+Bunny), the two old Render services (`fracktal-slicer-service`,
+`fracktal-dfm`) suspended (not deleted — instant rollback path if
+needed). A real $5/mo spend guard is built and active: a Cloud Billing
+Budget (₹450) → Pub/Sub → Cloud Function that auto-disables billing at
+90% of cap, plus `--max-instances=2` on both services as an immediate,
+no-lag burn-rate bound. **One real finding from testing**:
+`slicer-service` hit Cloud Run's 180s request timeout (504, not an OOM)
+on a synthetic all-overhang support-heavy geometry — a genuinely new,
+separate risk from the OOM this migration fixed, not yet resolved (see
+the triangle-ceiling item below). Razorpay test-mode key signup and
+Mailtrap SMTP signup remain separate, founder-access-gated items —
+**Pavan is handling those two directly**.
 
 - [ ] **New, 2026-08-27 — read `docs/COMPUTE-SCALING-ARCHITECTURE.md`
   before scaling either Cloud Run service up.** Founder asked what it
@@ -135,6 +137,61 @@ not gone. Also found: `RLIMIT_AS` (the
 child process, not the Python/uvicorn parent loading the mesh — a large
 mesh can OOM the container inside Python before CuraEngine ever runs.
 Narrower, cheaper fix than the full ceiling — worth doing regardless.
+
+---
+
+## ✅ FIXED, 2026-08-28 — customer/internal DFM+quoting bugs found via live testing
+
+Founder drove the actual deployed customer + internal portals directly
+(not just tests) and surfaced four real, concrete issues:
+
+- **DFM score gate below 30 hard-erred instead of degrading gracefully.**
+  `pricing.py` raised a bare `HTTPException(400)` when `dfm_score <
+  DFM_MIN_SCORE`, so the customer saw only a red error string — no price,
+  no info — while a score ≥30 with a `dfm_policy.py` rule violation
+  (e.g. `consult`) already returned a full priced response with `Confirm`
+  disabled and `Get Help` promoted. Git history showed the hard gate
+  predates `dfm_policy.py`'s verdict system by 10 days and was never
+  migrated onto it once that system existed — a leftover, not a
+  deliberate choice. **Fixed**: a sub-30 score now forces
+  `dfmVerdict="block"` through the same policy path instead of erroring,
+  so it gets the same graceful treatment. Commit `066410ab`, 111/111
+  backend tests.
+- **`InternalQuoteBuilder.tsx`'s re-analyze sent the material's display
+  name, not its slicer key** (`"PLA (PLA)"` instead of `"pla"` — the
+  disambiguation suffix `seed_catalog.py` adds when a vendor XML
+  `<material>` tag collapses onto a shared name), 500ing every re-analyze
+  for any material needing disambiguation. Commit `7aa1908b`.
+- **`Get Help` never populated the customer's email** even when they
+  were logged in — one import away from being wired, just missed.
+  Fixed for authenticated customers (commit `911ed12c`). **Still open,
+  genuine product decision**: a true anonymous guest still has no
+  contact info anywhere in client state to send — block Get Help until
+  they enter one, let it through with a caveat, or add a small inline
+  email field right in that flow. Needs Pavan's call on how much
+  friction belongs at that moment.
+- **Multi-part projects looked ungrouped on `InternalQuotesList.tsx`.**
+  Traced the data model directly — grouping was never actually lost
+  (every line item from one project correctly shares `projectId`, the
+  backend already returns it) — the list page just never displayed the
+  link. Fixed: added a "From" column; also caught `order.id` missing
+  from the page's own type entirely, which would have made that link
+  route to a broken URL. Commit `712f9d6d`.
+- **Real schema gap found, not fixed (needs a migration)**: opening a
+  `?projectId=X` quote always re-runs a fresh slice+DFM analysis, unlike
+  the `?orderId=X` path (fixed 2026-08-19) which correctly reuses the
+  customer's stored slice. Root cause: `ProjectItem` has no
+  `slicerJson`/`configJson`/`dfmAnalysisJson` snapshot fields the way
+  `QuoteLineItem` does — there's genuinely nothing richer to fall back
+  to today. Real, scoped ticket: extend `ProjectItem` to match, populate
+  it when a Get Help project is created, give the project-loading path
+  the same `hasRealSlice` short-circuit the order path already has.
+
+Also flagged, not yet actionable: `apps/dfm` returned a 413 on a real
+upload that didn't look like its own clean JSON error response — likely
+something in front of it (a platform/proxy body-size cap) intercepting
+before FastAPI's handler runs. Can't fix from the repo alone; revisit if/
+when `backend` ever also moves off Render.
 
 ---
 
