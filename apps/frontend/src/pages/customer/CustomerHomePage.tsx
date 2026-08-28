@@ -881,6 +881,18 @@ export default function CustomerHomePage() {
   const handleGetHelp = async (itemId: string) => {
     setSubmittingHelpId(itemId);
     try {
+      // Staff need a way to reach whoever filed this "needs_help" lead, but
+      // this handler previously never populated Project.customerEmail at
+      // all -- for a customer who is logged in, the email is already
+      // sitting in authStore (handlePlaceOrder above reads the same store
+      // for userId), it just was never read here. This only covers the
+      // logged-in case; a genuine guest (never authenticated, hasn't
+      // reached checkout yet) still has no email anywhere in client state
+      // to grab -- that gap needs an actual collection form, flagged
+      // separately, not silently worked around here.
+      const { useCustomerAuthStore } = await import('@/store/authStore');
+      const authedUser = useCustomerAuthStore.getState().user;
+
       let projectId = useProjectStore.getState().activeSessionProjectId;
       const projectExists = useProjectStore.getState().projects.some((p) => p.id === projectId);
 
@@ -936,12 +948,19 @@ export default function CustomerHomePage() {
           status: 'needs_help',
           items: projectItems,
           totalPrice: projectTotalPrice,
+          customerEmail: authedUser?.email || undefined,
         });
         setActiveSessionProject(projectId);
       } else {
-        // Ensure status is needs_help
-        updateProject(projectId, { status: 'needs_help' });
+        // Ensure status is needs_help. Also backfill customerEmail if it
+        // was never set (e.g. Get Help was clicked while still a guest,
+        // and the customer has since logged in before clicking it again)
+        // -- same reasoning as the new-project branch above.
         const proj = projects.find((p) => p.id === projectId);
+        updateProject(projectId, {
+          status: 'needs_help',
+          ...(!proj?.customerEmail && authedUser?.email ? { customerEmail: authedUser.email } : {}),
+        });
         if (proj?.backendId) {
           await patchBackend(projectId, { status: 'needs_help' });
         } else {
