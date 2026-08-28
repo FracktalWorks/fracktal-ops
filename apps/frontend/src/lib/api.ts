@@ -201,7 +201,9 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
     formData.append('speedPrint', String(params.speedPrint));
   }
   if (params.materialKey) {
-    formData.append('materialKey', params.materialKey);
+    const mk = params.materialKey;
+    const resolvedKey = mk.startsWith('fracktal_') ? mk : `fracktal_${mk}`;
+    formData.append('materialKey', resolvedKey);
   }
   if (params.nozzleSizeMm !== undefined) {
     formData.append('nozzleSizeMm', String(params.nozzleSizeMm));
