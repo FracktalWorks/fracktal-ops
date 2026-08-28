@@ -476,7 +476,16 @@ export default function InternalQuoteBuilder() {
         infillPercent: item.config.infillPercent,
         layerHeight,
         qualityType,
-        materialKey: selectedMaterial?.name,
+        // .name is the DISPLAY label -- for materials seed_catalog.py had
+        // to disambiguate (duplicate XML <material> tags collapsing onto
+        // one name, e.g. all 4 carbon-fiber composites saying "Carbon
+        // Fiber"), that's "PLA (PLA)"/"Carbon Fiber (CF-NYLON)", not a
+        // real slicer-service material key -- sending it 400'd every
+        // re-analyze for any material whose name needed disambiguating.
+        // slicerMaterialKey is the real key (e.g. "pla"/"cf-nylon").
+        // Found live 2026-08-28 via a backend log showing "Invalid
+        // material id: 'PLA (PLA)'. No matching XML configuration found."
+        materialKey: selectedMaterial?.slicerMaterialKey,
         nozzleSizeMm: selectedMachine?.nozzleDiameter,
         rotationXDeg: item.config.rotationXDeg,
         rotationYDeg: item.config.rotationYDeg,
