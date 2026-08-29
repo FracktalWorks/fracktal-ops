@@ -4,6 +4,7 @@ quotes.py — Internal Quote Line Items endpoints
 Refactored to handle QuoteLineItem models directly without a parent Quote.
 """
 
+import logging
 from typing import List, Optional, Any
 from datetime import datetime
 import uuid
@@ -14,6 +15,29 @@ from app.api.routes.auth import require_role, get_current_user
 import typing
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn")
+
+# Fields that feed calculatedPrice or describe the priced configuration --
+# editing any of these on a quote that's already been shown to a customer
+# (status "sent") must not silently change what they'll actually be
+# charged if they accept. Once "accepted", the price is already frozen
+# onto a real Order (orders.py's create_order_from_quote_lines copies
+# calculatedPrice into Order/OrderItem at that moment, not a live
+# reference) -- editing the QuoteLineItem afterward can't retroactively
+# change what the customer owes, it can only leave a confusing mismatch
+# next to the real order, so it's blocked outright instead.
+_PRICE_AFFECTING_FIELDS = frozenset({
+    "materialId", "processId", "machineId", "color", "quantity",
+    "supportType", "supportDensity", "printTimeSeconds", "filamentGrams",
+    "layers", "supportVolumeMm3", "infillVolumeMm3", "shellVolumeMm3",
+    "materialCost", "materialCostPaise",
+    "machineTimeCost", "machineTimeCostPaise",
+    "supportCost", "supportCostPaise",
+    "laborCost", "laborCostPaise",
+    "calculatedPrice", "calculatedPricePaise",
+    "taxAmount", "taxAmountPaise",
+    "shippingPrice", "shippingPricePaise",
+})
 
 def is_valid_uuid(val: str) -> bool:
     try:
@@ -368,7 +392,34 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
         update_data = body.model_dump(exclude_unset=True)
         if not update_data:
             return await get_quote_line_item(item_id)
-            
+
+        touches_price = bool(_PRICE_AFFECTING_FIELDS & update_data.keys())
+        if touches_price:
+            current = await db.quotelineitem.find_unique(where={"id": item_id})
+            if not current:
+                raise HTTPException(status_code=404, detail="Item not found")
+            if current.status == "accepted":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "This quote has already been accepted and converted to an order -- "
+                        "price fields are locked. Edit the order directly if it needs correcting."
+                    ),
+                )
+            if current.status == "sent" and "status" not in update_data:
+                # The customer has already been emailed this quote at its
+                # current price. Revising a price-affecting field now must
+                # not leave it silently acceptable at a number they never
+                # saw -- revert to draft so /status's `item.status != "sent"`
+                # check (see update_quote_status below) blocks any pending
+                # accept until staff explicitly re-sends the revised quote.
+                update_data["status"] = "draft"
+                logger.warning(
+                    f"Quote line {item_id}: price-affecting fields edited after being "
+                    f"sent to the customer -- reverted to draft, requires re-send. "
+                    f"Fields changed: {sorted(_PRICE_AFFECTING_FIELDS & update_data.keys())}"
+                )
+
         import typing
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}
@@ -396,6 +447,8 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
             },
         )
         return _serialize_line_item(updated)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -554,12 +607,20 @@ async def update_quote_status(
             if allow_override and user_role not in ("internal", "admin"):
                 raise HTTPException(status_code=403, detail="Only internal staff can override DFM checks.")
 
+            # Accepting a quote has no separate "how will you pay" step the
+            # way cart checkout does -- route it straight through Razorpay
+            # (the only real payment path this app has) rather than the
+            # "confirmed" default, so the order lands in pending_payment
+            # and the customer-facing quote page can offer a real Pay
+            # button instead of a dead "our team will contact you" message.
             await create_order_from_quote_lines(
                 [item_id],
                 project_id=item.projectId,
                 user_id=user_id,
                 allow_dfm_override=allow_override,
                 dfm_override_reason=payload.overrideReason,
+                payment_method="card",
+                initial_status="pending_payment",
             )
             await db.quotelineitem.update(
                 where={"id": item_id},
@@ -630,6 +691,7 @@ def _serialize_line_item(item, for_customer: bool = False):
         d["order"] = {
             "id": item.order.id,
             "orderNumber": item.order.orderNumber,
+            "status": item.order.status,
         }
     if getattr(item, "project", None):
         d["project"] = {
