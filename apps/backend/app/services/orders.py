@@ -130,10 +130,17 @@ async def create_order_from_quote_lines(
     # reuse_confirmed_order_for_project=False (checkout) skips this
     # entirely and always creates its own order -- see the docstring note
     # on that parameter for why.
+    # Matched against initial_status, not a hardcoded "confirmed" --
+    # quotes.py's accept path now creates pending_payment orders (so an
+    # accepted quote gets a real Pay button instead of a dead "confirmed"
+    # status with no payment path), and a multi-part project accepted
+    # line-by-line must still merge into that SAME pending_payment order
+    # rather than fragmenting into one separate order per part, each
+    # needing its own separate payment.
     existing_order = None
     if project_id and reuse_confirmed_order_for_project:
         existing_order = await db.order.find_first(
-            where={"projectId": project_id, "status": "confirmed"}
+            where={"projectId": project_id, "status": initial_status}
         )
 
     if existing_order:

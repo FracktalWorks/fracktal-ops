@@ -28,6 +28,7 @@ import { GST_RATE } from '@/lib/money';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
 import { addGuestOrderId } from '@/lib/guestOrders';
+import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
 import {
   Dialog,
   DialogContent,
@@ -80,30 +81,6 @@ const paymentOptions = [
 // index.html -- not an npm package, avoids load-order races with the
 // widget's global constructor). Test-mode only for now, per TEAM-TASKS.md.
 const GATEWAY_PAYMENT_METHODS = new Set<PaymentInfo['method']>(['card', 'upi']);
-
-declare global {
-  interface Window {
-    Razorpay: any;
-  }
-}
-
-/** Polls until the order flips to "paid" or the deadline passes. The
- * webhook (not this client) is the trusted source of truth for whether
- * payment actually succeeded -- see app/services/payments.py -- so this
- * never shows success before the backend confirms it. */
-async function pollForOrderPaid(orderId: string, backendUrl: string, timeoutMs = 30_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const { data } = await axios.get(`${backendUrl}/customers/orders/${orderId}`, { headers: getAuthHeaders() });
-      if (data?.status === 'paid') return true;
-    } catch {
-      // transient network/auth hiccup -- keep polling until the deadline
-    }
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  }
-  return false;
-}
 
 interface FormErrors {
   fullName?: string;
@@ -689,23 +666,10 @@ export default function CheckoutPage() {
             { headers: getAuthHeaders() },
           );
 
-          await new Promise<void>((resolve, reject) => {
-            const rzp = new window.Razorpay({
-              key: intent.keyId,
-              amount: intent.amount,
-              currency: intent.currency,
-              order_id: intent.intentId,
-              name: 'Fracktal Quotes',
-              description: `Order ${intent.orderNumber}`,
-              prefill: {
-                name: customer.fullName,
-                email: customer.email,
-                contact: customer.phone,
-              },
-              handler: () => resolve(),
-              modal: { ondismiss: () => reject(new Error('Payment cancelled')) },
-            });
-            rzp.open();
+          await openRazorpayCheckout(intent, {
+            name: customer.fullName,
+            email: customer.email,
+            contact: customer.phone,
           });
 
           const confirmed = await pollForOrderPaid(apiOrder.orderId, BACKEND_URL);
