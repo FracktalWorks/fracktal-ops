@@ -240,6 +240,98 @@ load. First concrete step:
 
 ---
 
+## ✅ FIXED, 2026-08-29 — quote price lock + real payment flow for accepted quotes
+
+Founder-driven deep audit (5 parallel investigations: latency, User/
+Customer identity, pricing-breakdown consistency, order/payment
+lifecycle, full codebase/docs staleness) surfaced two real money/trust
+risks, verified directly against live code (not just agent-reported)
+before fixing:
+
+- **A sent quote's price could be silently changed with no lock, no
+  version, no re-notify.** `PATCH /api/quotes/{id}` let staff edit
+  `calculatedPrice` and every cost field at any status, including after
+  the customer had already been emailed the quote —
+  `create_order_from_quote_lines` reads `calculatedPrice` live at accept
+  time. **Fixed**, commit `7b94d9d3`: editing a price-affecting field
+  while "sent" now reverts the line to "draft" (blocks any pending
+  accept via `/status`'s existing `item.status != "sent"` guard until
+  staff explicitly re-sends); editing one after "accepted" is rejected
+  outright (409) — the Order already has its own frozen price snapshot
+  by then, so a further edit could only produce a confusing mismatch,
+  not a real correction. 3 new tests against the real DB.
+- **No way for a customer to pay for an accepted quote.** Accepting a
+  quote created an Order at "confirmed" with no payment step —
+  `QuoteDetailPage.tsx` showed only a dead "our team will contact you"
+  message, while the working Razorpay integration (webhook, signature
+  verification, order-status update) was only reachable from the
+  unrelated cart/checkout flow. **Fixed**, commit `82b97333`: quote
+  acceptance now creates the order at `pending_payment` via Razorpay
+  (mirroring checkout's card/upi branch), and `QuoteDetailPage.tsx` has
+  a real Pay button reusing checkout's payment-intent + Checkout.js +
+  poll-for-paid flow (extracted to `lib/razorpay.ts` so both pages
+  share one implementation). Also fixed a side effect this exposed:
+  `create_order_from_quote_lines`'s "reuse an open order for this
+  project" lookup was hardcoded to match status `"confirmed"`
+  specifically — would have silently stopped merging a multi-part
+  project's quote lines into one order once acceptance stopped creating
+  `"confirmed"` orders. Now matches whatever `initial_status` the
+  caller actually asked for.
+
+131 backend tests (3 new) + 49 frontend tests green, `tsc -b` clean.
+Deployed live (Render + Cloudflare Pages, bundle `index-Qlo1nczl.js`).
+
+**Real, unresolved findings from the same audit, not yet actioned —
+Pavan's call needed on each:**
+- **User/Customer identity model.** Every signup creates only a `User`
+  row (role defaults `"customer"`); a `Customer` row is created only at
+  checkout, matched to nothing but a raw email string — no FK exists
+  between them (deliberately removed 2026-08-18). Most signups never
+  buy, so `users` naturally dwarfs `customers`; worse, 6 separate places
+  across `auth.py`/`customer.py`/`quotes.py` decide "is this the same
+  person" via an inconsistent, unnormalized email-string comparison —
+  the exact bug class (whitespace/case) already hit once today in the
+  PLA material bug. Three options, all needing a product call: re-add a
+  nullable `Customer.userId` FK populated at checkout, collapse the two
+  models into one, or add a normalized identity-resolution layer.
+- **Internal quote builder wastes compute and can silently diverge from
+  what the customer saw.** Opening a `?projectId=X` quote unconditionally
+  re-slices + re-runs DFM for every part (`InternalQuoteBuilder.tsx:339`)
+  instead of reusing the customer's already-computed estimate, because
+  `ProjectItem` has no `slicerJson`/`configJson`/`dfmAnalysisJson`
+  snapshot fields the way `QuoteLineItem` does (same gap the 2026-08-28
+  entry above already flagged). Real cost is mostly latency (5-16s/part
+  on cold Cloud Run) but the real risk is a re-slice matching a
+  different material/producing a different number than what the
+  customer's own estimate showed, with nothing surfacing the mismatch.
+- **Email OTP signup verification — requested, but blocked on a
+  prerequisite.** Confirmed via Render's actual production env vars: no
+  SMTP is configured anywhere. Every "send quote"/"send to production"
+  email today silently no-ops to a log line, not an inbox. Real SMTP
+  (Mailtrap or a real provider) needs to land before OTP can do
+  anything at all.
+- **Two safe, no-cost Cloud Run tuning changes, still not applied**:
+  `--concurrency=2` (slicer-service) / `--concurrency=4` (dfm), down
+  from the default 80; measured cold starts are real (5.7s/9.5s first
+  hit, ~0.1s warm). `--min-instances=1` would remove the cold start
+  entirely but is **not free** (idle billing) — flagged, not decided.
+- **`machine_selection.py:80`** still does an uncached `db.machine.find_many`
+  on every auto-select quote, bypassing the reference-data cache shipped
+  2026-08-28 entirely — a genuine one-line fix, found but not yet applied
+  (an earlier attempt to route it through the cache broke
+  `test_machine_selection.py`'s dependency-injected mocking design and
+  was reverted; needs a version of the fix that doesn't break that test).
+- **11 stale doc claims** (CLAUDE.md and docs/*.md drifted from actual
+  code in both directions — e.g. `ParameterSet`/`EngineConfigAudit` are
+  claimed missing but already exist; Cloud Run migration is claimed
+  "in progress" in this doc's own Sandhanam section below though it's
+  actually done), **1 dead frontend file** (`store/uiStore.ts`, zero
+  importers), **4 backend routes with zero test coverage**
+  (`projects.py`, `upload.py`, `processes.py`, `machines.py`). Full list
+  available on request, not pasted here to keep this doc scannable.
+
+---
+
 ## ✅ Open PR backlog cleared, 2026-08-26
 
 All 6 PRs open as of this session (#141, #142, #144, #146, #147, #148,
@@ -390,14 +482,14 @@ resolver, and both the DFM-double-call and `get_current_user`
 investigations (both correctly closed as "no change needed," with a real
 reason each). Full detail in `PROGRESS.md`. What's left:
 
-- [ ] **GCP Cloud Run migration for `slicer-service` + `dfm` — runbook
-  written, project/billing/region set up, execution in progress as of
-  2026-08-26.** Full detail: `docs/GCP-CLOUD-RUN-DEPLOY.md`. Project
-  (`fracktal-works`) and region (`asia-south1`) are decided; billing is
-  currently unlinked pending Finance sign-off — relink it, then work
-  through the runbook's §2 onward (Artifact Registry repo, build+push,
-  deploy, wire `backend`'s env vars, smoke-test, decommission Render
-  once verified). This is still the highest-priority infra item.
+- [x] ~~**GCP Cloud Run migration for `slicer-service` + `dfm`**~~ —
+  **DONE, 2026-08-27.** Both services live on Cloud Run
+  (`asia-south1`), `backend`'s env vars rewired, old Render slicer/dfm
+  services suspended (not deleted — rollback path kept), a billing
+  spend-guard built and verified (auto-disables billing at 90% of a
+  ₹450/$5 budget). Full detail: `docs/GCP-CLOUD-RUN-DEPLOY.md`. Still
+  open from this: the `--concurrency`/`--min-instances` tuning and the
+  `machine_selection.py` cache gap, see the 2026-08-29 entry above.
 - [ ] Basic uptime/health check wired into a **scheduled** run (Sentry
   now catches errors when they happen, but nothing proactively pings the
   4 services — `scripts/smoke.py` still only runs on-demand)
