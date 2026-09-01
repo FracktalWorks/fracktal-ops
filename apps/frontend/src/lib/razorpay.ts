@@ -1,15 +1,49 @@
 import axios from 'axios';
 import { getAuthHeaders } from '@/lib/api';
 
-// Razorpay's Checkout.js is loaded via a <script> tag in index.html, not
-// an npm package -- avoids load-order races with the widget's global
-// constructor. Extracted from CheckoutPage.tsx (2026-08-29) so
-// QuoteDetailPage.tsx's "pay for an accepted quote" flow can open the
-// exact same widget/confirmation flow instead of a second, drift-prone copy.
+// Razorpay's Checkout.js -- loaded ON DEMAND (loadRazorpayScript below), not
+// via a static <script> tag in index.html. A static tag ran Razorpay's SDK
+// (and its own internal preloading of payment-method bundles from
+// checkout-static-next.razorpay.com) on every single page view, including
+// every customer/admin/internal page that never reaches a Pay button --
+// wasted bandwidth and the source of a recurring "preloaded but not used"
+// console warning on every page. Removed from index.html 2026-09-01;
+// openRazorpayCheckout now ensures the script is present right before it's
+// actually needed, not before then. Extracted from CheckoutPage.tsx
+// (2026-08-29) so QuoteDetailPage.tsx's "pay for an accepted quote" flow
+// can open the exact same widget/confirmation flow instead of a second,
+// drift-prone copy.
 declare global {
   interface Window {
     Razorpay: any;
   }
+}
+
+const RAZORPAY_SCRIPT_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
+let razorpayScriptPromise: Promise<void> | null = null;
+
+/** Injects Razorpay's Checkout.js the first time it's actually needed, and
+ * reuses the same in-flight/completed load on every subsequent call --
+ * never double-injects the tag, never re-fetches once loaded. */
+function loadRazorpayScript(): Promise<void> {
+  if (window.Razorpay) return Promise.resolve();
+  if (razorpayScriptPromise) return razorpayScriptPromise;
+
+  razorpayScriptPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(`script[src="${RAZORPAY_SCRIPT_SRC}"]`);
+    if (existing) {
+      existing.addEventListener('load', () => resolve());
+      existing.addEventListener('error', () => reject(new Error('Failed to load Razorpay checkout script')));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = RAZORPAY_SCRIPT_SRC;
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Failed to load Razorpay checkout script'));
+    document.body.appendChild(script);
+  });
+  return razorpayScriptPromise;
 }
 
 export interface PaymentIntent {
@@ -21,14 +55,16 @@ export interface PaymentIntent {
 }
 
 /** Opens Razorpay's Checkout.js widget for an already-created payment
- * intent. Resolves when the widget reports success, rejects (with message
+ * intent, loading the script itself first if it isn't already present.
+ * Resolves when the widget reports success, rejects (with message
  * 'Payment cancelled') if the customer dismisses it. Does NOT by itself
  * confirm payment actually succeeded -- see pollForOrderPaid, the webhook
  * is the only trusted source of truth for that. */
-export function openRazorpayCheckout(
+export async function openRazorpayCheckout(
   intent: PaymentIntent,
   prefill: { name?: string; email?: string; contact?: string },
 ): Promise<void> {
+  await loadRazorpayScript();
   return new Promise<void>((resolve, reject) => {
     const rzp = new window.Razorpay({
       key: intent.keyId,

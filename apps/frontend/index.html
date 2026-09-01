@@ -30,11 +30,14 @@
 
   <body>
     <div id="root"></div>
-    <!-- Razorpay Checkout.js -- static script tag per Razorpay's own
-         integration guide, not an npm package, to avoid load-order races
-         with the widget's global window.Razorpay constructor. Test-mode
-         only for now (CheckoutPage.tsx), same script for live mode later. -->
-    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+    <!-- Razorpay Checkout.js is now loaded on demand (lib/razorpay.ts's
+         loadRazorpayScript) only by the pages that actually reach a Pay
+         button, not globally here -- a static tag on every page load made
+         Razorpay's SDK initialize (and preload its own payment-method
+         bundles from checkout-static-next.razorpay.com) even for visitors
+         who never reach checkout, which is both wasted bandwidth and the
+         source of a recurring "preloaded but not used" console warning on
+         every non-checkout page. Removed 2026-09-01. -->
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
