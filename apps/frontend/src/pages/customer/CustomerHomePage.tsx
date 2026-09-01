@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
+  Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
@@ -589,6 +590,13 @@ export default function CustomerHomePage() {
     selectedForBulk.forEach(id => {
       handleConfigChange(id, { infillPercent });
     });
+  };
+
+  const handleBulkDelete = () => {
+    selectedForBulk.forEach(id => {
+      handleRemoveFile(id);
+    });
+    setSelectedForBulk(new Set());
   };
 
   const handleConfigChange = (itemId: string, config: any, options?: { skipRecalc?: boolean }) => {
@@ -1471,33 +1479,43 @@ export default function CustomerHomePage() {
                         <div className="h-4 w-px bg-primary/20" />
                         
                         <select 
-                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer max-w-[150px] truncate"
+                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer sm:w-auto"
                           onChange={(e) => handleBulkApplyMaterial(e.target.value)}
                           value=""
                         >
-                          <option value="" disabled>Apply Material...</option>
+                          <option className="bg-card text-foreground" value="" disabled>Apply Material...</option>
                           {materials.map(m => (
-                            <option key={m.id} value={m.id}>{m.name}</option>
+                            <option className="bg-card text-foreground" key={m.id} value={m.id}>{m.name}</option>
                           ))}
                         </select>
                         
                         <select 
-                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer max-w-[150px] truncate"
+                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer sm:w-auto"
                           onChange={(e) => handleBulkApplyInfill(Number(e.target.value))}
                           value=""
                         >
-                          <option value="" disabled>Apply Infill...</option>
+                          <option className="bg-card text-foreground" value="" disabled>Apply Infill...</option>
                           {infillOptions.map(o => (
-                            <option key={o.id} value={o.percent}>{o.percent}%</option>
+                            <option className="bg-card text-foreground" key={o.id} value={o.percent}>{o.percent}%</option>
                           ))}
                         </select>
                         
-                        <button 
-                          onClick={() => setSelectedForBulk(new Set())}
-                          className="p-1 hover:bg-primary/20 rounded-md transition-colors text-primary"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1 border-l border-primary/20 pl-2">
+                          <button 
+                            onClick={handleBulkDelete}
+                            className="p-1.5 hover:bg-destructive/10 text-muted-foreground hover:text-destructive rounded-md transition-colors"
+                            title="Delete Selected"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                          <button 
+                            onClick={() => setSelectedForBulk(new Set())}
+                            className="p-1.5 hover:bg-primary/20 text-muted-foreground hover:text-primary rounded-md transition-colors"
+                            title="Clear Selection"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
