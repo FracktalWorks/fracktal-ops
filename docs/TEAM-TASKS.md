@@ -310,11 +310,33 @@ Pavan's call needed on each:**
   email today silently no-ops to a log line, not an inbox. Real SMTP
   (Mailtrap or a real provider) needs to land before OTP can do
   anything at all.
-- **Two safe, no-cost Cloud Run tuning changes, still not applied**:
-  `--concurrency=2` (slicer-service) / `--concurrency=4` (dfm), down
-  from the default 80; measured cold starts are real (5.7s/9.5s first
-  hit, ~0.1s warm). `--min-instances=1` would remove the cold start
-  entirely but is **not free** (idle billing) — flagged, not decided.
+- [x] ~~Two safe, no-cost Cloud Run tuning changes~~ — **applied
+  2026-09-01** after a real production incident made the need concrete:
+  customer uploads (`wieloryb.stl`, a quantum-wavefunction model, a
+  pencil holder) were failing with 504s in bursts, tripping the slicer
+  circuit breaker. Root cause found: `slicer-service` was running
+  `--concurrency=160` (not even the Cloud Run default of 80 — set even
+  higher at some point) on 2 vCPU — CuraEngine is a CPU-bound native
+  subprocess, so concurrent uploads meant every simultaneous slice
+  starved for CPU, turning normal slices into 180s timeouts. Set to
+  `--concurrency=2` (slicer-service) / `--concurrency=4` (dfm), both
+  verified live and healthy post-deploy. `--min-instances=1` (removes
+  the remaining 5.7s/9.5s cold start, but has real idle-billing cost)
+  still not applied — Pavan's call.
+- **Separately found and fixed the same day, more serious**: the
+  billing-kill-switch Cloud Function itself had an empty IAM policy —
+  its own Pub/Sub push subscription's service account
+  (`billing-kill-switch@...`) had never been granted
+  `roles/run.invoker` on the underlying Cloud Run service. It had been
+  returning 403 on every single invocation attempt (every few seconds,
+  continuously) since the day it was deployed 2026-08-26 — **the
+  billing safety net has never actually been able to fire.** Fixed with
+  a single `add-iam-policy-binding` grant; verified live afterward —
+  the function now runs successfully and correctly evaluated real spend
+  (₹0.11 of a ₹450 budget, well under the 405 kill threshold) without
+  taking action. Found while investigating an unrelated Cloud Run log
+  review the founder requested — not something the original deployment
+  verification caught.
 - **`machine_selection.py:80`'s uncached `db.machine.find_many` —
   re-examined 2026-09-01, deliberately left as-is, not a "not yet
   applied" item.** Caching it the way `reference_cache.py` does (fetch
