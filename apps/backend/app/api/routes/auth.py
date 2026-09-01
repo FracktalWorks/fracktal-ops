@@ -32,6 +32,17 @@ _LOGIN_MAX_ATTEMPTS = 5
 _login_attempts: dict = defaultdict(deque)
 _login_attempts_lock = Lock()
 
+# Each deque self-trims its own stale timestamps, but nothing ever removed
+# the outer dict KEY itself -- a (IP, email) pair that's attempted once and
+# never again left an empty-but-present deque behind forever, an unbounded
+# leak keyed by every unique pair a login attempt has ever seen (CLAUDE.md's
+# 2026-08-24 full-stack complexity audit). Piggybacks a periodic sweep on
+# the existing lock/call path instead of a separate thread/scheduler --
+# this endpoint's own traffic is what drives the dict's growth, so it's
+# also naturally what should drive its cleanup.
+_LOGIN_SWEEP_INTERVAL_SECONDS = 300
+_last_login_sweep = 0.0
+
 
 def _check_login_rate_limit(request: Request, email: str) -> None:
     """
@@ -45,10 +56,19 @@ def _check_login_rate_limit(request: Request, email: str) -> None:
     from one IP is still limited per guess, not given one shared budget
     across all of them).
     """
+    global _last_login_sweep
     client_ip = request.client.host if request.client else "unknown"
     key = f"{client_ip}:{(email or '').strip().lower()}"
     now = time.monotonic()
     with _login_attempts_lock:
+        if now - _last_login_sweep > _LOGIN_SWEEP_INTERVAL_SECONDS:
+            _last_login_sweep = now
+            for stale_key in [
+                k for k, dq in _login_attempts.items()
+                if not dq or now - dq[-1] > _LOGIN_WINDOW_SECONDS
+            ]:
+                del _login_attempts[stale_key]
+
         hits = _login_attempts[key]
         while hits and now - hits[0] > _LOGIN_WINDOW_SECONDS:
             hits.popleft()
