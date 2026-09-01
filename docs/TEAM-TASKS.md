@@ -360,6 +360,64 @@ Pavan's call needed on each:**
   `processes.py`, `machines.py`). Full list available on request, not
   pasted here to keep this doc scannable.
 
+## ✅ FIXED, 2026-09-01 (later same day) — live-reported crash + CEO-flagged issues
+
+Founder relayed a live client-side crash report and two direct issues
+Vijay (CEO) flagged after using the deployed app — all root-caused with
+real evidence (decoded stack traces, live infra checks), not assumed:
+
+- **"Maximum update depth exceeded" (React error #185) crashing the
+  customer configure-parts screen.** Decoded the exact minified stack
+  trace via a local rebuild's sourcemap (same bundle hash as deployed,
+  confirmed it lined up) — resolved entirely inside `react-dom` +
+  `@radix-ui/react-focus-scope`/`react-compose-refs`, reached through a
+  nested `Array.map`. Root cause: `CustomerHomePage.tsx:1561` passes
+  `onConfigChange` to each `InlinePartCard` as a fresh inline arrow
+  function on every one of its own renders (once per part in a
+  `.map()`); `InlinePartCard.tsx:503-507`'s default-precision effect
+  had that callback in its dependency array, so it re-armed on every
+  unrelated parent render, not just real data changes. Fixed with the
+  "latest ref" pattern (effect now only depends on the real triggers,
+  calls the current callback via a ref). Regression test written and
+  verified it actually fails on the old code first (6 calls across a
+  forced 5-re-render harness vs. 1 after the fix) — not just a
+  plausible-sounding fix. Commit `3606512c`.
+- **"Logo during startup is wrong"** (Vijay, dark-mode viewer) — the
+  splash screen faked dark mode with a `dark:invert dark:hue-rotate-180`
+  CSS filter on the single light-mode logo file, distorting its actual
+  colors, instead of showing the real dark-mode logo `BrandLogo.tsx`
+  already uses correctly elsewhere. Switched to the same real
+  light/dark image-swap pattern. Commit `05b1ed3d`.
+- **Recurring Razorpay "preloaded but not used" console warning** — not
+  fixable directly (the `<link rel="preload">` tags are injected by
+  Razorpay's own minified script, not our HTML), but `checkout.js` was
+  loading via a static `<script>` tag in `index.html` on **every page
+  view**, including every page that never reaches a Pay button — running
+  Razorpay's SDK, and its own bundle preloading, for no reason on most
+  sessions. Now loaded on demand (`lib/razorpay.ts`'s
+  `loadRazorpayScript`, dedupes concurrent/repeat calls) only by the two
+  pages that actually reach checkout. Commit `8617e9b2`.
+
+**Two new gaps found while answering unrelated questions in this same
+pass, not yet actioned:**
+- **`SENTRY_DSN` is not set on the Render backend** — Sentry integration
+  code exists (agent-crew wave 2) but is fully inactive in production;
+  the only way to see a real backend error today is manually reading
+  raw logs after the fact, same as this whole investigation had to do.
+  Needs a real DSN (existing Sentry project, or a quick free-tier
+  signup) — Pavan's call.
+- **`support_burn` is hardcoded to `0`** in `InlinePartCard.tsx:856` —
+  the DFM signal that's supposed to tell `dfm_policy.py`'s pricing gate
+  "this part structurally needs support material" is a stubbed
+  placeholder, not a real measurement (already known/documented, see
+  the 2026-08-08 DFM-policy-wiring entry above). Concretely: a customer
+  can disable the Support Structures checkbox on a part with genuine
+  unsupported overhangs today and nothing warns or blocks them. Real
+  fix needs wiring a genuine overhang measurement through from the DFM
+  report — scoped, not started.
+
+---
+
 ## 🔴 OPEN DECISION, 2026-09-01 — Customer/User identity model
 
 Founder noticed customer signups all landing in the `users` table and
