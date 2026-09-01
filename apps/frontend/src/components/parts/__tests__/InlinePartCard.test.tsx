@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { InlinePartCard } from '../InlinePartCard';
@@ -313,6 +313,61 @@ describe('InlinePartCard — blob URL cleanup (Task 4)', () => {
 
     createSpy.mockRestore();
     revokeSpy.mockRestore();
+  });
+});
+
+// Mirrors CustomerHomePage.tsx's real, live bug (found 2026-09-01 as a
+// production "Maximum update depth exceeded" crash, React error #185):
+// it renders each InlinePartCard inside a .map() and passes onConfigChange
+// as `(config, options) => handleConfigChange(item.id, config, options)` —
+// a brand-new function identity on every one of ITS OWN renders, unrelated
+// to this card at all. This harness reproduces that instability directly
+// (a counter that forces repeated re-renders, each supplying a fresh
+// inline onConfigChange) rather than a stable vi.fn() like the other
+// describe blocks use, since a stable prop can't exercise this bug class.
+function UnstableCallbackHarness(props: InlinePartCardProps & { onConfigChangeCalls: any[] }) {
+  const [renderCount, setRenderCount] = useState(0);
+  // Force a bounded number of extra re-renders after mount, simulating
+  // unrelated parent state changes -- if the effect under test were still
+  // keyed on onConfigChange's identity, each of these would re-arm it.
+  useEffect(() => {
+    if (renderCount < 5) {
+      setRenderCount((n) => n + 1);
+    }
+  }, [renderCount]);
+
+  return (
+    <InlinePartCard
+      {...props}
+      onConfigChange={(config, options) => props.onConfigChangeCalls.push(config)}
+    />
+  );
+}
+
+describe('InlinePartCard — default precision doesn\'t loop on an unstable onConfigChange (2026-09-01 regression)', () => {
+  it('sets the default precisionOptionId once, not on every render caused by a new onConfigChange identity', async () => {
+    const precisionOptions = [
+      { id: 'prec-standard', name: 'Standard', layerHeight: 0.2 },
+      { id: 'prec-high', name: 'High', layerHeight: 0.1 },
+    ];
+    const onConfigChangeCalls: any[] = [];
+    const props = baseProps({ precisionOptionId: null, precisionOptions });
+
+    render(<UnstableCallbackHarness {...props} onConfigChangeCalls={onConfigChangeCalls} />);
+
+    // Let the forced re-render loop in the harness run to completion.
+    await waitFor(() => {
+      expect(onConfigChangeCalls.length).toBeGreaterThan(0);
+    });
+
+    // The real bug: with onConfigChange in the effect's dependency array,
+    // every forced re-render (new callback identity, precisionOptionId
+    // still null since this test's props never change) re-fires the
+    // effect, calling onConfigChange again each time -- 5+ calls, all
+    // setting the same default. Fixed, this should fire exactly once.
+    const precisionCalls = onConfigChangeCalls.filter((c) => 'precisionOptionId' in c);
+    expect(precisionCalls.length).toBe(1);
+    expect(precisionCalls[0].precisionOptionId).toBe('prec-standard');
   });
 });
 

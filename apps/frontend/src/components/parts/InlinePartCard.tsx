@@ -499,12 +499,27 @@ export function InlinePartCard({
   const isDensitySelected = !isFDM || (isResolutionSelected && infillPercent > 0);
   const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isResolutionSelected && isDensitySelected;
 
-  // Sync default precision option from database if it is null
+  // Sync default precision option from database if it is null.
+  // onConfigChange is deliberately NOT a dependency here -- CustomerHomePage.tsx
+  // passes it as a fresh inline arrow function on every one of ITS renders
+  // (one per item in a .map()), so including it meant this effect re-ran on
+  // every unrelated parent render, not just when precisionOptionId/
+  // precisionOptions actually changed. If the parent's re-render was itself
+  // triggered by a call this effect made, that's an unbounded render loop --
+  // confirmed live 2026-09-01 as "Maximum update depth exceeded" (React
+  // error #185), crashing inside Radix's FocusScope ref composition on
+  // whichever part card had a Dialog mounted at the time. The "latest ref"
+  // pattern below calls the CURRENT onConfigChange without making its
+  // identity a real trigger for the effect.
+  const onConfigChangeRef = useRef(onConfigChange);
+  useEffect(() => {
+    onConfigChangeRef.current = onConfigChange;
+  });
   useEffect(() => {
     if (!precisionOptionId && precisionOptions && precisionOptions.length > 0) {
-      onConfigChange({ precisionOptionId: precisionOptions[0].id });
+      onConfigChangeRef.current({ precisionOptionId: precisionOptions[0].id });
     }
-  }, [precisionOptionId, precisionOptions, onConfigChange]);
+  }, [precisionOptionId, precisionOptions]);
 
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
