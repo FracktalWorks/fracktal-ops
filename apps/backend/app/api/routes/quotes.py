@@ -236,36 +236,82 @@ async def list_quote_line_items(
     limit: int = 100,
     offset: int = 0,
 ):
-    """Return all quote line items."""
+    """Return all quote line items — the summary shape the internal quotes
+    list/dashboard actually render, not a full row dump.
+
+    Raw SQL rather than db.quotelineitem.find_many(): this generated Prisma
+    Python client has no `select` (field-projection) support at all, only
+    `include` for relations -- confirmed by reading actions.py directly,
+    there's no way to ask it for fewer scalar columns. find_many() would
+    pull every column on every row regardless, including
+    slicerJson/dfmAnalysisJson/configJson/engineSnapshotJson -- real
+    production data measured dfmAnalysisJson averaging ~8.8KB/row, so at
+    this endpoint's own limit=100 that's up to ~1MB of pure waste per page
+    load, for a table that renders about 10 lean fields. Found + fixed
+    2026-09-01 chasing a real reported "internal dashboard is slow to load
+    quotes/orders" complaint.
+    """
     try:
-        where: Any = {}
+        conditions = []
+        params: list = []
         if customer_id:
-            where["customerId"] = customer_id
+            params.append(customer_id)
+            conditions.append(f'q."customerId" = ${len(params)}::uuid')
         if order_id:
-            where["orderId"] = order_id
+            params.append(order_id)
+            conditions.append(f'q."orderId" = ${len(params)}::uuid')
         if project_id:
-            where["projectId"] = project_id
+            params.append(project_id)
+            conditions.append(f'q."projectId" = ${len(params)}::uuid')
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
-        items = await db.quotelineitem.find_many(
-            where=where if where else None,
-            order={"createdAt": "desc"},
-            take=limit,
-            skip=offset,
-            include={
-                "customer": True,
-                "order": True,
-                "project": True,
-                "material": True,
-                "machine": True,
-                "process": True,
-            },
+        params.append(limit)
+        limit_idx = len(params)
+        params.append(offset)
+        offset_idx = len(params)
+
+        rows = await db.query_raw(
+            f'''
+            SELECT
+                q.id, q."orderId", q."calculatedPrice", q."taxAmount",
+                q."shippingPrice", q."createdAt", q.quantity,
+                c.name as "customerName", c.company as "customerCompany", c.email as "customerEmail",
+                o.id as "orderIdJoined", o."orderNumber" as "orderNumber",
+                p.id as "projectIdJoined", p.name as "projectName", p.status as "projectStatus",
+                m.name as "materialName"
+            FROM "quote_line_items" q
+            LEFT JOIN "customers" c ON c.id = q."customerId"
+            LEFT JOIN "orders" o ON o.id = q."orderId"
+            LEFT JOIN "projects" p ON p.id = q."projectId"
+            LEFT JOIN "materials" m ON m.id = q."materialId"
+            {where_sql}
+            ORDER BY q."createdAt" DESC
+            LIMIT ${limit_idx} OFFSET ${offset_idx}
+            ''',
+            *params,
         )
-        total = await db.quotelineitem.count(where=where if where else None)
 
-        # Serialise
         result = []
-        for item in items:
-            result.append(_serialize_line_item(item))
+        for r in rows:
+            result.append({
+                "id": r["id"],
+                "orderId": r["orderId"],
+                "calculatedPrice": r["calculatedPrice"],
+                "taxAmount": r["taxAmount"],
+                "shippingPrice": r["shippingPrice"],
+                "createdAt": r["createdAt"].isoformat() if hasattr(r["createdAt"], "isoformat") else r["createdAt"],
+                "quantity": r["quantity"],
+                "customer": {"name": r["customerName"], "company": r["customerCompany"], "email": r["customerEmail"]} if r["customerName"] else None,
+                "order": {"id": r["orderIdJoined"], "orderNumber": r["orderNumber"]} if r["orderIdJoined"] else None,
+                "project": {"id": r["projectIdJoined"], "name": r["projectName"], "status": r["projectStatus"]} if r["projectIdJoined"] else None,
+                "material": {"name": r["materialName"]} if r["materialName"] else None,
+            })
+
+        count_rows = await db.query_raw(
+            f'SELECT count(*) as c FROM "quote_line_items" q {where_sql}',
+            *params[:-2],
+        )
+        total = count_rows[0]["c"]
 
         return {"quotes": result, "total": total}
 
