@@ -315,20 +315,58 @@ Pavan's call needed on each:**
   from the default 80; measured cold starts are real (5.7s/9.5s first
   hit, ~0.1s warm). `--min-instances=1` would remove the cold start
   entirely but is **not free** (idle billing) — flagged, not decided.
-- **`machine_selection.py:80`** still does an uncached `db.machine.find_many`
-  on every auto-select quote, bypassing the reference-data cache shipped
-  2026-08-28 entirely — a genuine one-line fix, found but not yet applied
-  (an earlier attempt to route it through the cache broke
-  `test_machine_selection.py`'s dependency-injected mocking design and
-  was reverted; needs a version of the fix that doesn't break that test).
+- **`machine_selection.py:80`'s uncached `db.machine.find_many` —
+  re-examined 2026-09-01, deliberately left as-is, not a "not yet
+  applied" item.** Caching it the way `reference_cache.py` does (fetch
+  all active rows, filter by family in Python) changes the query shape
+  from `where={"isAvailable": True, "family": X}` to `where=
+  {"isAvailable": True}` — `test_machine_selection.py` asserts the exact
+  original `where` clause on 6 separate tests
+  (`assert_awaited_once_with(...)`), so this isn't a one-line fix, it's
+  a rewrite of that test's core contract for a marginal win (one query
+  per request, already server-side-filtered by family, not repeated
+  within a request). Not worth it at today's traffic; revisit only if
+  this specific query shows up as a real bottleneck.
 - **11 stale doc claims** (CLAUDE.md and docs/*.md drifted from actual
   code in both directions — e.g. `ParameterSet`/`EngineConfigAudit` are
-  claimed missing but already exist; Cloud Run migration is claimed
-  "in progress" in this doc's own Sandhanam section below though it's
-  actually done), **1 dead frontend file** (`store/uiStore.ts`, zero
-  importers), **4 backend routes with zero test coverage**
-  (`projects.py`, `upload.py`, `processes.py`, `machines.py`). Full list
-  available on request, not pasted here to keep this doc scannable.
+  claimed missing but already exist; this doc's own Sandhanam section
+  claiming Cloud Run migration "in progress" was corrected 2026-08-29,
+  and the `@@index`/dead-table items in Pavan's section above turned out
+  to be two more of the same pattern, found 2026-09-01), **1 dead
+  frontend file** (`store/uiStore.ts`, zero importers), **4 backend
+  routes with zero test coverage** (`projects.py`, `upload.py`,
+  `processes.py`, `machines.py`). Full list available on request, not
+  pasted here to keep this doc scannable.
+
+## 🔴 OPEN DECISION, 2026-09-01 — Customer/User identity model
+
+Founder noticed customer signups all landing in the `users` table and
+asked why two tables exist at all. Traced via git archaeology, not
+guesswork: the schema didn't start as today's disconnected pair — it
+started as **three** models (`Customer` guest/billing, `User` customer
+logins, `InternalUser` staff logins, added `0a2ae115` Jun 22), properly
+linked (`Customer.userId → User.id`, a real 1:1 unique FK). `InternalUser`
+was folded into `User` via a new `role` column on `fefea5dd` (Jul 1,
+filed under an unrelated "fix:pricing config" commit message — no
+indication this identity-model change was a deliberate call). The
+`Customer.userId` FK itself was then dropped entirely on 2026-08-18
+("never populated by any live write path," confirmed 0/9 rows had it
+set at the time) rather than fixed.
+
+**Recommendation on the table, not yet approved**: restore the FK
+(`Customer.userId`, nullable, unique) rather than re-split `User` back
+into three tables — re-splitting touches `auth.py`'s JWT claims, every
+`require_role` check across ~15 route files, and all three frontend auth
+stores, for what's fundamentally a data-linkage gap, not an
+auth-architecture one. Plan: additive schema migration → a **dry-run,
+read-only backfill report** (surfacing ambiguous/duplicate email matches
+for a human decision, never auto-resolving them) → real backfill only
+after review → `customer.py`'s checkout sets `userId` going forward →
+`quotes.py`/`customer.py`'s ownership checks try `userId` first, keep
+email-match only as the guest fallback. Fully reversible (nullable/
+additive column). **Waiting on Pavan's go-ahead** on this approach
+specifically, and on whether the dry-run report should land before or
+after the schema migration itself.
 
 ---
 
@@ -414,15 +452,22 @@ that section below for full detail on what landed.)*
   testing across the board
 - [ ] Rotate the Supabase `service_role` key (flagged compromised since
   the original deploy plan) — Sandhanam can execute once you say go
-- [ ] Run `prisma db push --accept-data-loss` to actually drop the dead
-  `jobs`/`job_items`/`cart_items` tables and `order_items.jobItemId`
-  column — confirmed live-safe already (all three tables are 0 rows,
-  zero `order_items` reference a `jobItemId`), just needs DB write access
-- [ ] Apply the `@@index` migration wave 2 generated (missing indexes on
-  every grep-confirmed FK/lookup column) — the SQL is written and
-  reviewed, just needs `prisma migrate deploy` run by someone with real
-  DB credentials; bundle with the item above since both need the same
-  access
+- [x] ~~Run `prisma db push --accept-data-loss` to drop the dead
+  `jobs`/`job_items`/`cart_items` tables~~ — **already done, found
+  2026-09-01.** Verified directly against the live DB: `Job`/`JobItem`/
+  `CartItem` don't exist in `schema.prisma` anymore, and the `jobs`
+  table itself doesn't exist in Postgres either (`relation "jobs" does
+  not exist`). This item was stale — whoever did it never checked it off
+  here. (Also worth noting for next time: `db push --accept-data-loss`
+  is the wrong method per this doc's own rule further up — "use `prisma
+  migrate`, never bare `db push`" — if this were still pending, it
+  should've been a real migration file, not this instruction.)
+- [x] ~~Apply the `@@index` migration wave 2 generated~~ — **already
+  done, found 2026-09-01.** Verified all 10 indexes from
+  `20260824120000_add_fk_lookup_indexes` exist live via a direct
+  `pg_indexes` query. `prisma migrate status` also confirms "Database
+  schema is up to date." Same as above — already executed, never
+  checked off.
 - [ ] A local `apps/backend/.env` with real, live Supabase credentials
   was found sitting on this machine during wave 2 (contrary to what
   `CLAUDE.md` assumed) — confirmed it was never committed to git
@@ -538,12 +583,12 @@ reason each). Full detail in `PROGRESS.md`. What's left:
 - [ ] **Watch-and-raise, not a today-task**: comparing DFM engine checks
   against real pricing/order outcomes, once there's enough real order
   volume to trust the comparison
-- [ ] **New, 2026-08-24 (full-stack complexity audit) — the login rate
-  limiter's dict keys are never cleaned up**, only each key's deque
-  contents self-trim — a slow, confirmed, unbounded memory leak keyed by
-  every unique (IP, email) pair a login attempt has ever seen. Low
-  urgency (small per-entry cost) but genuinely unbounded — add a periodic
-  sweep or cap.
+- [x] ~~The login rate limiter's dict keys are never cleaned up~~ —
+  **fixed 2026-09-01**, commit `648bf22f`. A periodic sweep (every 300s,
+  piggybacked on the existing lock/call path — no new thread/scheduler)
+  now deletes any key whose deque is empty or fully stale. 2 new tests
+  (`test_login_rate_limit.py`) confirm the sweep both cleans up
+  correctly and doesn't interfere with an in-window key's own count.
 - [ ] **New, 2026-08-24 — the login rate limiter and the circuit breaker
   are both explicitly single-backend-instance-only** (both say so in
   their own code comments) — a real, self-documented gap the moment more
@@ -593,9 +638,15 @@ have to source, not more code:
 - [ ] PETG is the one genuinely untested material in the ground-truth
   slicer comparison — needs a real ground-truth run against actual
   Fracktory hardware, not something an agent can do
-- [ ] `apps/slicer-service`'s concurrency-limit guard — deliberately not
-  built yet, waits on the Render tier decision to know the real RAM
-  headroom to size it against
+- [ ] `apps/slicer-service`'s concurrency-limit guard — **stale premise
+  found 2026-09-01**: this was waiting on a Render tier decision, but
+  `slicer-service` moved to GCP Cloud Run entirely on 2026-08-27 (see
+  the DONE entry above), so that blocker no longer applies. The guard
+  itself is now folded into the bigger async-ingestion + Cloud Tasks
+  queue proposal at the top of this doc (2026-08-27 entry) — a queue's
+  native per-queue dispatch-rate cap doubles as this guard. Still
+  proposal-stage, still needs founder sign-off, just not blocked on
+  Render anymore.
 - [ ] The `DFM_INTERNAL_KEY` exemption still skips the per-IP rate limit
   entirely for all real customer/internal traffic, with nothing else
   bounding concurrent expensive analyses from that trusted caller — not
