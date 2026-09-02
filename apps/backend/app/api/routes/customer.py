@@ -61,22 +61,6 @@ class PaymentInfo(BaseModel):
     method: str = "bank_transfer"   # "bank_transfer" | "upi" | "pay_later"
 
 
-class CartItemPayload(BaseModel):
-    """Mirrors the frontend CartItem shape."""
-    quantity: int
-    unitPrice: float
-    totalPrice: float
-    fileName: str
-    materialId: Optional[str] = None
-    materialName: Optional[str] = None
-    color: Optional[str] = None
-    folderPath: Optional[str] = None
-    infillOptionId: Optional[str] = None
-    precisionOptionId: Optional[str] = None
-    infillLabel: Optional[str] = None
-    precisionLabel: Optional[str] = None
-
-
 class ConfirmOrderItemPayload(BaseModel):
     """Single part the customer just configured."""
     quoteLineId: str

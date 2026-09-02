@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useStaffAuthStore } from '@/store/authStore';
-import { loginAdminUser } from '@/lib/api';
+import { loginAdminUser, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2, Shield, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -33,7 +33,7 @@ export default function AdminLoginPage() {
     } catch (err: any) {
       toast({
         title: 'Login Failed',
-        description: err.response?.data?.detail || 'Invalid email or password.',
+        description: extractErrorMessage(err, 'Invalid email or password.'),
         variant: 'destructive',
       });
     } finally {

@@ -42,6 +42,28 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
+// ── Error message extraction ───────────────────────────────────────────────
+// FastAPI's `detail` is a plain string for a normal HTTPException, but for a
+// 422 Pydantic validation failure it's an ARRAY of {type, loc, msg, input}
+// objects instead. Rendering that array directly as a toast/JSX child
+// crashes with "Objects are not valid as a React child" (minified React
+// error #31) -- found live 2026-09-02 on the checkout flow, then confirmed
+// as the exact same unguarded pattern in 12 other call sites across the
+// app. Every catch block that reads err.response?.data?.detail should go
+// through this instead of using the raw value directly.
+export function extractErrorMessage(err: any, fallback = 'Something went wrong.'): string {
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((d: any) => (d && typeof d === 'object' && typeof d.msg === 'string' ? d.msg : null))
+      .filter((m: string | null): m is string => !!m);
+    if (messages.length > 0) return messages.join('; ');
+  }
+  if (typeof err?.message === 'string' && err.message.trim()) return err.message;
+  return fallback;
+}
+
 // ── Auth Headers helper (for raw fetch() calls) ───────────────────────────
 export const getAuthHeaders = (): Record<string, string> => {
   const token = _activeAuthToken();

@@ -31,7 +31,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
-import { uploadFiles, calculatePrice } from '@/lib/api';
+import { uploadFiles, calculatePrice, extractErrorMessage } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
@@ -432,7 +432,7 @@ export function InlinePartCard({
       setDfmV2Report(report);
       lastDfmMaterialIdRef.current = materialId;
     } catch (err: any) {
-      setDfmV2Error(err?.response?.data?.detail || 'Full DFM report failed — try again.');
+      setDfmV2Error(extractErrorMessage(err, 'Full DFM report failed — try again.'));
     } finally {
       setDfmV2Loading(false);
     }
@@ -784,7 +784,7 @@ export function InlinePartCard({
         }
       } catch (uploadErr: any) {
         console.warn('Upload before calculate failed — proceeding without stored URL:', uploadErr);
-        localUploadError = uploadErr?.response?.data?.detail || uploadErr?.message || String(uploadErr);
+        localUploadError = extractErrorMessage(uploadErr, String(uploadErr));
       }
     }
 
@@ -869,11 +869,7 @@ export function InlinePartCard({
       hasCalculatedOnceRef.current = true;
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId, pricing.dfmVerdict, pricing.dfmScore);
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: string } }; message?: string };
-      const msg =
-        e?.response?.data?.detail ??
-        e?.message ??
-        'Calculation failed. Are the backend (8001) and slicer service (8002) running?';
+      const msg = extractErrorMessage(err, 'Calculation failed. Are the backend (8001) and slicer service (8002) running?');
       setCalcError(msg);
     } finally {
       setIsCalculating(false);
