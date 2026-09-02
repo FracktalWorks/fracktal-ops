@@ -143,6 +143,47 @@ with the same `slicerJson`/`configJson`/`dfmAnalysisJson` snapshot fields
 project-loading path the same "reuse if present" short-circuit the
 `?orderId=X` path already has. Not started.
 
+**Addendum, 2026-09-02 (later) — this is worse than "internal re-open
+duplicates it," it's unconditional on every call from anyone.** Reported
+independently by Pavan as two symptoms: a "duplicate/invalid order" shows
+up at the internal portal before the customer ever places a real order,
+and the model/price visibly "wipes and re-figures" every time
+Recalculate is clicked. Traced to the same root cause, confirmed in code
+(`pricing.py:816`): `db.quotelineitem.create(...)` is unconditional —
+there is no dedup, no update-in-place, and no supersede/expire-previous
+logic anywhere in `/pricing/calculate`, for ANY caller. Specifically:
+- The customer's **own** session already does this to itself:
+  `InlinePartCard.tsx`'s orientation-apply effect
+  (`InlinePartCard.tsx:355-360`) auto-fires a real `handleCalculate()`
+  every time `appliedOrientation` changes, and Mode A can auto-apply a
+  DFM-recommended orientation once on its own
+  (`InlinePartCard.tsx:320-339`) — so a single customer can rack up
+  several orphaned draft `QuoteLineItem` rows for the same physical part
+  before checkout, with no click-driven intent behind some of them at
+  all.
+- Each of those calls also synchronously clears `calcResult`/
+  `slicerResult` (`InlinePartCard.tsx:803-804`) at the *start* of
+  `handleCalculate`, before the new (also-duplicate) row's response
+  comes back — this is the literal "wipes, then goes off figuring it
+  out" on every single recalculation, not an infinite loop in the strict
+  sense, but a real, repeated full-price-flash on every click.
+- Every row is `status: "draft"` with a 30-day `expiresAt` and nothing
+  ever marks a superseded row as such — any internal-facing list that
+  surfaces `QuoteLineItem` rows without filtering to "most recent per
+  part/session" will show one entry per recalculation, which reads as
+  duplicate/invalid orders to staff.
+
+This sharpens Finding 3's fix: it isn't only about giving `ProjectItem` a
+reuse-if-present snapshot for internal re-opens — the customer-facing
+`/pricing/calculate` call itself needs either (a) a short real debounce +
+"did the config actually change since the last calculation for this
+part" check client-side, so an auto-triggered recalculation with
+unchanged inputs doesn't re-hit the server at all, or (b) server-side
+upsert-by-(customerId/sessionId + geometryHash + configJson) semantics
+that update the existing draft row instead of inserting a new one, or
+both. Not fixed — documented for prioritization, same as the rest of
+this audit.
+
 ---
 
 ## Finding 4 — The price breakdown genuinely does change between quote and order, in two specific, precise ways
