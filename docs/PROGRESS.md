@@ -1,5 +1,37 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-02 (later again) — email validation, password-prompt-for-logged-in-customers, project ownership
+
+Three small, real fixes from the same investigation session as the
+order/quote flow audit: `CustomerInfo.email`/`ProjectCreate.customerEmail`
+were plain `str` (only client-side JS validated format, trivially
+bypassed) — changed to `EmailStr`, a dependency already used elsewhere in
+this codebase. `CheckoutPage.tsx` showed "Create a password to track your
+orders" unconditionally, even to an already-logged-in customer, since it
+never reactively read auth state — now hidden when
+`isAuthenticated`. `create_project` never linked a project to the logged-in
+customer's account at all (confirmed live: `userId: null` on an
+authenticated request) — now sets it, same pattern already correct on the
+order-accept path, and a direct step toward fixing "My Quotes" (see the
+audit doc's Finding 1/2). 135/135 backend, 56/56 frontend, `tsc` clean.
+Commit `ad3c9c6b`.
+
+**Also investigated the same session, confirmed NOT a bug**: a report
+that an applied model orientation wasn't reaching the slicer. Traced
+precisely — both the frontend (`InlinePartCard.tsx`) and backend
+(`pricing.py`) threading of `rotationXDeg/YDeg/ZDeg` into the real,
+price-determining slice were already fixed on 2026-08-08 (confirmed by
+reading the code, not just the comment). The actual, narrower bug:
+`InternalOrderDetail.tsx:442` renders `<ModelThumbnail>` for order items
+without ever passing a `rotationDeg` prop, even though the component
+supports one — so the *thumbnail preview* on that one screen shows the
+raw orientation while the real slice/price is correct. Purely cosmetic;
+not fixed yet (needs `OrderItem` to actually carry rotation data first,
+which it doesn't today — `create_order_from_quote_lines` never copies it
+from the originating `QuoteLineItem.configJson`).
+
+---
+
 ## 2026-09-02 — checkout was sending the wrong payload shape, then crashing on its own error
 
 Live report: "Cart contents during checkout... 422", then the whole app
