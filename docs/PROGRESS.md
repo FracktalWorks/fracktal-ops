@@ -1,5 +1,40 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-02 — checkout was sending the wrong payload shape, then crashing on its own error
+
+Live report: "Cart contents during checkout... 422", then the whole app
+crashed. Root cause: `CheckoutPage.tsx`'s direct-cart checkout sent each
+item as `{jobItemId, unitPrice, totalPrice, fileName, materialId, ...}`,
+but `customer.py`'s `CheckoutRequest.cart` is typed
+`List[ConfirmOrderItemPayload]`, and `place_order` uses
+`item.quoteLineId` directly to look up the already-priced
+`QuoteLineItem` via `create_order_from_quote_lines` — the same
+server-authoritative path `confirm_order` and the internal quote-accept
+flow both use. **Every direct cart checkout has 422'd on "quoteLineId:
+Field required" for every item — this path has never worked.** Fixed to
+send `{quoteLineId, quantity}` from each item's own
+`pricing.quoteLineId` (set at Calculate time, guaranteed present since
+Confirm is gated on a real Calculate result), with a clear pre-flight
+error instead of a broken request if it's somehow missing. Removed the
+dead `CartItemPayload` class in `customer.py` the wrong shape was
+apparently modeled on — never referenced by the actual endpoint type.
+
+**Second, separate, more systemic bug this surfaced**: rendering that
+422's response crashed the whole app (React error #31, "Objects are not
+valid as a React child") — FastAPI's `detail` is a plain string for a
+normal `HTTPException`, but an ARRAY of `{type, loc, msg, input}`
+objects for a Pydantic validation failure, and `CheckoutPage.tsx`
+rendered it unguarded. Grepped the same pattern across the app: **12
+other files had the identical unsafe extraction** (both login pages,
+both register pages, admin engine config, admin machine-materials,
+order tracking, DFM check tool, internal part card). Added one shared
+helper (`extractErrorMessage`, `lib/api.ts`) handling both shapes, wired
+into all 13 call sites — a systemic fix, not a one-off patch. 56/56
+frontend tests (6 new), 135/135 backend tests, `tsc` clean. Commit
+`7d01a7f8`.
+
+---
+
 ## 2026-09-01 (later still) — internal quotes list was leaking full DFM/slicer JSON blobs
 
 Chasing a real reported "internal dashboard is slow to load quotes/orders"
