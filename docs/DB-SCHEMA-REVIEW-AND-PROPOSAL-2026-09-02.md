@@ -56,10 +56,26 @@ curl https://fracktal-backend.onrender.com/api/files/d08713cd-...stl
 So the answer to "can that file path be rendered for 3D preview at the
 internal portal" was, as of finding this: **no, not for anything
 uploaded before today** — a direct, self-inflicted side effect of the
-cutover, not a pre-existing bug. Anything uploaded from now on is fine by
-construction (the same `request.url_for` call resolves against Cloud Run
-since that's the only live host), but every pre-cutover
-Project/QuoteLineItem/Order still pointed at a dead host.
+cutover, not a pre-existing bug.
+
+**Correction — this doc originally said "anything uploaded from now on
+is fine by construction." That was wrong, and live testing caught it the
+same day.** Cloud Run terminates TLS at its own edge and forwards plain
+HTTP to the container; Uvicorn wasn't told to trust `X-Forwarded-Proto`
+(no `--proxy-headers`), so `request.url.scheme` inside FastAPI always
+read `http`, not `https`, regardless of the real public scheme. Every
+file uploaded since the cutover — not just pre-cutover ones — was being
+stored with an `http://` URL, which the `https://` frontend then blocked
+as mixed content. Found via a real customer's checkout console error the
+same day this doc was written, root-caused in `apps/backend/Dockerfile`
+(`CMD uv run uvicorn ...` missing `--proxy-headers
+--forwarded-allow-ips='*'`), fixed, redeployed, and verified: a fresh
+upload against the new revision now returns `https://` and the file
+fetches `200`. `getCleanModelUrl`'s fix (below) already masked this for
+any consumer routing through it, since it rebuilds the URL from scratch
+against `VITE_BACKEND_URL` regardless of the stored scheme — but this
+closes it at the actual source instead of relying on that mitigation
+alone.
 
 **Why the frontend didn't already save this.** `apps/frontend/src/lib/
 blobRegistry.ts`'s `getCleanModelUrl` — the one function every real model
@@ -249,9 +265,25 @@ preview working), and would be over-building ahead of a concrete need.
 
 ## Next steps (my read, awaiting your call)
 
-1. **Redeploy the frontend** with the `blobRegistry.ts` fix — this is
-   the one change from today that should ship promptly, since it's a
-   live-broken 3D preview for every pre-cutover order, already fixed and
-   verified type-clean, just not yet deployed.
-2. Everything in Part 3 is a real proposal awaiting prioritization, not
+1. ~~Redeploy the frontend with the `blobRegistry.ts` fix~~ — **done.**
+   Built, deployed to Cloudflare Pages, verified live on both the
+   `.pages.dev` domain and the custom domain (zero Render references,
+   Cloud Run host present in the shipped bundle).
+2. ~~Fix the Cloud Run scheme bug at the source~~ — **done.** Added
+   `--proxy-headers --forwarded-allow-ips='*'` to the backend's Dockerfile,
+   redeployed (revision `backend-00002-knf`), verified a fresh upload now
+   returns `https://` and the file is fetchable.
+3. A minor, non-blocking side finding while verifying this live: the
+   customer checkout page fired two 403s against `/api/admin/machines/`
+   and `/api/admin/processes/` — `useMachinesQuery`/`useProcessesQuery`
+   (`apps/frontend/src/hooks/useReferenceData.ts`) gate on
+   `useStaffAuthStore`'s cached `role` field, not on whether a valid
+   staff token is actually present. Testing both the internal and
+   customer logins in the same browser this session left a stale
+   `internal`/`admin` role cached, so the customer session's checkout
+   page believed it was staff and called the staff-only endpoint. Didn't
+   affect the actual order (it saved successfully) — cosmetic console
+   noise, not fixed, needs the auth-store shape confirmed before touching
+   the gate condition.
+4. Everything in Part 3 is a real proposal awaiting prioritization, not
    started — same posture as the rest of this session's findings.
