@@ -18,6 +18,55 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
+## 🔴 PROD END-TO-END TESTING — Naveen, Reeban & Aniket, due 2026-09-04
+
+**Buffer-deadline push, assigned 2026-09-02.** Consolidates the four
+functional-testing checklists into one joint push against the **real
+deployed stack**, not localhost, split by each person's natural ownership
+area rather than the old single-driver model. **Deliberately not
+Sandhanam** — his existing backlog (see his section below) stays as-is,
+nothing new added there. Every "done" line below still needs Pavan's
+written acceptance checklist (see his section — due 2026-09-02,
+deliberately earlier than this deadline so it exists before testing starts).
+
+### Naveen — due 2026-09-04
+- [ ] **Customer journey, end to end**: upload → DFM analysis → material/
+  infill/precision selection → price calculation → orientation apply/reset
+  → DFM gate (both the pass path and the hard-block path) → checkout
+  (guest AND logged-in) → order confirmation → order history/tracking.
+  **Cross-device/mobile viewport required.** Fold in the two-tab
+  session-hijack re-test (fixed `725bc36`, never re-verified live — see
+  the 2026-08-17/18 incidents section below). Your original ownership
+  area — same scope as before, just no longer coordinating the other
+  three checklists solo.
+
+### Reeban — due 2026-09-04
+- [ ] **Slicer/DFM correctness spot-check** against the deployed
+  `slicer-service`/`dfm` URLs — mostly already covered by the 2026-08-18
+  QA sweep (68/~128 combos under 1.1% divergence); PETG is the one
+  genuinely untested gap left, needs real Fracktory hardware if available
+  in this window, otherwise flag as still-blocked rather than skip
+  silently.
+
+### Aniket — due 2026-09-04
+- [ ] **Internal portal, end to end** against the deployed staff
+  dashboard (re-run of the localhost pass, confirm nothing broke crossing
+  a real network boundary): quote builder overrides, quote lifecycle
+  status transitions, order list/detail views, DFM fail-filter routing.
+- [ ] **Admin console, end to end** against the deployed backend +
+  Supabase: materials/machines/processes CRUD, Pricing Engine tabs,
+  confirm an engine-config edit is reflected in the very next real quote,
+  `MachineMaterial` CRUD.
+
+**Explicitly blocked, not on any of you to unblock**: payment/checkout
+edge-case testing needs real Razorpay keys landing first (Pavan's item,
+due 2026-09-02) — nothing to test there until that lands. All three: log
+every finding directly in this doc (new dated entries, same pattern as
+the rest of it) rather than a side channel, so nothing gets lost before
+the deadline.
+
+---
+
 ## 🟡 IN PROGRESS, 2026-09-01 — `backend` migration from Render to Cloud Run
 
 Founder asked to migrate `backend` (previously explicitly staying on
@@ -259,73 +308,41 @@ that section below for full detail on what landed.)*
 
 ### Pavan
 
+*(Every item below is now dated — buffer-deadline push, assigned
+2026-09-02, nothing past 2026-09-04. Quick/founder-access-only items
+front-loaded to today so they don't block anyone else's deadline.)*
+
 **Direct execution (founder-access-gated, not delegated):**
-- [ ] Decide + execute the Render tier upgrade ($50 vs $75/mo, see above)
-- [ ] **Razorpay keys — confirmed missing from the live backend
-  entirely, 2026-09-01.** Checked Render's actual env vars directly:
-  `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/`RAZORPAY_WEBHOOK_SECRET` are
-  not set (only 9 env vars exist on the service at all, none of these
-  three). `payments.py` correctly 503s without them — meaning **every
-  real payment-intent request in production has been failing**,
-  including the new "pay for an accepted quote" flow shipped
-  2026-08-29. This was flagged 2026-08-26 as "Pavan handling the
-  Razorpay signup directly" but the resulting keys (if the signup
-  happened) were never actually wired into the deployed environment.
-  Needs the real key/secret values added as env vars on whichever
-  backend is live (see the Cloud Run migration item below) — blocks
-  Aniket's invoice/payment-exercise work and the entire
-  payment/checkout-edge-cases functional-testing checklist.
-- [ ] Mailtrap SMTP sandbox signup (free, no KYC) — unblocks real email
-  testing across the board (including the Email OTP item above)
-- [ ] Rotate the Supabase `service_role` key (flagged compromised since
-  the original deploy plan) — Sandhanam can execute once you say go
-- [ ] `SENTRY_DSN` for the Render backend — existing Sentry project, or a
-  quick free-tier signup (see the small open items section above)
-- [ ] A local `apps/backend/.env` with real, live Supabase credentials
-  was found sitting on this machine during wave 2 (contrary to what
-  `CLAUDE.md` assumed) — confirmed it was never committed to git
-  (properly `.gitignore`d), so no leak, but worth knowing it exists and
-  deciding whether that's intentional/expected
 
-**Product/business decisions needed** (each blocks a piece of engineering
-work until decided):
-- [ ] Real pricing numbers (materials/machines/process params/datasheets)
-  — blocks Sandhanam's D2/P4-7 tuning and Reeban's material-coverage
-  follow-through
-- [ ] Ship-or-defer call on the Tier-1 estimator service (P2-1/2/3) —
-  largest unstarted chunk of engineering in the codebase, worth a
-  deliberate call given "final stage, close fast"
-- [ ] Material coverage: which of Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/
-  `cf-petg`/`peek`/`plapluss`/`ultem9085` to actually support, and
-  whether `fracktal_aquatek-bvoh`/`fracktal_cpe` (non-upstream) stay
-- [ ] "CPE" material has zero real physics data anywhere — source it or
-  retire the row
-- [ ] 67.2MB upload cap — is the current 50MB ceiling right for a
-  manufacturing quoting tool, given ground-truth testing showed a
-  legitimate customer file can hit it
-- [ ] Disconnected quote lines: is "every `/pricing/calculate` call
-  creates a new `QuoteLineItem`, never edits in place" a bug worth
-  fixing or acceptable as-is
-- [ ] Send-to-production email handoff — who receives it, what details,
-  is it even email vs. a shared drive/queue system (bundle this
-  conversation with notifications work, P1-5)
-- [ ] Quote/order lifecycle Phase 2 sign-off — payment-confirmation gate
-  before production handoff, and the "send to factory for manual price
-  confirmation" escalation path, both need your product call before
-  anyone builds them
-- [ ] Write down what "done" means for the product functional testing
-  pass — a short acceptance checklist so the four portal checklists have
-  a real finish line
-- [ ] CI branch-protection: current GitHub plan 403s on requiring green
-  CI before merge — needs a plan-upgrade-or-not decision
-- [ ] Confirm the Supabase `service_role` rotation above actually
-  happened before/during the original deploy — no record confirms it did
+| Task | Due |
+|---|---|
+| **Razorpay keys — confirmed missing from the live backend entirely.** Checked Render's actual env vars directly: `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/`RAZORPAY_WEBHOOK_SECRET` are not set. `payments.py` correctly 503s without them — **every real payment-intent request in production has been failing**, including the "pay for an accepted quote" flow shipped 2026-08-29. Blocks Aniket's invoice/payment work and the entire payment/checkout-edge-cases testing checklist. | **2026-09-02 (today)** |
+| Decide + execute the Render tier upgrade ($50 vs $75/mo) | 2026-09-02 |
+| Mailtrap SMTP sandbox signup (free, no KYC) — unblocks real email testing + the Email OTP item | 2026-09-02 |
+| Write down what "done" means for the product functional testing pass — Reeban/Aniket's e2e push above needs this to exist before they can call anything finished | **2026-09-02 (blocks their 09-04 deadline)** |
+| Rotate the Supabase `service_role` key (go-ahead only — Sandhanam executes) | 2026-09-03 |
+| `SENTRY_DSN` for the Render/Cloud Run backend — existing Sentry project, or a quick free-tier signup | 2026-09-03 |
+| Confirm the Supabase `service_role` rotation was already done once before — no record confirms it | 2026-09-03 |
+| Decide whether the local `apps/backend/.env` with real Supabase credentials found on this machine (never committed, properly `.gitignore`d) is intentional/expected | 2026-09-03 |
 
-**Post-deployment bug bash** (once triggered):
-- [ ] A real Razorpay test-mode payment end to end (card + UPI) through
-  the deployed checkout
-- [ ] Admin console CRUD against the real deployed backend + Supabase
-- [ ] Tie-breaker for any bug-bash finding severe enough to pause testing
+**Product/business decisions** (each blocks a piece of engineering work until decided):
+
+| Task | Due |
+|---|---|
+| 67.2MB upload cap — is 50MB right, given ground-truth testing showed a legitimate file can hit it | 2026-09-03 |
+| Disconnected quote lines: is "every `/pricing/calculate` call creates a new `QuoteLineItem`" a bug worth fixing or acceptable as-is | 2026-09-03 |
+| CI branch-protection plan upgrade decision | 2026-09-03 |
+| Real pricing numbers (materials/machines/process params/datasheets) — blocks Sandhanam's tuning and Reeban's material-coverage work | 2026-09-04 |
+| Ship-or-defer call on the Tier-1 estimator service — largest unstarted chunk of the codebase | 2026-09-04 |
+| Material coverage: which of Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`peek`/`plapluss`/`ultem9085` to support, and whether `fracktal_aquatek-bvoh`/`fracktal_cpe` stay | 2026-09-04 |
+| "CPE" material has zero real physics data — source it or retire the row | 2026-09-04 |
+| Send-to-production email handoff — who receives it, what details, email vs. shared drive/queue | 2026-09-04 |
+| Quote/order lifecycle Phase 2 sign-off — payment-confirmation gate before production handoff, "send to factory for manual price confirmation" escalation path | 2026-09-04 |
+
+**Post-deployment bug bash** (sequenced after the Razorpay keys land above):
+- [ ] A real Razorpay test-mode payment end to end (card + UPI) through the deployed checkout — 2026-09-04
+- [ ] Admin console CRUD against the real deployed backend + Supabase — 2026-09-04 (or fold into Aniket's admin-console e2e pass above)
+- [ ] Tie-breaker for any bug-bash finding severe enough to pause testing — as-needed, no fixed date
 
 ---
 
@@ -375,7 +392,6 @@ reason each). Full detail in `PROGRESS.md`. What's left:
   webhook fires, SMTP sends (once Mailtrap creds land), plus the
   latency-test item above — own triaging anything infra-shaped others
   find
-- [ ] Admin console functional testing checklist
 - [ ] Check in with the `backend` branch's author on whether its
   `pricing_configurations` table is still relevant (~10-min conversation)
 - [ ] Tune process parameters with real shop numbers — blocked on
@@ -492,8 +508,10 @@ have to source, not more code:
     (`cura_command.py`), confirmed still deliberate, confirmed still
     untested either way. Still needs the real-Fracktory ground-truth
     comparison re-run with the order flipped before anyone reverses it.
-- [ ] Post-deployment bug bash: `slicer-service` + `dfm` end to end
-  against the deployed URLs
+
+*(Slicer/DFM prod e2e spot-check now tracked under the "PROD END-TO-END
+TESTING" section at the top of this doc, due 2026-09-04 — not duplicated
+here.)*
 
 ---
 
@@ -503,10 +521,9 @@ have to source, not more code:
 real itemized PDFs via reportlab, attached to the order-confirmation
 email, see `PROGRESS.md`). That closes out the entire P1-4 remainder.
 
-- [ ] Post-deployment bug bash: re-run the internal portal checklist
-  (already completed once on localhost) against the deployed staff
-  dashboard specifically — confirm nothing broke crossing a real network
-  boundary
+*(Internal portal + admin console prod e2e testing now tracked under the
+"PROD END-TO-END TESTING" section at the top of this doc, due 2026-09-04
+— not duplicated here.)*
 
 ---
 
@@ -523,17 +540,12 @@ duplicate ownership, `createObjectURL` leaks, `stlAnalyzer.ts` allocation)
 are also all fixed now — see `PROGRESS.md`'s 2026-08-26/27 entry for
 full detail (PRs #141/#147/#148/#149/#150).
 
-- [ ] **Own the product functional testing pass** (driver for the
-  customer-journey checklist, coordinates the other three portal
-  checklists) — still needs an actual browser-driven pass across all
-  four checklists including the required cross-device/mobile check; this
-  is now the single biggest remaining gap in the whole doc, more so than
-  ever now that two full agent-crew waves have changed a lot of real
-  behavior that's only been verified by tests, not a human driving the
-  app
-- [ ] Post-deployment bug bash: drive the full customer-journey checklist
-  against the deployed frontend specifically, cross-device/mobile
-  included
+- [ ] **Customer-journey prod e2e testing, due 2026-09-04** — see the
+  "PROD END-TO-END TESTING" section at the top of this doc for the full
+  scope (upload through order history, cross-device/mobile, the two-tab
+  session re-test). Same ownership area as before; the difference is
+  you're no longer also coordinating the other three checklists solo —
+  Reeban and Aniket now own theirs directly.
 
 ---
 
@@ -618,32 +630,10 @@ inside a code PR is easy to miss during a code-focused review.
 
 ## 🧪 Product functional testing — the four checklists
 
-Still the top stated priority (see Naveen's, Reeban's, Sandhanam's, and
-Aniket's per-person sections above for who owns which checklist) — no
-one has run a structured, browser-driven pass across all three portals
-as a single deliberate exercise yet. What each checklist covers:
-
-- **Customer journey** (Naveen, driver): upload → DFM analysis →
-  material/infill/precision selection → price calculation → orientation
-  apply/reset → DFM gate (pass and hard-block paths) → checkout (guest
-  and logged-in) → order confirmation → order history/tracking.
-  Cross-device/mobile viewport required. Also fold in the two-tab
-  session re-test flagged in the 2026-08-17/18 incidents section above.
-- **Internal portal** (Aniket): quote builder overrides, quote lifecycle
-  status transitions, order list/detail views, DFM fail-filter routing —
-  already run once on localhost (see `PROGRESS.md`), needs a re-run
-  against the deployed staff dashboard.
-- **Admin console** (Sandhanam): materials/machines/processes CRUD,
-  Pricing Engine tabs, engine config edits reflected in a real next
-  quote, `MachineMaterial` CRUD.
-- **Slicer/DFM correctness spot-check** (Reeban): mostly covered by the
-  2026-08-18 QA sweep already (material/infill/precision/orientation/
-  machine sensitivity confirmed live, ground-truth comparison 68/~128
-  combos all under 1.1% divergence) — PETG is the one genuinely
-  untested gap left.
-- **Payment/checkout edge cases**: deferred until real Razorpay
-  test-mode keys land (Pavan's signup, see above) — currently nothing
-  to edge-case test since the flow can't be exercised beyond mocks yet.
+*(Full detail — scope, ownership, deadline — now lives in the "PROD
+END-TO-END TESTING" section at the top of this doc, assigned 2026-09-02,
+due 2026-09-04. Kept as a one-line index here since other sections link
+down to this heading.)*
 
 ---
 
