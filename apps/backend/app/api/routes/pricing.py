@@ -483,9 +483,13 @@ async def calculate_price_endpoint(
         (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
         or "julia_250"
     )
-    resolved_material_key = (
+    raw_slicer_mat_key = (
         (resolved_material.get("slicerMaterialKey") if resolved_material else None)
         or (resolved_material["label"] if resolved_material else "PLA")
+    )
+    resolved_material_key = (
+        raw_slicer_mat_key if raw_slicer_mat_key.startswith("fracktal_")
+        else f"fracktal_{raw_slicer_mat_key}"
     )
     # qualityType was never sent alongside layerHeight — slicer-service's
     # main.py defaults it to "normal" (main.py:48), so every real quote
