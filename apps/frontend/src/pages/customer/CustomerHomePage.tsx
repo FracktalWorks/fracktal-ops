@@ -1483,9 +1483,9 @@ export default function CustomerHomePage() {
                           onChange={(e) => handleBulkApplyMaterial(e.target.value)}
                           value=""
                         >
-                          <option className="bg-card text-foreground" value="" disabled>Apply Material...</option>
+                          <option className="bg-white dark:bg-slate-900 text-black dark:text-white" value="" disabled>Apply Material...</option>
                           {materials.map(m => (
-                            <option className="bg-card text-foreground" key={m.id} value={m.id}>{m.name}</option>
+                            <option className="bg-white dark:bg-slate-900 text-black dark:text-white" key={m.id} value={m.id}>{m.name}</option>
                           ))}
                         </select>
                         
@@ -1494,9 +1494,9 @@ export default function CustomerHomePage() {
                           onChange={(e) => handleBulkApplyInfill(Number(e.target.value))}
                           value=""
                         >
-                          <option className="bg-card text-foreground" value="" disabled>Apply Infill...</option>
+                          <option className="bg-white dark:bg-slate-900 text-black dark:text-white" value="" disabled>Apply Infill...</option>
                           {infillOptions.map(o => (
-                            <option className="bg-card text-foreground" key={o.id} value={o.percent}>{o.percent}%</option>
+                            <option className="bg-white dark:bg-slate-900 text-black dark:text-white" key={o.id} value={o.percent}>{o.percent}%</option>
                           ))}
                         </select>
                         

@@ -1282,12 +1282,12 @@ export function InlinePartCard({
                                     selectedProcessKey: proc.id,
                                     materialId: realDefaultMat.id,
                                     color: proc.colors[0] || 'White',
-                                  });
+                                  }, { skipRecalc: true });
                                 } else {
                                   onConfigChange({
                                     selectedProcessKey: proc.id,
                                     color: proc.colors[0] || 'White',
-                                  });
+                                  }, { skipRecalc: true });
                                 }
                                 setMaterialSearchQuery('');
                                 setCalcResult(null);
@@ -1352,7 +1352,7 @@ export function InlinePartCard({
                               const val = e.target.value;
                               if (val) {
                                 setSelectedProcessMaterialId(val);
-                                 onConfigChange({ materialId: val });
+                                 onConfigChange({ materialId: val }, { skipRecalc: true });
                                  setCalcResult(null);
                               }
                             }}
@@ -1393,7 +1393,7 @@ export function InlinePartCard({
                               <button
                                 key={c}
                                 onClick={() => {
-                                  onConfigChange({ color: c });
+                                  onConfigChange({ color: c }, { skipRecalc: true });
                                   setCalcResult(null);
                                 }}
                                 className={cn(
@@ -1434,7 +1434,7 @@ export function InlinePartCard({
                             <select
                               value={precisionOptionId || ''}
                               onChange={(e) => {
-                                onConfigChange({ precisionOptionId: e.target.value });
+                                onConfigChange({ precisionOptionId: e.target.value }, { skipRecalc: true });
                                 setCalcResult(null);
                               }}
                               className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
@@ -1477,11 +1477,11 @@ export function InlinePartCard({
                               onChange={(e) => {
                                 const val = e.target.value;
                                 if (val === 'custom') {
-                                  onConfigChange({ infillOptionId: null });
+                                  onConfigChange({ infillOptionId: null }, { skipRecalc: true });
                                 } else {
                                   const opt = infillOptions.find((o) => o.id === val);
                                   if (opt) {
-                                    onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
+                                    onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent }, { skipRecalc: true });
                                   }
                                 }
                                 setCalcResult(null);
@@ -1509,7 +1509,7 @@ export function InlinePartCard({
                                   step="5"
                                   value={infillPercent}
                                   onChange={(e) => {
-                                    onConfigChange({ infillPercent: parseInt(e.target.value) });
+                                    onConfigChange({ infillPercent: parseInt(e.target.value) }, { skipRecalc: true });
                                     setCalcResult(null);
                                   }}
                                   className="w-full h-1.5 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
@@ -1526,7 +1526,7 @@ export function InlinePartCard({
                                 type="checkbox"
                                 checked={supportEnabled}
                                 onChange={(e) => {
-                                  onConfigChange({ supportEnabled: e.target.checked });
+                                  onConfigChange({ supportEnabled: e.target.checked }, { skipRecalc: true });
                                   setCalcResult(null);
                                 }}
                                 className="h-3.5 w-3.5 rounded border-border bg-secondary text-primary focus:ring-primary accent-primary cursor-pointer"
@@ -1558,7 +1558,7 @@ export function InlinePartCard({
                             <button
                               onClick={() => {
                                 if (quantity > 1) {
-                                  onConfigChange({ quantity: quantity - 1 });
+                                  onConfigChange({ quantity: quantity - 1 }, { skipRecalc: true });
                                   setCalcResult(null);
                                 }
                               }}
@@ -1574,13 +1574,13 @@ export function InlinePartCard({
                               value={quantity}
                               onChange={(e) => {
                                 const val = parseInt(e.target.value) || 1;
-                                onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
+                                onConfigChange({ quantity: Math.max(1, Math.min(999, val)) }, { skipRecalc: true });
                                 setCalcResult(null);
                               }}
                               className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                             />
                             <button
-                              onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
+                              onClick={() => { onConfigChange({ quantity: quantity + 1 }, { skipRecalc: true }); setCalcResult(null); }}
                               className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
                             >
                               +
