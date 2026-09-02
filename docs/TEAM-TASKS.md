@@ -355,76 +355,12 @@ correlation, `SliceCache` hit-rate logging (already existed), CDN/
 `Cache-Control`, code-splitting, the sync-call offloads, the shared
 resolver, and both the DFM-double-call and `get_current_user`
 investigations (both correctly closed as "no change needed," with a real
-reason each). Full detail in `PROGRESS.md`. What's left:
+reason each). Full detail in `PROGRESS.md`.
 
-- [ ] Basic uptime/health check wired into a **scheduled** run (Sentry
-  now catches errors when they happen, but nothing proactively pings the
-  4 services — `scripts/smoke.py` still only runs on-demand)
-- [ ] Rotate the Supabase `service_role` key (execution — needs Pavan's
-  go-ahead first, see his section above)
-- [ ] Confirm the `DFM-Engine` submodule deploy story bumps the pin
-  deliberately going forward (the pin itself was just bumped to `30413a8`
-  as part of wave 2 landing, see `PROGRESS.md`)
-- [ ] Latency/performance test against the real deployed services (not
-  localhost) — genuinely untracked so far; watch specifically for
-  proxy/gateway timeout ceilings
-- [ ] Deployment architecture review (with Pavan) — confirm 4
-  independently-deployed services with no staging/rollback story is the
-  intended shape
-- [ ] Redis-only-if-scaled decision, tied to the deployment-architecture
-  review above, not a standalone task — **audited 2026-08-27,
-  `docs/BACKEND-CACHING-ARCHITECTURE.md`**: proposes an in-process
-  TTL+invalidation cache (same proven shape as `app/services/config.py`)
-  over the reference/catalog tables (`Material`/`Machine`/`Process`/
-  `InfillOption`/`PrecisionOption`/`MachineMaterial`), explicitly **not**
-  Redis — `backend` is single-instance on Render today, confirmed via
-  `docs/RENDER-DEPLOY.md`, so Redis has no replica-sharing problem to
-  solve yet; re-open specifically when backend goes multi-instance, not
-  before. Also verifies (with file:line citations) both the
-  `resolve_by_id_or_label` full-table-scan finding below and the 7×
-  file-transfer finding, and separately flags a live bug (out of scope
-  for that doc to fix): the customer-facing material/machine/process
-  reference-data calls are wired to the staff-only `/api/admin/*`
-  endpoints instead of the public ones, so they 401 for anonymous
-  customers today. Proposal-stage only, not yet built.
-- [ ] Post-deployment bug bash: confirm every env var actually took
-  effect, CORS works from the real Cloudflare origin, the Razorpay
-  webhook fires, SMTP sends (once Mailtrap creds land), plus the
-  latency-test item above — own triaging anything infra-shaped others
-  find
-- [ ] Check in with the `backend` branch's author on whether its
-  `pricing_configurations` table is still relevant (~10-min conversation)
-- [ ] Tune process parameters with real shop numbers — blocked on
-  Pavan/finance supplying invoices/utilization/recoat times; build the
-  plumbing against placeholders now
-- [ ] **Watch-and-raise, not a today-task**: every slice still runs
-  synchronously inside the HTTP request — raise it once concurrent
-  uploads become common or slices regularly exceed ~10-15s
-- [ ] **Watch-and-raise, not a today-task**: comparing DFM engine checks
-  against real pricing/order outcomes, once there's enough real order
-  volume to trust the comparison
-- [ ] **New, 2026-08-24 — the login rate limiter and the circuit breaker
-  are both explicitly single-backend-instance-only** (both say so in
-  their own code comments) — a real, self-documented gap the moment more
-  than one backend replica is ever added: a lockout becomes "5 attempts
-  × N replicas," and the circuit breaker becomes "3 failures × N
-  replicas before the fleet stops hammering a dead dependency" — the
-  exact thing it was built to prevent. Not urgent at 1 replica; flag
-  before ever scaling horizontally.
-- [ ] **New, 2026-08-24 — one real customer flow (upload + one
-  `/pricing/calculate` call) sends the same file over the network 7
-  times** (browser→backend, backend→Supabase, backend→slicer-service ×2,
-  backend→DFM ×2, Supabase→backend) — 4 of those hops are avoidable
-  multipart re-POSTs a shared object-store reference could eliminate.
-  Real, quantified, not urgent at current traffic but worth designing
-  around before volume grows.
-- [ ] **New, 2026-08-24 — the 5 material/machine/process/precision
-  resolution lookups in `pricing.py` (`resolve_by_id_or_label`) fetch the
-  entire active-rows table and filter in Python**, not pushed into SQL —
-  invisible today (dozens of rows), becomes 5 full-table
-  transfers-and-scans per `/pricing/calculate` call if the catalog grows
-  into the thousands (e.g. per-color/per-batch material SKUs). Watch,
-  not urgent yet.
+**Reassigned 2026-09-02**: your remaining backlog (14 items) has been
+split across Naveen, Reeban, and Aniket below, grouped by domain fit,
+each with its own clear task/description/deadline. Nothing left in this
+section — see their sections for the detail.
 
 ---
 
@@ -513,6 +449,43 @@ have to source, not more code:
 TESTING" section at the top of this doc, due 2026-09-04 — not duplicated
 here.)*
 
+**Reassigned from Sandhanam, 2026-09-02** (pricing/DFM-adjacent, grouped
+with your existing domain):
+
+- [ ] **Task: confirm the `DFM-Engine` submodule pin-bump discipline holds
+  going forward.** Description: the pin was bumped to `30413a8` as part
+  of wave 2 (see `PROGRESS.md`) — confirm the team's actual workflow
+  (edit in `apps/dfm`, commit/push there, then bump the pin here) is
+  being followed on every subsequent `DFM-Engine` change, not just that
+  one. Due: **2026-09-03**.
+- [ ] **Task: tune process parameters with real shop numbers.**
+  Description: blocked on Pavan/finance supplying invoices/utilization/
+  recoat times (same blocker as your existing "seed real per-material DFM
+  thresholds" item above) — build the plumbing against placeholders now
+  so it's a data-drop-in once the numbers land, not a code change. Due:
+  **2026-09-04** for the placeholder plumbing; the real tuning itself is
+  blocked on Pavan's data, no fixed date.
+- [ ] **Task: cap `resolve_by_id_or_label`'s full-table scan.**
+  Description: the 5 material/machine/process/precision resolution
+  lookups in `pricing.py` fetch the entire active-rows table and filter
+  in Python, not pushed into SQL — invisible today (dozens of rows),
+  becomes 5 full-table transfers-and-scans per `/pricing/calculate` call
+  if the catalog grows into the thousands (e.g. per-color/per-batch
+  material SKUs). Due: **watch-and-raise, no fixed deadline** — not
+  urgent at today's catalog size, revisit if row counts climb.
+- [ ] **Task: compare DFM engine checks against real pricing/order
+  outcomes.** Description: once there's enough real order volume to
+  trust the comparison, check whether DFM's pass/warn/block verdicts
+  actually correlate with real production outcomes (rework, failed
+  parts, customer complaints). Due: **watch-and-raise, no fixed
+  deadline** — blocked on real order volume existing yet.
+- [ ] **Task: raise the synchronous-slicing design question once traffic
+  justifies it.** Description: every slice still runs synchronously
+  inside the HTTP request — fine at today's traffic, but raise it once
+  concurrent uploads become common or slices regularly exceed ~10-15s
+  (ties into the async-ingestion/Cloud Tasks queue proposal at the top
+  of this doc). Due: **watch-and-raise, no fixed deadline**.
+
 ---
 
 ### Aniket (@aniketmukherjee-jpg)
@@ -524,6 +497,44 @@ email, see `PROGRESS.md`). That closes out the entire P1-4 remainder.
 *(Internal portal + admin console prod e2e testing now tracked under the
 "PROD END-TO-END TESTING" section at the top of this doc, due 2026-09-04
 — not duplicated here.)*
+
+**Reassigned from Sandhanam, 2026-09-02** (infra/deployment-verification,
+grouped with your admin-console prod testing above):
+
+- [ ] **Task: post-deployment infra bug bash.** Description: confirm
+  every env var actually took effect on whichever backend is live (watch
+  the Cloud Run cutover above — verify against the right one), CORS
+  works from the real Cloudflare origin, the Razorpay webhook fires
+  (once Pavan's keys land), SMTP sends (once Mailtrap creds land). Due:
+  **2026-09-04**, same window as your admin-console e2e pass — fold it
+  into the same testing session rather than a separate pass.
+- [ ] **Task: wire a scheduled uptime/health check.** Description:
+  Sentry catches errors when they happen, but nothing proactively pings
+  the 4 live services — `scripts/smoke.py` still only runs on-demand.
+  Due: **2026-09-04**.
+- [ ] **Task: latency/performance test against the real deployed
+  services** (not localhost). Description: genuinely untracked so far —
+  watch specifically for proxy/gateway timeout ceilings on Cloud
+  Run/Render. Due: **2026-09-04**.
+- [ ] **Task: deployment architecture review, with Pavan.** Description:
+  confirm 4 independently-deployed services with no staging/rollback
+  story is the intended shape, now that `backend` is mid-migration to
+  Cloud Run too. Due: **2026-09-04** (schedule the conversation with
+  Pavan by then, doesn't have to conclude by then).
+- [ ] **Task: Redis-only-if-scaled decision** (tied to the deployment
+  review above, not standalone). Description: already audited
+  (`docs/BACKEND-CACHING-ARCHITECTURE.md`) — proposes an in-process
+  TTL+invalidation cache (same shape as `app/services/config.py`,
+  already built and shipped 2026-08-28 for exactly this), explicitly
+  **not** Redis, since `backend` is single-instance; re-open specifically
+  when it goes multi-instance, not before. Due: **no fixed deadline**,
+  decide alongside the architecture review above.
+- [ ] **Task: rotate the Supabase `service_role` key** (execution only —
+  needs Pavan's go-ahead first, due 2026-09-03 on his list). Description:
+  the key was flagged compromised since the original deploy plan; once
+  Pavan says go, execute the rotation and update every backend's env
+  vars (Render + the new Cloud Run service). Due: **2026-09-04**,
+  contingent on Pavan's go-ahead landing first.
 
 ---
 
@@ -546,6 +557,31 @@ full detail (PRs #141/#147/#148/#149/#150).
   session re-test). Same ownership area as before; the difference is
   you're no longer also coordinating the other three checklists solo —
   Reeban and Aniket now own theirs directly.
+
+**Reassigned from Sandhanam, 2026-09-02** (lighter cluster, given your
+main deadline above):
+
+- [ ] **Task: check in with the `backend` branch's author.** Description:
+  ~10-minute conversation to confirm whether that branch's
+  `pricing_configurations` table is still relevant, or safe to drop as
+  dead schema. Due: **2026-09-03**.
+- [ ] **Task: flag the login rate limiter/circuit breaker's
+  single-instance-only assumption before any horizontal scaling.**
+  Description: both explicitly assume one backend replica (own code
+  comments say so) — a lockout becomes "5 attempts × N replicas," and the
+  circuit breaker becomes "3 failures × N replicas" before it stops
+  hammering a dead dependency, the exact thing it exists to prevent. Not
+  urgent at today's 1 replica. Due: **watch-and-raise, no fixed
+  deadline** — re-check specifically before the Cloud Run backend
+  migration above ever goes past `--max-instances=1`.
+- [ ] **Task: design around the 7×-file-transfer inefficiency before
+  volume grows.** Description: one real customer flow (upload + one
+  `/pricing/calculate` call) sends the same file over the network 7
+  times (browser→backend, backend→Supabase, backend→slicer-service ×2,
+  backend→DFM ×2, Supabase→backend) — 4 of those hops are avoidable
+  multipart re-POSTs a shared object-store reference could eliminate.
+  Due: **watch-and-raise, no fixed deadline** — not urgent at current
+  traffic.
 
 ---
 
