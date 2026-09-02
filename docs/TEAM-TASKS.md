@@ -114,54 +114,6 @@ the deadline.
 
 ---
 
-## 🟡 IN PROGRESS, 2026-09-01 — `backend` migration from Render to Cloud Run
-
-Founder asked to migrate `backend` (previously explicitly staying on
-Render per the 2026-08-26 decision, since it had no crash history —
-`slicer-service`/`dfm` were the ones that OOM'd) alongside a look at
-whether Supabase's free tier is actually a constraint.
-
-**Deployed and independently verified, NOT yet cut over to real
-traffic**: `https://backend-317797157742.asia-south1.run.app` (project
-`calm-segment-184114`, region `asia-south1`, same as `slicer-service`/
-`dfm`). Revision `backend-00001-hc6`. All 9 of Render's actual env vars
-carried over verbatim (pulled directly from the Render API, not
-guessed). `--max-instances=1` set deliberately — the backend has
-real in-memory state that's explicitly single-instance-only (login
-rate limiter, slicer circuit breaker, `reference_cache.py`/`config.py`
-caches); scaling this past 1 instance without addressing that first
-would silently break all of them. `--min-instances` left at 0 (cost-
-neutral, same cold-start behavior as Render today) — raising it removes
-the cold start but has a real ongoing cost, not applied without
-sign-off. Verified live: root path confirms real DB connectivity
-(`"successfully connected with database"`), `/api/materials/` returns
-real data (7.2KB, 0.5s).
-
-**Remaining cutover steps — all touch live production, none done yet:**
-- [ ] Update frontend's `VITE_BACKEND_URL`/`VITE_API_URL` to the new
-  Cloud Run URL, redeploy Cloudflare Pages
-- [ ] Confirm `CORS_ALLOWED_ORIGINS` still covers the real frontend
-  origin post-cutover (should be a no-op, same value carried over)
-- [ ] **Update the Razorpay webhook URL** once real Razorpay keys exist
-  (see Pavan's section below) — easy to miss, breaks payment
-  confirmation silently if forgotten
-- [ ] Suspend (not delete) the old Render backend once the new one's
-  confirmed live — same rollback-safe pattern as the `slicer-service`/
-  `dfm` migration
-
-**Supabase usage check, same pass**: no Supabase Management API token
-or CLI auth available in this environment (only the app's own anon/
-service key, which can't query plan/billing info) — so this is a direct
-Postgres proxy check, not an official dashboard pull. Real numbers:
-**14MB total database size**, 13 of 60 max connections in use, largest
-table (`quote_line_items`) under 1MB. Free tier caps out around 500MB —
-roughly 3% used. **No technical case for migrating off Supabase right
-now** — also worth knowing Supabase is the file-storage backend too
-(every STL upload goes to a Supabase storage bucket), so leaving it
-means a second, separate storage migration, not just a DB swap.
-
----
-
 ## 🟡 GCP Cloud Run — open scaling follow-ups (decision + migration done, see `docs/PROGRESS.md`'s 2026-08-26 entry)
 
 - [ ] **2026-08-27 — read `docs/COMPUTE-SCALING-ARCHITECTURE.md`
@@ -363,8 +315,8 @@ front-loaded to today so they don't block anyone else's deadline.)*
 
 | Task | Due |
 |---|---|
-| **Razorpay keys — confirmed missing from the live backend entirely.** Checked Render's actual env vars directly: `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/`RAZORPAY_WEBHOOK_SECRET` are not set. `payments.py` correctly 503s without them — **every real payment-intent request in production has been failing**, including the "pay for an accepted quote" flow shipped 2026-08-29. Blocks Aniket's invoice/payment work and the entire payment/checkout-edge-cases testing checklist. | **2026-09-02 (today)** |
-| Decide + execute the Render tier upgrade ($50 vs $75/mo) | 2026-09-02 |
+| **Razorpay keys — confirmed missing from the live backend entirely.** `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/`RAZORPAY_WEBHOOK_SECRET` are not set on whichever backend is live (now Cloud Run, see below — checked its env vars directly, still missing, carried over faithfully from Render's own gap). `payments.py` correctly 503s without them — **every real payment-intent request in production has been failing**, including the "pay for an accepted quote" flow shipped 2026-08-29. Once the real keys exist, the Razorpay dashboard's webhook URL also needs updating to point at the new Cloud Run backend host, not the old (now suspended) Render one. Blocks Aniket's invoice/payment work and the entire payment/checkout-edge-cases testing checklist. | **2026-09-02 (today)** |
+| ~~Decide + execute the Render tier upgrade~~ — **moot, 2026-09-02**: `backend` migrated off Render to Cloud Run entirely (see below), no Render tier to upgrade anymore. | — |
 | Mailtrap SMTP sandbox signup (free, no KYC) — unblocks real email testing + the Email OTP item | 2026-09-02 |
 | Write down what "done" means for the product functional testing pass — Reeban/Aniket's e2e push above needs this to exist before they can call anything finished | **2026-09-02 (blocks their 09-04 deadline)** |
 | Rotate the Supabase `service_role` key (go-ahead only — Sandhanam executes) | 2026-09-03 |

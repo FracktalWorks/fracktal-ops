@@ -1,5 +1,40 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-02 (later still again) — `backend` fully cut over from Render to Cloud Run
+
+Completed the migration that was deployed-but-not-cut-over earlier the
+same day. Founder noticed live traffic was still hitting Render (correct
+— the frontend's `VITE_BACKEND_URL` was deliberately left pointed there
+until an explicit go-ahead) and asked to complete the cutover.
+
+**Verified before cutting over, not just assumed**: `CORS_ALLOWED_ORIGINS`
+on the Cloud Run backend already covered both real frontend origins
+(carried over from Render's env vars); a Render-minted JWT validated
+correctly against Cloud Run (same `JWT_SECRET_KEY`, confirmed via a real
+authenticated call); a full `/pricing/calculate` round trip (backend →
+slicer-service → dfm, all three now Cloud Run) returned a correct price —
+and notably faster (5.6s vs. the earlier 13-14s Render↔GCP round trip,
+since all three services are now in the same GCP region instead of
+crossing providers).
+
+**Cutover steps executed**: rebuilt + redeployed the frontend with
+`VITE_BACKEND_URL`/`VITE_API_URL` pointed at
+`https://backend-317797157742.asia-south1.run.app`; hit an initial
+Cloudflare edge-cache propagation delay on the custom domain specifically
+(the `.pages.dev` domain updated immediately, the custom domain took
+~90s) — not a failed deploy, just cache TTL; confirmed live via a direct
+bundle fetch (zero `onrender.com` references left anywhere in the
+shipped JS). Suspended (not deleted) the old Render backend service —
+confirmed via the Render API (`suspended: suspended`) and a live check
+(`https://fracktal-backend.onrender.com/` now returns 503). Cloud Run
+backend confirmed still serving correctly with Render off.
+
+**Still open**: the Razorpay webhook URL needs updating to the new Cloud
+Run host once real keys exist (see Pavan's list, TEAM-TASKS.md) — moot
+until then since no webhook is configured either way yet.
+
+---
+
 ## 2026-09-02 (later again) — email validation, password-prompt-for-logged-in-customers, project ownership
 
 Three small, real fixes from the same investigation session as the
