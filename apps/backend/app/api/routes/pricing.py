@@ -72,6 +72,7 @@ class JobConfig(BaseModel):
     rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
     supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
     color: Optional[str] = Field(default=None, description="Color name or hex code")
+    intentCategory: str = Field(default="default", description="Intent category: default, visual, engineering, quick")
 
 
 class DfmMeasurements(BaseModel):
@@ -542,7 +543,8 @@ async def calculate_price_endpoint(
                     "rotationXDeg": str(request.config.rotationXDeg),
                     "rotationYDeg": str(request.config.rotationYDeg),
                     "rotationZDeg": str(request.config.rotationZDeg),
-                    "supportEnabled": "true" if request.config.supportEnabled else "false"
+                    "supportEnabled": "true" if request.config.supportEnabled else "false",
+                    "intentCategory": request.config.intentCategory
                 }
                 slicer_response = await client.post(
                     analyze_url, files=files_data, data=slicer_data, timeout=300.0,
@@ -782,6 +784,7 @@ async def calculate_price_endpoint(
         "laborCostPaise": price_data["break_down"].get("post_processing_cost_paise"),
         "quantity": request.config.quantity,
         "color": request.config.color,
+        "intentCategory": request.config.intentCategory,
         # Never set here before -- every real QuoteLineItem's folderPath (and
         # therefore every OrderItem's, since create_order_from_quote_lines
         # just copies it forward) was silently None. Internal's "Approve &

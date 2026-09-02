@@ -127,6 +127,7 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
       // Same gap as rotation/supportEnabled above — color was never sent
       // from this auto-recalculate path either (issue #132).
       color: config.color,
+      intentCategory: config.intentCategory,
     },
   });
 

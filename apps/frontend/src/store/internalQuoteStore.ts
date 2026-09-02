@@ -139,6 +139,7 @@ const calculateRealInternalPricing = async (
       // re-slice never sent color, so it never reached the QuoteLineItem
       // an internal-flow order snapshots (issue #132).
       color: config.color,
+      intentCategory: config.intentCategory,
     },
   });
 

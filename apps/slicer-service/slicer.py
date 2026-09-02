@@ -174,6 +174,7 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
 
     printer_id = config.get('printerId', 'julia_200')
     quality_type = config.get('qualityType', 'normal')
+    intent_category = config.get('intentCategory', 'default')
     material_key = config.get('materialKey', 'fracktal_pla_175')
     layer_height = config.get('layerHeight')
     infill_percent = float(config.get('infillPercent', 20.0))
@@ -207,6 +208,7 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
             printer_id=printer_id,
             material_key=material_key,
             quality_tier=quality_type,
+            intent_category=intent_category,
             layer_height_mm=layer_height,
             nozzle_size_mm=nozzle_size_mm,
             infill_percent=infill_percent,

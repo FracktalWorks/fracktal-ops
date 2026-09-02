@@ -7,7 +7,7 @@
 
 export type ProcessId = 'FDM' | 'SLA' | 'SLS' | 'MJF' | 'DMLS';
 
-export type ConfigStepKey = 'process' | 'material' | 'color' | 'resolution' | 'density' | 'quantity';
+export type ConfigStepKey = 'process' | 'material' | 'color' | 'intent' | 'resolution' | 'density' | 'quantity';
 
 export interface ProcessMaterial {
   id: string;
@@ -134,7 +134,7 @@ export const PROCESS_DEFINITIONS: ProcessDefinition[] = [
     id: 'FDM',
     label: 'FDM',
     enabled: true,
-    steps: ['material', 'color', 'resolution', 'density', 'quantity'],
+    steps: ['material', 'color', 'intent', 'resolution', 'density', 'quantity'],
     materials: FDM_MATERIALS,
     colors: DEFAULT_COLORS,
   },

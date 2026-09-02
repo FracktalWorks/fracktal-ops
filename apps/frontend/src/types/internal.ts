@@ -37,6 +37,7 @@ export interface InternalJobItemConfig {
   rotationXDeg?: number;
   rotationYDeg?: number;
   rotationZDeg?: number;
+  intentCategory?: string;
 }
 
 // Internal pricing with overrides

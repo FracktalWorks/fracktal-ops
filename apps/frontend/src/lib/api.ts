@@ -274,6 +274,7 @@ export interface CalculateConfig {
   /** Selected color — was missing entirely, so it never reached the
    * QuoteLineItem/OrderItem the internal order view reads (issue #132). */
   color?: string;
+  intentCategory?: string;
 }
 
 export interface CalculateRequest {

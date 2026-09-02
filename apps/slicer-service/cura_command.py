@@ -98,6 +98,32 @@ def _format_setting_value(v: Any) -> str:
     return v_str
 
 
+def _resolve_setting_value(v: Any, base_print_temp: float) -> Any:
+    """
+    Evaluates Cura relative-value formulas (e.g. '=default_material_print_temperature + 10').
+    Currently supports temperature offsets and basic min() logic found in intent profiles.
+    """
+    if not isinstance(v, str) or not v.startswith("="):
+        return v
+        
+    formula = v[1:].strip()
+    try:
+        if "default_material_print_temperature" in formula:
+            eval_str = formula.replace("default_material_print_temperature", str(base_print_temp))
+            return eval(eval_str, {"__builtins__": None})
+            
+        if "machine_visual_print_speed" in formula:
+            # Basic fallback for visual print speed if not resolved from printer.def
+            eval_str = formula.replace("machine_visual_print_speed", "30.0")
+            return eval(eval_str, {"__builtins__": None, "min": min, "max": max})
+            
+        # Add basic math parsing without full evaluator
+        return eval(formula, {"__builtins__": None, "min": min, "max": max})
+    except Exception as e:
+        logger.warning(f"Failed to evaluate intent formula '{formula}': {e}")
+        return v
+
+
 @dataclass
 class SlicerJobConfig:
     """Input configuration for a single slicing job."""
@@ -107,6 +133,7 @@ class SlicerJobConfig:
     printer_id: str
     material_key: str = "fracktal_pla_175"
     quality_tier: str = "normal"
+    intent_category: str = "default"
     layer_height_mm: Optional[float] = None
     initial_layer_height_mm: Optional[float] = None
     nozzle_size_mm: Optional[float] = None
@@ -181,6 +208,7 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     mat_quality = resolve_fracktal_material_quality(
         material_key=config.material_key,
         quality_tier=config.quality_tier,
+        intent_category=config.intent_category,
         nozzle_size_mm=resolved_nozzle,
     )
 
@@ -306,7 +334,13 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
 
     # --- Material-Specific Quality Profile Values ---
     for k, v in mat_quality.material_quality_settings.items():
-        cmd += ["-s", f"{k}={_format_setting_value(v)}"]
+        resolved_v = _resolve_setting_value(v, effective_print_temp)
+        cmd += ["-s", f"{k}={_format_setting_value(resolved_v)}"]
+
+    # --- Intent Profile Values ---
+    for k, v in mat_quality.intent_settings.items():
+        resolved_v = _resolve_setting_value(v, effective_print_temp)
+        cmd += ["-s", f"{k}={_format_setting_value(resolved_v)}"]
 
     # --- Infill Settings (H1 Pass-Through) ---
     cmd += [

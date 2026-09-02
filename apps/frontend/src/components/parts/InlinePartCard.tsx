@@ -92,6 +92,7 @@ export interface InlinePartCardProps {
   precisionOptions?: PrecisionOption[];
   quantity: number;
   supportEnabled?: boolean;
+  intentCategory?: string;
 
   // Process / application (from store)
   processes: Array<{ id: string; name: string }>;
@@ -127,6 +128,7 @@ export interface InlinePartCardProps {
     rotationYDeg?: number;
     rotationZDeg?: number;
     supportEnabled?: boolean;
+    intentCategory?: string;
   }, options?: {
     /** Skip the caller's own store-level price recalculation for this
      * config write — set by the orientation apply/revert handlers below,
@@ -205,6 +207,7 @@ export function InlinePartCard({
   precisionOptions,
   quantity,
   supportEnabled = true,
+  intentCategory = 'default',
   processes,
   applicationCategoryId,
   subApplicationId,
@@ -495,9 +498,10 @@ export function InlinePartCard({
   const isProcessSelected = !!selectedProcessId && (activeProcessDef?.enabled ?? false);
   const isMaterialSelected = isProcessSelected && !!selectedProcessMaterialId;
   const isColorSelected = isMaterialSelected && !!color;
-  const isResolutionSelected = !isFDM || (isColorSelected && !!precisionOptionId);
+  const isIntentSelected = !isFDM || (isColorSelected && !!intentCategory);
+  const isResolutionSelected = !isFDM || (isIntentSelected && !!precisionOptionId);
   const isDensitySelected = !isFDM || (isResolutionSelected && infillPercent > 0);
-  const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isResolutionSelected && isDensitySelected;
+  const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isIntentSelected && isResolutionSelected && isDensitySelected;
 
   // Sync default precision option from database if it is null.
   // onConfigChange is deliberately NOT a dependency here -- CustomerHomePage.tsx
@@ -839,6 +843,7 @@ export function InlinePartCard({
           precisionId,
           quantity,
           processId: selectedProcessKey ?? undefined,
+          intentCategory,
           rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
           rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
           rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
@@ -1411,8 +1416,48 @@ export function InlinePartCard({
                     </div>
                   )}
 
+                  {/* ── Step 3.5: Print Intent ── */}
+                  {isColorSelected && processSteps.includes('intent') && (
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'intent' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                      <div
+                        className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
+                        onClick={() => setActiveSection(activeSection === 'intent' ? '' : 'intent')}
+                      >
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Print Intent</label>
+                        <div className="flex items-center gap-1.5">
+                          {isIntentSelected && intentCategory && (
+                            <span className="text-xs font-semibold text-primary capitalize">
+                              {intentCategory}
+                            </span>
+                          )}
+                          <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'intent' && "rotate-180 text-primary")} />
+                        </div>
+                      </div>
+                      {activeSection === 'intent' && (
+                        <>
+                          <div className="mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
+                            <select
+                              value={intentCategory || 'default'}
+                              onChange={(e) => {
+                                onConfigChange({ intentCategory: e.target.value });
+                                setCalcResult(null);
+                              }}
+                              className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
+                            >
+                              <option value="default">Default (Standard)</option>
+                              <option value="engineering">Engineering (Stronger, Slower)</option>
+                              <option value="visual">Visual (Smoother, Slower)</option>
+                              <option value="quick">Quick (Faster, Draft Quality)</option>
+                            </select>
+                          </div>
+                          {renderWizardControls('intent')}
+                        </>
+                      )}
+                    </div>
+                  )}
+
                   {/* ── Step 4: Resolution / Quality ── */}
-                  {isColorSelected && processSteps.includes('resolution') && (
+                  {isIntentSelected && processSteps.includes('resolution') && (
                     <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'resolution' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"

@@ -446,6 +446,7 @@ model OrderItem {
   infillOptionId    String? @db.Uuid
   precisionLabel    String?
   precisionOptionId String? @db.Uuid
+  intentCategory    String? @default("default")
   order             Order   @relation(fields: [orderId], references: [id])
   quoteLineId       String? @unique @db.Uuid
   quoteLine         QuoteLineItem? @relation(fields: [quoteLineId], references: [id])
@@ -474,6 +475,7 @@ model QuoteLineItem {
   processId        String?     @db.Uuid
   machineId        String?     @db.Uuid
   color            String?
+  intentCategory   String?     @default("default")
   quantity         Int         @default(1)
   supportType      SupportType @default(none)
   supportDensity   Float?

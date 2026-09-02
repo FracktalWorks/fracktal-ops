@@ -22,6 +22,10 @@ QUALITY_ROOT_DIR = os.environ.get(
     "QUALITY_ROOT_DIR", 
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "quality", "base_fracktal_printer")
 )
+INTENT_ROOT_DIR = os.environ.get(
+    "INTENT_ROOT_DIR", 
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources", "base-configs", "base_fracktal_printer")
+)
 
 @dataclass
 class ResolvedMaterialQuality:
@@ -30,8 +34,10 @@ class ResolvedMaterialQuality:
     nozzle_size_mm: float
     global_quality_path: str
     material_quality_path: Optional[str]
+    intent_path: Optional[str] = None
     global_settings: dict[str, str] = field(default_factory=dict)
     material_quality_settings: dict[str, str] = field(default_factory=dict)
+    intent_settings: dict[str, str] = field(default_factory=dict)
     print_temperature: float = 205.0
     bed_temperature: float = 60.0
 
@@ -67,6 +73,7 @@ def resolve_fracktal_material_quality(
     material_key: str,
     quality_tier: str,
     nozzle_size_mm: float,
+    intent_category: str = "default",
     quality_root: str = QUALITY_ROOT_DIR,
 ) -> ResolvedMaterialQuality:
     """
@@ -117,32 +124,50 @@ def resolve_fracktal_material_quality(
     mat_cfg_path = None
     mat_settings: dict[str, str] = {}
 
-    logger.info(f"Scanning {quality_root} for material={expected_material_id}, variant={expected_variant}, tier={canonical_tier}")
+    logger.info(f"Scanning {quality_root} for material={expected_material_id}, variant={expected_variant}, tier={canonical_tier}, intent={intent_category}")
     
-    # Perform a dynamic tree scan
-    for root, dirs, files in os.walk(quality_root):
-        for fname in files:
-            if not fname.lower().endswith(f"_{canonical_tier}.inst.cfg"):
-                continue
-                 
-            path = os.path.join(root, fname)
-            metadata = _parse_inst_cfg_metadata(path)
-            
-            file_material = metadata.get("material", "")
-            file_variant = metadata.get("variant", "")
-            
-            # If the file's internal metadata matches the XML filename and variant size!
-            if file_material == expected_material_id and file_variant == expected_variant:
-                mat_cfg_path = path
-                logger.info(f"Successfully matched material-specific quality profile: {mat_cfg_path}")
-                mat_settings = _parse_inst_cfg_values(mat_cfg_path)
-                break
-                
-        if mat_cfg_path:
-            break
-            
-    if not mat_cfg_path:
+    intent_suffix = ""
+    if intent_category.lower() == "engineering":
+        intent_suffix = "eng"
+    elif intent_category.lower() == "visual":
+        intent_suffix = "visual"
+    elif intent_category.lower() == "quick":
+        intent_suffix = "quick"
+
+    # Helper function to find a config file with a specific suffix pattern
+    def _find_cfg(root_dir: str, suffix_pattern: str) -> str:
+        for root, dirs, files in os.walk(root_dir):
+            for fname in files:
+                if suffix_pattern in fname.lower():
+                    path = os.path.join(root, fname)
+                    metadata = _parse_inst_cfg_metadata(path)
+                    if metadata.get("material", "") == expected_material_id and metadata.get("variant", "") == expected_variant:
+                        return path
+        return None
+
+    mat_cfg_path = None
+    intent_cfg_path = None
+    intent_settings: dict[str, str] = {}
+    
+    # 1. Standard quality file
+    quality_target = f"_{canonical_tier}.inst.cfg"
+    mat_cfg_path = _find_cfg(quality_root, quality_target)
+    if mat_cfg_path:
+        logger.info(f"Successfully matched material-specific quality profile: {mat_cfg_path}")
+        mat_settings = _parse_inst_cfg_values(mat_cfg_path)
+    else:
         logger.info(f"No specific '{canonical_tier}' profile found for material={expected_material_id}. Falling back to global only.")
+
+    # 2. Intent file (if requested)
+    if intent_suffix:
+        # e.g., _high_eng.inst.cfg or _high_eng.inst.inst.cfg
+        intent_target = f"_{canonical_tier}_{intent_suffix}.inst"
+        intent_cfg_path = _find_cfg(INTENT_ROOT_DIR, intent_target)
+        if intent_cfg_path:
+            logger.info(f"Successfully loaded intent profile '{intent_category}' from: {intent_cfg_path}")
+            intent_settings = _parse_inst_cfg_values(intent_cfg_path)
+        else:
+            logger.warning(f"Intent profile '{intent_category}' requested but not found for {expected_material_id}. Falling back to normal quality overrides.")
 
     return ResolvedMaterialQuality(
         material=material_profile,
@@ -150,8 +175,10 @@ def resolve_fracktal_material_quality(
         nozzle_size_mm=nozzle_size_mm,
         global_quality_path=global_cfg_path,
         material_quality_path=mat_cfg_path,
+        intent_path=intent_cfg_path,
         global_settings=global_settings,
         material_quality_settings=mat_settings,
+        intent_settings=intent_settings,
         print_temperature=material_profile.print_temperature_c or 205.0,
         bed_temperature=material_profile.bed_temperature_c or 60.0,
     )

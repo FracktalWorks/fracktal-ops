@@ -115,6 +115,7 @@ async def analyze_file(
     infillPercent: int = Form(20),
     layerHeight: float = Form(0.2),
     qualityType: str = Form("normal"),   # e.g. 'normal', 'high', 'ultra', 'low'
+    intentCategory: str = Form("default"), # e.g. 'default', 'visual', 'engineering'
     supportEnabled: bool = Form(False),  # whether to enable support structures
     materialKey: str = Form(None),       # e.g. 'pla', 'abs', 'cf-nylon' — resolves density/diameter/temps from profiles/materials
     materialDensity: float = Form(None), # g/cm³ — explicit override for materials outside the library
@@ -186,6 +187,7 @@ async def analyze_file(
             "infillPercent": infillPercent,
             "layerHeight": layerHeight,
             "qualityType": qualityType,
+            "intentCategory": intentCategory,
             "supportEnabled": supportEnabled,
             "printTemperature": material_profile.print_temperature_c or 205.0,
             "bedTemperature": material_profile.bed_temperature_c or 60.0,
