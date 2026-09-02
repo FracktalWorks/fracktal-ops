@@ -18,6 +18,53 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
+## 🔴 OPEN DECISION, 2026-09-02 — Order/Quote flow audit findings
+
+Full detail, live evidence, and exact numbers: `docs/ORDER-QUOTE-FLOW-AUDIT-2026-09-02.md`.
+Live-tested end to end (real login as both a customer and internal
+staff, real API calls, not just code reading) in response to "the
+internal portal flow is very complex/messy." Six real findings, none
+fixed yet — all need a call on scope/priority:
+
+- [ ] **"My Quotes" and "My Orders" are the same data** — `CustomerQuotesPage.tsx`
+  queries the exact same `Order` endpoint as My Orders, just filtered to
+  `status=confirmed`. The real internal-staff-sent `QuoteLineItem` pipeline
+  has **no customer-facing list view at all** — `GET /api/quotes/` 403s
+  for a customer role outright. This is the direct root cause of "sent
+  quote doesn't show up in My Quotes." Needs a product decision: build a
+  real customer-scoped quote list, or rename/retire "My Quotes" and
+  accept quotes are direct-link-only.
+- [ ] **`create_project` never links the project to the logged-in
+  customer's account** (`projects.py:117` has no `current_user`
+  dependency at all — verified live, an authenticated request still came
+  back `userId: null`). Small, scoped fix — add the dependency, set
+  `userId` when the caller is a logged-in customer, same pattern already
+  correct on the Order-accept path.
+- [ ] **Live-reproduced, not just theoretical**: opening a project in the
+  internal quote builder creates a brand-new `QuoteLineItem` every time
+  (confirmed: two real, different `quoteLineId`s from identical
+  file+config, ~28s of duplicate compute) — same root cause as the
+  already-scoped `ProjectItem` snapshot-fields fix, now with hard
+  evidence it's really happening.
+- [ ] **Quote vs. Order price breakdown, precisely quantified**: GST
+  (18%) is completely absent from the quote the customer accepts, then
+  silently appears at Order creation (a real ₹45.12 jump on the test
+  case) — needs to be shown on the quote itself. Separately, the quote's
+  displayed shipping price is never actually charged — the accept path
+  hardcodes pickup/free delivery regardless, with no customer input.
+  Needs a product call on both.
+- [ ] **"Orders splitting with an assigned Quote ID" explained**: expected
+  per-part traceability (each `OrderItem.quoteLineId` traces back to its
+  origin), made worse by the duplicate-QuoteLineItem issue above — fixing
+  that item directly reduces this.
+- [ ] **Email delivery status unconfirmed** — `POST /quotes/{id}/send`
+  reports `emailSent: true` even though no SMTP provider is confirmed
+  configured in production; unclear if this means "delivered" or just
+  "attempted." Needs verifying directly before trusting it. Ties into the
+  next item below.
+
+---
+
 ## 🔴 PROD END-TO-END TESTING — Naveen, Reeban & Aniket, due 2026-09-04
 
 **Buffer-deadline push, assigned 2026-09-02.** Consolidates the four
