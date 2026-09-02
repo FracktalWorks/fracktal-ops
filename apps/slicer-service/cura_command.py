@@ -84,6 +84,20 @@ def calculate_infill_line_distance(
     return round((nozzle_size_mm * 100.0) / infill_percent * multiplier, 3)
 
 
+def _format_setting_value(v: Any) -> str:
+    """
+    Format setting values for CuraEngine CLI correctly.
+    CuraEngine strict-parses booleans as lowercase 'true'/'false'.
+    Passing 'True' or 'False' to it corrupts the heap (std::bad_alloc).
+    """
+    if isinstance(v, bool):
+        return str(v).lower()
+    v_str = str(v)
+    if v_str in ("True", "False"):
+        return v_str.lower()
+    return v_str
+
+
 @dataclass
 class SlicerJobConfig:
     """Input configuration for a single slicing job."""
@@ -269,7 +283,7 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         # --- Inject Hardware Variant Settings ---
         for k, v in extruder.variant_settings.items():
             if k not in ("layer_height_0", "machine_nozzle_size", "machine_nozzle_id"):
-                cmd += [pos_flag, "-s", f"{k}={v}"]
+                cmd += [pos_flag, "-s", f"{k}={_format_setting_value(v)}"]
 
         if config.support_enabled:
             # settable_per_extruder — same failure shape as
@@ -288,11 +302,11 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     # --- Global Quality Profile Values ---
     for k, v in mat_quality.global_settings.items():
         if k not in ("layer_height", "layer_height_0", "material_bed_temperature"):
-            cmd += ["-s", f"{k}={v}"]
+            cmd += ["-s", f"{k}={_format_setting_value(v)}"]
 
     # --- Material-Specific Quality Profile Values ---
     for k, v in mat_quality.material_quality_settings.items():
-        cmd += ["-s", f"{k}={v}"]
+        cmd += ["-s", f"{k}={_format_setting_value(v)}"]
 
     # --- Infill Settings (H1 Pass-Through) ---
     cmd += [
@@ -324,11 +338,11 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
 
     # --- Material Extra Overrides ---
     for k, v in config.material_overrides.items():
-        cmd += ["-s", f"{k}={v}"]
+        cmd += ["-s", f"{k}={_format_setting_value(v)}"]
 
     # --- Explicit Caller Overrides ---
     for k, v in config.explicit_overrides.items():
-        cmd += ["-s", f"{k}={v}"]
+        cmd += ["-s", f"{k}={_format_setting_value(v)}"]
 
     # --- Input Model & Output G-code ---
     cmd += [

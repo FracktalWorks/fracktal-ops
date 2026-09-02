@@ -25,7 +25,7 @@ except ImportError:
 # in production on Render's 512MB tier (2026-08-19). 350MB leaves headroom
 # for the Python/uvicorn process's own footprint within that same 512MB
 # ceiling; deliberately not the full 512MB.
-_CURA_ENGINE_MEMORY_LIMIT_BYTES = 450 * 1024 * 1024
+_CURA_ENGINE_MEMORY_LIMIT_BYTES = 1800 * 1024 * 1024
 
 
 def _limit_child_memory() -> None:
