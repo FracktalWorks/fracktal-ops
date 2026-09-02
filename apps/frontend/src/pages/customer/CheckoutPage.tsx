@@ -298,6 +298,7 @@ export default function CheckoutPage() {
   const [createAccount, setCreateAccount] = useState(false);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const isCustomerLoggedIn = useCustomerAuthStore((s) => s.isAuthenticated);
 
   useEffect(() => {
     // Only redirect home if no orderId AND cart is empty
@@ -907,6 +908,12 @@ export default function CheckoutPage() {
                   />
                 </label>
 
+                {/* "Create a password" only makes sense for a guest -- a
+                    customer who's already logged in has an account and a
+                    password already; showing this unconditionally asked a
+                    logged-in customer to set a NEW password mid-checkout
+                    for no reason. Found live 2026-09-02. */}
+                {!isCustomerLoggedIn && (
                 <div className="sm:col-span-2 space-y-3 rounded-2xl border border-border/60 bg-background/30 p-4">
                   <label className="flex items-center gap-3 cursor-pointer select-none">
                     <Checkbox
@@ -956,6 +963,7 @@ export default function CheckoutPage() {
                     </div>
                   )}
                 </div>
+                )}
               </div>
             </div>
 

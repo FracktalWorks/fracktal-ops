@@ -1,9 +1,9 @@
 from datetime import datetime, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, status, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr
 from app.api.core.db import db      # shared connected Prisma instance
-from app.api.routes.auth import require_role
+from app.api.routes.auth import require_role, get_current_user_optional
 from app.services import config as engine_config
 import typing
 
@@ -54,7 +54,11 @@ class ProjectItemCreate(BaseModel):
 
 class ProjectCreate(BaseModel):
     name: str
-    customerEmail: Optional[str] = None
+    # Optional[EmailStr], not Optional[str] -- same unvalidated-email gap
+    # as CheckoutRequest.customer.email (customer.py, fixed 2026-09-02):
+    # this is the one contact detail a "Get Help" lead is followed up on,
+    # and nothing enforced it was a real email address at all.
+    customerEmail: Optional[EmailStr] = None
     status: Optional[str] = "configuring"
     totalPrice: Optional[float] = None
     notes: Optional[str] = None
@@ -63,7 +67,7 @@ class ProjectCreate(BaseModel):
 
 class ProjectUpdate(BaseModel):
     name: Optional[str] = None
-    customerEmail: Optional[str] = None
+    customerEmail: Optional[EmailStr] = None
     status: Optional[str] = None          # 'needs_help' | 'in_review' | 'quoted' | 'ordered'
     totalPrice: Optional[float] = None
     notes: Optional[str] = None
@@ -114,15 +118,28 @@ def _needs_help_override(items: List[ProjectItemCreate], threshold: float) -> bo
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
-async def create_project(body: ProjectCreate):
+async def create_project(
+    body: ProjectCreate,
+    current_user: typing.Optional[dict] = Depends(get_current_user_optional),
+):
     """Save a new project snapshot (called when user clicks Calculate)."""
     try:
         dfm_threshold = await _dfm_lead_threshold()
         project_status = "needs_help" if _needs_help_override(body.items, dfm_threshold) else body.status
+        # Never linked to the logged-in customer's account at all -- this
+        # route took no current_user dependency, only trusted the
+        # client-supplied customerEmail string. Confirmed live 2026-09-02:
+        # an authenticated request still came back with userId: null.
+        # Real consequence: a customer's own "My Quotes"/order-history
+        # views have nothing to join a project-based quote against, even
+        # once that page is wired to real data (see
+        # docs/ORDER-QUOTE-FLOW-AUDIT-2026-09-02.md, Finding 1/2).
+        user_id = current_user.get("id") if current_user and current_user.get("role") == "customer" else None
         project = await db.project.create(
             data=typing.cast(typing.Any, {
                 "name":                body.name,
                 "customerEmail":       body.customerEmail,
+                "userId":              user_id,
                 "status":              project_status,
                 "totalPrice":          body.totalPrice,
                 "notes":               body.notes,

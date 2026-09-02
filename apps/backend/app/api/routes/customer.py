@@ -47,7 +47,13 @@ class AddressInfo(BaseModel):
 
 class CustomerInfo(BaseModel):
     fullName: str
-    email: str
+    # EmailStr, not str -- was accepting any string at all server-side (the
+    # only real validation was client-side JS in CheckoutPage.tsx, trivially
+    # bypassed by any direct API call). A garbage email here silently breaks
+    # every downstream notification for that order with no way to recover
+    # it. Found live 2026-09-02; EmailStr was already imported in this file
+    # and used elsewhere (auth.py) but never actually applied here.
+    email: EmailStr
     phone: str
     company: Optional[str] = None
 
