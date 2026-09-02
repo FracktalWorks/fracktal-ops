@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/api';
+import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
+import axios from 'axios';
 import {
   FileText,
   Package,
@@ -12,6 +14,7 @@ import {
   Calendar,
   Loader2,
   AlertCircle,
+  CreditCard,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -30,6 +33,8 @@ interface QuoteLineItem {
   expiresAt?: string;
   material?: { id: string; name: string };
   process?: { id: string; name: string };
+  order?: { id: string; orderNumber: string; status: string };
+  customer?: { name?: string; email?: string; phone?: string };
 }
 
 // This page shows a single priced part (QuoteLineItem), not a multi-part
@@ -43,6 +48,7 @@ export default function QuoteDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
+  const [paying, setPaying] = useState(false);
 
   const fetchQuote = async () => {
     if (!id) return;
@@ -93,6 +99,46 @@ export default function QuoteDetailPage() {
       });
     } finally {
       setActing(false);
+    }
+  };
+
+  const payForOrder = async () => {
+    if (!quote?.order?.id) return;
+    const orderId = quote.order.id;
+    try {
+      setPaying(true);
+      const { data: intent } = await axios.post(
+        `${BACKEND}/orders/${orderId}/payment-intent`,
+        {},
+        { headers: getAuthHeaders() },
+      );
+
+      await openRazorpayCheckout(intent, {
+        name: quote.customer?.name,
+        email: quote.customer?.email,
+        contact: quote.customer?.phone,
+      });
+
+      const confirmed = await pollForOrderPaid(orderId, BACKEND);
+      if (confirmed) {
+        toast({ title: 'Payment received', description: 'Your order is confirmed.' });
+        await fetchQuote();
+      } else {
+        toast({
+          title: 'Payment received — confirming',
+          description: "We're confirming your payment with the bank. This page will update once it's done.",
+        });
+      }
+    } catch (err: any) {
+      toast({
+        title: 'Payment not completed',
+        description: err?.message === 'Payment cancelled'
+          ? 'Payment was cancelled. You can retry any time from this page.'
+          : 'Something went wrong starting payment. Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setPaying(false);
     }
   };
 
@@ -279,7 +325,29 @@ export default function QuoteDetailPage() {
               </div>
             )}
 
-            {status === 'accepted' && (
+            {status === 'accepted' && quote.order?.status === 'paid' && (
+              <div className="p-3 rounded-lg bg-success/10 text-center">
+                <CheckCircle className="h-6 w-6 text-success mx-auto mb-1" />
+                <p className="text-sm font-medium text-success">Payment Received</p>
+                <p className="text-xs text-success/80">
+                  Order {quote.order.orderNumber} is confirmed — our team will be in touch shortly.
+                </p>
+              </div>
+            )}
+
+            {status === 'accepted' && quote.order?.id && quote.order.status !== 'paid' && (
+              <div className="space-y-2 pt-2">
+                <button onClick={payForOrder} disabled={paying} className="w-full btn-primary">
+                  {paying ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
+                  Pay ₹{total.toLocaleString()}
+                </button>
+                <p className="text-xs text-muted-foreground text-center">
+                  Order {quote.order.orderNumber} — payment required to start production
+                </p>
+              </div>
+            )}
+
+            {status === 'accepted' && !quote.order?.id && (
               <div className="p-3 rounded-lg bg-success/10 text-center">
                 <CheckCircle className="h-6 w-6 text-success mx-auto mb-1" />
                 <p className="text-sm font-medium text-success">Quote Approved</p>

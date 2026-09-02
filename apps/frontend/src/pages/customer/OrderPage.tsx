@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
 
 // The real fulfillment sequence (schema.prisma's OrderStatus). 'paid' sits
 // before 'placed' is reached by internal staff, so it's treated as
@@ -59,7 +59,7 @@ export default function OrderPage() {
         const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
         setOrder(res.data);
       } catch (err: any) {
-        setError(err.response?.data?.detail || err.message);
+        setError(extractErrorMessage(err));
       } finally {
         setLoading(false);
       }

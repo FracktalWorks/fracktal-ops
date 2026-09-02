@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.services import reference_cache
 
 router = APIRouter()
 
@@ -18,10 +19,7 @@ public_router = APIRouter()
 async def get_infill_options_public():
     """Return all active infill options ordered by percent ascending (public, no auth)."""
     try:
-        infill_options = await db.infilloption.find_many(
-            where={"isActive": True},
-            order={"percent": "asc"},
-        )
+        infill_options = sorted(await reference_cache.get_active_infill_options(), key=lambda o: o.percent)
         return {"infillOptions": infill_options}
     except Exception as e:
         raise HTTPException(
@@ -95,6 +93,7 @@ async def create_infill_option(body: InfillCreate):
                 "isActive": body.isActive,
             }
         )
+        reference_cache.invalidate("infill_options")
         return {"message": "Infill option created successfully", "infillOption": infill_option}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -144,6 +143,7 @@ async def update_infill_option(infill_id: str, body: InfillUpdate):
             where={"id": infill_id},
             data=typing.cast(typing.Any, update_data),
         )
+        reference_cache.invalidate("infill_options")
         return {"message": "Infill option updated successfully", "infillOption": infill_option}
     except HTTPException:
         raise
@@ -175,6 +175,7 @@ async def delete_infill_option(infill_id: str):
             )
 
         await db.infilloption.delete(where={"id": infill_id})
+        reference_cache.invalidate("infill_options")
         return {"message": f"Infill option '{existing.label}' deleted successfully."}
     except HTTPException:
         raise

@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.services import reference_cache
 from prisma.enums import ProcessFamily
 
 router = APIRouter()
@@ -126,6 +127,7 @@ async def create_machine(body: MachineCreate):
                 "maxNozzleTempC": body.maxNozzleTempC,
             }
         )
+        reference_cache.invalidate("machines")
         return {"message": "Machine created successfully", "machine": machine}
     except HTTPException:
         raise
@@ -169,6 +171,7 @@ async def update_machine(machine_id: str, body: MachineUpdate):
             where={"id": machine_id},
             data=typing.cast(typing.Any, update_data),
         )
+        reference_cache.invalidate("machines")
         return {"message": "Machine updated successfully", "machine": machine}
     except HTTPException:
         raise
@@ -195,6 +198,7 @@ async def delete_machine(machine_id: str):
             )
 
         await db.machine.delete(where={"id": machine_id})
+        reference_cache.invalidate("machines")
         return {"message": f"Machine '{existing.name}' deleted successfully."}
     except HTTPException:
         raise

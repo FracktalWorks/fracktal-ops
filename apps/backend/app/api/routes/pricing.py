@@ -14,6 +14,7 @@ from app.services import machine_selection
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.services.resolve import resolve_by_id_or_label
+from app.services import reference_cache
 from prisma.enums import ProcessFamily
 from prisma.types import QuoteLineItemCreateInput
 from typing import Any, Optional, cast
@@ -227,7 +228,7 @@ async def calculate_price_endpoint(
     effective_family: ProcessFamily = ProcessFamily.fdm
     process_ref = request.config.processId
     if process_ref:
-        processes = await db.process.find_many(where={"isActive": True})
+        processes = await reference_cache.get_active_processes()
         proc_match = resolve_by_id_or_label(processes, process_ref, label_attr="name")
         if proc_match is None:
             raise HTTPException(
@@ -247,17 +248,15 @@ async def calculate_price_endpoint(
         # arbitrary but stable tiebreak for today's real case (exactly one
         # Process per family) — a real picker is backlog #21 (auto process/
         # machine selection), not solved here.
-        default_proc = await db.process.find_first(
-            where={"isActive": True, "family": effective_family},
-            order={"createdAt": "asc"},
-        )
+        candidate_procs = [p for p in await reference_cache.get_active_processes() if p.family == effective_family]
+        default_proc = min(candidate_procs, key=lambda p: p.createdAt) if candidate_procs else None
         if default_proc is not None:
             resolved_process = {"id": default_proc.id, "family": default_proc.family, "multiplier": default_proc.multiplier}
 
     # Try to find the material by exact name or ID
     # Since find_first doesn't support case-insensitive easily across all Prisma DBs,
     # we fetch all active materials and do the match in Python, matching the old logic.
-    materials = await db.material.find_many(where={"isActive": True})
+    materials = await reference_cache.get_active_materials()
 
     match = resolve_by_id_or_label(materials, material_id, label_attr="name")
     # An unmatched materialId used to silently fall back to materials[0] —
@@ -298,7 +297,7 @@ async def calculate_price_endpoint(
     machine_match = None
     machine_id = request.config.machineId
     if machine_id:
-        machines = await db.machine.find_many(where={"isAvailable": True})
+        machines = await reference_cache.get_available_machines()
         machine_match = resolve_by_id_or_label(machines, machine_id, label_attr="name")
         if machine_match is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown machine '{machine_id}'.")
@@ -380,11 +379,10 @@ async def calculate_price_endpoint(
         # the quote on missing data.
 
     if resolved_machine and match:
-        override = await db.machinematerial.find_first(
-            where={
-                "machineId": resolved_machine["id"],
-                "materialId": match.id,
-            }
+        cached_overrides = await reference_cache.get_active_machine_materials()
+        override = next(
+            (o for o in cached_overrides if o.machineId == resolved_machine["id"] and o.materialId == match.id),
+            None,
         )
         if override and override.isActive and override.costPerHourOverride is not None:
             resolved_machine["costPerHour"] = override.costPerHourOverride
@@ -396,7 +394,7 @@ async def calculate_price_endpoint(
     resolved_precision: Optional[dict[str, Any]] = None
     precision_ref = request.config.precisionId
     if precision_ref:
-        precisions = await db.precisionoption.find_many(where={"isActive": True})
+        precisions = await reference_cache.get_active_precision_options()
         prec_match = resolve_by_id_or_label(precisions, precision_ref, label_attr="label", allow_substring=True)
         if prec_match:
             resolved_precision = {
@@ -414,9 +412,8 @@ async def calculate_price_endpoint(
         # process yet, so this is additive, not a behavior change for any
         # process without one.
         if resolved_process and resolved_process.get("id"):
-            param_sets = await db.parameterset.find_many(
-                where={"processId": str(resolved_process["id"]), "isActive": True}
-            )
+            all_param_sets = await reference_cache.get_active_parameter_sets()
+            param_sets = [p for p in all_param_sets if p.processId == str(resolved_process["id"])]
             ps_match = resolve_by_id_or_label(
                 param_sets, precision_ref, label_attr="label", match_id=False, allow_substring=True
             )

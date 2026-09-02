@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import type { ModelMarker, FaceHighlight } from '@/components/quote/modelViewerTypes';
 import { MARKER_KIND_COLORS, MARKER_KIND_LABELS } from '@/components/quote/modelViewerTypes';
 import { analyzeDfm, type DFMReport, type Verdict } from '@/lib/dfmCheckerApi';
+import { extractErrorMessage } from '@/lib/api';
 
 // This is the public, unauthenticated /dfm-check tool — ModelViewer pulls in
 // three.js/@react-three/fiber/@react-three/drei, so it's lazy-loaded
@@ -222,7 +223,7 @@ export default function DfmCheckPage() {
       } else if (err?.response?.status === 413) {
         setError('File is too large (50MB limit).');
       } else {
-        setError(err?.response?.data?.detail || 'Analysis failed. Please try a different file.');
+        setError(extractErrorMessage(err, 'Analysis failed. Please try a different file.'));
       }
     } finally {
       setLoading(false);

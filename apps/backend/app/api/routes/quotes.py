@@ -4,6 +4,7 @@ quotes.py — Internal Quote Line Items endpoints
 Refactored to handle QuoteLineItem models directly without a parent Quote.
 """
 
+import logging
 from typing import List, Optional, Any
 from datetime import datetime
 import uuid
@@ -14,6 +15,29 @@ from app.api.routes.auth import require_role, get_current_user
 import typing
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn")
+
+# Fields that feed calculatedPrice or describe the priced configuration --
+# editing any of these on a quote that's already been shown to a customer
+# (status "sent") must not silently change what they'll actually be
+# charged if they accept. Once "accepted", the price is already frozen
+# onto a real Order (orders.py's create_order_from_quote_lines copies
+# calculatedPrice into Order/OrderItem at that moment, not a live
+# reference) -- editing the QuoteLineItem afterward can't retroactively
+# change what the customer owes, it can only leave a confusing mismatch
+# next to the real order, so it's blocked outright instead.
+_PRICE_AFFECTING_FIELDS = frozenset({
+    "materialId", "processId", "machineId", "color", "quantity",
+    "supportType", "supportDensity", "printTimeSeconds", "filamentGrams",
+    "layers", "supportVolumeMm3", "infillVolumeMm3", "shellVolumeMm3",
+    "materialCost", "materialCostPaise",
+    "machineTimeCost", "machineTimeCostPaise",
+    "supportCost", "supportCostPaise",
+    "laborCost", "laborCostPaise",
+    "calculatedPrice", "calculatedPricePaise",
+    "taxAmount", "taxAmountPaise",
+    "shippingPrice", "shippingPricePaise",
+})
 
 def is_valid_uuid(val: str) -> bool:
     try:
@@ -212,36 +236,82 @@ async def list_quote_line_items(
     limit: int = 100,
     offset: int = 0,
 ):
-    """Return all quote line items."""
+    """Return all quote line items — the summary shape the internal quotes
+    list/dashboard actually render, not a full row dump.
+
+    Raw SQL rather than db.quotelineitem.find_many(): this generated Prisma
+    Python client has no `select` (field-projection) support at all, only
+    `include` for relations -- confirmed by reading actions.py directly,
+    there's no way to ask it for fewer scalar columns. find_many() would
+    pull every column on every row regardless, including
+    slicerJson/dfmAnalysisJson/configJson/engineSnapshotJson -- real
+    production data measured dfmAnalysisJson averaging ~8.8KB/row, so at
+    this endpoint's own limit=100 that's up to ~1MB of pure waste per page
+    load, for a table that renders about 10 lean fields. Found + fixed
+    2026-09-01 chasing a real reported "internal dashboard is slow to load
+    quotes/orders" complaint.
+    """
     try:
-        where: Any = {}
+        conditions = []
+        params: list = []
         if customer_id:
-            where["customerId"] = customer_id
+            params.append(customer_id)
+            conditions.append(f'q."customerId" = ${len(params)}::uuid')
         if order_id:
-            where["orderId"] = order_id
+            params.append(order_id)
+            conditions.append(f'q."orderId" = ${len(params)}::uuid')
         if project_id:
-            where["projectId"] = project_id
+            params.append(project_id)
+            conditions.append(f'q."projectId" = ${len(params)}::uuid')
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
-        items = await db.quotelineitem.find_many(
-            where=where if where else None,
-            order={"createdAt": "desc"},
-            take=limit,
-            skip=offset,
-            include={
-                "customer": True,
-                "order": True,
-                "project": True,
-                "material": True,
-                "machine": True,
-                "process": True,
-            },
+        params.append(limit)
+        limit_idx = len(params)
+        params.append(offset)
+        offset_idx = len(params)
+
+        rows = await db.query_raw(
+            f'''
+            SELECT
+                q.id, q."orderId", q."calculatedPrice", q."taxAmount",
+                q."shippingPrice", q."createdAt", q.quantity,
+                c.name as "customerName", c.company as "customerCompany", c.email as "customerEmail",
+                o.id as "orderIdJoined", o."orderNumber" as "orderNumber",
+                p.id as "projectIdJoined", p.name as "projectName", p.status as "projectStatus",
+                m.name as "materialName"
+            FROM "quote_line_items" q
+            LEFT JOIN "customers" c ON c.id = q."customerId"
+            LEFT JOIN "orders" o ON o.id = q."orderId"
+            LEFT JOIN "projects" p ON p.id = q."projectId"
+            LEFT JOIN "materials" m ON m.id = q."materialId"
+            {where_sql}
+            ORDER BY q."createdAt" DESC
+            LIMIT ${limit_idx} OFFSET ${offset_idx}
+            ''',
+            *params,
         )
-        total = await db.quotelineitem.count(where=where if where else None)
 
-        # Serialise
         result = []
-        for item in items:
-            result.append(_serialize_line_item(item))
+        for r in rows:
+            result.append({
+                "id": r["id"],
+                "orderId": r["orderId"],
+                "calculatedPrice": r["calculatedPrice"],
+                "taxAmount": r["taxAmount"],
+                "shippingPrice": r["shippingPrice"],
+                "createdAt": r["createdAt"].isoformat() if hasattr(r["createdAt"], "isoformat") else r["createdAt"],
+                "quantity": r["quantity"],
+                "customer": {"name": r["customerName"], "company": r["customerCompany"], "email": r["customerEmail"]} if r["customerName"] else None,
+                "order": {"id": r["orderIdJoined"], "orderNumber": r["orderNumber"]} if r["orderIdJoined"] else None,
+                "project": {"id": r["projectIdJoined"], "name": r["projectName"], "status": r["projectStatus"]} if r["projectIdJoined"] else None,
+                "material": {"name": r["materialName"]} if r["materialName"] else None,
+            })
+
+        count_rows = await db.query_raw(
+            f'SELECT count(*) as c FROM "quote_line_items" q {where_sql}',
+            *params[:-2],
+        )
+        total = count_rows[0]["c"]
 
         return {"quotes": result, "total": total}
 
@@ -368,7 +438,34 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
         update_data = body.model_dump(exclude_unset=True)
         if not update_data:
             return await get_quote_line_item(item_id)
-            
+
+        touches_price = bool(_PRICE_AFFECTING_FIELDS & update_data.keys())
+        if touches_price:
+            current = await db.quotelineitem.find_unique(where={"id": item_id})
+            if not current:
+                raise HTTPException(status_code=404, detail="Item not found")
+            if current.status == "accepted":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "This quote has already been accepted and converted to an order -- "
+                        "price fields are locked. Edit the order directly if it needs correcting."
+                    ),
+                )
+            if current.status == "sent" and "status" not in update_data:
+                # The customer has already been emailed this quote at its
+                # current price. Revising a price-affecting field now must
+                # not leave it silently acceptable at a number they never
+                # saw -- revert to draft so /status's `item.status != "sent"`
+                # check (see update_quote_status below) blocks any pending
+                # accept until staff explicitly re-sends the revised quote.
+                update_data["status"] = "draft"
+                logger.warning(
+                    f"Quote line {item_id}: price-affecting fields edited after being "
+                    f"sent to the customer -- reverted to draft, requires re-send. "
+                    f"Fields changed: {sorted(_PRICE_AFFECTING_FIELDS & update_data.keys())}"
+                )
+
         import typing
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}
@@ -396,6 +493,8 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
             },
         )
         return _serialize_line_item(updated)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -554,12 +653,20 @@ async def update_quote_status(
             if allow_override and user_role not in ("internal", "admin"):
                 raise HTTPException(status_code=403, detail="Only internal staff can override DFM checks.")
 
+            # Accepting a quote has no separate "how will you pay" step the
+            # way cart checkout does -- route it straight through Razorpay
+            # (the only real payment path this app has) rather than the
+            # "confirmed" default, so the order lands in pending_payment
+            # and the customer-facing quote page can offer a real Pay
+            # button instead of a dead "our team will contact you" message.
             await create_order_from_quote_lines(
                 [item_id],
                 project_id=item.projectId,
                 user_id=user_id,
                 allow_dfm_override=allow_override,
                 dfm_override_reason=payload.overrideReason,
+                payment_method="card",
+                initial_status="pending_payment",
             )
             await db.quotelineitem.update(
                 where={"id": item_id},
@@ -630,6 +737,7 @@ def _serialize_line_item(item, for_customer: bool = False):
         d["order"] = {
             "id": item.order.id,
             "orderNumber": item.order.orderNumber,
+            "status": item.order.status,
         }
     if getattr(item, "project", None):
         d["project"] = {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { registerAdminUser } from '@/lib/api';
+import { registerAdminUser, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Mail, Lock, ArrowRight, Loader2, Phone, Shield, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -56,7 +56,7 @@ export default function AdminRegisterPage() {
     } catch (err: any) {
       toast({
         title: 'Registration Failed',
-        description: err.response?.data?.detail || 'An error occurred during registration.',
+        description: extractErrorMessage(err, 'An error occurred during registration.'),
         variant: 'destructive',
       });
     } finally {

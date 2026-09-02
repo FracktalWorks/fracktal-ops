@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import type { MachineMaterial } from '@/types/internal';
+import { extractErrorMessage } from '@/lib/api';
 
 export default function AdminMachineMaterials() {
   // Reads migrated to useReferenceData.ts (machineMaterials is the
@@ -66,7 +67,7 @@ export default function AdminMachineMaterials() {
       invalidateMachineMaterials();
       setIsModalOpen(false);
     } catch (err: any) {
-      alert("Failed to save mapping: " + (err?.response?.data?.detail || err.message));
+      alert("Failed to save mapping: " + extractErrorMessage(err));
     }
   };
 

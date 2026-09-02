@@ -1,0 +1,98 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { loadStlSafely } from '../safeStlLoad';
+
+function makeCorruptedBinaryStl(triangleCount: number, actualByteLength: number): ArrayBuffer {
+  const buf = new ArrayBuffer(actualByteLength);
+  const view = new DataView(buf);
+  // Bytes 0-79 are an arbitrary 80-byte header (left as zeros here).
+  // Bytes 80-83 are the (possibly garbage) triangle count, little-endian.
+  view.setUint32(80, triangleCount, true);
+  return buf;
+}
+
+describe('loadStlSafely', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('rejects a corrupted binary STL (garbage triangle count) before ever calling the parser', async () => {
+    // Reproduces the exact live crash: header claims 4,144,437,826
+    // triangles (garbage), but the actual file is a normal small size —
+    // STLLoader's real parser would try to allocate a
+    // Float32Array(4_144_437_826 * 9) and throw
+    // "RangeError: Invalid typed array length: 37299940434".
+    const garbageTriangleCount = 4_144_437_826;
+    const buffer = makeCorruptedBinaryStl(garbageTriangleCount, 1024);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: () => Promise.resolve(buffer),
+    }));
+
+    const onLoad = vi.fn();
+    const onError = vi.fn();
+
+    await loadStlSafely('https://example.com/corrupted.stl', onLoad, onError);
+
+    expect(onLoad).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    const err = onError.mock.calls[0][0] as Error;
+    expect(err.message).toMatch(/Corrupted STL/i);
+    expect(err.message).toMatch(/4144437826/);
+  });
+
+  it('rejects a file too small to contain a valid STL header', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(10)),
+    }));
+
+    const onLoad = vi.fn();
+    const onError = vi.fn();
+
+    await loadStlSafely('https://example.com/tiny.stl', onLoad, onError);
+
+    expect(onLoad).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0][0] as Error).message).toMatch(/too small/i);
+  });
+
+  it('parses a genuinely valid binary STL successfully', async () => {
+    // One real triangle: 84-byte header/count + 50 bytes of triangle data.
+    const triangleCount = 1;
+    const byteLength = 84 + triangleCount * 50;
+    const buffer = makeCorruptedBinaryStl(triangleCount, byteLength);
+    const view = new DataView(buffer);
+    // Normal (12 bytes) + 3 vertices (36 bytes) -- leave as zeros, a
+    // degenerate triangle, but structurally valid so STLLoader.parse()
+    // doesn't reject it; this test only cares that validation passes
+    // and the real parser gets invoked.
+    void view;
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: () => Promise.resolve(buffer),
+    }));
+
+    const onLoad = vi.fn();
+    const onError = vi.fn();
+
+    await loadStlSafely('https://example.com/valid.stl', onLoad, onError);
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(onLoad).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces a fetch failure via onError instead of throwing', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }));
+
+    const onLoad = vi.fn();
+    const onError = vi.fn();
+
+    await loadStlSafely('https://example.com/missing.stl', onLoad, onError);
+
+    expect(onLoad).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0][0] as Error).message).toMatch(/404/);
+  });
+});

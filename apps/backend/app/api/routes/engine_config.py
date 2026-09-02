@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
+from app.services import reference_cache
 from app.services.pricing_engine import calculate_price
 from prisma.enums import ProcessFamily
 from prisma.types import (
@@ -419,6 +420,7 @@ async def create_machine_material(body: MachineMaterialCreate, current_user: dic
     data = body.model_dump(exclude_none=True)
     created = await db.machinematerial.create(data=cast(Any, data), include={"machine": True, "material": True})
     engine_config.invalidate()
+    reference_cache.invalidate("machine_materials")
     await _write_audit(current_user.get("id"), "create", [
         {"scope": "MachineMaterial", "key": f"{body.machineId}.{body.materialId}", "oldValue": None, "newValue": body.costPerHourOverride},
     ])
@@ -436,6 +438,7 @@ async def update_machine_material(id: str, body: MachineMaterialUpdate, current_
     if not updated:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found during update")
     engine_config.invalidate()
+    reference_cache.invalidate("machine_materials")
     await _write_audit(current_user.get("id"), "update", [
         {"scope": "MachineMaterial", "key": f"{row.machineId}.{row.materialId}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
         for field, new_value in data.items()
@@ -449,6 +452,7 @@ async def delete_machine_material(id: str, current_user: dict = Depends(require_
         raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
     await db.machinematerial.delete(where={"id": id})
     engine_config.invalidate()
+    reference_cache.invalidate("machine_materials")
     await _write_audit(current_user.get("id"), "delete", [
         {"scope": "MachineMaterial", "key": f"{row.machineId}.{row.materialId}", "oldValue": row.costPerHourOverride, "newValue": None},
     ])
@@ -506,6 +510,7 @@ async def create_parameter_set(body: ParameterSetCreate, current_user: dict = De
         )
     created = await db.parameterset.create(data=cast(Any, body.model_dump()), include={"process": True})
     engine_config.invalidate()
+    reference_cache.invalidate("parameter_sets")
     await _write_audit(current_user.get("id"), "create", [
         {"scope": "ParameterSet", "key": f"{process.name}.{body.label}", "oldValue": None, "newValue": {"layerHeightMm": body.layerHeightMm, "multiplier": body.multiplier}},
     ])
@@ -530,6 +535,7 @@ async def update_parameter_set(param_set_id: str, body: ParameterSetUpdate, curr
     if not updated:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found during update")
     engine_config.invalidate()
+    reference_cache.invalidate("parameter_sets")
     process_name = row.process.name if row.process else row.processId
     await _write_audit(current_user.get("id"), "update", [
         {"scope": "ParameterSet", "key": f"{process_name}.{row.label}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
@@ -545,6 +551,7 @@ async def delete_parameter_set(param_set_id: str, current_user: dict = Depends(r
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found")
     await db.parameterset.delete(where={"id": param_set_id})
     engine_config.invalidate()
+    reference_cache.invalidate("parameter_sets")
     process_name = row.process.name if row.process else row.processId
     await _write_audit(current_user.get("id"), "delete", [
         {"scope": "ParameterSet", "key": f"{process_name}.{row.label}", "oldValue": {"layerHeightMm": row.layerHeightMm, "multiplier": row.multiplier}, "newValue": None},

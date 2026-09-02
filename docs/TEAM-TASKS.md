@@ -18,77 +18,106 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
-## ✅ FIXED, 2026-08-27 — every anonymous customer session was 401ing on reference data
+## 🔴 PROD END-TO-END TESTING — Naveen, Reeban & Aniket, due 2026-09-04
 
-Found while reviewing `docs/BACKEND-CACHING-ARCHITECTURE.md`'s audit,
-confirmed live via direct unauthenticated `curl`: `api.ts`'s
-`fetchMaterialsApi`/`fetchMachinesApi`/`fetchProcessesApi` all called the
-staff-gated `/admin/...` routes, not the genuinely public ones —
-`/api/admin/materials/` returned 401 with no auth, `/api/materials/`
-(the real public route, already built, just never wired to) returned
-200. `machines.py`/`processes.py` have no public route at all
-(deliberate — would otherwise leak `costPerHour`). Since
-`useAllReferenceData()`'s `isError` is the OR of all five reference
-queries, every anonymous customer session had `isError: true`
-permanently, which — combined with this session's earlier
-`CustomerHomePage.tsx`/`CheckoutPage.tsx` migration to
-`useAllReferenceData()` — meant `configsLoaded` likely never became
-`true` for a real customer visiting the site. **Fixed**: `fetchMaterialsApi`
-now calls the real `/materials/` route; `useMachinesQuery`/
-`useProcessesQuery` are now `enabled: isStaff` (neither is actually
-customer-facing — machine selection is server-side-only, `processes` is
-an unused prop in `InlinePartCard.tsx`). Verified live and via
-`tsc -b`/45 frontend tests. Commit `53ce81d7`.
+**Buffer-deadline push, assigned 2026-09-02.** Consolidates the four
+functional-testing checklists into one joint push against the **real
+deployed stack**, not localhost, split by each person's natural ownership
+area rather than the old single-driver model. **Deliberately not
+Sandhanam** — his existing backlog (see his section below) stays as-is,
+nothing new added there. Every "done" line below still needs Pavan's
+written acceptance checklist (see his section — due 2026-09-02,
+deliberately earlier than this deadline so it exists before testing starts).
 
-**Open question, not yet answered**: how long was this broken, and did
-it predate this session? The old `adminStore.fetchConfigurations()` path
-(replaced earlier this session) called the exact same wrong `/admin/...`
-endpoints, so this looks pre-existing, not something introduced today —
-but nobody has confirmed exactly when, or whether it explains any of the
-"why didn't a customer complain about an empty material list" gap in
-past QA passes. Worth a deliberate look, not urgent to resolve today.
+### Naveen — due 2026-09-04
+- [ ] **Customer journey, end to end**: upload → DFM analysis → material/
+  infill/precision selection → price calculation → orientation apply/reset
+  → DFM gate (both the pass path and the hard-block path) → checkout
+  (guest AND logged-in) → order confirmation → order history/tracking.
+  **Cross-device/mobile viewport required.** Fold in the two-tab
+  session-hijack re-test (fixed `725bc36`, never re-verified live — see
+  the 2026-08-17/18 incidents section below). Your original ownership
+  area — same scope as before, just no longer coordinating the other
+  three checklists solo.
+
+### Reeban — due 2026-09-04
+- [ ] **Slicer/DFM correctness spot-check** against the deployed
+  `slicer-service`/`dfm` URLs — mostly already covered by the 2026-08-18
+  QA sweep (68/~128 combos under 1.1% divergence); PETG is the one
+  genuinely untested gap left, needs real Fracktory hardware if available
+  in this window, otherwise flag as still-blocked rather than skip
+  silently.
+
+### Aniket — due 2026-09-04
+- [ ] **Internal portal, end to end** against the deployed staff
+  dashboard (re-run of the localhost pass, confirm nothing broke crossing
+  a real network boundary): quote builder overrides, quote lifecycle
+  status transitions, order list/detail views, DFM fail-filter routing.
+- [ ] **Admin console, end to end** against the deployed backend +
+  Supabase: materials/machines/processes CRUD, Pricing Engine tabs,
+  confirm an engine-config edit is reflected in the very next real quote,
+  `MachineMaterial` CRUD.
+
+**Explicitly blocked, not on any of you to unblock**: payment/checkout
+edge-case testing needs real Razorpay keys landing first (Pavan's item,
+due 2026-09-02) — nothing to test there until that lands. All three: log
+every finding directly in this doc (new dated entries, same pattern as
+the rest of it) rather than a side channel, so nothing gets lost before
+the deadline.
 
 ---
 
-## ✅ DECIDED, 2026-08-26 — `slicer-service` + `dfm` move to GCP Cloud Run
+## 🟡 IN PROGRESS, 2026-09-01 — `backend` migration from Render to Cloud Run
 
-Was an open decision (Render Standard $50-75/mo vs. GCP Cloud Run) —
-**finalized 2026-08-26: Cloud Run.** Full comparison in
-`docs/RENDER-VS-GCP-COMPARISON.md`. `frontend` (Cloudflare Pages) and
-`backend` (Render) are explicitly staying where they are — neither has
-crash history, no reason to add migration risk to either.
+Founder asked to migrate `backend` (previously explicitly staying on
+Render per the 2026-08-26 decision, since it had no crash history —
+`slicer-service`/`dfm` were the ones that OOM'd) alongside a look at
+whether Supabase's free tier is actually a constraint.
 
-**Why**: `slicer-service` and `dfm` both genuinely OOM-crashed on
-Render's free 512MB tier on 2026-08-19. Cloud Run's free tier plausibly
-covers current test-mode traffic at ~$0/mo vs. Render Standard's $50/mo
-flat, and its configurable per-instance memory (vs. Render's fixed 2GB)
-directly targets the actual crash mechanism, not just a bigger version
-of the same ceiling. Client-side rendering was researched and rejected
-as an alternative first (`docs/CLIENT-SIDE-RENDERING-RESEARCH.md` —
-pricing must stay server-authoritative; separately, decimating geometry
-to go faster distorts DFM's real checks regardless of where it runs, see
-`docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`'s 2026-08-25 correction) — the
-fix was always going to be server capacity, and Cloud Run is the cheaper
-way to get it.
+**Deployed and independently verified, NOT yet cut over to real
+traffic**: `https://backend-317797157742.asia-south1.run.app` (project
+`calm-segment-184114`, region `asia-south1`, same as `slicer-service`/
+`dfm`). Revision `backend-00001-hc6`. All 9 of Render's actual env vars
+carried over verbatim (pulled directly from the Render API, not
+guessed). `--max-instances=1` set deliberately — the backend has
+real in-memory state that's explicitly single-instance-only (login
+rate limiter, slicer circuit breaker, `reference_cache.py`/`config.py`
+caches); scaling this past 1 instance without addressing that first
+would silently break all of them. `--min-instances` left at 0 (cost-
+neutral, same cold-start behavior as Render today) — raising it removes
+the cold start but has a real ongoing cost, not applied without
+sign-off. Verified live: root path confirms real DB connectivity
+(`"successfully connected with database"`), `/api/materials/` returns
+real data (7.2KB, 0.5s).
 
-**Migration work — runbook written, execution in progress as of
-2026-08-26.** Full step-by-step in `docs/GCP-CLOUD-RUN-DEPLOY.md`
-(mirrors `docs/RENDER-DEPLOY.md`'s structure). Done so far: project
-(`calm-segment-184114`, `fracktal-works`), billing account created
-("Fracktal-Ops billing", ICICI standing instruction registered, ₹75,000
-cap), region decided (`asia-south1`/Mumbai), Cloud Run/Artifact
-Registry/Cloud Build APIs enabled. **Billing was then deliberately
-unlinked from the project again pending Finance sign-off** — confirm
-it's relinked (`gcloud billing projects describe calm-segment-184114`)
-before the Artifact Registry repo / actual deploy steps run. Remaining:
-create the Artifact Registry repo, build+push both images, deploy both
-Cloud Run services, wire `SLICER_SERVICE_URL`/`DFM_SERVICE_URL` on
-`backend` to the new URLs, smoke-test, then decommission the Render
-services once verified. Razorpay test-mode key signup and Mailtrap SMTP
-signup remain separate, founder-access-gated items — **Pavan is handling
-those two directly**, not part of this migration.
+**Remaining cutover steps — all touch live production, none done yet:**
+- [ ] Update frontend's `VITE_BACKEND_URL`/`VITE_API_URL` to the new
+  Cloud Run URL, redeploy Cloudflare Pages
+- [ ] Confirm `CORS_ALLOWED_ORIGINS` still covers the real frontend
+  origin post-cutover (should be a no-op, same value carried over)
+- [ ] **Update the Razorpay webhook URL** once real Razorpay keys exist
+  (see Pavan's section below) — easy to miss, breaks payment
+  confirmation silently if forgotten
+- [ ] Suspend (not delete) the old Render backend once the new one's
+  confirmed live — same rollback-safe pattern as the `slicer-service`/
+  `dfm` migration
 
-- [ ] **New, 2026-08-27 — read `docs/COMPUTE-SCALING-ARCHITECTURE.md`
+**Supabase usage check, same pass**: no Supabase Management API token
+or CLI auth available in this environment (only the app's own anon/
+service key, which can't query plan/billing info) — so this is a direct
+Postgres proxy check, not an official dashboard pull. Real numbers:
+**14MB total database size**, 13 of 60 max connections in use, largest
+table (`quote_line_items`) under 1MB. Free tier caps out around 500MB —
+roughly 3% used. **No technical case for migrating off Supabase right
+now** — also worth knowing Supabase is the file-storage backend too
+(every STL upload goes to a Supabase storage bucket), so leaving it
+means a second, separate storage migration, not just a DB swap.
+
+---
+
+## 🟡 GCP Cloud Run — open scaling follow-ups (decision + migration done, see `docs/PROGRESS.md`'s 2026-08-26 entry)
+
+- [ ] **2026-08-27 — read `docs/COMPUTE-SCALING-ARCHITECTURE.md`
   before scaling either Cloud Run service up.** Founder asked what it
   takes to handle 50-100 concurrent users bulk-uploading mid-to-large
   STLs. Audit found the real bottleneck is `apps/backend` itself, not
@@ -136,44 +165,136 @@ child process, not the Python/uvicorn parent loading the mesh — a large
 mesh can OOM the container inside Python before CuraEngine ever runs.
 Narrower, cheaper fix than the full ceiling — worth doing regardless.
 
+- [ ] **Cloud Run `--min-instances=1`** on `slicer-service`/`dfm` — would
+  remove the remaining 5.7s/9.5s cold start, but has real idle-billing
+  cost. Not yet applied — Pavan's call. (`--concurrency` tuning for both
+  services was already applied 2026-09-01, see `docs/PROGRESS.md`.)
+- [ ] **Not yet done, flagged not built** (as of 2026-08-28, re-check
+  against the 2026-09-01 concurrency fix before treating as still
+  accurate): `docs/COMPUTE-SCALING-ARCHITECTURE.md`'s two safe, no-new-cost
+  Cloud Run tuning items — `--concurrency=2` for `slicer-service`/
+  `--concurrency=4` for `dfm` (down from the live default of 80) and
+  `--min-instances=1` on both to remove cold-start tax. Render backend
+  tier upgrade and the async-ingestion/queue redesign remain explicitly
+  gated on Pavan's budget sign-off, not silently built.
+
 ---
 
-## ✅ Open PR backlog cleared, 2026-08-26
+## 🟡 Small open items surfaced during recent fix passes
 
-All 6 PRs open as of this session (#141, #142, #144, #146→closed
-separately below, #147, #148, #149) are now resolved — 5 merged, 1
-closed without merging:
+*(Each of these came up as a residual "still open" thread while fixing
+something else — full context for each is in the matching dated entry in
+`docs/PROGRESS.md`.)*
 
-- **#144** (Aniket), **#147/#148/#149** (Naveen) — reviewed and merged
-  as-is after verification.
-- **#141** (Naveen, React Query wiring) and **#142** (Aniket, invoice
-  PDF + hardening) — both had drifted too far from `main` for a clean
-  merge (two full agent-crew waves had rewritten large parts of what
-  they touched), so each was reviewed file-by-file, the still-needed
-  parts reapplied fresh, and the PRs closed with credit. #141 turned out
-  to still need the customer-side React Query migration (see Naveen's
-  section above). #142 turned out to be almost entirely redundant/would
-  have reverted #147-#149, but had two real, non-redundant pieces: a
-  live bug where staff logging in via the customer `/login` page had
-  their session written to the wrong auth store, and a 3D-model-preview
-  feature (now on `InternalOrderDetail`/`InternalProjectDetail`/
-  `InternalJobCard`) that wasn't tracked anywhere in this doc before
-  because it was never scoped as a ticket — just a genuinely useful
-  addition found while reviewing.
-- **#139** (Sandhanam, dynamic DFM cavity thresholds) — closed without
-  merging. Its core feature conflicts with a deliberate decision
-  (`clearanceLimit` was removed as dead code two days after this PR
-  opened, since the DFM engine's real `/analyze` never read it), its
-  `machine_materials.py` addition was already shipped differently, and
-  it's the branch tied to the 2026-08-24 incident's byte-identical
-  migration file — that question is still open with Sandhanam,
-  independent of the PR's fate (see the incident section further down).
-- **#146** (Reeban) — separately still open, waiting on his reply to a
-  flagged conflict-marker/memory-limit-validation comment; not part of
-  this cleanup.
+- [ ] **2026-08-27** — how long was the anonymous-customer-401 bug (fixed
+  same day, see `docs/PROGRESS.md`) actually live, and did it predate
+  this session? The old `adminStore.fetchConfigurations()` path (replaced
+  earlier that session) called the exact same wrong `/admin/...`
+  endpoints, so it looks pre-existing, not introduced that day — but
+  nobody has confirmed exactly when, or whether it explains any of the
+  "why didn't a customer complain about an empty material list" gap in
+  past QA passes. Worth a deliberate look, not urgent.
+- [ ] **2026-08-28 — `Get Help` guest contact info, genuine product
+  decision.** Fixed for authenticated customers (they now get their
+  email attached automatically), but a true anonymous guest still has no
+  contact info anywhere in client state to send — block Get Help until
+  they enter one, let it through with a caveat, or add a small inline
+  email field right in that flow. Needs Pavan's call on how much friction
+  belongs at that moment.
+- [ ] **2026-08-28 — real schema gap, needs a migration.** Opening a
+  `?projectId=X` quote always re-runs a fresh slice+DFM analysis, unlike
+  the `?orderId=X` path (fixed 2026-08-19) which correctly reuses the
+  customer's stored slice. Root cause: `ProjectItem` has no
+  `slicerJson`/`configJson`/`dfmAnalysisJson` snapshot fields the way
+  `QuoteLineItem` does — there's genuinely nothing richer to fall back
+  to today. Real, scoped ticket: extend `ProjectItem` to match, populate
+  it when a Get Help project is created, give the project-loading path
+  the same `hasRealSlice` short-circuit the order path already has.
+  **Same gap, restated 2026-08-29**: the internal quote builder wastes
+  compute and can silently diverge from what the customer saw — opening a
+  `?projectId=X` quote unconditionally re-slices + re-runs DFM for every
+  part (`InternalQuoteBuilder.tsx:339`) instead of reusing the customer's
+  already-computed estimate, for the same root-cause reason. Real cost is
+  mostly latency (5-16s/part on cold Cloud Run) but the real risk is a
+  re-slice matching a different material/producing a different number
+  than what the customer's own estimate showed, with nothing surfacing
+  the mismatch.
+- [ ] **2026-08-28 — flagged, not actionable from this repo alone.**
+  `apps/dfm` returned a 413 on a real upload that didn't look like its
+  own clean JSON error response — likely something in front of it (a
+  platform/proxy body-size cap) intercepting before FastAPI's handler
+  runs. Revisit if/when `backend` ever also moves off Render.
+- [ ] **2026-08-28 — cosmetic only.** The `"PLA "`/`"ABS "` material rows
+  still have a trailing space in the DB (shows in admin dropdowns) —
+  `resolve_by_id_or_label`'s `.strip()` fix (2026-08-28) means matching
+  works regardless now, but worth a quick admin-panel rename when
+  convenient.
+- [ ] **2026-08-29 — Email OTP signup verification — requested, but
+  blocked on a prerequisite.** Confirmed via Render's actual production
+  env vars: no SMTP is configured anywhere. Every "send quote"/"send to
+  production" email today silently no-ops to a log line, not an inbox.
+  Real SMTP (Mailtrap or a real provider) needs to land before OTP can do
+  anything at all. (Ties to Pavan's Mailtrap signup item below.)
+- [ ] **2026-08-29 — User/Customer identity model, earlier framing of the
+  same question tracked in the OPEN DECISION section below.** Every
+  signup creates only a `User` row (role defaults `"customer"`); a
+  `Customer` row is created only at checkout, matched to nothing but a
+  raw email string — no FK exists between them (deliberately removed
+  2026-08-18). Most signups never buy, so `users` naturally dwarfs
+  `customers`; worse, 6 separate places across `auth.py`/`customer.py`/
+  `quotes.py` decide "is this the same person" via an inconsistent,
+  unnormalized email-string comparison — the exact bug class
+  (whitespace/case) already hit once on the PLA material bug. Three
+  options, all needing a product call: re-add a nullable `Customer.userId`
+  FK populated at checkout, collapse the two models into one, or add a
+  normalized identity-resolution layer.
+- [ ] **2026-09-01 — `SENTRY_DSN` is not set on the Render backend.**
+  Sentry integration code exists (agent-crew wave 2) but is fully inactive
+  in production; the only way to see a real backend error today is
+  manually reading raw logs after the fact. Needs a real DSN (existing
+  Sentry project, or a quick free-tier signup) — Pavan's call.
+- [ ] **2026-09-01 — `support_burn` is hardcoded to `0`** in
+  `InlinePartCard.tsx:856` — the DFM signal that's supposed to tell
+  `dfm_policy.py`'s pricing gate "this part structurally needs support
+  material" is a stubbed placeholder, not a real measurement (already
+  known/documented, see the 2026-08-08 DFM-policy-wiring entry in
+  `docs/PROGRESS.md`). Concretely: a customer can disable the Support
+  Structures checkbox on a part with genuine unsupported overhangs today
+  and nothing warns or blocks them. Real fix needs wiring a genuine
+  overhang measurement through from the DFM report — scoped, not
+  started.
 
-Full evidence for each in the PR comments themselves (GitHub), not
-duplicated here.
+---
+
+## 🔴 OPEN DECISION, 2026-09-01 — Customer/User identity model
+
+Founder noticed customer signups all landing in the `users` table and
+asked why two tables exist at all. Traced via git archaeology, not
+guesswork: the schema didn't start as today's disconnected pair — it
+started as **three** models (`Customer` guest/billing, `User` customer
+logins, `InternalUser` staff logins, added `0a2ae115` Jun 22), properly
+linked (`Customer.userId → User.id`, a real 1:1 unique FK). `InternalUser`
+was folded into `User` via a new `role` column on `fefea5dd` (Jul 1,
+filed under an unrelated "fix:pricing config" commit message — no
+indication this identity-model change was a deliberate call). The
+`Customer.userId` FK itself was then dropped entirely on 2026-08-18
+("never populated by any live write path," confirmed 0/9 rows had it
+set at the time) rather than fixed.
+
+**Recommendation on the table, not yet approved**: restore the FK
+(`Customer.userId`, nullable, unique) rather than re-split `User` back
+into three tables — re-splitting touches `auth.py`'s JWT claims, every
+`require_role` check across ~15 route files, and all three frontend auth
+stores, for what's fundamentally a data-linkage gap, not an
+auth-architecture one. Plan: additive schema migration → a **dry-run,
+read-only backfill report** (surfacing ambiguous/duplicate email matches
+for a human decision, never auto-resolving them) → real backfill only
+after review → `customer.py`'s checkout sets `userId` going forward →
+`quotes.py`/`customer.py`'s ownership checks try `userId` first, keep
+email-match only as the guest fallback. Fully reversible (nullable/
+additive column). **Waiting on Pavan's go-ahead** on this approach
+specifically, and on whether the dry-run report should land before or
+after the schema migration itself.
 
 ---
 
@@ -187,68 +308,41 @@ that section below for full detail on what landed.)*
 
 ### Pavan
 
+*(Every item below is now dated — buffer-deadline push, assigned
+2026-09-02, nothing past 2026-09-04. Quick/founder-access-only items
+front-loaded to today so they don't block anyone else's deadline.)*
+
 **Direct execution (founder-access-gated, not delegated):**
-- [ ] Decide + execute the Render tier upgrade ($50 vs $75/mo, see above)
-- [ ] Razorpay test-mode API key signup (free, no KYC) — unblocks
-  Aniket's invoice/payment-exercise work
-- [ ] Mailtrap SMTP sandbox signup (free, no KYC) — unblocks real email
-  testing across the board
-- [ ] Rotate the Supabase `service_role` key (flagged compromised since
-  the original deploy plan) — Sandhanam can execute once you say go
-- [ ] Run `prisma db push --accept-data-loss` to actually drop the dead
-  `jobs`/`job_items`/`cart_items` tables and `order_items.jobItemId`
-  column — confirmed live-safe already (all three tables are 0 rows,
-  zero `order_items` reference a `jobItemId`), just needs DB write access
-- [ ] Apply the `@@index` migration wave 2 generated (missing indexes on
-  every grep-confirmed FK/lookup column) — the SQL is written and
-  reviewed, just needs `prisma migrate deploy` run by someone with real
-  DB credentials; bundle with the item above since both need the same
-  access
-- [ ] A local `apps/backend/.env` with real, live Supabase credentials
-  was found sitting on this machine during wave 2 (contrary to what
-  `CLAUDE.md` assumed) — confirmed it was never committed to git
-  (properly `.gitignore`d), so no leak, but worth knowing it exists and
-  deciding whether that's intentional/expected
 
-**Product/business decisions needed** (each blocks a piece of engineering
-work until decided):
-- [ ] Real pricing numbers (materials/machines/process params/datasheets)
-  — blocks Sandhanam's D2/P4-7 tuning and Reeban's material-coverage
-  follow-through
-- [ ] Ship-or-defer call on the Tier-1 estimator service (P2-1/2/3) —
-  largest unstarted chunk of engineering in the codebase, worth a
-  deliberate call given "final stage, close fast"
-- [ ] Material coverage: which of Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/
-  `cf-petg`/`peek`/`plapluss`/`ultem9085` to actually support, and
-  whether `fracktal_aquatek-bvoh`/`fracktal_cpe` (non-upstream) stay
-- [ ] "CPE" material has zero real physics data anywhere — source it or
-  retire the row
-- [ ] 67.2MB upload cap — is the current 50MB ceiling right for a
-  manufacturing quoting tool, given ground-truth testing showed a
-  legitimate customer file can hit it
-- [ ] Disconnected quote lines: is "every `/pricing/calculate` call
-  creates a new `QuoteLineItem`, never edits in place" a bug worth
-  fixing or acceptable as-is
-- [ ] Send-to-production email handoff — who receives it, what details,
-  is it even email vs. a shared drive/queue system (bundle this
-  conversation with notifications work, P1-5)
-- [ ] Quote/order lifecycle Phase 2 sign-off — payment-confirmation gate
-  before production handoff, and the "send to factory for manual price
-  confirmation" escalation path, both need your product call before
-  anyone builds them
-- [ ] Write down what "done" means for the product functional testing
-  pass — a short acceptance checklist so the four portal checklists have
-  a real finish line
-- [ ] CI branch-protection: current GitHub plan 403s on requiring green
-  CI before merge — needs a plan-upgrade-or-not decision
-- [ ] Confirm the Supabase `service_role` rotation above actually
-  happened before/during the original deploy — no record confirms it did
+| Task | Due |
+|---|---|
+| **Razorpay keys — confirmed missing from the live backend entirely.** Checked Render's actual env vars directly: `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/`RAZORPAY_WEBHOOK_SECRET` are not set. `payments.py` correctly 503s without them — **every real payment-intent request in production has been failing**, including the "pay for an accepted quote" flow shipped 2026-08-29. Blocks Aniket's invoice/payment work and the entire payment/checkout-edge-cases testing checklist. | **2026-09-02 (today)** |
+| Decide + execute the Render tier upgrade ($50 vs $75/mo) | 2026-09-02 |
+| Mailtrap SMTP sandbox signup (free, no KYC) — unblocks real email testing + the Email OTP item | 2026-09-02 |
+| Write down what "done" means for the product functional testing pass — Reeban/Aniket's e2e push above needs this to exist before they can call anything finished | **2026-09-02 (blocks their 09-04 deadline)** |
+| Rotate the Supabase `service_role` key (go-ahead only — Sandhanam executes) | 2026-09-03 |
+| `SENTRY_DSN` for the Render/Cloud Run backend — existing Sentry project, or a quick free-tier signup | 2026-09-03 |
+| Confirm the Supabase `service_role` rotation was already done once before — no record confirms it | 2026-09-03 |
+| Decide whether the local `apps/backend/.env` with real Supabase credentials found on this machine (never committed, properly `.gitignore`d) is intentional/expected | 2026-09-03 |
 
-**Post-deployment bug bash** (once triggered):
-- [ ] A real Razorpay test-mode payment end to end (card + UPI) through
-  the deployed checkout
-- [ ] Admin console CRUD against the real deployed backend + Supabase
-- [ ] Tie-breaker for any bug-bash finding severe enough to pause testing
+**Product/business decisions** (each blocks a piece of engineering work until decided):
+
+| Task | Due |
+|---|---|
+| 67.2MB upload cap — is 50MB right, given ground-truth testing showed a legitimate file can hit it | 2026-09-03 |
+| Disconnected quote lines: is "every `/pricing/calculate` call creates a new `QuoteLineItem`" a bug worth fixing or acceptable as-is | 2026-09-03 |
+| CI branch-protection plan upgrade decision | 2026-09-03 |
+| Real pricing numbers (materials/machines/process params/datasheets) — blocks Sandhanam's tuning and Reeban's material-coverage work | 2026-09-04 |
+| Ship-or-defer call on the Tier-1 estimator service — largest unstarted chunk of the codebase | 2026-09-04 |
+| Material coverage: which of Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`peek`/`plapluss`/`ultem9085` to support, and whether `fracktal_aquatek-bvoh`/`fracktal_cpe` stay | 2026-09-04 |
+| "CPE" material has zero real physics data — source it or retire the row | 2026-09-04 |
+| Send-to-production email handoff — who receives it, what details, email vs. shared drive/queue | 2026-09-04 |
+| Quote/order lifecycle Phase 2 sign-off — payment-confirmation gate before production handoff, "send to factory for manual price confirmation" escalation path | 2026-09-04 |
+
+**Post-deployment bug bash** (sequenced after the Razorpay keys land above):
+- [ ] A real Razorpay test-mode payment end to end (card + UPI) through the deployed checkout — 2026-09-04
+- [ ] Admin console CRUD against the real deployed backend + Supabase — 2026-09-04 (or fold into Aniket's admin-console e2e pass above)
+- [ ] Tie-breaker for any bug-bash finding severe enough to pause testing — as-needed, no fixed date
 
 ---
 
@@ -263,20 +357,11 @@ resolver, and both the DFM-double-call and `get_current_user`
 investigations (both correctly closed as "no change needed," with a real
 reason each). Full detail in `PROGRESS.md`. What's left:
 
-- [ ] **GCP Cloud Run migration for `slicer-service` + `dfm` — runbook
-  written, project/billing/region set up, execution in progress as of
-  2026-08-26.** Full detail: `docs/GCP-CLOUD-RUN-DEPLOY.md`. Project
-  (`fracktal-works`) and region (`asia-south1`) are decided; billing is
-  currently unlinked pending Finance sign-off — relink it, then work
-  through the runbook's §2 onward (Artifact Registry repo, build+push,
-  deploy, wire `backend`'s env vars, smoke-test, decommission Render
-  once verified). This is still the highest-priority infra item.
 - [ ] Basic uptime/health check wired into a **scheduled** run (Sentry
   now catches errors when they happen, but nothing proactively pings the
   4 services — `scripts/smoke.py` still only runs on-demand)
 - [ ] Rotate the Supabase `service_role` key (execution — needs Pavan's
-  go-ahead first, see his section above) — also apply the new `@@index`
-  migration while you have DB access, see his section
+  go-ahead first, see his section above)
 - [ ] Confirm the `DFM-Engine` submodule deploy story bumps the pin
   deliberately going forward (the pin itself was just bumped to `30413a8`
   as part of wave 2 landing, see `PROGRESS.md`)
@@ -307,7 +392,6 @@ reason each). Full detail in `PROGRESS.md`. What's left:
   webhook fires, SMTP sends (once Mailtrap creds land), plus the
   latency-test item above — own triaging anything infra-shaped others
   find
-- [ ] Admin console functional testing checklist
 - [ ] Check in with the `backend` branch's author on whether its
   `pricing_configurations` table is still relevant (~10-min conversation)
 - [ ] Tune process parameters with real shop numbers — blocked on
@@ -319,12 +403,6 @@ reason each). Full detail in `PROGRESS.md`. What's left:
 - [ ] **Watch-and-raise, not a today-task**: comparing DFM engine checks
   against real pricing/order outcomes, once there's enough real order
   volume to trust the comparison
-- [ ] **New, 2026-08-24 (full-stack complexity audit) — the login rate
-  limiter's dict keys are never cleaned up**, only each key's deque
-  contents self-trim — a slow, confirmed, unbounded memory leak keyed by
-  every unique (IP, email) pair a login attempt has ever seen. Low
-  urgency (small per-entry cost) but genuinely unbounded — add a periodic
-  sweep or cap.
 - [ ] **New, 2026-08-24 — the login rate limiter and the circuit breaker
   are both explicitly single-backend-instance-only** (both say so in
   their own code comments) — a real, self-documented gap the moment more
@@ -374,9 +452,14 @@ have to source, not more code:
 - [ ] PETG is the one genuinely untested material in the ground-truth
   slicer comparison — needs a real ground-truth run against actual
   Fracktory hardware, not something an agent can do
-- [ ] `apps/slicer-service`'s concurrency-limit guard — deliberately not
-  built yet, waits on the Render tier decision to know the real RAM
-  headroom to size it against
+- [ ] `apps/slicer-service`'s concurrency-limit guard — **stale premise
+  found 2026-09-01**: this was waiting on a Render tier decision, but
+  `slicer-service` moved to GCP Cloud Run entirely on 2026-08-27 (see
+  `PROGRESS.md`), so that blocker no longer applies. The guard itself is
+  now folded into the bigger async-ingestion + Cloud Tasks queue
+  proposal at the top of this doc — a queue's native per-queue
+  dispatch-rate cap doubles as this guard. Still proposal-stage, still
+  needs founder sign-off, just not blocked on Render anymore.
 - [ ] The `DFM_INTERNAL_KEY` exemption still skips the per-IP rate limit
   entirely for all real customer/internal traffic, with nothing else
   bounding concurrent expensive analyses from that trusted caller — not
@@ -396,60 +479,39 @@ have to source, not more code:
   called for is still genuinely unmitigated.** A legitimate sub-50MB STL
   is plausibly ~1M triangles and can plausibly exceed 512MB-2GB per
   request once DFM's derived structures populate — confirmed, not
-  theoretical. See the OPEN DECISION section at the top of this doc — a
-  triangle-count ceiling (reject/flag above N triangles, not silent
-  decimate-then-score — decimating before the real checks run distorts
-  the result the same way regardless of where it happens, see
-  `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`'s 2026-08-25 correction) or a
-  byte-bounded cache eviction on `analysis_cache.py` (currently bounded
-  by entry count, not bytes) is needed regardless of the Render tier
-  decision.
+  theoretical. See the GCP Cloud Run scaling follow-ups section at the
+  top of this doc — a triangle-count ceiling (reject/flag above N
+  triangles, not silent decimate-then-score — decimating before the real
+  checks run distorts the result the same way regardless of where it
+  happens, see `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`'s 2026-08-25
+  correction) or a byte-bounded cache eviction on `analysis_cache.py`
+  (currently bounded by entry count, not bytes) is needed regardless of
+  the Render tier decision.
 - [ ] **New, 2026-08-24 — `RLIMIT_AS` (slicer-service's 350MB memory cap)
   only protects the forked CuraEngine child**, not the Python/uvicorn
   parent process loading the mesh (`main.py`'s `load_mesh()`,
   `_rotate_stl`'s copy+transform+export) — a large mesh can OOM the
   container inside Python before CuraEngine ever runs. Narrower, cheaper
   fix than the triangle-count ceiling above — worth doing regardless.
-- [x] **Issue #140 — G-code/pricing mismatch vs. Fracktory-5.9 — closed
-  2026-08-27.** Re-verified all three findings against current code one
-  more time before closing (nothing had moved since the 2026-08-25 split
-  below, except the fix itself landing):
-  - [x] `<machine>` override blocks in material XML — **fixed and
-    shipped**, commit `e0cd1a4`. `load_material()`/`_parse_fdm_material()`
-    take an optional `printer_id`; `_apply_machine_override()` merges a
-    material's `<machine>` block (real example: `fracktal_cf-nylon_175`'s
-    Volterra-300-ALF override) on top of its generic baseline. 143/143
-    `apps/slicer-service` tests pass, including 3 new ones for this.
-  - [ ] Intent profiles (`_eng`/`_visual`/`_quick`) — **re-investigated,
-    corrected, moved to #151.** The files are already vendored in-repo
-    (`resources/base-configs/...`), so "blocked on data" was imprecise —
-    the real blocker is that those files' values use Cura relative-value
-    formulas (`=default_material_print_temperature + 10`, etc.) that only
-    Cura's own Python layer evaluates; this codebase calls `CuraEngine -s
-    key=value` directly with no formula evaluator, so naively merging
-    them would emit invalid settings, not a no-op. Needs a small formula
-    resolver plus a new `intent` parameter end-to-end — a scoped feature.
-    Tracked in #151, not left to rot inside a closed issue.
+- [ ] **Issue #151 (split from the now-closed Issue #140, see
+  `docs/PROGRESS.md`'s 2026-08-27 entry) — two pieces still open:**
+  - [ ] Intent profiles (`_eng`/`_visual`/`_quick`) — the files are
+    already vendored in-repo (`resources/base-configs/...`), so "blocked
+    on data" was imprecise — the real blocker is that those files' values
+    use Cura relative-value formulas (`=default_material_print_temperature
+    + 10`, etc.) that only Cura's own Python layer evaluates; this
+    codebase calls `CuraEngine -s key=value` directly with no formula
+    evaluator, so naively merging them would emit invalid settings, not a
+    no-op. Needs a small formula resolver plus a new `intent` parameter
+    end-to-end — a scoped feature.
   - [ ] Quality-before-material inheritance order — confirmed unchanged
     (`cura_command.py`), confirmed still deliberate, confirmed still
     untested either way. Still needs the real-Fracktory ground-truth
     comparison re-run with the order flipped before anyone reverses it.
-    Also tracked in #151.
-- [x] **Issue #145 — PETG pricing rate + breakdown-sum question — closed
-  2026-08-27.** Queried the live Supabase DB directly: PETG's
-  `pricePerGram` is now ₹15.0/g (`updatedAt` 2026-08-25, a day after the
-  post-incident reseed's `createdAt`) — someone already re-entered the
-  correct business rate via Admin → Materials, exactly the fix this issue
-  needed. Verified the ₹2.50/g the reporter saw really was the generic
-  vendored default (PETG's own XML: `cost=2500`/`weight=1000`), not a
-  seed-script bug. Did not set the number myself — only confirmed it's
-  now correct live, since there's no `EngineConfigAudit` trail to
-  independently confirm ₹15/g beyond the original report. The
-  line-items-don't-sum-to-total half remains confirmed **not a bug** — 
-  `InlinePartCard.tsx`'s "No 'Margin' row here, deliberately" comment is
-  still in place, margin math still checks out to the cent.
-- [ ] Post-deployment bug bash: `slicer-service` + `dfm` end to end
-  against the deployed URLs
+
+*(Slicer/DFM prod e2e spot-check now tracked under the "PROD END-TO-END
+TESTING" section at the top of this doc, due 2026-09-04 — not duplicated
+here.)*
 
 ---
 
@@ -459,10 +521,9 @@ have to source, not more code:
 real itemized PDFs via reportlab, attached to the order-confirmation
 email, see `PROGRESS.md`). That closes out the entire P1-4 remainder.
 
-- [ ] Post-deployment bug bash: re-run the internal portal checklist
-  (already completed once on localhost) against the deployed staff
-  dashboard specifically — confirm nothing broke crossing a real network
-  boundary
+*(Internal portal + admin console prod e2e testing now tracked under the
+"PROD END-TO-END TESTING" section at the top of this doc, due 2026-09-04
+— not duplicated here.)*
 
 ---
 
@@ -472,61 +533,19 @@ email, see `PROGRESS.md`). That closes out the entire P1-4 remainder.
 `InternalQuoteBuilder.tsx` was migrated in wave 2 (2026-08-24, with real
 care taken around a few reads that need live, not stale, values — see
 `PROGRESS.md`); the "Generic Materials" tab stays on `adminStore.ts`
-permanently since no backend route exists for it to migrate to.
+permanently since no backend route exists for it to migrate to. The 5
+"New, 2026-08-24" full-stack-complexity-audit findings assigned to you
+(IndexedDB eviction, DFM re-check re-upload, adminStore/React-Query
+duplicate ownership, `createObjectURL` leaks, `stlAnalyzer.ts` allocation)
+are also all fixed now — see `PROGRESS.md`'s 2026-08-26/27 entry for
+full detail (PRs #141/#147/#148/#149/#150).
 
-- [ ] **Own the product functional testing pass** (driver for the
-  customer-journey checklist, coordinates the other three portal
-  checklists) — still needs an actual browser-driven pass across all
-  four checklists including the required cross-device/mobile check; this
-  is now the single biggest remaining gap in the whole doc, more so than
-  ever now that two full agent-crew waves have changed a lot of real
-  behavior that's only been verified by tests, not a human driving the
-  app
-- [ ] Post-deployment bug bash: drive the full customer-journey checklist
-  against the deployed frontend specifically, cross-device/mobile
-  included
-**All 5 of the "New, 2026-08-24" findings below are now fixed** — the first
-4 closed 2026-08-26 while reviewing/resolving PRs #141/#142/#147/#148/#149
-(full detail in `PROGRESS.md`); the IndexedDB eviction item closed
-2026-08-27 via PR #150.
-
-- [x] ~~**New, 2026-08-24 (full-stack complexity audit) — IndexedDB's file
-  cache (`blobRegistry.ts`) has zero eviction anywhere in the codebase.**
-  Confirmed by grep — every STL a customer has ever uploaded on that
-  browser accumulates on disk permanently, no delete/clear path exists
-  at all. The single highest-impact frontend finding — unbounded disk,
-  not memory, invisible until someone notices site-data size.~~ —
-  **fixed 2026-08-27**, PR #150 (Naveen): `LocalFileCache.saveFile` now
-  runs `evictOldFiles` before every write (age cap 7 days, plus a
-  20-entry/200MB size cap, oldest-first), stored entries carry a
-  `timestamp` (with backward-compatible reads for old raw-`File`
-  entries already on disk), and `removeFileFromJob` in
-  `customerJobStore.ts` now calls `LocalFileCache.deleteFile` so
-  removing an item from the job also clears its IndexedDB entry — the
-  delete path that never existed before. Verified: eviction is invoked
-  from a real write path (not dead code), `getFile` callers
-  (`CheckoutPage.tsx`/`CustomerHomePage.tsx`'s rehydration) already
-  fall back to the persisted backend URL when a cached file is missing
-  so an eviction can't hard-break the flow, and both `tsc -b` and the
-  full Vitest suite (45/45) pass unchanged.
-- [x] ~~The customer-facing DFM material re-check re-uploads the full
-  file on every wizard-step exit~~ — **fixed 2026-08-26**, PR #149
-  (Naveen): `InlinePartCard.tsx` now also requires `materialId !==
-  lastDfmMaterialIdRef.current` before re-running the report.
-- [x] ~~`adminStore` and React Query both independently own the same
-  materials/machines/processes data in the customer checkout path~~ —
-  **fixed 2026-08-26**, extracted from PR #141 (Naveen) and reapplied
-  fresh: `CheckoutPage.tsx`/`CustomerHomePage.tsx` now read via
-  `useAllReferenceData()`, `App.tsx`'s prefetch replaced the old global
-  `adminStore.fetchConfigurations()` call, and `adminStore.ts`'s
-  mutations now call `queryClient.invalidateQueries(...)` so admin edits
-  still propagate to the React Query cache.
-- [x] ~~Two `createObjectURL` calls in `CustomerHomePage.tsx` have no
-  matching `revokeObjectURL`~~ — **fixed 2026-08-26**, PR #148 (Naveen).
-- [x] ~~`stlAnalyzer.ts`'s volume computation allocates three
-  `new THREE.Vector3()` per triangle~~ — **fixed 2026-08-26**, PR #147
-  (Naveen): both `stlAnalyzer.ts` and `ModelViewer.tsx` now use the
-  scalar triple-product formula, allocation-free.
+- [ ] **Customer-journey prod e2e testing, due 2026-09-04** — see the
+  "PROD END-TO-END TESTING" section at the top of this doc for the full
+  scope (upload through order history, cross-device/mobile, the two-tab
+  session re-test). Same ownership area as before; the difference is
+  you're no longer also coordinating the other three checklists solo —
+  Reeban and Aniket now own theirs directly.
 
 ---
 
@@ -538,57 +557,11 @@ Pavan: real pricing numbers ──► unblocks Sandhanam's D2/P4-7 tuning
 
 Pavan: Razorpay test-mode key signup ──► unblocks Aniket exercising the real checkout-to-paid flow
 
-Pavan: Render tier decision ──► unblocks sizing slicer-service/dfm's concurrency guard
-                             ──► unblocks further infra spend decisions
-
-Sandhanam: SliceCache hit-rate measurement ──► informs whether cache-key tuning is worth doing
+Pavan: Render tier decision ──► unblocks further infra spend decisions
 
 Reeban: split-plan for oversize parts ──► needed before Phase 3's larger multi-process
                                            pricing work can assume every part fits one machine
-
-Reeban: apps/dfm Phase 1 (process_family) ──► needed before per-process DFM rules mean anything
-                                               in the customer-visible score, not just the pricing gate
 ```
-
----
-
-## 🤖 Agent-crew execution — two waves done
-
-Engineering/code-level items were executed directly via parallel coding
-agents rather than queued for the human team — functional testing,
-credential signups, the Render tier upgrade, and anything needing a real
-product judgment call stayed with the team throughout every wave.
-
-**Wave 1, 2026-08-20** (5 agents, `apps/backend`+`apps/frontend`): ~25
-bugs/gaps fixed, pushed to `main`, verified (160/160 backend tests,
-45/45 frontend tests). Full detail, including the git-worktree-isolation
-failure and its shared-directory fallback, and a cross-agent API-contract
-bug found at integration review, in `docs/PROGRESS.md`'s 2026-08-20
-entry.
-
-**Wave 2, 2026-08-24** (4 agents, one each in `apps/backend`,
-`apps/frontend`, `apps/slicer-service`, and the `DFM-Engine` submodule —
-naturally isolated by directory this time, no shared-checkout collisions
-like wave 1 hit): closed out nearly the entire remaining backend/
-observability backlog, the slicer-service audit findings, both DFM
-priority fixes (with real measured before/after numbers, not just code
-review), DFM per-process Phase 1, code-splitting, and invoice PDF
-generation. Pushed to `main` and to `FracktalWorks/DFM-Engine` directly
-(the submodule's own repo, per this doc's standard submodule mechanics).
-Verified: 204/204 backend tests, 45/45 frontend tests, 140/140
-slicer-service tests, 73/73 DFM-Engine tests. Full detail in
-`docs/PROGRESS.md`'s 2026-08-24 entry — including one flagged finding (a
-live Supabase credential `.env` found locally, confirmed never
-committed) and one flaky-not-broken test caught and re-verified during
-orchestrator review.
-
-**What's left that a coding agent genuinely can't do**: real
-per-variant quality profiles and PETG ground-truth testing (need
-physical printer/hardware data), the oversize-parts split-plan (needs a
-schema/UX decision), the `DFM_INTERNAL_KEY` rate-limit scoping and the
-slicer-service concurrency guard (the latter waits on the Render tier
-decision specifically), and everything under Product Functional Testing
-— all listed under the relevant person above.
 
 ---
 
@@ -620,11 +593,15 @@ it fired live.
 
 **Pavan's decision on 2026-08-19 was to accept this risk for now during
 test-mode QA** rather than upgrade immediately — now under active
-reconsideration, see the OPEN DECISION section at the top of this doc.
+reconsideration, see Pavan's "Decide + execute the Render tier upgrade"
+item above (this incident is specifically about the `backend` service's
+own Render tier — `slicer-service`/`dfm` themselves already moved off
+Render entirely to GCP Cloud Run, see `docs/PROGRESS.md`'s 2026-08-26
+entry).
 
 ---
 
-## 🔴 Real incidents, 2026-08-17/18 — for the record, no open action
+## 🔴 Real incidents, 2026-08-17/18 — for the record, mostly no open action
 
 **Auth session hijacked across browser tabs (fixed `725bc36`,
 2026-08-18)**: a single shared `localStorage` key across customer/
@@ -653,31 +630,10 @@ inside a code PR is easy to miss during a code-focused review.
 
 ## 🧪 Product functional testing — the four checklists
 
-Still the top stated priority (see Naveen's, Reeban's, Sandhanam's, and
-Aniket's per-person sections above for who owns which checklist) — no
-one has run a structured, browser-driven pass across all three portals
-as a single deliberate exercise yet. What each checklist covers:
-
-- **Customer journey** (Naveen, driver): upload → DFM analysis →
-  material/infill/precision selection → price calculation → orientation
-  apply/reset → DFM gate (pass and hard-block paths) → checkout (guest
-  and logged-in) → order confirmation → order history/tracking.
-  Cross-device/mobile viewport required.
-- **Internal portal** (Aniket): quote builder overrides, quote lifecycle
-  status transitions, order list/detail views, DFM fail-filter routing —
-  already run once on localhost (see `PROGRESS.md`), needs a re-run
-  against the deployed staff dashboard.
-- **Admin console** (Sandhanam): materials/machines/processes CRUD,
-  Pricing Engine tabs, engine config edits reflected in a real next
-  quote, `MachineMaterial` CRUD.
-- **Slicer/DFM correctness spot-check** (Reeban): mostly covered by the
-  2026-08-18 QA sweep already (material/infill/precision/orientation/
-  machine sensitivity confirmed live, ground-truth comparison 68/~128
-  combos all under 1.1% divergence) — PETG is the one genuinely
-  untested gap left.
-- **Payment/checkout edge cases**: deferred until real Razorpay
-  test-mode keys land (Pavan's signup, see above) — currently nothing
-  to edge-case test since the flow can't be exercised beyond mocks yet.
+*(Full detail — scope, ownership, deadline — now lives in the "PROD
+END-TO-END TESTING" section at the top of this doc, assigned 2026-09-02,
+due 2026-09-04. Kept as a one-line index here since other sections link
+down to this heading.)*
 
 ---
 
@@ -693,7 +649,10 @@ section above):
   `Quote` header row + migration.
 - **Quote email is a bare status ping, not an invoice** — no PDF, no
   itemized breakdown, no payment link. Needs real invoice generation
-  (ties into Aniket's invoice-PDF item above) + a payment-request flow.
+  (ties into Aniket's invoice-PDF item — note invoice PDF generation
+  itself now exists as of wave 2, see `PROGRESS.md`, but it's only wired
+  to the order-confirmation email, not the quote email specifically) + a
+  payment-request flow.
 - **No payment-confirmation gate before production handoff** — founder
   wants a manual internal confirmation step, not automatic trust.
 - **No "send to factory for manual price confirmation" escalation

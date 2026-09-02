@@ -31,7 +31,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
-import { uploadFiles, calculatePrice } from '@/lib/api';
+import { uploadFiles, calculatePrice, extractErrorMessage } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
@@ -432,7 +432,7 @@ export function InlinePartCard({
       setDfmV2Report(report);
       lastDfmMaterialIdRef.current = materialId;
     } catch (err: any) {
-      setDfmV2Error(err?.response?.data?.detail || 'Full DFM report failed — try again.');
+      setDfmV2Error(extractErrorMessage(err, 'Full DFM report failed — try again.'));
     } finally {
       setDfmV2Loading(false);
     }
@@ -499,12 +499,27 @@ export function InlinePartCard({
   const isDensitySelected = !isFDM || (isResolutionSelected && infillPercent > 0);
   const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isResolutionSelected && isDensitySelected;
 
-  // Sync default precision option from database if it is null
+  // Sync default precision option from database if it is null.
+  // onConfigChange is deliberately NOT a dependency here -- CustomerHomePage.tsx
+  // passes it as a fresh inline arrow function on every one of ITS renders
+  // (one per item in a .map()), so including it meant this effect re-ran on
+  // every unrelated parent render, not just when precisionOptionId/
+  // precisionOptions actually changed. If the parent's re-render was itself
+  // triggered by a call this effect made, that's an unbounded render loop --
+  // confirmed live 2026-09-01 as "Maximum update depth exceeded" (React
+  // error #185), crashing inside Radix's FocusScope ref composition on
+  // whichever part card had a Dialog mounted at the time. The "latest ref"
+  // pattern below calls the CURRENT onConfigChange without making its
+  // identity a real trigger for the effect.
+  const onConfigChangeRef = useRef(onConfigChange);
+  useEffect(() => {
+    onConfigChangeRef.current = onConfigChange;
+  });
   useEffect(() => {
     if (!precisionOptionId && precisionOptions && precisionOptions.length > 0) {
-      onConfigChange({ precisionOptionId: precisionOptions[0].id });
+      onConfigChangeRef.current({ precisionOptionId: precisionOptions[0].id });
     }
-  }, [precisionOptionId, precisionOptions, onConfigChange]);
+  }, [precisionOptionId, precisionOptions]);
 
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
@@ -769,7 +784,7 @@ export function InlinePartCard({
         }
       } catch (uploadErr: any) {
         console.warn('Upload before calculate failed — proceeding without stored URL:', uploadErr);
-        localUploadError = uploadErr?.response?.data?.detail || uploadErr?.message || String(uploadErr);
+        localUploadError = extractErrorMessage(uploadErr, String(uploadErr));
       }
     }
 
@@ -854,11 +869,7 @@ export function InlinePartCard({
       hasCalculatedOnceRef.current = true;
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId, pricing.dfmVerdict, pricing.dfmScore);
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { detail?: string } }; message?: string };
-      const msg =
-        e?.response?.data?.detail ??
-        e?.message ??
-        'Calculation failed. Are the backend (8001) and slicer service (8002) running?';
+      const msg = extractErrorMessage(err, 'Calculation failed. Are the backend (8001) and slicer service (8002) running?');
       setCalcError(msg);
     } finally {
       setIsCalculating(false);

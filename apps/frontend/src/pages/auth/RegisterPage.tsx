@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useCustomerAuthStore } from '@/store/authStore';
-import { registerUser } from '@/lib/api';
+import { registerUser, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Building2, Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -51,7 +51,7 @@ export default function RegisterPage() {
     } catch (err: any) {
       toast({
         title: 'Registration Failed',
-        description: err.response?.data?.detail || 'An error occurred during registration.',
+        description: extractErrorMessage(err, 'An error occurred during registration.'),
         variant: 'destructive',
       });
     } finally {

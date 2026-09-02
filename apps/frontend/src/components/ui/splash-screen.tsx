@@ -32,12 +32,22 @@ export function SplashScreen() {
       )}
     >
       <div className="flex flex-col items-center justify-center gap-6 animate-in slide-in-from-bottom-4 fade-in duration-700 ease-out">
-        {/* Fracktal Logo (Clean & Static) */}
+        {/* Fracktal Logo — real light/dark image swap, same pattern
+            BrandLogo.tsx already uses correctly. This previously faked dark
+            mode with a CSS invert+hue-rotate filter, which distorts a
+            multi-tone logo's actual colors instead of showing the real dark
+            variant (reported live 2026-09-01: "Logo during startup is
+            wrong" — a dark-mode viewer, almost certainly this). */}
         <div className="flex items-center justify-center">
           <img
             src="/fracktal-logo.png"
             alt="Fracktal Works"
-            className="h-12 md:h-16 w-auto object-contain dark:invert dark:hue-rotate-180"
+            className="h-12 md:h-16 w-auto object-contain block dark:hidden"
+          />
+          <img
+            src="/fracktal-logo-dark.png"
+            alt="Fracktal Works"
+            className="h-12 md:h-16 w-auto object-contain hidden dark:block"
           />
         </div>
         

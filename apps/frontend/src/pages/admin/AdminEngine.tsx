@@ -7,6 +7,7 @@ import { useAdminStore } from '@/store/adminStore';
 import { useMaterialsQuery, useProcessesQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { ProcessOption } from '@/types/internal';
+import { extractErrorMessage } from '@/lib/api';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 const engineApi = axios.create({ baseURL: `${API_BASE_URL}/admin/engine` });
@@ -220,7 +221,7 @@ export default function AdminEngine() {
       const res = await engineApi.post('/backtest', { orderItemId: backtestId.trim() });
       setBacktestResult(res.data);
     } catch (err: any) {
-      setBacktestError(err?.response?.data?.detail || 'Failed to run backtest');
+      setBacktestError(extractErrorMessage(err, 'Failed to run backtest'));
     } finally {
       setBacktestLoading(false);
     }
@@ -243,7 +244,7 @@ export default function AdminEngine() {
       setRules(r.data.rules || []);
       setCharges(c.data.charges || []);
     } catch (err: any) {
-      setLoadError(err?.response?.data?.detail || 'Failed to load engine configuration');
+      setLoadError(extractErrorMessage(err, 'Failed to load engine configuration'));
     } finally {
       setLoading(false);
     }
@@ -345,7 +346,7 @@ export default function AdminEngine() {
       setAddingParamFor(null);
       setNewParam({ key: '', value: '', unit: '', description: '', thisProcessOnly: false });
     } catch (err: any) {
-      setAddParamError(err?.response?.data?.detail || 'Failed to create parameter.');
+      setAddParamError(extractErrorMessage(err, 'Failed to create parameter.'));
     } finally {
       setAddingParamSaving(false);
     }
@@ -379,7 +380,7 @@ export default function AdminEngine() {
       setAddingRuleFor(null);
       setNewRule({ check: '', threshold: '', severity: 'warning', action: 'warn', materialId: '', thisProcessOnly: false });
     } catch (err: any) {
-      setAddRuleError(err?.response?.data?.detail || 'Failed to create rule.');
+      setAddRuleError(extractErrorMessage(err, 'Failed to create rule.'));
     } finally {
       setAddingRuleSaving(false);
     }
@@ -411,7 +412,7 @@ export default function AdminEngine() {
       setAddingChargeFor(null);
       setNewCharge({ name: '', trigger: 'manual', chargeType: 'flat', amount: '', thisProcessOnly: false });
     } catch (err: any) {
-      setAddChargeError(err?.response?.data?.detail || 'Failed to create charge.');
+      setAddChargeError(extractErrorMessage(err, 'Failed to create charge.'));
     } finally {
       setAddingChargeSaving(false);
     }

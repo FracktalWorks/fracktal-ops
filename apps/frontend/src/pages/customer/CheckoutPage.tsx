@@ -21,13 +21,14 @@ import { CreditCard,
   EyeOff,
   Loader2,
 } from 'lucide-react';
-import { uploadFiles, getAuthHeaders } from '@/lib/api';
+import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import axios from 'axios';
 import { cn } from '@/lib/utils';
 import { GST_RATE } from '@/lib/money';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
 import { addGuestOrderId } from '@/lib/guestOrders';
+import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
 import {
   Dialog,
   DialogContent,
@@ -80,30 +81,6 @@ const paymentOptions = [
 // index.html -- not an npm package, avoids load-order races with the
 // widget's global constructor). Test-mode only for now, per TEAM-TASKS.md.
 const GATEWAY_PAYMENT_METHODS = new Set<PaymentInfo['method']>(['card', 'upi']);
-
-declare global {
-  interface Window {
-    Razorpay: any;
-  }
-}
-
-/** Polls until the order flips to "paid" or the deadline passes. The
- * webhook (not this client) is the trusted source of truth for whether
- * payment actually succeeded -- see app/services/payments.py -- so this
- * never shows success before the backend confirms it. */
-async function pollForOrderPaid(orderId: string, backendUrl: string, timeoutMs = 30_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const { data } = await axios.get(`${backendUrl}/customers/orders/${orderId}`, { headers: getAuthHeaders() });
-      if (data?.status === 'paid') return true;
-    } catch {
-      // transient network/auth hiccup -- keep polling until the deadline
-    }
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  }
-  return false;
-}
 
 interface FormErrors {
   fullName?: string;
@@ -609,42 +586,40 @@ export default function CheckoutPage() {
           password: createAccount && password ? password : undefined,
           projectName: checkoutProjectName,
           projectId: checkoutProjectId,
-          cart: orderId ? [] : cart.map((item) => {
-          const originalName = item.jobItem.file.name;
-          const fileNameWithoutExt = originalName.replace(/\.[^/.]+$/, '');
-          // If the file was just uploaded, we have a URL from the response.
-          // Otherwise check config.fileUrl (persistent URL) or file.url
-          const persistentUrl = (item.jobItem.config as any).fileUrl || item.jobItem.file.url;
-          const folderPath = uploadedFileUrls[originalName] || (persistentUrl?.startsWith('http') ? persistentUrl : undefined);
-          
-          const selectedInfill = item.jobItem.config.infillOptionId
-            ? infillOptions.find((o) => o.id === item.jobItem.config.infillOptionId)
-            : null;
-          const selectedPrecision = item.jobItem.config.precisionOptionId
-            ? precisionOptions.find((o) => o.id === item.jobItem.config.precisionOptionId)
-            : null;
+          // Backend contract is CheckoutRequest.cart: List[ConfirmOrderItemPayload]
+          // (customer.py) -- each entry needs a real quoteLineId, which
+          // place_order uses directly (`item.quoteLineId for item in
+          // body.cart`) to look up the already-priced QuoteLineItem via
+          // create_order_from_quote_lines, the same server-authoritative
+          // path confirm_order/the internal quote-accept flow both use.
+          // This used to send a much richer object (unitPrice/totalPrice/
+          // fileName/materialId/etc, matching an unused CartItemPayload
+          // class still sitting in customer.py) that has never matched
+          // what the endpoint actually validates against -- every direct
+          // cart checkout 422'd on "quoteLineId: Field required" for every
+          // item. Found live 2026-09-02. quoteLineId comes from each
+          // item's own most recent /pricing/calculate response
+          // (item.jobItem.pricing.quoteLineId, set by handlePriceCalculated
+          // in CustomerHomePage.tsx) -- guaranteed to exist by the time
+          // Confirm is even clickable (gated on a real Calculate result).
+          cart: orderId ? [] : cart.map((item) => ({
+            quoteLineId: item.jobItem.pricing?.quoteLineId,
+            quantity: item.quantity,
+          })),
+        };
 
-          return {
-            jobItemId:  item.jobItemId,
-            quantity:   item.quantity,
-            unitPrice:  item.unitPrice,
-            totalPrice: item.totalPrice,
-            fileName:   fileNameWithoutExt,
-            materialId: item.jobItem.config.materialId,
-            materialName: item.jobItem.config.materialId, 
-            color:      item.jobItem.config.color,
-            folderPath: folderPath,
-            infillOptionId: item.jobItem.config.infillOptionId || null,
-            precisionOptionId: item.jobItem.config.precisionOptionId || null,
-            infillLabel: selectedInfill
-              ? `${selectedInfill.name} (${selectedInfill.percent}%)`
-              : item.jobItem.config.infillPercent != null ? `Custom (${item.jobItem.config.infillPercent}%)` : null,
-            precisionLabel: selectedPrecision
-              ? selectedPrecision.name
-              : null,
-          };
-        }),
-      };
+        if (!orderId) {
+          const missingPriceItem = cart.find((item) => !item.jobItem.pricing?.quoteLineId);
+          if (missingPriceItem) {
+            toast({
+              title: 'A part still needs pricing',
+              description: `"${missingPriceItem.jobItem.file.name}" hasn't been priced yet -- go back and click Calculate for it before checking out.`,
+              variant: 'destructive',
+            });
+            setIsSubmitting(false);
+            return;
+          }
+        }
 
       // Same missing-auth-header bug as CustomerHomePage.tsx's confirm-order
       // call (getAuthHeaders() is already used correctly elsewhere in this
@@ -689,23 +664,10 @@ export default function CheckoutPage() {
             { headers: getAuthHeaders() },
           );
 
-          await new Promise<void>((resolve, reject) => {
-            const rzp = new window.Razorpay({
-              key: intent.keyId,
-              amount: intent.amount,
-              currency: intent.currency,
-              order_id: intent.intentId,
-              name: 'Fracktal Quotes',
-              description: `Order ${intent.orderNumber}`,
-              prefill: {
-                name: customer.fullName,
-                email: customer.email,
-                contact: customer.phone,
-              },
-              handler: () => resolve(),
-              modal: { ondismiss: () => reject(new Error('Payment cancelled')) },
-            });
-            rzp.open();
+          await openRazorpayCheckout(intent, {
+            name: customer.fullName,
+            email: customer.email,
+            contact: customer.phone,
           });
 
           const confirmed = await pollForOrderPaid(apiOrder.orderId, BACKEND_URL);
@@ -785,10 +747,9 @@ export default function CheckoutPage() {
       setIsSubmitting(false);
     } catch (err: any) {
       console.error("Order placement failed:", err);
-      const backendError = err.response?.data?.detail || err.message;
       toast({
         title: 'Error',
-        description: backendError || 'Something went wrong while placing the order.',
+        description: extractErrorMessage(err, 'Something went wrong while placing the order.'),
         variant: 'destructive',
       });
       setIsSubmitting(false);

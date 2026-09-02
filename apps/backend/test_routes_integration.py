@@ -77,7 +77,14 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             "multiplier": 1.0,
         }
 
-        with patch("app.api.routes.infill.db") as mock_db:
+        # get_infill_options_public now reads through reference_cache.py
+        # (2026-08-28 latency fix), which has its own independent `db`
+        # import -- patch.object("app.api.routes.infill.db") alone no
+        # longer reaches the actual find_many() call, since that now
+        # happens inside reference_cache's module namespace instead.
+        from app.services import reference_cache
+        reference_cache.invalidate("infill_options")
+        with patch("app.api.routes.infill.db"), patch("app.services.reference_cache.db") as mock_db:
             mock_db.infilloption.find_many = AsyncMock(return_value=mock_infills)
             async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
                 res = await client.get("/api/infill/")
@@ -85,6 +92,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 data = res.json()
                 self.assertIn("infillOptions", data)
                 self.assertIsInstance(data["infillOptions"], list)
+        reference_cache.invalidate("infill_options")
 
     async def test_public_precision_endpoint(self):
         mock_precisions = [
@@ -100,7 +108,12 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             "multiplier": 1.0,
         }
 
-        with patch("app.api.routes.precision.db") as mock_db:
+        # Same reference_cache.py indirection as test_public_infill_endpoint
+        # above -- the actual DB call now happens inside reference_cache's
+        # own module namespace, so it needs its own patch target too.
+        from app.services import reference_cache
+        reference_cache.invalidate("precision_options")
+        with patch("app.api.routes.precision.db"), patch("app.services.reference_cache.db") as mock_db:
             mock_db.precisionoption.find_many = AsyncMock(return_value=mock_precisions)
             async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
                 res = await client.get("/api/precision/")
@@ -108,6 +121,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 data = res.json()
                 self.assertIn("precisionLevels", data)
                 self.assertIsInstance(data["precisionLevels"], list)
+        reference_cache.invalidate("precision_options")
 
     async def test_quotes_route_requires_auth(self):
         """CRIT-1: /api/quotes/ must reject unauthenticated requests with 401."""
@@ -432,7 +446,19 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             }
         quote_line_mock = MagicMock(id="ql-test-1")
 
+        # materials/processes/precisionoption/parameterset resolution now
+        # reads through reference_cache.py (2026-08-28 latency fix), which
+        # has its own independent `db` import -- patching
+        # app.api.routes.pricing.db alone no longer reaches those find_many
+        # calls, since they now happen inside reference_cache's module
+        # namespace instead. process.find_first was also replaced by a
+        # filter+min() over the cached active-processes list.
+        from app.services import reference_cache
+        for key in ("materials", "processes", "precision_options", "parameter_sets", "machines"):
+            reference_cache.invalidate(key)
+
         with patch("app.api.routes.pricing.db") as mock_db, \
+             patch("app.services.reference_cache.db") as mock_ref_db, \
              patch("app.api.routes.pricing.supabase") as mock_supabase, \
              patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
              patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
@@ -440,10 +466,10 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
-            mock_db.process.find_first = AsyncMock(return_value=default_proc)
-            mock_db.material.find_many = AsyncMock(return_value=[pla])
-            mock_db.precisionoption.find_many = AsyncMock(return_value=[])
-            mock_db.parameterset.find_many = AsyncMock(return_value=[])
+            mock_ref_db.process.find_many = AsyncMock(return_value=[default_proc])
+            mock_ref_db.material.find_many = AsyncMock(return_value=[pla])
+            mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
+            mock_ref_db.parameterset.find_many = AsyncMock(return_value=[])
             mock_db.quotelineitem.create = AsyncMock(return_value=quote_line_mock)
             mock_supabase.storage.from_.return_value.download.return_value = b"fake-stl-bytes"
             mock_client_cls.return_value = FakeAsyncClient()
@@ -455,6 +481,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                     "config": {"materialId": "PLA", "infillPercent": 20, "precisionId": "standard", "quantity": 1},
                 })
             elapsed = time.monotonic() - start
+
+        for key in ("materials", "processes", "precision_options", "parameter_sets", "machines"):
+            reference_cache.invalidate(key)
 
         self.assertEqual(res.status_code, 200)
         body = res.json()

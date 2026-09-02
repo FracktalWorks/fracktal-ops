@@ -1,0 +1,144 @@
+"""
+GET /api/quotes/ — lean list projection regression test.
+==========================================================
+Moved off db.quotelineitem.find_many() (raw SQL instead) 2026-09-01
+because the generated Prisma Python client has no `select` support --
+find_many() always pulls every scalar column, including
+slicerJson/dfmAnalysisJson/configJson/engineSnapshotJson, for a list view
+that only ever renders ~10 lean fields. Real production data measured
+dfmAnalysisJson averaging ~8.8KB/row. This test creates a row carrying a
+large dfmAnalysisJson blob and asserts the list response never contains
+it, alongside the normal shape/filter/pagination behavior a hand-written
+raw query is easy to get subtly wrong on.
+"""
+
+import unittest
+import uuid
+from datetime import datetime, timedelta
+from httpx import AsyncClient
+from httpx._transports.asgi import ASGITransport
+from main import app
+from app.api.core.db import db
+from app.api.routes.auth import create_access_token
+from prisma import Json
+
+
+class TestQuotesList(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        if not db.is_connected():
+            await db.connect()
+        self.customer = await db.customer.create(data={
+            "id": str(uuid.uuid4()),
+            "email": f"test_{uuid.uuid4()}@example.com",
+            "name": "Test Customer",
+            "company": "Acme Widgets",
+        })
+        self.staff_user = await db.user.create(data={
+            "id": str(uuid.uuid4()), "email": f"staff_{uuid.uuid4()}@example.com",
+            "role": "internal", "name": "Staff User",
+        })
+        self.staff_token = create_access_token(data={"sub": self.staff_user.id, "role": "internal"})
+
+        # A deliberately large blob -- the whole point of this test is
+        # confirming it never crosses the wire in the list response.
+        big_blob = {"checks": [{"name": f"check-{i}", "detail": "x" * 200} for i in range(50)]}
+
+        self.quote_item = await db.quotelineitem.create(data={
+            "id": str(uuid.uuid4()),
+            "customer": {"connect": {"id": self.customer.id}},
+            "status": "sent",
+            "quantity": 3,
+            "calculatedPrice": 250.5,
+            "taxAmount": 45.09,
+            "shippingPrice": 40.0,
+            "createdAt": datetime.utcnow(),
+            "dfmAnalysisJson": Json(big_blob),
+        })
+        # A second, older row -- used to confirm ordering (newest first).
+        self.older_item = await db.quotelineitem.create(data={
+            "id": str(uuid.uuid4()),
+            "customer": {"connect": {"id": self.customer.id}},
+            "status": "draft",
+            "quantity": 1,
+            "calculatedPrice": 10.0,
+            "createdAt": datetime.utcnow() - timedelta(days=1),
+        })
+
+    async def asyncTearDown(self):
+        for item_id in (self.quote_item.id, self.older_item.id):
+            try:
+                await db.quotelineitem.delete(where={"id": item_id})
+            except Exception:
+                pass
+        try:
+            await db.customer.delete(where={"id": self.customer.id})
+            await db.user.delete(where={"id": self.staff_user.id})
+        except Exception:
+            pass
+        if db.is_connected():
+            await db.disconnect()
+
+    async def test_list_shape_and_never_leaks_heavy_json_blobs(self):
+        headers = {"Authorization": f"Bearer {self.staff_token}"}
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+            resp = await ac.get(
+                "/api/quotes/",
+                headers=headers,
+                params={"customer_id": self.customer.id},
+            )
+            self.assertEqual(resp.status_code, 200, msg=resp.text)
+            body = resp.json()
+
+        raw_text = resp.text
+        # The actual leak this fix closes: the blob's own content must
+        # never appear in the response body at all.
+        self.assertNotIn("check-0", raw_text)
+        self.assertNotIn("dfmAnalysisJson", raw_text)
+
+        self.assertEqual(body["total"], 2)
+        quotes = body["quotes"]
+        self.assertEqual(len(quotes), 2)
+
+        # Newest first.
+        self.assertEqual(quotes[0]["id"], self.quote_item.id)
+        self.assertEqual(quotes[1]["id"], self.older_item.id)
+
+        newest = quotes[0]
+        self.assertEqual(newest["calculatedPrice"], 250.5)
+        self.assertEqual(newest["taxAmount"], 45.09)
+        self.assertEqual(newest["shippingPrice"], 40.0)
+        self.assertEqual(newest["quantity"], 3)
+        self.assertIsNone(newest["orderId"])
+        self.assertIsNone(newest["order"])
+        self.assertIsNone(newest["project"])
+        self.assertIsNone(newest["material"])
+        self.assertEqual(newest["customer"], {
+            "name": "Test Customer", "company": "Acme Widgets", "email": self.customer.email,
+        })
+
+    async def test_pagination_and_project_filter_are_respected(self):
+        headers = {"Authorization": f"Bearer {self.staff_token}"}
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+            resp = await ac.get(
+                "/api/quotes/",
+                headers=headers,
+                params={"customer_id": self.customer.id, "limit": 1, "offset": 0},
+            )
+            self.assertEqual(resp.status_code, 200, msg=resp.text)
+            body = resp.json()
+            self.assertEqual(len(body["quotes"]), 1)
+            self.assertEqual(body["total"], 2)  # total ignores limit
+            self.assertEqual(body["quotes"][0]["id"], self.quote_item.id)
+
+            # A project_id that matches nothing must return an empty list,
+            # not accidentally ignore the filter.
+            resp2 = await ac.get(
+                "/api/quotes/",
+                headers=headers,
+                params={"project_id": str(uuid.uuid4())},
+            )
+            self.assertEqual(resp2.json()["quotes"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

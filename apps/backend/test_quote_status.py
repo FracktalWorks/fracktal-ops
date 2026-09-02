@@ -32,6 +32,11 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
         # create another user/non-owner
         self.other_user = await db.user.create(data={"id": str(uuid.uuid4()), "email": f"other_{uuid.uuid4()}@example.com", "role": "customer", "name": "Other User"})
         self.other_token = create_access_token(data={"sub": self.other_user.id, "role": "customer"})
+        # get_current_user re-fetches role from the DB rather than trusting
+        # the JWT's role claim (see auth.py's require_role docstring) --
+        # a real staff User row is required, a fabricated sub won't resolve.
+        self.staff_user = await db.user.create(data={"id": str(uuid.uuid4()), "email": f"staff_{uuid.uuid4()}@example.com", "role": "internal", "name": "Staff User"})
+        self.staff_token = create_access_token(data={"sub": self.staff_user.id, "role": "internal"})
 
     async def asyncTearDown(self):
         # cleanup created rows
@@ -46,6 +51,7 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
         try:
             await db.user.delete(where={"id": self.user.id})
             await db.user.delete(where={"id": self.other_user.id})
+            await db.user.delete(where={"id": self.staff_user.id})
         except Exception:
             pass
         if db.is_connected():
@@ -58,8 +64,66 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
             resp = await ac.patch(f"/api/quotes/{self.quote_item.id}/status", headers=headers_owner, json={"status": "accepted"})
             self.assertIn(resp.status_code, (200, 201), msg=f"expected success but got {resp.status_code}, body={resp.text}")
 
+        # Accepting must route through the payment gateway (pending_payment),
+        # not the old "confirmed" default with no payment path -- see
+        # docs/TEAM-TASKS.md's "no payment page for an accepted quote" fix.
+        accepted = await db.quotelineitem.find_unique(where={"id": self.quote_item.id}, include={"order": True})
+        self.assertIsNotNone(accepted.order, "accepting a quote must create/link a real Order")
+        self.assertEqual(accepted.order.status, "pending_payment")
+        self.assertEqual(accepted.order.paymentMethod, "card")
+        await db.orderitem.delete_many(where={"orderId": accepted.order.id})
+        await db.order.delete(where={"id": accepted.order.id})
+
         # 2. Test non-owner is forbidden
         headers_other = {"Authorization": f"Bearer {self.other_token}"}
         async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
             resp = await ac.patch(f"/api/quotes/{self.quote_item.id}/status", headers=headers_other, json={"status": "accepted"})
             self.assertEqual(resp.status_code, 403, msg=f"non-owner should be forbidden, got {resp.status_code}, body={resp.text}")
+
+    async def test_price_edit_after_send_reverts_to_draft(self):
+        # A sent quote's price must not be silently changeable while a
+        # customer could still act on the stale number -- editing a
+        # price-affecting field while "sent" must revert it to "draft" so
+        # /status's `item.status != "sent"` guard blocks any pending accept
+        # until staff explicitly re-sends the revised quote.
+        headers = {"Authorization": f"Bearer {self.staff_token}"}
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+            resp = await ac.patch(
+                f"/api/quotes/{self.quote_item.id}",
+                headers=headers,
+                json={"calculatedPrice": 250.0},
+            )
+            self.assertEqual(resp.status_code, 200, msg=resp.text)
+            self.assertEqual(resp.json()["status"], "draft")
+
+        reverted = await db.quotelineitem.find_unique(where={"id": self.quote_item.id})
+        self.assertEqual(reverted.status, "draft")
+        self.assertEqual(reverted.calculatedPrice, 250.0)
+
+        # A now-stale accept attempt (as if a customer's already-open page
+        # tried to accept the old "sent" quote) must fail, not silently
+        # succeed at the revised price.
+        headers_owner = {"Authorization": f"Bearer {self.owner_token}"}
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+            resp = await ac.patch(f"/api/quotes/{self.quote_item.id}/status", headers=headers_owner, json={"status": "accepted"})
+            self.assertEqual(resp.status_code, 400, msg=f"expected the stale accept to be rejected, got {resp.status_code}, body={resp.text}")
+
+    async def test_price_edit_after_acceptance_is_blocked(self):
+        headers = {"Authorization": f"Bearer {self.staff_token}"}
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+            resp = await ac.patch(f"/api/quotes/{self.quote_item.id}/status", headers=headers, json={"status": "accepted"})
+            self.assertIn(resp.status_code, (200, 201), msg=resp.text)
+
+        accepted = await db.quotelineitem.find_unique(where={"id": self.quote_item.id}, include={"order": True})
+        try:
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                resp = await ac.patch(
+                    f"/api/quotes/{self.quote_item.id}",
+                    headers=headers,
+                    json={"calculatedPrice": 999.0},
+                )
+                self.assertEqual(resp.status_code, 409, msg=f"expected price edit on an accepted quote to be locked, got {resp.status_code}, body={resp.text}")
+        finally:
+            if accepted.order:
+                await db.orderitem.delete_many(where={"orderId": accepted.order.id})
+                await db.order.delete(where={"id": accepted.order.id})
