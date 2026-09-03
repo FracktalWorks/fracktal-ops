@@ -75,6 +75,7 @@ class ConfirmOrderRequest(BaseModel):
     projectName: Optional[str] = None
     projectId: Optional[str] = None
     items: List[ConfirmOrderItemPayload]
+    createNewOrder: bool = False
 
 
 class CheckoutRequest(BaseModel):
@@ -168,6 +169,7 @@ async def confirm_order(
             dfm_override_reason=(
                 next((item.overrideReason for item in body.items if item.ignoreDfm and item.overrideReason), None)
             ),
+            reuse_confirmed_order_for_project=not body.createNewOrder,
         )
         order_updated = result["order"]
 

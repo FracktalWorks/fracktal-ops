@@ -844,6 +844,7 @@ export default function CustomerHomePage() {
         projectName,
         projectId,
         items: itemsPayload,
+        createNewOrder: !!targetItemId,
       };
 
       // Was missing the Authorization header entirely (raw fetch(), just
