@@ -189,11 +189,18 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     expect(confirmBtn).toBeDisabled();
   });
 
-  it('disables Confirm before any Calculate-time result exists', () => {
-    const props = baseProps();
+  it('calls onPlaceOrder when Confirm button is clicked', async () => {
+    const onPlaceOrder = vi.fn();
+    const props = baseProps({ onPlaceOrder });
     render(<InlinePartCard {...props} />);
+
+    await driveToCalculatedResult(props);
+
     const confirmBtn = screen.getByRole('button', { name: /confirm/i });
-    expect(confirmBtn).toBeDisabled();
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    expect(onPlaceOrder).toHaveBeenCalledTimes(1);
   });
 });
 

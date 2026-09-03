@@ -138,6 +138,7 @@ export default function CustomerHomePage() {
   const [selectedForBulk, setSelectedForBulk] = useState<Set<string>>(new Set());
   const [currentPage, setCurrentPage] = useState(1);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null);
   const ITEMS_PER_PAGE = 10;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -705,9 +706,15 @@ export default function CustomerHomePage() {
     // Pricing is managed in InlinePartCard local state (calcResult); no store update needed.
   };
 
-  // ── Confirm Project Order ──────────────────────────────────────────────
-  const handlePlaceProjectOrder = async () => {
-    if (!currentJob || currentJob.items.length === 0 || isPlacingOrder) return;
+  // ── Confirm Order (Single part or Entire Project) ──────────────────────
+  const handleConfirmOrder = async (targetItemId?: string) => {
+    if (!currentJob || currentJob.items.length === 0 || isPlacingOrder || confirmingItemId) return;
+
+    const itemsToConfirm = targetItemId
+      ? currentJob.items.filter((i) => i.id === targetItemId)
+      : currentJob.items;
+
+    if (itemsToConfirm.length === 0) return;
 
     // Check if any items are still calculating or unpriced. Also checks
     // quoteLineId specifically, not just totalPrice — confirm-order's
@@ -716,17 +723,21 @@ export default function CustomerHomePage() {
     // totalPrice but no quoteLineId slip past this guard, get pushed into
     // the order payload with quoteLineId: undefined, and 422 the WHOLE
     // order with no indication which part was the actual problem.
-    const unpricedItems = currentJob.items.filter(i => !i.pricing || i.pricing.totalPrice === undefined || !i.pricing.quoteLineId);
+    const unpricedItems = itemsToConfirm.filter(
+      (i) => !i.pricing || i.pricing.totalPrice === undefined || !i.pricing.quoteLineId
+    );
     if (unpricedItems.length > 0) {
       toast({
         title: 'Cannot place order yet',
-        description: `Please wait for all parts to finish pricing${unpricedItems.length <= 3 ? ` (${unpricedItems.map((i) => i.file.name).join(', ')})` : ''}.`,
+        description: targetItemId
+          ? 'Please calculate the price for this part before confirming.'
+          : `Please wait for all parts to finish pricing${unpricedItems.length <= 3 ? ` (${unpricedItems.map((i) => i.file.name).join(', ')})` : ''}.`,
         variant: 'destructive',
       });
       return;
     }
 
-    // Mirror InlinePartCard's per-item DFM gate at the project level. Each
+    // Mirror InlinePartCard's per-item DFM gate at the order level. Each
     // card's own "Confirm" button is disabled below this score, but this
     // "Get Quote for Entire Project" button is the only one actually wired
     // to a network call (each card's onPlaceOrder is a no-op) — without this
@@ -747,7 +758,7 @@ export default function CustomerHomePage() {
     // as the stale-badge issue on InlinePartCard's own Confirm button,
     // fixed the same way — but it lives here because THIS is the check
     // that actually gates a real order.
-    const failingDfmItems = currentJob.items.filter((i) => {
+    const failingDfmItems = itemsToConfirm.filter((i) => {
       if (i.pricing?.dfmVerdict !== undefined) {
         return i.pricing.dfmVerdict === 'block' || i.pricing.dfmVerdict === 'consult';
       }
@@ -757,13 +768,20 @@ export default function CustomerHomePage() {
     if (failingDfmItems.length > 0) {
       toast({
         title: 'Cannot place order yet',
-        description: `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Use "Get Help" on ${failingDfmItems.length > 1 ? 'those parts' : 'that part'} for manual review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'} before confirming.`,
+        description: targetItemId
+          ? 'This part scored below the printability threshold. Use "Get Help" for manual review before confirming.'
+          : `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Use "Get Help" on ${failingDfmItems.length > 1 ? 'those parts' : 'that part'} for manual review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'} before confirming.`,
         variant: 'destructive',
       });
       return;
     }
 
-    setIsPlacingOrder(true);
+    if (targetItemId) {
+      setConfirmingItemId(targetItemId);
+    } else {
+      setIsPlacingOrder(true);
+    }
+
     try {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -772,11 +790,11 @@ export default function CustomerHomePage() {
       const userId = useCustomerAuthStore.getState().user?.id || undefined;
 
       const store = useCustomerJobStore.getState();
-      
+
       // Ensure all blob uploads are finalized
       const itemsPayload = [];
-      
-      for (const item of currentJob.items) {
+
+      for (const item of itemsToConfirm) {
         if (item.file.url?.startsWith('blob:') && item.file.rawFile) {
           try {
             toast({ title: 'Finalizing uploads...', description: 'Please wait while we finish uploading your files.' });
@@ -863,12 +881,12 @@ export default function CustomerHomePage() {
       const confirmedOrder = await res.json();
 
       toast({
-        title: 'Project Order Confirmed',
-        description: `Project order ${confirmedOrder.orderNumber} has been confirmed. View it in "My Quotes".`,
+        title: targetItemId ? 'Order Confirmed' : 'Project Order Confirmed',
+        description: `Order ${confirmedOrder.orderNumber} has been confirmed. View it in "My Quotes".`,
       });
 
-      // Clear all items since they're confirmed
-      for (const item of currentJob.items) {
+      // Clear confirmed items from the configurator
+      for (const item of itemsToConfirm) {
         handleRemoveFile(item.file.id);
       }
 
@@ -882,8 +900,12 @@ export default function CustomerHomePage() {
       });
     } finally {
       setIsPlacingOrder(false);
+      setConfirmingItemId(null);
     }
   };
+
+  const handlePlaceProjectOrder = () => handleConfirmOrder();
+  const handlePlaceSingleOrder = (itemId: string) => handleConfirmOrder(itemId);
 
   // ── Get Help → sync project to backend ────
   const handleGetHelp = async (itemId: string) => {
@@ -1579,7 +1601,8 @@ export default function CustomerHomePage() {
                         onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
                         onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
-                        onPlaceOrder={() => {}}
+                        onPlaceOrder={() => handlePlaceSingleOrder(item.id)}
+                        isConfirmLoading={confirmingItemId === item.id || isPlacingOrder}
                         onGetHelp={() => handleGetHelp(item.id)}
                         isHelpLoading={submittingHelpId === item.id}
                         show3D={active3DId === item.id}
@@ -1621,6 +1644,7 @@ export default function CustomerHomePage() {
                   onClick={handlePlaceProjectOrder}
                   disabled={
                     isPlacingOrder ||
+                    confirmingItemId !== null ||
                     jobItems.some(i => !i.pricing || i.pricing.totalPrice === undefined) ||
                     jobItems.some(i => {
                       const score = i.file.dfm?.printability_score;

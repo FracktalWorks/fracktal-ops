@@ -166,6 +166,7 @@ export interface InlinePartCardProps {
   onFileUploaded?: (url: string) => void;
   /** Place Order — navigate to checkout/orders */
   onPlaceOrder: () => void;
+  isConfirmLoading?: boolean;
   /** Get Help — save to projects page and notify team */
   onGetHelp: () => void;
   isHelpLoading?: boolean;
@@ -221,6 +222,7 @@ export function InlinePartCard({
   onSlicerAnalyzed,
   onFileUploaded,
   onPlaceOrder,
+  isConfirmLoading = false,
   onGetHelp,
   isHelpLoading,
   onCalculate,
@@ -1930,6 +1932,7 @@ export function InlinePartCard({
               <div className="grid grid-cols-2 border-t border-border">
                 {/* Confirm */}
                 <button
+                  id={`btn-confirm-${id}`}
                   onClick={onPlaceOrder}
                   // Gated on the real, material-aware Calculate-time DFM
                   // verdict only. Previously this also included `isDfmFail`
@@ -1940,7 +1943,7 @@ export function InlinePartCard({
                   // blocked here by a stale score. The upload-time badge
                   // stays visible elsewhere (the pre-calc banner above) as
                   // early, advisory feedback; it no longer gates Confirm.
-                  disabled={!calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
+                  disabled={isConfirmLoading || !calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
                   title={
                     calcResult?.dfmVerdict === 'block'
                       ? 'DFM auto-quote blocked — please check warnings or use Get Help'
@@ -1950,13 +1953,22 @@ export function InlinePartCard({
                   }
                   className={cn(
                     'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                    calcResult && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
+                    !isConfirmLoading && calcResult && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                       : 'bg-secondary text-muted-foreground cursor-not-allowed'
                   )}
                 >
-                  <Check className="h-4 w-4" />
-                  Confirm
+                  {isConfirmLoading ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Confirming...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="h-4 w-4" />
+                      Confirm
+                    </>
+                  )}
                 </button>
 
                 {/* Get Help */}
