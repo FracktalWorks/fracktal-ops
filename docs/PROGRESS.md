@@ -1,5 +1,78 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-03/04 — post-cutover fallout: mixed-content file URLs, an infinite-render loop, and PR #152 review
+
+Three separate things, same day, in response to live testing surfacing
+real symptoms of the cutover above and Naveen's e2e testing pass.
+
+**1. Fresh uploads were storing `http://` file URLs post-cutover
+(fixed).** Not just pre-cutover records — a live customer checkout
+console error caught this the same day. Cloud Run terminates TLS at its
+own edge and forwards plain HTTP to the container; `apps/backend`'s
+Uvicorn wasn't told to trust `X-Forwarded-Proto`, so `request.url.scheme`
+always read `http`, and `upload.py`'s `request.url_for()` baked that into
+every `UploadedFile.fileUrl` since the cutover — browsers then blocked
+loading it as mixed content on the `https://` frontend. Fixed with
+`--proxy-headers --forwarded-allow-ips='*'` on the Dockerfile's uvicorn
+command, redeployed (`backend-00002-knf`), verified live: a fresh upload
+now returns `https://` and the file fetches `200`. Also generalized
+`blobRegistry.ts`'s `getCleanModelUrl` to rewrite ANY `/api/files/`-shaped
+URL onto the current `VITE_BACKEND_URL`, not just raw `supabase.co`
+ones — this retroactively repairs every pre-cutover 3D-preview URL too
+(host OR scheme mismatch), with no DB migration. Full writeup:
+`docs/DB-SCHEMA-REVIEW-AND-PROPOSAL-2026-09-02.md`.
+
+**2. `CustomerHomePage` infinite-render loop (fixed) — matches issue
+#154.** `useAllReferenceData()`'s `query.data || []` fallback
+(`useReferenceData.ts`) created a brand-new array literal on every
+render for as long as a query's `.data` stayed undefined (loading,
+erroring, or just slow). `CustomerHomePage.tsx`'s project-sync effect
+(`useEffect` around line 1230) lists `materials` in its dependency array,
+so every one of those renders looked like a "changed" dependency,
+refiring the effect; the effect's own body writes to `useProjectStore`
+(`addProject`/`updateProject`), which `CustomerHomePage` also reactively
+subscribes to, triggering another render — an unbounded cycle with no
+natural end until the materials query finally resolved. Only needs a
+slow/unresolved materials fetch to trigger (a local backend hiccup, or a
+cold Cloud Run start in production) — plausibly a contributing factor to
+the "model wipes and re-figures" symptom Pavan reported live in
+production the day before, not just issue #154's "(frontend local)"
+report. Fixed with a single shared `EMPTY_ARRAY` module-level reference
+so the fallback is referentially stable across renders. Verified: `tsc -b`
+clean, full suite 56/56 passing, deployed.
+
+**3. Reviewed PR #152 ("wire single-item confirm button and isolate
+single orders at checkout") — real findings, not yet actioned, awaiting
+Pavan.** The stated fix (wiring `InlinePartCard`'s dead `onPlaceOrder`
+no-op to a real per-item confirm flow, closes issue #155) is correct and
+reuses `orders.py`'s already-tested `reuse_confirmed_order_for_project`
+parameter cleanly. Three things worth flagging before merge:
+- The diff also blanket-adds `skipRecalc: true` to ~10 config-change
+  handlers (material/color/precision/infill/support/quantity) that
+  previously auto-fired the store's own `calculateItemPricing` — a real,
+  separate `/pricing/calculate` call — on every settings tweak. This is
+  undocumented in the PR description (which only discusses the confirm
+  button), but it's a genuine improvement: it directly cuts down on the
+  exact orphaned-`QuoteLineItem`-per-recalculation waste documented in
+  `docs/ORDER-QUOTE-FLOW-AUDIT-2026-09-02.md`'s Finding 3 addendum. Worth
+  calling out explicitly so it isn't misread as unrelated scope creep or
+  accidentally reverted.
+- Confirming N parts individually now creates N completely separate
+  Orders (separate checkouts/shipping) instead of merging into one —
+  deliberate per the PR description, but a real customer-facing behavior
+  change worth Pavan's explicit sign-off, not just a bug-fix detail.
+- Test coverage: the old "disables Confirm before any Calculate-time
+  result exists" test was replaced rather than kept alongside the new
+  one, so the `!calcResult` (never-calculated) branch of the disabled
+  condition has no dedicated test anymore (the two surviving DFM tests
+  both calculate first). The backend's new `createNewOrder` field/
+  `confirm_order` wiring also has no new test of its own — only the
+  pre-existing `reuse_confirmed_order_for_project=False` test for the
+  *checkout* caller, not this PR's new *confirm-order* caller.
+
+Issue #155 is fixed by this PR but not linked to it (no "Fixes #155" in
+the description) — worth linking manually so it auto-closes on merge.
+
 ## 2026-09-02 (later still again) — `backend` fully cut over from Render to Cloud Run
 
 Completed the migration that was deployed-but-not-cut-over earlier the

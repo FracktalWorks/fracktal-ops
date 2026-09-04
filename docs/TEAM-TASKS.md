@@ -18,6 +18,42 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
+## 🔴 OPEN DECISION — PR #152 review (single-item confirm button)
+
+Full detail: `docs/PROGRESS.md`'s "PR #152 review" entry. The core fix
+(wiring `InlinePartCard`'s dead `onPlaceOrder` no-op — closes issue
+**#155**) is correct and low-risk. Three things need your call before
+merge, not blocking issues:
+
+- [ ] The diff also blanket-adds `skipRecalc: true` to ~10 config-change
+  handlers, undocumented in the PR description — a real, beneficial
+  change (stops an auto-fired `/pricing/calculate` on every settings
+  tweak, directly reducing the orphaned-`QuoteLineItem` waste from the
+  flow audit's Finding 3), but worth confirming it's intentional and
+  keeping it, not reverting it as "unrelated."
+- [ ] Confirming parts individually now creates one separate Order per
+  part (no merging) — deliberate per the PR, but a real
+  checkout/shipping-cost behavior change worth an explicit yes.
+- [ ] Test coverage gap: the `!calcResult` (never-calculated) disabled
+  branch lost its dedicated test (replaced, not kept alongside); the new
+  `createNewOrder` backend field has no new test of its own.
+- [ ] Link the PR to issue #155 (no "Fixes #155" today, so merging won't
+  auto-close it).
+
+## 🟢 Fixed today, not yet in a merged PR — infinite-render loop (issue #154)
+
+`useAllReferenceData()`'s `data || []` fallback wasn't referentially
+stable across renders while a query's data was still loading/undefined —
+`CustomerHomePage.tsx`'s project-sync effect depends on `materials`, so
+this produced a genuine unbounded render/effect cycle whenever the
+materials fetch was slow (a local backend hiccup, or a cold Cloud Run
+start in prod). Root-caused, fixed (`useReferenceData.ts`), tested
+(`tsc -b` clean, 56/56 suite), deployed directly (not a PR — same pattern
+as today's other live fixes). Worth closing issue #154 once confirmed
+fixed live. Full detail: `docs/PROGRESS.md`.
+
+---
+
 ## 🔴 OPEN DECISION, 2026-09-02 — Order/Quote flow audit findings
 
 Full detail, live evidence, and exact numbers: `docs/ORDER-QUOTE-FLOW-AUDIT-2026-09-02.md`.
