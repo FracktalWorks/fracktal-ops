@@ -23,6 +23,20 @@ export const QUERY_KEYS = {
 
 const DEFAULT_STALE_TIME = 5 * 60 * 1000; // 5 minutes
 
+// Shared, module-level fallback -- `query.data || []` would otherwise
+// create a brand-new array literal on every single render for as long as
+// `.data` stays undefined (loading, or a query that errors/never
+// resolves). Any effect with one of useAllReferenceData()'s return values
+// in its dependency array (e.g. CustomerHomePage.tsx's project-sync
+// effect, which depends on `materials`) then sees a "changed" dependency
+// on every render even though nothing real changed, refires, and if that
+// effect's own body triggers a re-render (it does -- it writes to a
+// zustand store CustomerHomePage also subscribes to), the cycle repeats
+// with no natural end until the query actually resolves. A single shared
+// reference makes the fallback referentially stable across renders so
+// dependent effects only refire when the data genuinely changes.
+const EMPTY_ARRAY: never[] = [];
+
 // ── Materials Hook ─────────────────────────────────────────────────────────
 export function useMaterialsQuery() {
   return useQuery({
@@ -198,12 +212,12 @@ export function useAllReferenceData() {
     precisionOptionsQuery.isError;
 
   return {
-    materials: materialsQuery.data || [],
-    machines: machinesQuery.data || [],
-    processes: processesQuery.data || [],
-    infillOptions: infillOptionsQuery.data || [],
-    precisionOptions: precisionOptionsQuery.data || [],
-    machineMaterials: machineMaterialsQuery.data || [],
+    materials: materialsQuery.data || EMPTY_ARRAY,
+    machines: machinesQuery.data || EMPTY_ARRAY,
+    processes: processesQuery.data || EMPTY_ARRAY,
+    infillOptions: infillOptionsQuery.data || EMPTY_ARRAY,
+    precisionOptions: precisionOptionsQuery.data || EMPTY_ARRAY,
+    machineMaterials: machineMaterialsQuery.data || EMPTY_ARRAY,
     isLoading,
     isError,
     refetchAll: async () => {
