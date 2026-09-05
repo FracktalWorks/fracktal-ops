@@ -722,7 +722,7 @@ async def list_orders(
             order={"createdAt": "desc"},
             take=limit,
             skip=offset,
-            include={"customer": True, "items": True},
+            include={"customer": True, "items": True, "quoteLineItems": True},
         )
         total = await db.order.count(where=where if where else None)
         orders_dicts = []

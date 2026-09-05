@@ -21,6 +21,12 @@ interface OrderItem {
   processName?: string;
 }
 
+interface QuoteLineItem {
+  id: string;
+  status: 'draft' | 'sent' | 'accepted' | 'rejected';
+  orderId?: string;
+}
+
 interface ConfirmedOrder {
   id: string;
   orderNumber: string;
@@ -30,6 +36,7 @@ interface ConfirmedOrder {
   totalAmount: number;
   placedAt: string;
   items: OrderItem[];
+  quoteLineItems?: QuoteLineItem[];
 }
 
 export default function CustomerQuotesPage() {
@@ -246,10 +253,31 @@ export default function CustomerQuotesPage() {
                             <p className="font-mono text-base font-semibold text-foreground">
                               {order.orderNumber}
                             </p>
-                            <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-amber-500/10 text-amber-500">
-                              <Clock className="h-3 w-3" />
-                              Confirmed
-                            </span>
+                            {(() => {
+                              const quotes = order.quoteLineItems || [];
+                              if (quotes.some((q) => q.status === 'accepted')) {
+                                return (
+                                  <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-green-500/10 text-green-500">
+                                    <CheckCircle className="h-3 w-3" />
+                                    Approved
+                                  </span>
+                                );
+                              }
+                              if (quotes.some((q) => q.status === 'sent')) {
+                                return (
+                                  <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-blue-500/10 text-blue-500">
+                                    <FileText className="h-3 w-3" />
+                                    Quote Ready
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-amber-500/10 text-amber-500">
+                                  <Clock className="h-3 w-3" />
+                                  Pending Review
+                                </span>
+                              );
+                            })()}
                           </div>
 
                           <div className="mt-1 flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
@@ -286,13 +314,45 @@ export default function CustomerQuotesPage() {
                           </p>
                           <p className="text-xs text-muted-foreground">incl. GST (approx)</p>
 
-                          <button
-                            onClick={() => navigate(`/checkout?orderId=${order.id}`)}
-                            className="btn-primary mt-3 text-sm inline-flex"
-                          >
-                            Proceed to Checkout
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </button>
+                          {(() => {
+                            const quotes = order.quoteLineItems || [];
+                            const acceptedQuote = quotes.find((q) => q.status === 'accepted');
+                            const sentQuote = quotes.find((q) => q.status === 'sent');
+
+                            if (acceptedQuote && acceptedQuote.orderId) {
+                              return (
+                                <button
+                                  onClick={() => navigate(`/checkout?orderId=${acceptedQuote.orderId}`)}
+                                  className="btn-primary mt-3 text-sm inline-flex bg-green-600 hover:bg-green-700 text-white"
+                                >
+                                  Complete Payment
+                                  <ArrowRight className="h-3.5 w-3.5" />
+                                </button>
+                              );
+                            }
+
+                            if (sentQuote) {
+                              return (
+                                <button
+                                  onClick={() => navigate(`/quote/${sentQuote.id}`)}
+                                  className="btn-primary mt-3 text-sm inline-flex bg-blue-600 hover:bg-blue-700 text-white"
+                                >
+                                  Review Quote
+                                  <ArrowRight className="h-3.5 w-3.5" />
+                                </button>
+                              );
+                            }
+
+                            return (
+                              <button
+                                onClick={() => navigate(`/checkout?orderId=${order.id}`)}
+                                className="btn-primary mt-3 text-sm inline-flex"
+                              >
+                                Proceed to Checkout
+                                <ArrowRight className="h-3.5 w-3.5" />
+                              </button>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
