@@ -133,7 +133,7 @@ export default function CustomerQuotesPage() {
       {loading && (
         <div className="rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/80 p-12 flex items-center justify-center gap-3 text-muted-foreground shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)]">
           <Loader2 className="h-5 w-5 animate-spin text-primary" />
-          Loading your confirmed orders…
+          Loading your quotes…
         </div>
       )}
 
@@ -151,11 +151,11 @@ export default function CustomerQuotesPage() {
               </div>
             </div>
 
-            <h3 className="text-lg font-bold text-foreground">Failed to Load Orders</h3>
+            <h3 className="text-lg font-bold text-foreground">Failed to Load Quotes</h3>
             <p className="text-sm text-muted-foreground max-w-sm">{error}</p>
 
             <button
-              onClick={fetchConfirmedOrders}
+              onClick={fetchQuotes}
               className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm gradient-primary text-primary-foreground shadow-glow hover:shadow-[0_0_25px_hsl(var(--primary)/0.5)] hover:scale-[1.03] active:scale-[0.97] transition-all duration-300"
             >
               <RefreshCw className="h-4 w-4" />
@@ -165,10 +165,10 @@ export default function CustomerQuotesPage() {
         </div>
       )}
 
-      {/* Orders List */}
+      {/* Quotes List */}
       {!loading && !error && (
         <>
-          {orders.length === 0 ? (
+          {quotes.length === 0 ? (
             <div className="py-6 w-full">
               <div className="group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-10 sm:p-16 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
                 {/* Background ambient neon orbs */}
