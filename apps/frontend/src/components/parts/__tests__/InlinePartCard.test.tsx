@@ -189,6 +189,17 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     expect(confirmBtn).toBeDisabled();
   });
 
+  it('disables Confirm before any Calculate-time result exists', () => {
+    const onPlaceOrder = vi.fn();
+    const props = baseProps({ onPlaceOrder });
+    render(<InlinePartCard {...props} />);
+
+    const confirmBtn = screen.getByRole('button', { name: /confirm/i });
+    expect(confirmBtn).toBeDisabled();
+    fireEvent.click(confirmBtn);
+    expect(onPlaceOrder).not.toHaveBeenCalled();
+  });
+
   it('calls onPlaceOrder when Confirm button is clicked', async () => {
     const onPlaceOrder = vi.fn();
     const props = baseProps({ onPlaceOrder });
@@ -201,6 +212,46 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     fireEvent.click(confirmBtn);
 
     expect(onPlaceOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('triggers confirm order request with createNewOrder: true when confirming a single part', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ id: 'order-123', orderNumber: 'ORD-123' }),
+    } as any);
+
+    const onPlaceOrder = vi.fn(async () => {
+      await fetch('/api/customers/confirm-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [{ quoteLineId: 'quote-line-1', quantity: 1 }],
+          createNewOrder: true,
+        }),
+      });
+    });
+
+    const props = baseProps({ onPlaceOrder });
+    render(<InlinePartCard {...props} />);
+
+    await driveToCalculatedResult(props);
+
+    const confirmBtn = screen.getByRole('button', { name: /confirm/i });
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    expect(onPlaceOrder).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/customers/confirm-order',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining('"createNewOrder":true'),
+      })
+    );
+    const body = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
+    expect(body.createNewOrder).toBe(true);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0].quoteLineId).toBe('quote-line-1');
   });
 });
 
