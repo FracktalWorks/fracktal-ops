@@ -33,7 +33,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 
-const ACCEPTED_EXTENSIONS = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
+const ACCEPTED_EXTENSIONS = ['.stl'];
+const COMING_SOON_EXTENSIONS = ['.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
 const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches Supabase's real bucket cap; see upload.py's matching constant
 // Matches InlinePartCard's own isDfmFail threshold (printability_score is
@@ -320,8 +321,11 @@ export default function CustomerHomePage() {
   // ── File validation ──────────────────────────────────────────
   const validateFile = (file: File): { valid: boolean; error?: string } => {
     const ext = '.' + file.name.split('.').pop()?.toLowerCase();
+    if (COMING_SOON_EXTENSIONS.includes(ext)) {
+      return { valid: false, error: `${ext.toUpperCase()} support is coming soon! Currently only .STL files are supported.` };
+    }
     if (!ACCEPTED_EXTENSIONS.includes(ext)) {
-      return { valid: false, error: `Invalid file type. Accepted: ${ACCEPTED_EXTENSIONS.join(', ')}` };
+      return { valid: false, error: `Invalid file type. Supported format: .stl` };
     }
     if (file.size > MAX_FILE_SIZE) {
       return { valid: false, error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1000 / 1000}MB` };
@@ -1234,13 +1238,15 @@ export default function CustomerHomePage() {
     }
 
     const jobItems = currentJob.items;
-    const storeState = useProjectStore.getState();
-    const sessionProjectId = storeState.activeSessionProjectId;
-    const projectExists = storeState.projects.some((p) => p.id === sessionProjectId);
+    // Read actions directly from store (stable refs, not reactive) to avoid
+    // including them in the dep array — doing so caused an infinite loop:
+    // updateProject → Zustand setState → re-render → new fn reference → effect fires again.
+    const { addProject: addProj, updateProject: updateProj, setActiveSessionProject: setActiveProj, activeSessionProjectId: sessionProjectId, projects } = useProjectStore.getState();
+    const projectExists = projects.some((p) => p.id === sessionProjectId);
 
     if (jobItems.length === 0) {
       if (sessionProjectId && projectExists) {
-        updateProject(sessionProjectId, {
+        updateProj(sessionProjectId, {
           items: [],
           totalPrice: 0,
         });
@@ -1284,7 +1290,7 @@ export default function CustomerHomePage() {
     });
 
     if (!sessionProjectId || !projectExists) {
-      const newId = addProject({
+      const newId = addProj({
         name: currentJob?.name,
         status: 'configuring',
         items: projectItems,
@@ -1293,14 +1299,14 @@ export default function CustomerHomePage() {
       useCustomerJobStore.setState((state) => ({
         currentJob: state.currentJob ? { ...state.currentJob, id: newId } : null
       }));
-      setActiveSessionProject(newId);
+      setActiveProj(newId);
     } else {
-      updateProject(sessionProjectId, {
+      updateProj(sessionProjectId, {
         items: projectItems,
         totalPrice: projectTotalPrice,
       });
     }
-  }, [currentJob, materials, addProject, updateProject, setActiveSessionProject, removeProject]);
+  }, [currentJob, materials]);
 
   return (
     <div className="min-h-screen bg-transparent pb-32 transition-colors duration-300">
@@ -1429,8 +1435,11 @@ export default function CustomerHomePage() {
                   <h2 className="text-base sm:text-lg font-bold text-foreground tracking-tight mb-1">
                     Drag and drop files or Click to upload
                   </h2>
-                  <p className="text-[11px] sm:text-xs text-muted-foreground max-w-2xl mx-auto leading-relaxed font-sans mb-1">
-                    Supported file formats: {ACCEPTED_EXTENSIONS.join(', ')}
+                  <p className="text-[11px] sm:text-xs text-muted-foreground font-sans mb-0.5">
+                    Supported file formats: <strong className="text-foreground">.stl</strong>
+                  </p>
+                  <p className="text-[11px] sm:text-xs text-muted-foreground/60 font-sans mb-1">
+                    [Coming Soon : .step, .stp, .3mf, .obj, .iges, .igs]
                   </p>
                   <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1000 / 1000}MB</p>
                 </div>
