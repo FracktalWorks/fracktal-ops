@@ -10,53 +10,51 @@ import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
-interface OrderItem {
+interface QuoteItem {
   id: string;
   fileName: string;
   quantity: number;
-  unitPrice: number;
-  totalPrice: number;
-  materialName?: string;
-  color?: string;
-  processName?: string;
+  calculatedPrice: number;
+  status: string;
 }
 
-interface ConfirmedOrder {
+interface QuoteGroup {
   id: string;
-  orderNumber: string;
+  projectId?: string;
+  projectName?: string;
+  orderId?: string;
+  orderNumber?: string;
   status: string;
-  subtotal: number;
-  taxAmount: number;
   totalAmount: number;
-  placedAt: string;
-  items: OrderItem[];
+  createdAt: string;
+  items: QuoteItem[];
 }
 
 export default function CustomerQuotesPage() {
-  const [orders, setOrders]   = useState<ConfirmedOrder[]>([]);
+  const [quotes, setQuotes]   = useState<QuoteGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
   const navigate = useNavigate();
 
-  const fetchConfirmedOrders = async () => {
+  const fetchQuotes = async () => {
     try {
       setLoading(true);
       setError(null);
       const res = await fetch(
-        `${BACKEND}/api/customers/orders/all?status_filter=confirmed&limit=200${guestOrderIdsQueryParam()}`,
+        `${BACKEND}/api/customers/quotes`,
         { headers: getAuthHeaders() },
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      setOrders(data.orders || []);
+      setQuotes(data.quotes || []);
     } catch (err: any) {
-      setError(err.message || 'Failed to load confirmed orders');
+      setError(err.message || 'Failed to load quotes');
     } finally {
       setLoading(false);
     }
   };
 
-  useEffect(() => { fetchConfirmedOrders(); }, []);
+  useEffect(() => { fetchQuotes(); }, []);
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -70,7 +68,7 @@ export default function CustomerQuotesPage() {
             <h1 className="text-3xl font-bold text-foreground">My Quotes</h1>
           </div>
           <button
-            onClick={fetchConfirmedOrders}
+            onClick={fetchQuotes}
             disabled={loading}
             className="btn-secondary text-sm"
           >
@@ -79,49 +77,36 @@ export default function CustomerQuotesPage() {
           </button>
         </div>
         <p className="text-muted-foreground ml-[52px]">
-          Your confirmed orders with approximate pricing
+          Your quote requests and their current status
         </p>
       </div>
 
-      {/* Disclaimer Banner */}
-      <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
-        <Info className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-        <div>
-          <p className="text-sm font-medium text-amber-500">Approximate Pricing</p>
-          <p className="text-xs text-amber-500/80 mt-0.5">
-            This is an approximate value and the final quotation may vary. Our team will review and provide a final quote.
-          </p>
-        </div>
-      </div>
-
-      {/* Stats */}
       {/* Stats */}
       <div className="grid gap-4 sm:grid-cols-3">
-        {/* Confirmed Orders Card (Clickable) */}
+        {/* Quotes Card */}
         <div 
-          onClick={() => navigate('/orders')}
-          className="rounded-2xl bg-card border border-border p-5 shadow-sm cursor-pointer hover:border-primary/60 transition-colors duration-300"
+          className="rounded-2xl bg-card border border-border p-5 shadow-sm"
         >
           <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-xl bg-primary/15 flex items-center justify-center shrink-0 border border-primary/20">
-              <Package className="h-6 w-6 text-primary" />
+              <FileText className="h-6 w-6 text-primary" />
             </div>
             <div>
-              <p className="text-2xl font-bold text-foreground tracking-tight">{orders.length}</p>
-              <p className="text-sm font-medium text-muted-foreground">Confirmed Orders</p>
+              <p className="text-2xl font-bold text-foreground tracking-tight">{quotes.length}</p>
+              <p className="text-sm font-medium text-muted-foreground">Active Quotes</p>
             </div>
           </div>
         </div>
 
         {/* Total Parts Card */}
-        <div className="rounded-2xl bg-card border border-border p-5 shadow-sm hover:border-primary/60 transition-colors duration-300">
+        <div className="rounded-2xl bg-card border border-border p-5 shadow-sm">
           <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-xl bg-blue-500/15 flex items-center justify-center shrink-0 border border-blue-500/20">
-              <FileText className="h-6 w-6 text-blue-500" />
+              <Package className="h-6 w-6 text-blue-500" />
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">
-                {orders.reduce((sum, o) => sum + (o.items?.length || 0), 0)}
+                {quotes.reduce((sum, q) => sum + (q.items?.length || 0), 0)}
               </p>
               <p className="text-sm font-medium text-muted-foreground">Total Parts</p>
             </div>
@@ -129,16 +114,16 @@ export default function CustomerQuotesPage() {
         </div>
 
         {/* Total Value Card */}
-        <div className="rounded-2xl bg-card border border-border p-5 shadow-sm hover:border-primary/60 transition-colors duration-300">
+        <div className="rounded-2xl bg-card border border-border p-5 shadow-sm">
           <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-xl bg-success/15 flex items-center justify-center shrink-0 border border-success/20">
               <CheckCircle className="h-6 w-6 text-success" />
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">
-                ₹{orders.reduce((sum, o) => sum + (o.totalAmount || 0), 0).toLocaleString()}
+                ₹{quotes.reduce((sum, q) => sum + (q.totalAmount || 0), 0).toLocaleString()}
               </p>
-              <p className="text-sm font-medium text-muted-foreground">Total Value (approx)</p>
+              <p className="text-sm font-medium text-muted-foreground">Total Value</p>
             </div>
           </div>
         </div>
@@ -204,10 +189,10 @@ export default function CustomerQuotesPage() {
 
                   {/* Typography */}
                   <h3 className="text-2xl font-extrabold text-foreground tracking-tight mb-2 bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
-                    No Confirmed Orders Yet
+                    No Active Quotes
                   </h3>
                   <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
-                    Configure your manufacturing specifications and click "Confirm Order" to save and track your quotes here.
+                    Upload your 3D models and request a quote to get started. Our team will review and provide a quotation.
                   </p>
 
                   {/* Interactive Action Button */}
@@ -224,50 +209,84 @@ export default function CustomerQuotesPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {orders.map((order, index) => {
-                const itemCount = order.items?.length || 0;
+              {quotes.map((quote, index) => {
+                const itemCount = quote.items?.length || 0;
+
+                let statusBadge = null;
+                switch (quote.status) {
+                  case 'sent':
+                    statusBadge = (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-blue-500/10 text-blue-500">
+                        <Send className="h-3 w-3" />
+                        Ready for Review
+                      </span>
+                    );
+                    break;
+                  case 'accepted':
+                    statusBadge = (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-success/10 text-success">
+                        <CheckCircle className="h-3 w-3" />
+                        Approved
+                      </span>
+                    );
+                    break;
+                  case 'rejected':
+                    statusBadge = (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-destructive/10 text-destructive">
+                        <AlertCircle className="h-3 w-3" />
+                        Rejected
+                      </span>
+                    );
+                    break;
+                  case 'draft':
+                  default:
+                    statusBadge = (
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-muted text-muted-foreground border border-border/50">
+                        <Clock className="h-3 w-3" />
+                        Draft
+                      </span>
+                    );
+                    break;
+                }
 
                 return (
                   <div
-                    key={order.id}
-                    className="card-industrial overflow-hidden animate-fade-in group hover:border-primary/50 hover:shadow-elevated hover:-translate-y-1 hover:scale-[1.002] transition-all duration-500 dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.1)]"
+                    key={quote.id}
+                    className="card-industrial overflow-hidden animate-fade-in group hover:border-primary/50 hover:shadow-elevated hover:-translate-y-1 hover:scale-[1.002] transition-all duration-500 dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.1)] cursor-pointer"
                     style={{ animationDelay: `${index * 50}ms` }}
+                    onClick={() => navigate(`/quote/${quote.id}`)}
                   >
                     <div className="p-5">
                       <div className="flex items-start gap-4">
                         {/* Icon */}
                         <div className="h-12 w-12 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
-                          <Package className="h-5 w-5 text-primary" />
+                          <FileText className="h-5 w-5 text-primary" />
                         </div>
 
                         {/* Main info */}
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-3 flex-wrap">
                             <p className="font-mono text-base font-semibold text-foreground">
-                              {order.orderNumber}
+                              {quote.projectName || quote.orderNumber || quote.id.split('-')[0]}
                             </p>
-                            <span className="px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 bg-amber-500/10 text-amber-500">
-                              <Clock className="h-3 w-3" />
-                              Confirmed
-                            </span>
+                            {statusBadge}
                           </div>
 
                           <div className="mt-1 flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
                             <span>{itemCount} part{itemCount !== 1 ? 's' : ''}</span>
-                            <span>Confirmed {new Date(order.placedAt).toLocaleDateString()}</span>
+                            <span>Created {new Date(quote.createdAt).toLocaleDateString()}</span>
                           </div>
 
                           {/* Items preview */}
                           {itemCount > 0 && (
                             <div className="mt-3 flex flex-wrap gap-2">
-                              {order.items.slice(0, 3).map((item) => (
+                              {quote.items.slice(0, 3).map((item) => (
                                 <span
                                   key={item.id}
                                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-muted text-xs text-muted-foreground"
                                 >
                                   <Package className="h-3 w-3" />
                                   {item.fileName || 'Part'} × {item.quantity}
-                                  {item.materialName && ` · ${item.materialName}`}
                                 </span>
                               ))}
                               {itemCount > 3 && (
@@ -282,17 +301,46 @@ export default function CustomerQuotesPage() {
                         {/* Price + CTA */}
                         <div className="text-right shrink-0">
                           <p className="font-mono text-xl font-bold text-foreground">
-                            ₹{(order.totalAmount || 0).toLocaleString()}
+                            ₹{(quote.totalAmount || 0).toLocaleString()}
                           </p>
                           <p className="text-xs text-muted-foreground">incl. GST (approx)</p>
 
-                          <button
-                            onClick={() => navigate(`/checkout?orderId=${order.id}`)}
-                            className="btn-primary mt-3 text-sm inline-flex"
-                          >
-                            Proceed to Checkout
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </button>
+                          {quote.status === 'sent' && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/quote/${quote.id}`);
+                              }}
+                              className="btn-primary mt-3 text-sm inline-flex"
+                            >
+                              Review Quote
+                              <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                            </button>
+                          )}
+                          {quote.status === 'accepted' && !quote.orderId && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/quote/${quote.id}`);
+                              }}
+                              className="btn-primary mt-3 text-sm inline-flex bg-success text-success-foreground hover:bg-success/90"
+                            >
+                              Proceed to Checkout
+                              <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                            </button>
+                          )}
+                           {quote.status === 'accepted' && quote.orderId && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/order/${quote.orderId}`);
+                              }}
+                              className="btn-secondary mt-3 text-sm inline-flex"
+                            >
+                              View Order
+                              <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

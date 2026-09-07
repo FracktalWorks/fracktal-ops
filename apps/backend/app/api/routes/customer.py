@@ -608,6 +608,117 @@ async def list_customers(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/quotes  — list all quotes for the authenticated customer
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/quotes")
+async def list_customer_quotes(
+    current_user: dict = Depends(get_current_user_optional),
+):
+    """
+    Returns quote line items grouped logically (e.g. by projectId) for the
+    authenticated customer. This replaces the old approach of inferring
+    quote state from confirmed orders.
+    """
+    if not current_user:
+        return {"quotes": []}
+
+    jwt_sub = str(current_user.get("id"))
+    caller_email = (current_user.get("email") or "").strip().lower()
+
+    # We need to find QuoteLineItems where the project userId matches OR the customer email matches
+    conditions = []
+    params = []
+
+    if jwt_sub:
+        params.append(jwt_sub)
+        conditions.append(f'p."userId" = ${len(params)}::uuid')
+    
+    if caller_email:
+        params.append(caller_email)
+        conditions.append(f'c."email" ILIKE ${len(params)}')
+
+    if not conditions:
+        return {"quotes": []}
+
+    # Exclude direct checkout quotes (accepted, have an order, but no staff ever reviewed it)
+    where_sql = f"WHERE ({' OR '.join(conditions)}) AND NOT (q.status = 'accepted' AND q.\"statusActorId\" IS NULL AND q.\"orderId\" IS NOT NULL)"
+
+    try:
+        rows = await db.query_raw(
+            f'''
+            SELECT
+                q.id, q."orderId", q."projectId", q.status, q."calculatedPrice", 
+                q."taxAmount", q."shippingPrice", q."createdAt", q.quantity,
+                COALESCE(u."originalName", q."geometryHash") as "fileName",
+                p.name as "projectName",
+                o."orderNumber" as "orderNumber"
+            FROM "quote_line_items" q
+            LEFT JOIN "customers" c ON c.id = q."customerId"
+            LEFT JOIN "projects" p ON p.id = q."projectId"
+            LEFT JOIN "orders" o ON o.id = q."orderId"
+            LEFT JOIN "uploaded_files" u ON u."geometryHash" = q."geometryHash"
+            {where_sql}
+            ORDER BY q."createdAt" DESC
+            ''',
+            *params,
+        )
+
+        # Group by projectId, if null, group by QuoteLineItem ID
+        groups = {}
+        for r in rows:
+            group_id = r["projectId"] or r["id"]
+            if group_id not in groups:
+                groups[group_id] = {
+                    "id": group_id, # Can be projectId or quoteLineId
+                    "projectId": r["projectId"],
+                    "projectName": r["projectName"],
+                    "orderId": r["orderId"],
+                    "orderNumber": r["orderNumber"],
+                    "createdAt": r["createdAt"],
+                    "items": [],
+                    "totalAmount": 0,
+                    # We'll aggregate status (e.g., if any accepted, or if all draft)
+                    "statuses": set()
+                }
+            
+            groups[group_id]["items"].append({
+                "id": r["id"],
+                "fileName": r.get("fileName"),
+                "quantity": r["quantity"],
+                "calculatedPrice": r["calculatedPrice"],
+                "status": r["status"]
+            })
+            
+            groups[group_id]["totalAmount"] += (r["calculatedPrice"] or 0) + (r["taxAmount"] or 0) + (r["shippingPrice"] or 0)
+            groups[group_id]["statuses"].add(r["status"])
+
+        # Decide on a primary status for the group
+        results = []
+        for g in groups.values():
+            st = g["statuses"]
+            if "accepted" in st:
+                g["status"] = "accepted"
+            elif "rejected" in st:
+                g["status"] = "rejected"
+            elif "sent" in st:
+                g["status"] = "sent"
+            else:
+                g["status"] = "draft"
+                
+            del g["statuses"]
+            results.append(g)
+
+        # Sort groups by createdAt DESC
+        results.sort(key=lambda x: x["createdAt"], reverse=True)
+
+        return {"quotes": results}
+    except Exception as e:
+        logger.error(f"Failed to list customer quotes: {e}")
+        raise HTTPException(status_code=500, detail="Internal Server Error")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # GET /api/customers/{customer_id}  — single customer + their orders
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -1161,3 +1272,4 @@ async def get_calibration_report():
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to generate calibration report: {str(e)}",
         )
+
