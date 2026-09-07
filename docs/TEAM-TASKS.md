@@ -18,28 +18,6 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
-## 🔴 OPEN DECISION — PR #152 review (single-item confirm button)
-
-Full detail: `docs/PROGRESS.md`'s "PR #152 review" entry. The core fix
-(wiring `InlinePartCard`'s dead `onPlaceOrder` no-op — closes issue
-**#155**) is correct and low-risk. Three things need your call before
-merge, not blocking issues:
-
-- [ ] The diff also blanket-adds `skipRecalc: true` to ~10 config-change
-  handlers, undocumented in the PR description — a real, beneficial
-  change (stops an auto-fired `/pricing/calculate` on every settings
-  tweak, directly reducing the orphaned-`QuoteLineItem` waste from the
-  flow audit's Finding 3), but worth confirming it's intentional and
-  keeping it, not reverting it as "unrelated."
-- [ ] Confirming parts individually now creates one separate Order per
-  part (no merging) — deliberate per the PR, but a real
-  checkout/shipping-cost behavior change worth an explicit yes.
-- [ ] Test coverage gap: the `!calcResult` (never-calculated) disabled
-  branch lost its dedicated test (replaced, not kept alongside); the new
-  `createNewOrder` backend field has no new test of its own.
-- [ ] Link the PR to issue #155 (no "Fixes #155" today, so merging won't
-  auto-close it).
-
 ## 🟢 Closed 2026-09-07 — issues #154, #156, #158, #159 (fixed, tested, deployed)
 
 All four fixed directly on `main` (not via PR — same pattern as this
@@ -70,45 +48,81 @@ comment on each explaining the fix. Full detail in `docs/PROGRESS.md`'s
   `payment`/`notes` were plain `useState`, wiped on every unmount. Moved
   into a new persisted `checkoutFormStore.ts`.
 
-## 🔴 OPEN DECISION — PR #152 review (single-item confirm button)
+## 🔴 OPEN DECISION — PR #152 (single-item confirm button)
 
-Full detail: `docs/PROGRESS.md`'s "PR #152 review" entry. Posted as a PR
-comment too. The core fix (wiring `InlinePartCard`'s dead `onPlaceOrder`
-no-op — closes issue **#155**) is correct and low-risk. Three things need
-your call before merge, not blocking issues:
+Full detail: `docs/PROGRESS.md`'s 2026-09-07 entries. The core fix (wiring
+`InlinePartCard`'s dead `onPlaceOrder` no-op — closes issue **#155**) is
+correct, and the request-level mechanics are now verified with real tests
+against the actual merged result (merged into current `main` in a
+disposable worktree, zero conflicts): confirming one part sends exactly
+one scoped request, a rapid triple-click still only fires one, and
+confirming two different parts sends two genuinely separate single-item
+requests. One real product decision still needs your call before merge:
 
-- [ ] The diff also blanket-adds `skipRecalc: true` to ~10 config-change
-  handlers, undocumented in the PR description — a real, beneficial
-  change (stops an auto-fired `/pricing/calculate` on every settings
-  tweak, directly reducing the orphaned-`QuoteLineItem` waste from the
-  flow audit's Finding 3), but worth confirming it's intentional and
-  keeping it, not reverting it as "unrelated."
 - [ ] Confirming parts individually now creates one separate Order per
-  part (no merging) — deliberate per the PR, but a real
-  checkout/shipping-cost behavior change worth an explicit yes.
-- [ ] Test coverage gap: the `!calcResult` (never-calculated) disabled
-  branch lost its dedicated test (replaced, not kept alongside); the new
-  `createNewOrder` backend field has no new test of its own.
-- [ ] Link the PR to issue #155 (no "Fixes #155" today, so merging won't
-  auto-close it).
+  part (no merging into one) — meaning separate shipping charges per
+  part too. Deliberate per the PR's own description, but a real
+  checkout/shipping-cost policy change, not just a bug fix — needs an
+  explicit yes from you, not an assumption.
+- [ ] (Minor, non-blocking) Test coverage gap: the `!calcResult`
+  (never-calculated) disabled branch lost its dedicated test; the new
+  `createNewOrder` backend field has no test of its own beyond the
+  pre-existing one for checkout's unrelated use of the same flag.
+- [ ] Link the PR to issue #155 (no "Fixes #155" today).
 
-## 🟢 PR #161 review (fixes #157, guest order leakage) — recommend merge
+## 🟢 PR #161 (fixes #157, guest order leakage) — merged 2026-09-07
 
-Traced and confirmed correct: clearing `customerJobStore`/`projectStore`/
-the `fracktal-guest-orders` cache on logout closes the real mechanism
-behind #157 (a stale `activeSessionProjectId` surviving logout let a
-guest checkout merge into the previous logged-in user's still-open
-project/order via `orders.py`'s project-reuse logic). Small, low-risk,
-both logout call sites covered. Only gap: no regression test for what is
-a real cross-account data-exposure bug — posted as a PR comment, not
-blocking.
+Verified correct, then merged with your explicit go-ahead. Rebuilt and
+redeployed. Surfaced an unrelated, independently-pushed direct-to-main
+commit (`98850025`) that also fixes the CustomerHomePage infinite-loop
+class of bug — confirmed it coexists cleanly with the earlier
+`useAllReferenceData` fix (full suite green on the merged result).
 
-## 🔴 PR #160 review (fixes #156) — recommend NOT merging, superseded
+## 🔴 PR #160 (fixes #156) — closed, superseded
 
-See the #156 closure above and the PR comment — the approach can't
-actually work (every order's QuoteLineItems read as "accepted" by
-construction, and a merely-"sent" quote is structurally unreachable
-through the relation this PR reads). A real fix already shipped instead.
+## 🔴 PR #162 (fixes #156, opened after #156 was already closed) — closed
+
+Independently arrived at a similar real fix, but its branch was based on
+a stale pre-push commit (see the "commits were never pushed" note below)
+and would produce real merge conflicts against current `main`. Closed
+with an explanation; its `statusActorId IS NULL` heuristic is a
+reasonable alternative worth remembering if this endpoint is ever
+revisited.
+
+## ⚠️ Process note — this session's commits weren't reaching GitHub
+
+Found 2026-09-07: 8 commits from earlier this session were only ever
+committed locally and deployed from local build artifacts, never pushed
+to `origin/main`. This is exactly why PR #162 collided with an
+already-shipped fix — it was branched from the last state GitHub
+actually had. Pushed everything immediately; every commit since has been
+pushed right after. Worth double-checking `git status`'s ahead/behind
+count stays at 0 going forward.
+
+## 🟢 Fixed 2026-09-07 (later) — pointless retries on a 403/401
+
+Found via a real production log audit (Pavan pasted live Cloud Run logs
+and asked specifically about duplicate requests): the backend's
+`/api/admin/machines/`/`/api/admin/processes/` 403-storm from the
+already-diagnosed stale-staff-role bug was React Query's own default
+retry behavior (3x exponential backoff) hammering an error that can
+never resolve by retrying — confirmed via real trace IDs (each 403 was a
+genuinely separate, sequential request, not concurrent duplicates).
+Fixed with a `retryUnlessForbidden` guard on all three staff-gated
+queries, independent of and complementary to PR #152's `isStaffRoute`
+fix. Deployed.
+
+## 🟡 Open, real, founder-gated — slicer-service latency
+
+Same log audit: 7 `/analyze` calls measured 62-151 seconds each over 17
+minutes, all genuinely distinct requests (no duplication). Explained by
+`containerConcurrency=2` on a 2-vCPU container — several of these
+requests' windows genuinely overlapped, and two concurrent CPU-bound
+CuraEngine slices sharing 2 vCPUs roughly doubles each one's wall-clock
+time. This is the exact, already-documented "GCP Cloud Run scaling
+follow-ups" tradeoff at the top of this doc (concurrency/`min-instances`
+tuning, real $ cost) — now confirmed with real production numbers rather
+than a theoretical prediction. Still awaiting your sign-off, not acted on.
 
 ---
 
