@@ -40,17 +40,75 @@ merge, not blocking issues:
 - [ ] Link the PR to issue #155 (no "Fixes #155" today, so merging won't
   auto-close it).
 
-## 🟢 Fixed today, not yet in a merged PR — infinite-render loop (issue #154)
+## 🟢 Closed 2026-09-07 — issues #154, #156, #158, #159 (fixed, tested, deployed)
 
-`useAllReferenceData()`'s `data || []` fallback wasn't referentially
-stable across renders while a query's data was still loading/undefined —
-`CustomerHomePage.tsx`'s project-sync effect depends on `materials`, so
-this produced a genuine unbounded render/effect cycle whenever the
-materials fetch was slow (a local backend hiccup, or a cold Cloud Run
-start in prod). Root-caused, fixed (`useReferenceData.ts`), tested
-(`tsc -b` clean, 56/56 suite), deployed directly (not a PR — same pattern
-as today's other live fixes). Worth closing issue #154 once confirmed
-fixed live. Full detail: `docs/PROGRESS.md`.
+All four fixed directly on `main` (not via PR — same pattern as this
+session's other live fixes), verified with real automated tests (not just
+manually eyeballed), deployed, confirmed live, then closed with a
+comment on each explaining the fix. Full detail in `docs/PROGRESS.md`'s
+"2026-09-07" entry.
+
+- **#154** (infinite-render loop) — `useAllReferenceData()`'s `data || []`
+  fallback wasn't referentially stable while a query was still loading,
+  causing an unbounded render/effect cycle in `CustomerHomePage.tsx`.
+  Fixed with a shared `EMPTY_ARRAY` reference.
+- **#156** ("My Quotes" never updates) — real fix, **supersedes PR #160**
+  (recommended against merging — see PR comment: its approach reads quote
+  status through an Order's own relation, but every QuoteLineItem gets
+  marked "accepted" unconditionally the moment ANY order is created,
+  including a plain direct checkout, so it can't actually distinguish a
+  staff-reviewed quote from an ordinary order). Added a real
+  `GET /api/customers/quotes`, scoped by the same ownership rule
+  `quotes.py` already uses, and rewired `CustomerQuotesPage.tsx` to the
+  existing `/quote/:id` review/approve/pay flow (which already worked,
+  just had no list pointing at it).
+- **#158** (checkout doesn't say which field is missing) — the per-field
+  messages already existed in `validateForm()`, they just weren't
+  rendered. Added inline errors + red borders + a toast naming the
+  specific field.
+- **#159** (checkout state lost navigating home) — `customer`/`delivery`/
+  `payment`/`notes` were plain `useState`, wiped on every unmount. Moved
+  into a new persisted `checkoutFormStore.ts`.
+
+## 🔴 OPEN DECISION — PR #152 review (single-item confirm button)
+
+Full detail: `docs/PROGRESS.md`'s "PR #152 review" entry. Posted as a PR
+comment too. The core fix (wiring `InlinePartCard`'s dead `onPlaceOrder`
+no-op — closes issue **#155**) is correct and low-risk. Three things need
+your call before merge, not blocking issues:
+
+- [ ] The diff also blanket-adds `skipRecalc: true` to ~10 config-change
+  handlers, undocumented in the PR description — a real, beneficial
+  change (stops an auto-fired `/pricing/calculate` on every settings
+  tweak, directly reducing the orphaned-`QuoteLineItem` waste from the
+  flow audit's Finding 3), but worth confirming it's intentional and
+  keeping it, not reverting it as "unrelated."
+- [ ] Confirming parts individually now creates one separate Order per
+  part (no merging) — deliberate per the PR, but a real
+  checkout/shipping-cost behavior change worth an explicit yes.
+- [ ] Test coverage gap: the `!calcResult` (never-calculated) disabled
+  branch lost its dedicated test (replaced, not kept alongside); the new
+  `createNewOrder` backend field has no new test of its own.
+- [ ] Link the PR to issue #155 (no "Fixes #155" today, so merging won't
+  auto-close it).
+
+## 🟢 PR #161 review (fixes #157, guest order leakage) — recommend merge
+
+Traced and confirmed correct: clearing `customerJobStore`/`projectStore`/
+the `fracktal-guest-orders` cache on logout closes the real mechanism
+behind #157 (a stale `activeSessionProjectId` surviving logout let a
+guest checkout merge into the previous logged-in user's still-open
+project/order via `orders.py`'s project-reuse logic). Small, low-risk,
+both logout call sites covered. Only gap: no regression test for what is
+a real cross-account data-exposure bug — posted as a PR comment, not
+blocking.
+
+## 🔴 PR #160 review (fixes #156) — recommend NOT merging, superseded
+
+See the #156 closure above and the PR comment — the approach can't
+actually work (every order's QuoteLineItems read as "accepted" by
+construction, and a merely-"sent" quote is structurally unreachable
+through the relation this PR reads). A real fix already shipped instead.
 
 ---
 

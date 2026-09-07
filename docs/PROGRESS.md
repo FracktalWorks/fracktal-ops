@@ -1,5 +1,104 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-07 — reviewed all open PRs/issues, fixed and closed 4 issues, shipped a real fix superseding a broken PR
+
+Full pass over the open GitHub state: PRs #152/#160/#161 (skipping #153,
+draft) and issues #151/#154/#155/#156/#157/#158/#159. Findings posted as
+PR comments; #154/#156/#158/#159 fixed, tested, deployed, and closed with
+an explanatory comment each. `docs/TEAM-TASKS.md` carries the short
+version; this is the detail.
+
+**PR #161 (fixes #157, guest order leakage) — reviewed, recommend merge.**
+Traced the mechanism: `create_order_from_quote_lines` (`orders.py`)
+merges into an existing open order keyed by `projectId`; since
+`customerJobStore.currentJob.id`/`projectStore.activeSessionProjectId`
+survived logout, a guest checkout right after could merge into the
+previous logged-in user's still-open project — exactly #157's symptom
+(order visible under the old account, un-findable by the guest's own
+email since `userId`/`customerId` still pointed at the old user). Clearing
+both stores plus the `fracktal-guest-orders` cache on logout closes it
+correctly. Small diff, both logout call sites covered, no bypass path
+found (checked for an axios 401-auto-logout interceptor — none exists).
+Only gap: zero test coverage for a real cross-account PII bug — flagged,
+not blocking.
+
+**PR #160 (fixes #156) — reviewed, recommend against merging.** Reads
+quote status through an *Order's* own `quoteLineItems` relation. Traced
+`orders.py::create_order_from_quote_lines` (lines 306-310): every
+QuoteLineItem consumed into *any* order — including a plain direct
+checkout that never touched staff — gets `status: "accepted"` and
+`orderId` connected unconditionally at that moment. So this PR's
+"Approved"/"Complete Payment" badge would show on essentially every order
+a customer has ever placed, not just staff-reviewed ones. Separately,
+confirmed via `quotes.py`'s `update_quote_status` that a merely-`"sent"`
+quote has no `orderId` at all until it's accepted — so the PR's "sent"
+branch can never actually fire through an Order's relation. Both problems
+verified in code, not assumed.
+
+**Issue #156 — real fix shipped instead**, closing it directly. The
+customer-facing single-quote page (`/quote/:id` → `GET /api/quotes/{id}`,
+`quotes.py::get_quote_line_item`) already had a full, working
+Approve/Reject/Pay flow since 2026-08-14 — confirmed by reading it in
+full, including its ownership check (`_assert_quote_owner`: Customer-email
+match, or Project.userId match) and its ban on ever showing a customer a
+`"draft"`-status quote. The actual gap was that nothing ever *listed* a
+customer's own quotes — direct-link-only (the "quote is ready" email).
+Added `GET /api/customers/quotes` (`customer.py`), deliberately registered
+*before* the existing `GET /{customer_id}` route (that catch-all single
+path segment would otherwise swallow the literal `/quotes` path and 403
+it as a non-existent customer id — checked FastAPI's registration-order
+matching before placing it). Scoped by the same ownership rule as
+`_assert_quote_owner`, excludes drafts, reuses `quotes.py`'s existing
+`_serialize_line_item(for_customer=True)` redaction (margin/cost fields,
+internal notes, raw snapshots) rather than re-inventing it. Rewired
+`CustomerQuotesPage.tsx` entirely: real per-quote cards (material, price,
+status badge, expiry) linking into the existing `/quote/:id` flow, instead
+of the old page's re-labeled "confirmed orders" list. New live-DB
+integration tests (`test_customer_quotes.py`, 4 tests): both ownership
+paths return their own quotes, drafts excluded, a *different* customer's
+quotes never leak (the isolation test that actually matters for a
+PII-adjacent endpoint), internal fields redacted, newest-first ordering.
+
+**Issue #158 (checkout doesn't say which field is missing) — fixed.**
+`CheckoutPage.tsx`'s `validateForm()` always computed real per-field
+messages ("Full name is required", etc.) into `errors` state — nothing
+rendered them except the password field, and the submit-time toast said
+only "Please fill in all required fields". Added inline error text +
+red-border styling under every required field (full name, email, phone,
+address line 1, city, state, PIN), cleared the moment the customer edits
+that field, and the toast now names the specific missing field(s)
+(`validateForm` now returns the errors object directly instead of a bare
+boolean, so the toast can read it without a stale-closure risk from
+`setState`'s async timing).
+
+**Issue #159 (checkout state lost navigating home) — fixed.** Traced
+precisely before touching anything: `cart` (the actual line items) is
+NOT cleared by navigating home — no code path does that, confirmed by
+reading every `clearCart`/`clearJob` call site. What genuinely IS lost is
+the checkout form: `customer`/`delivery`/`payment`/`notes` were plain
+`useState` in `CheckoutPage.tsx`, which React discards on every unmount —
+exactly what happens on any navigation away from `/checkout`. New
+`checkoutFormStore.ts`, same persisted-zustand pattern as
+`customerJobStore`'s existing `cart`/`orders`/`quotes`. Reset on
+successful checkout or "Clear all" so the next, unrelated order doesn't
+open pre-filled with a previous one's details. `password` deliberately
+stays local-only in `CheckoutPage`, never persisted, even transiently.
+
+**Verification, all of the above**: `tsc -b` clean; frontend suite
+56→62 (6 new: 3 `checkoutFormStore` unit tests, 3 `CheckoutPage`
+component tests exercising the real validation flow); backend suite
+125→129 (4 new, real-DB integration tests, not mocked). Built, deployed
+(Cloud Run revision `backend-00003-5lg`; Cloudflare Pages bundle
+`index-C8zlIPEO.js`), confirmed live on the custom domain, then closed
+#154/#156/#158/#159 with an explanatory comment on each. PR comments
+posted on #152/#160/#161 with the findings above.
+
+**PR #152 — re-confirmed, recommendation unchanged from the 2026-09-04
+review below**: correct core fix, three non-blocking call-outs, posted
+as a PR comment this pass too.
+
+---
+
 ## 2026-09-03/04 — post-cutover fallout: mixed-content file URLs, an infinite-render loop, and PR #152 review
 
 Three separate things, same day, in response to live testing surfacing
