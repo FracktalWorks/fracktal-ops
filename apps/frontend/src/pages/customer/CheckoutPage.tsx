@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useCustomerAuthStore } from '@/store/authStore';
+import { useCheckoutFormStore } from '@/store/checkoutFormStore';
 import { toast } from '@/hooks/use-toast';
 import { useAllReferenceData } from '@/hooks/useReferenceData';
 import type { CustomerInfo, DeliveryInfo, PaymentInfo } from '@/types/customer';
@@ -261,30 +262,17 @@ export default function CheckoutPage() {
   const [fetchedOrder, setFetchedOrder] = useState<any>(null);
   const [isFetchingOrder, setIsFetchingOrder] = useState(false);
 
-  const [customer, setCustomer] = useState<CustomerInfo>({
-    fullName: '',
-    company: '',
-    email: '',
-    phone: '',
-  });
+  // Lifted into a persisted store (checkoutFormStore.ts) so navigating away
+  // from /checkout and back -- e.g. to double-check something on the home
+  // page -- doesn't wipe what the customer already typed (issue #159).
+  // Plain useState here would be cleared on every unmount, which is
+  // exactly what happens on any navigation away from this page.
+  const {
+    customer, delivery, payment, notes, createAccount,
+    setCustomer, setDelivery, setPayment, setNotes, setCreateAccount,
+    reset: resetCheckoutForm,
+  } = useCheckoutFormStore();
 
-  const [delivery, setDelivery] = useState<DeliveryInfo>({
-    method: 'pickup',
-    address: {
-      line1: '',
-      line2: '',
-      city: '',
-      state: '',
-      postalCode: '',
-      country: 'India',
-    },
-  });
-
-  const [payment, setPayment] = useState<PaymentInfo>({
-    method: 'bank_transfer',
-  });
-
-  const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -295,7 +283,9 @@ export default function CheckoutPage() {
   // in), or -- if the email already belongs to an existing account --
   // places the order as a guest anyway and signals that back via
   // `accountExists` instead of failing the checkout.
-  const [createAccount, setCreateAccount] = useState(false);
+  //
+  // `password` deliberately stays local-only, never persisted -- see
+  // checkoutFormStore.ts's own note on why.
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const isCustomerLoggedIn = useCustomerAuthStore((s) => s.isAuthenticated);
@@ -324,16 +314,17 @@ export default function CheckoutPage() {
               phone: res.data.customer.phone || '',
             });
             if (res.data.customer.address) {
-              setDelivery(prev => ({
-                ...prev,
+              const prevDelivery = useCheckoutFormStore.getState().delivery;
+              setDelivery({
+                ...prevDelivery,
                 address: {
-                  ...prev.address,
+                  ...prevDelivery.address,
                   line1: res.data.customer.address || '',
                   city: res.data.customer.city || '',
                   state: res.data.customer.state || '',
                   postalCode: res.data.customer.pincode || '',
                 }
-              }));
+              });
             }
           }
         } catch (err) {
@@ -464,6 +455,7 @@ export default function CheckoutPage() {
     }
 
     clearCart();
+    resetCheckoutForm();
     toast({
       title: 'Cart cleared',
       description: 'All items were removed from the cart.',
@@ -478,7 +470,7 @@ export default function CheckoutPage() {
   const PHONE_PATTERN = /^(?:\+91[\-\s]?)?[6-9]\d{9}$/; // Indian mobile: 10 digits, starts 6-9, optional +91
   const PINCODE_PATTERN = /^[1-9][0-9]{5}$/; // Indian PIN code: 6 digits, can't start with 0
 
-  const validateForm = (): boolean => {
+  const validateForm = (): FormErrors => {
     const newErrors: FormErrors = {};
 
     if (!customer.fullName.trim()) {
@@ -523,14 +515,33 @@ export default function CheckoutPage() {
     }
 
     setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
+    return newErrors;
+  };
+
+  // Human-readable labels for the toast summary below -- FormErrors keys
+  // aren't presentable as-is (e.g. "addressLine1").
+  const FIELD_LABELS: Record<keyof FormErrors, string> = {
+    fullName: 'Full name',
+    email: 'Email',
+    phone: 'Phone number',
+    addressLine1: 'Address',
+    city: 'City',
+    state: 'State',
+    postalCode: 'PIN code',
+    password: 'Password',
   };
 
   const handleSubmit = async () => {
-    if (!validateForm()) {
+    const validationErrors = validateForm();
+    const errorKeys = Object.keys(validationErrors) as (keyof FormErrors)[];
+    if (errorKeys.length > 0) {
+      // Issue #158: a generic "fill in all required fields" toast gave no
+      // indication of WHICH field -- name the specific ones now, on top of
+      // the inline per-field messages/highlighting added above.
+      const missingLabels = errorKeys.map((key) => FIELD_LABELS[key]);
       toast({
-        title: 'Validation Error',
-        description: 'Please fill in all required fields',
+        title: errorKeys.length === 1 ? `${missingLabels[0]} needs attention` : 'A few fields need attention',
+        description: missingLabels.join(', '),
         variant: 'destructive',
       });
       return;
@@ -711,6 +722,11 @@ export default function CheckoutPage() {
         notes,
       });
 
+      // The order already went through server-side by this point -- clear
+      // the persisted draft so the next, unrelated checkout doesn't open
+      // pre-filled with this order's name/email/phone/address.
+      resetCheckoutForm();
+
       if (order || orderId) {
         const orderNumberText = apiOrder.orderNumber || (order && order.orderNumber) || '';
         if (apiOrder?.accountExists) {
@@ -869,10 +885,14 @@ export default function CheckoutPage() {
                   <input
                     type="text"
                     value={customer.fullName}
-                    onChange={(e) => setCustomer({ ...customer, fullName: e.target.value })}
-                    className={inputShellClass}
+                    onChange={(e) => {
+                      setCustomer({ ...customer, fullName: e.target.value });
+                      if (errors.fullName) setErrors((prev) => ({ ...prev, fullName: undefined }));
+                    }}
+                    className={cn(inputShellClass, errors.fullName && 'border-destructive focus:border-destructive')}
                     placeholder="Enter full name"
                   />
+                  {errors.fullName && <p className="text-xs text-destructive">{errors.fullName}</p>}
                 </label>
 
                 <label className="space-y-2 sm:col-span-2">
@@ -891,10 +911,14 @@ export default function CheckoutPage() {
                   <input
                     type="email"
                     value={customer.email}
-                    onChange={(e) => setCustomer({ ...customer, email: e.target.value })}
-                    className={inputShellClass}
+                    onChange={(e) => {
+                      setCustomer({ ...customer, email: e.target.value });
+                      if (errors.email) setErrors((prev) => ({ ...prev, email: undefined }));
+                    }}
+                    className={cn(inputShellClass, errors.email && 'border-destructive focus:border-destructive')}
                     placeholder="name@company.com"
                   />
+                  {errors.email && <p className="text-xs text-destructive">{errors.email}</p>}
                 </label>
 
                 <label className="space-y-2">
@@ -902,10 +926,14 @@ export default function CheckoutPage() {
                   <input
                     type="tel"
                     value={customer.phone}
-                    onChange={(e) => setCustomer({ ...customer, phone: e.target.value })}
-                    className={inputShellClass}
+                    onChange={(e) => {
+                      setCustomer({ ...customer, phone: e.target.value });
+                      if (errors.phone) setErrors((prev) => ({ ...prev, phone: undefined }));
+                    }}
+                    className={cn(inputShellClass, errors.phone && 'border-destructive focus:border-destructive')}
                     placeholder="Phone number"
                   />
+                  {errors.phone && <p className="text-xs text-destructive">{errors.phone}</p>}
                 </label>
 
                 {/* "Create a password" only makes sense for a guest -- a
@@ -985,15 +1013,17 @@ export default function CheckoutPage() {
                   <input
                     type="text"
                     value={delivery.address?.line1}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setDelivery({
                         ...delivery,
                         address: { ...delivery.address!, line1: e.target.value },
-                      })
-                    }
-                    className={inputShellClass}
+                      });
+                      if (errors.addressLine1) setErrors((prev) => ({ ...prev, addressLine1: undefined }));
+                    }}
+                    className={cn(inputShellClass, errors.addressLine1 && 'border-destructive focus:border-destructive')}
                     placeholder="Street address, building, suite"
                   />
+                  {errors.addressLine1 && <p className="text-xs text-destructive">{errors.addressLine1}</p>}
                 </label>
 
                 <label className="space-y-2">
@@ -1018,15 +1048,17 @@ export default function CheckoutPage() {
                     <input
                       type="text"
                       value={delivery.address?.city}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setDelivery({
                           ...delivery,
                           address: { ...delivery.address!, city: e.target.value },
-                        })
-                      }
-                      className={inputShellClass}
+                        });
+                        if (errors.city) setErrors((prev) => ({ ...prev, city: undefined }));
+                      }}
+                      className={cn(inputShellClass, errors.city && 'border-destructive focus:border-destructive')}
                       placeholder="City"
                     />
+                    {errors.city && <p className="text-xs text-destructive">{errors.city}</p>}
                   </label>
 
                   <label className="space-y-2 sm:col-span-1 lg:col-span-2">
@@ -1034,15 +1066,17 @@ export default function CheckoutPage() {
                     <input
                       type="text"
                       value={delivery.address?.state}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setDelivery({
                           ...delivery,
                           address: { ...delivery.address!, state: e.target.value },
-                        })
-                      }
-                      className={inputShellClass}
+                        });
+                        if (errors.state) setErrors((prev) => ({ ...prev, state: undefined }));
+                      }}
+                      className={cn(inputShellClass, errors.state && 'border-destructive focus:border-destructive')}
                       placeholder="State"
                     />
+                    {errors.state && <p className="text-xs text-destructive">{errors.state}</p>}
                   </label>
 
                   <label className="space-y-2">
@@ -1050,15 +1084,17 @@ export default function CheckoutPage() {
                     <input
                       type="text"
                       value={delivery.address?.postalCode}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setDelivery({
                           ...delivery,
                           address: { ...delivery.address!, postalCode: e.target.value },
-                        })
-                      }
-                      className={inputShellClass}
+                        });
+                        if (errors.postalCode) setErrors((prev) => ({ ...prev, postalCode: undefined }));
+                      }}
+                      className={cn(inputShellClass, errors.postalCode && 'border-destructive focus:border-destructive')}
                       placeholder="PIN"
                     />
+                    {errors.postalCode && <p className="text-xs text-destructive">{errors.postalCode}</p>}
                   </label>
 
                   <label className="space-y-2">
