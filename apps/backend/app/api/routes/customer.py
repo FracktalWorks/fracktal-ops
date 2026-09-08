@@ -1045,11 +1045,39 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             "No production handoff recipient configured. Set it under Admin → App Settings (key: production_handoff_email) first.",
         )
 
+    # Payment status text + invoice attachment -- previously this email
+    # carried neither: just part specs, no proof of payment and nothing
+    # attached, so Fracktory had no way to confirm a job was actually paid
+    # for from the handoff email alone. Deliberately informational only,
+    # not a gate -- this route still allows sending regardless of
+    # order.status (see the route's own comment below on why that's not
+    # decided here).
+    payment_status_line = f"Payment status: {order.status.upper()}"
+    if order.status != "paid" and order.paymentMethod in ("bank_transfer", "pay_later"):
+        payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
+
+    invoice_attachment = None
+    try:
+        from app.services.invoice import generate_invoice_pdf
+
+        invoice_pdf_bytes = generate_invoice_pdf(
+            order,
+            customer_name=order.customer.name if order.customer else None,
+            customer_email=order.customer.email if order.customer else None,
+        )
+        invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
+    except Exception as invoice_err:
+        # Best-effort, same spirit as the order-confirmation email's own
+        # invoice generation -- a PDF failure must never block the actual
+        # handoff, just means this one email goes out without it.
+        logger.error(f"Send-to-production for order {order.orderNumber}: invoice PDF generation failed: {invoice_err}")
+
     lines = [
         f"Order {order.orderNumber} — {len(order.items)} part(s), ready for production.",
         "",
         f"Customer: {order.customer.name if order.customer else 'N/A'} ({order.customer.email if order.customer else 'N/A'})",
         f"Delivery: {order.deliveryMethod}, {order.estimatedDays} day(s)",
+        payment_status_line,
         "",
         "Parts:",
     ]
@@ -1081,6 +1109,7 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             to=recipient,
             subject=f"[Production] Order {order.orderNumber} ready",
             body="\n".join(lines),
+            attachments=invoice_attachment,
         )
     except Exception as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
