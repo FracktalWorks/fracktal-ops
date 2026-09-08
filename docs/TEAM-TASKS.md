@@ -101,20 +101,29 @@ in the same session, 2026-09-08) — two open decisions:**
   updating from the old `/api/webhooks/payment` to
   `/api/webhooks/payment/razorpay`.** Test suite rewritten to test each
   layer in isolation, 12→24 tests, full suite 141/141 green.
-- [ ] **Pine Labs — still needs real API docs before a test transaction.**
-  `pinelabs_provider.py`'s own docstring flags exactly what's unverified:
-  the endpoint paths (`/oauth/token`, `/v1/order` are placeholders),
-  the webhook signature scheme (assumed HMAC-SHA256 over the raw body,
-  header `x-pinelabs-signature` — not confirmed), and the webhook
-  payload's field names. Built on the standard OAuth2 client-credentials
-  pattern implied by the client_id/client_secret/MID triple (received
-  2026-09-08, live in `apps/backend/.env` only — gitignored, never
-  committed), but unlike Razorpay's provider (refactored from code
-  already traced against their official SDK), there's no equivalent
-  prior art here. Confirmed `api.pinelabs.com` resolves (a 404 on the
-  bare root is the expected shape for a real API host) — not proof the
-  guessed paths are right, just that the domain guess wasn't absurd.
-  Needs Pavan's Pine Labs dashboard/API docs to fill in for real.
+- [x] **Pine Labs — rebuilt on the real, verified API surface, done
+  2026-09-08.** The earlier scaffold's every guess was wrong (wrong base
+  domain, wrong token endpoint, wrong webhook header/scheme) — replaced
+  by actually installing the real `pinelabs-python` SDK, reading its
+  source directly, and verifying every call LIVE against Pine Labs' real
+  UAT sandbox with the real credentials (installed their official CLI,
+  logged in, created a real sandbox order, cross-checked the webhook
+  HMAC byte-for-byte against `pinelabs webhooks sign`'s real output).
+  Real UAT base URL: `https://pluraluat.v2.pinepg.in`; production:
+  `https://api.pluralpay.in`. Uses the real SDK (`AsyncPinelabsApi`) for
+  order creation, matching how `razorpay_provider.py` already uses the
+  real `razorpay` SDK. One found-and-worked-around SDK quirk: its own
+  `authentication.generate_token()` unconditionally attaches a Bearer
+  header even to the token-bootstrap call itself, which the auth server
+  401s — bootstrapped via a direct call to the confirmed real endpoint
+  instead, then the real SDK for everything after. One thing still
+  genuinely unconfirmed (flagged in the module's own docstring, fails
+  safe either way): the exact top-level JSON key for a webhook event's
+  type. 24→29 payment tests, full suite 146/146 green. **Redirect-based
+  checkout, not a widget** — unlike Razorpay's in-page Checkout.js, Pine
+  Labs returns a `redirectUrl` the customer's browser must navigate to;
+  a frontend integration (`pinelabs.ts`, not yet built) needs to account
+  for this UX difference, not reuse `razorpay.ts`'s widget pattern.
 - [ ] **`support@fracktal.in` (two-way) / `no-reply@fracktal.in`
   (system-only) email identities.** Zero SMTP configured in production
   today (everything just logs). Small code change either way: give
