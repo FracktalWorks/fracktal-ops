@@ -657,9 +657,16 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         ownership_conditions: typing.List[typing.Any] = []
         if caller_id:
             ownership_conditions.append({"project": {"is": {"userId": str(caller_id)}}})
+            ownership_conditions.append({"order": {"is": {"userId": str(caller_id)}}})
         if caller_email:
             ownership_conditions.append({
                 "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}
+            })
+            ownership_conditions.append({
+                "order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}}
+            })
+            ownership_conditions.append({
+                "project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}}
             })
         if not ownership_conditions:
             return {"quotes": []}
@@ -1087,7 +1094,10 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     except Exception as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
 
-    updated = await db.order.update(where={"id": order_id}, data={"sentToProductionAt": datetime.utcnow()})
+    update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
+    if order.status in ("placed", "confirmed"):
+        update_data["status"] = "in_production"
+    updated = await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, update_data))
     if not updated:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
 

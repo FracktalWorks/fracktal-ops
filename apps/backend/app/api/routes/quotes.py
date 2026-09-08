@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
+from app.services.money import to_paise
 import typing
 
 router = APIRouter()
@@ -74,17 +75,110 @@ async def _assert_quote_owner(item, current_user):
         caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
         if customer and customer.email and caller_email and customer.email.strip().lower() == caller_email:
             return
-        raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
-    # If QuoteLineItem references a Project, check Project.userId
+    # If QuoteLineItem references a Project, check Project.userId or Project.customerEmail
     if getattr(item, "projectId", None):
         project = await db.project.find_unique(where={"id": item.projectId})
-        if project and project.userId and str(project.userId) == jwt_sub:
-            return
-        raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+        if project:
+            if project.userId and str(project.userId) == jwt_sub:
+                return
+            caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
+            if project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email:
+                return
+
+    # If QuoteLineItem references an Order, check Order.userId or Order.customer.email
+    if getattr(item, "orderId", None):
+        order = await db.order.find_unique(where={"id": item.orderId}, include={"customer": True})
+        if order:
+            if order.userId and str(order.userId) == jwt_sub:
+                return
+            caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
+            if order.customer and order.customer.email and caller_email and order.customer.email.strip().lower() == caller_email:
+                return
 
     # No owner mapping → deny
     raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+
+
+async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[str] = None):
+    """
+    Recalculate order totals and OrderItem prices from the latest quote line items
+    associated with this order.
+    """
+    order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
+    if not order:
+        return
+
+    quote_lines = await db.quotelineitem.find_many(
+        where={"orderId": order_id},
+        order={"createdAt": "desc"},
+    )
+    if not quote_lines:
+        return
+
+    # An order can have multiple historical quotes/re-quotes over time.
+    # Group by folderPath (or pick the latest N lines matching order items)
+    # so we only price the active, latest revision of each part.
+    seen_keys: typing.Set[str] = set()
+    active_quote_lines: typing.List[typing.Any] = []
+    num_expected = max(1, len(order.items) if order.items else 1)
+    for ql in quote_lines:
+        key = ql.folderPath if ql.folderPath else f"quote_{len(active_quote_lines)}"
+        if key not in seen_keys:
+            seen_keys.add(key)
+            active_quote_lines.append(ql)
+        if len(active_quote_lines) >= num_expected:
+            break
+
+    subtotal = 0.0
+    for ql in active_quote_lines:
+        subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
+
+    DEFAULT_GST_RATE = 0.18
+    tax = round(subtotal * DEFAULT_GST_RATE, 2)
+    delivery_cost = order.deliveryCost or 0.0
+    total = round(subtotal + tax + delivery_cost, 2)
+
+    order_update_data: typing.Dict[str, typing.Any] = {
+        "subtotal": subtotal,
+        "subtotalPaise": to_paise(subtotal),
+        "taxAmount": tax,
+        "taxAmountPaise": to_paise(tax),
+        "totalAmount": total,
+        "totalAmountPaise": to_paise(total),
+    }
+    if new_status:
+        order_update_data["status"] = new_status
+
+    await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, order_update_data))
+
+    # Also update OrderItems if matching
+    for ql in active_quote_lines:
+        line_total = round((ql.calculatedPrice or 0.0) * (ql.quantity or 1), 2)
+        matched_item = None
+        for oi in order.items:
+            if oi.quoteLineId == ql.id:
+                matched_item = oi
+                break
+        if not matched_item and order.items:
+            for oi in order.items:
+                if ql.folderPath and oi.folderPath and ql.folderPath == oi.folderPath:
+                    matched_item = oi
+                    break
+        if not matched_item and len(order.items) == 1 and len(quote_lines) == 1:
+            matched_item = order.items[0]
+
+        if matched_item:
+            await db.orderitem.update(
+                where={"id": matched_item.id},
+                data=typing.cast(typing.Any, {
+                    "unitPrice": ql.calculatedPrice,
+                    "unitPricePaise": to_paise(ql.calculatedPrice),
+                    "totalPrice": line_total,
+                    "totalPricePaise": to_paise(line_total),
+                    "quoteLineId": ql.id,
+                }),
+            )
 
 # ──────────────────────────────────────────────
 # Pydantic Schemas
@@ -424,6 +518,14 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
             )
             created.append(_serialize_line_item(new_item))
             
+        # Sync order totals if any quote items were associated with an order
+        order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
+        for oid in order_ids:
+            try:
+                await _sync_order_pricing_from_quotes(oid)
+            except Exception as sync_err:
+                logger.warning(f"Failed to sync pricing for order {oid}: {sync_err}")
+
         return {"items": created}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -492,6 +594,11 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                 "process": True,
             },
         )
+        if updated.orderId:
+            try:
+                await _sync_order_pricing_from_quotes(updated.orderId)
+            except Exception as sync_err:
+                logger.warning(f"Failed to sync pricing for order {updated.orderId}: {sync_err}")
         return _serialize_line_item(updated)
     except HTTPException:
         raise
@@ -533,6 +640,15 @@ async def send_quote_line_item(
                 "material": True, "machine": True, "process": True
             }
         )
+
+        # If this quote belongs to an order in 'placed' status, move order to 'confirmed'
+        if updated.orderId:
+            try:
+                order_row = await db.order.find_unique(where={"id": updated.orderId})
+                target_status = "confirmed" if order_row and order_row.status == "placed" else None
+                await _sync_order_pricing_from_quotes(updated.orderId, new_status=target_status)
+            except Exception as sync_err:
+                logger.warning(f"Failed to sync order {updated.orderId} on quote send: {sync_err}")
 
         # ── Quote-sent email ────────────────────────────────────────────────
         # Was the other of two real "customer never hears from us" gaps
@@ -638,40 +754,51 @@ async def update_quote_status(
         # order-connect update, so it replaces the plain status patch
         # below for the accept path specifically.
         if target_status == "accepted":
-            from app.services.orders import create_order_from_quote_lines
+            if item.orderId:
+                # Quote was created against an existing order: accept quote, sync pricing, and confirm order
+                await db.quotelineitem.update(
+                    where={"id": item_id},
+                    data={"status": "accepted", "statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
+                )
+                try:
+                    await _sync_order_pricing_from_quotes(item.orderId, new_status="confirmed")
+                except Exception as sync_err:
+                    logger.warning(f"Failed to sync order {item.orderId} on accept: {sync_err}")
+            else:
+                from app.services.orders import create_order_from_quote_lines
 
-            # No relation between Customer and User to hop through — when
-            # the customer themself is accepting, their own JWT id is
-            # already the right user_id. When staff accepts on a
-            # customer's behalf there's no reliable JWT-derived customer
-            # identity to use, so this stays None (matches the previous
-            # de facto behavior, since Customer.userId was never
-            # populated in practice either).
-            user_id = current_user.get("id") if user_role == "customer" and current_user else None
+                # No relation between Customer and User to hop through — when
+                # the customer themself is accepting, their own JWT id is
+                # already the right user_id. When staff accepts on a
+                # customer's behalf there's no reliable JWT-derived customer
+                # identity to use, so this stays None (matches the previous
+                # de facto behavior, since Customer.userId was never
+                # populated in practice either).
+                user_id = current_user.get("id") if user_role == "customer" and current_user else None
 
-            allow_override = bool(payload.overrideReason)
-            if allow_override and user_role not in ("internal", "admin"):
-                raise HTTPException(status_code=403, detail="Only internal staff can override DFM checks.")
+                allow_override = bool(payload.overrideReason)
+                if allow_override and user_role not in ("internal", "admin"):
+                    raise HTTPException(status_code=403, detail="Only internal staff can override DFM checks.")
 
-            # Accepting a quote has no separate "how will you pay" step the
-            # way cart checkout does -- route it straight through Razorpay
-            # (the only real payment path this app has) rather than the
-            # "confirmed" default, so the order lands in pending_payment
-            # and the customer-facing quote page can offer a real Pay
-            # button instead of a dead "our team will contact you" message.
-            await create_order_from_quote_lines(
-                [item_id],
-                project_id=item.projectId,
-                user_id=user_id,
-                allow_dfm_override=allow_override,
-                dfm_override_reason=payload.overrideReason,
-                payment_method="card",
-                initial_status="pending_payment",
-            )
-            await db.quotelineitem.update(
-                where={"id": item_id},
-                data={"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
-            )
+                # Accepting a quote has no separate "how will you pay" step the
+                # way cart checkout does -- route it straight through Razorpay
+                # (the only real payment path this app has) rather than the
+                # "confirmed" default, so the order lands in pending_payment
+                # and the customer-facing quote page can offer a real Pay
+                # button instead of a dead "our team will contact you" message.
+                await create_order_from_quote_lines(
+                    [item_id],
+                    project_id=item.projectId,
+                    user_id=user_id,
+                    allow_dfm_override=allow_override,
+                    dfm_override_reason=payload.overrideReason,
+                    payment_method="card",
+                    initial_status="pending_payment",
+                )
+                await db.quotelineitem.update(
+                    where={"id": item_id},
+                    data={"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
+                )
         else:
             update_data = {
                 "status": target_status,
