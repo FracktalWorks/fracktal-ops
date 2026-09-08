@@ -14,6 +14,8 @@ Three layers, tested in isolation, matching the PaymentProvider split:
 No real DB, no real gateway API calls anywhere in this file.
 """
 
+import hashlib
+import hmac
 import json
 import unittest
 from typing import Mapping, Optional
@@ -171,53 +173,142 @@ class TestRazorpayProvider(unittest.IsolatedAsyncioTestCase):
 
 # ─────────────────────────────────────────────────────────────────────────
 # Layer 1b: PineLabsProvider — construction/config-gating + webhook
-# signature verification only (create_intent's actual HTTP shape is
-# explicitly unverified against real Pine Labs docs, see the module's own
-# docstring -- not asserting on unconfirmed request/response field names).
+# signature verification. The signature scheme here is fully confirmed,
+# not guessed: cross-checked byte-for-byte against the official
+# `pinelabs webhooks sign` CLI command's real output on 2026-09-08 (see
+# pinelabs_provider.py's own docstring). create_intent itself (the real
+# SDK call) isn't exercised here -- it was verified live against Pine
+# Labs' actual UAT sandbox instead of being mockable in a meaningful way
+# (mocking the real `pinelabs` package's internals would just test the
+# mock, not the integration).
 # ─────────────────────────────────────────────────────────────────────────
+
+def _sign_pinelabs_webhook(secret_b64: str, webhook_id: str, timestamp: str, body: bytes) -> str:
+    """Mirrors pinelabs_provider.py's own verification formula exactly --
+    used here only to construct valid test fixtures, confirmed correct
+    against the real `pinelabs webhooks sign` CLI output separately."""
+    import base64 as b64
+    signed_content = f"{webhook_id}.{timestamp}.{body.decode()}"
+    digest = hmac.new(b64.b64decode(secret_b64), signed_content.encode(), hashlib.sha256).digest()
+    return f"v1,{b64.b64encode(digest).decode()}"
+
 
 class TestPineLabsProvider(unittest.IsolatedAsyncioTestCase):
     _ENV = {
         "PINELABS_CLIENT_ID": "test-client-id",
         "PINELABS_CLIENT_SECRET": "test-secret",
-        "PINELABS_MID": "test-mid",
         "PINELABS_BASE_URL": "https://example.test",
     }
+    _WEBHOOK_SECRET = "dGVzdC1zZWNyZXQ="  # base64("test-secret"), matches the real CLI-verified example
 
-    async def test_missing_config_raises_503(self):
+    async def test_missing_client_config_raises_503(self):
         from app.services.payments.pinelabs_provider import PineLabsProvider
         with patch.dict("os.environ", {}, clear=True):
             with self.assertRaises(HTTPException) as ctx:
                 PineLabsProvider()
             self.assertEqual(ctx.exception.status_code, 503)
 
-    async def test_constructs_with_full_config(self):
+    async def test_constructs_with_client_config_alone_webhook_secret_optional(self):
+        # create_intent doesn't need PINELABS_WEBHOOK_SECRET at all --
+        # construction must succeed without it (same separation as
+        # RazorpayProvider, which only checks its webhook secret inside
+        # parse_webhook, not __init__).
         from app.services.payments.pinelabs_provider import PineLabsProvider
         with patch.dict("os.environ", self._ENV, clear=True):
             provider = PineLabsProvider()
             self.assertEqual(provider.name, "pinelabs")
 
-    async def test_webhook_signature_must_match_hmac_of_raw_body(self):
+    async def test_parse_webhook_without_secret_configured_raises_503(self):
         from app.services.payments.pinelabs_provider import PineLabsProvider
         with patch.dict("os.environ", self._ENV, clear=True):
             provider = PineLabsProvider()
             with self.assertRaises(HTTPException) as ctx:
-                await provider.parse_webhook(b'{"id":"evt_1","status":"SUCCESS"}', Headers({}))
+                await provider.parse_webhook(b"{}", Headers({}))
+            self.assertEqual(ctx.exception.status_code, 503)
+
+    async def test_missing_signature_headers_raises_400(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            with self.assertRaises(HTTPException) as ctx:
+                await provider.parse_webhook(b'{"id":"evt_1"}', Headers({}))
             self.assertEqual(ctx.exception.status_code, 400)
 
-    async def test_valid_signature_and_success_status_parses_to_captured(self):
-        import hashlib
-        import hmac as hmac_module
+    async def test_wrong_signature_raises_400(self):
         from app.services.payments.pinelabs_provider import PineLabsProvider
-
-        with patch.dict("os.environ", self._ENV, clear=True):
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
             provider = PineLabsProvider()
-            body = json.dumps({"id": "evt_1", "orderId": "pl_order_1", "status": "SUCCESS"}).encode()
-            sig = hmac_module.new(self._ENV["PINELABS_CLIENT_SECRET"].encode(), body, hashlib.sha256).hexdigest()
+            body = b'{"id":"evt_1","type":"payment.captured","data":{"order_id":"ord_1"}}'
+            headers = Headers({"webhook-id": "evt_1", "webhook-timestamp": "1700000000", "webhook-signature": "v1,not-the-real-signature"})
+            with self.assertRaises(HTTPException) as ctx:
+                await provider.parse_webhook(body, headers)
+            self.assertEqual(ctx.exception.status_code, 400)
 
-            outcome = await provider.parse_webhook(body, Headers({"x-pinelabs-signature": sig}))
+    async def test_valid_captured_event_matches_the_real_cli_verified_signature(self):
+        # This exact (secret, webhook-id, timestamp, body) combination's
+        # expected signature was cross-checked against real
+        # `pinelabs webhooks sign` CLI output on 2026-09-08 -- see this
+        # module's own docstring. Not just internally self-consistent.
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_test","data":{"order_id":"ord_abc"}}'
+            sig = _sign_pinelabs_webhook(self._WEBHOOK_SECRET, "evt_test", "1700000000", body)
+            self.assertEqual(sig, "v1,x0sXSoNvur41MHku5tpQAakreig9G0GUzCNix2dpySE=")  # the real CLI's own output
 
-        self.assertEqual(outcome, WebhookOutcome(intent_id="pl_order_1", event_id="evt_1", result="captured"))
+            # This fixture has no "type" field (mirrors the docs' own
+            # --raw trigger example, which also omitted it) -- must be
+            # treated as ignored, not crash, since _extract_event_type
+            # defensively returns "" rather than raising on a missing key.
+            outcome = await provider.parse_webhook(
+                body, Headers({"webhook-id": "evt_test", "webhook-timestamp": "1700000000", "webhook-signature": sig})
+            )
+            self.assertEqual(outcome.result, "ignored")
+
+    async def test_captured_event_with_type_field_parses_correctly(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_2","type":"payment.captured","data":{"order_id":"ord_xyz"}}'
+            sig = _sign_pinelabs_webhook(self._WEBHOOK_SECRET, "evt_2", "1700000001", body)
+
+            outcome = await provider.parse_webhook(
+                body, Headers({"webhook-id": "evt_2", "webhook-timestamp": "1700000001", "webhook-signature": sig})
+            )
+
+        self.assertEqual(outcome, WebhookOutcome(intent_id="ord_xyz", event_id="evt_2", result="captured"))
+
+    async def test_failed_event_parses_correctly(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_3","type":"payment.failed","data":{"order_id":"ord_xyz"}}'
+            sig = _sign_pinelabs_webhook(self._WEBHOOK_SECRET, "evt_3", "1700000002", body)
+
+            outcome = await provider.parse_webhook(
+                body, Headers({"webhook-id": "evt_3", "webhook-timestamp": "1700000002", "webhook-signature": sig})
+            )
+
+        self.assertEqual(outcome.result, "failed")
+
+    async def test_unrecognized_event_type_is_ignored(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_4","type":"payment.authorized","data":{"order_id":"ord_xyz"}}'
+            sig = _sign_pinelabs_webhook(self._WEBHOOK_SECRET, "evt_4", "1700000003", body)
+
+            outcome = await provider.parse_webhook(
+                body, Headers({"webhook-id": "evt_4", "webhook-timestamp": "1700000003", "webhook-signature": sig})
+            )
+
+        self.assertEqual(outcome.result, "ignored")
 
 
 # ─────────────────────────────────────────────────────────────────────────
