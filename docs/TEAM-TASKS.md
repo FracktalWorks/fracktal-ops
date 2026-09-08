@@ -88,19 +88,33 @@ existing Customer↔User identity-model decision):**
 
 **From `PAYMENT-AND-EMAIL-INTEGRATION-PROPOSAL.md` (written and folded
 in the same session, 2026-09-08) — two open decisions:**
-- [ ] **Payment provider abstraction + Pine Labs test-mode integration.**
-  Current `payments.py` is written directly against the Razorpay SDK
-  with no abstraction — extract a small `PaymentProvider` interface
-  (`create_intent`/`verify_and_parse_webhook`), move Razorpay behind it
-  unchanged (pure refactor), then implement Pine Labs against it as a
-  second, test-mode-only provider (`PAYMENT_PROVIDER` env var selects
-  the active one). `Payment.gateway` is already a plain string column,
-  no schema change needed. Real Razorpay production stays the actual
-  target plan — Pine Labs is for testing the flow now, per Pavan.
-  Needs Pine Labs' real API docs/webhook-signing scheme to implement
-  correctly rather than guessed — credentials received 2026-09-08,
-  MID 121450, client_id/secret in `apps/backend/.env` (gitignored,
-  never committed).
+- [x] **Payment provider abstraction — done 2026-09-08.**
+  `app/services/payments/` is now a real `PaymentProvider` interface
+  (`base.py`), Razorpay moved behind it unchanged (`razorpay_provider.py`,
+  pure refactor — same SDK calls/dedupe behavior), Pine Labs added as a
+  second, test-mode-only provider (`pinelabs_provider.py`), orchestration
+  (DB writes, eventId dedupe, idempotent Order update) factored into
+  `service.py`, depending only on the interface. `PAYMENT_PROVIDER` env
+  var selects the active one (defaults to `razorpay`, the real production
+  plan). Webhook route is now `/api/webhooks/payment/{provider}` —
+  **if/when real Razorpay keys go live, its dashboard webhook URL needs
+  updating from the old `/api/webhooks/payment` to
+  `/api/webhooks/payment/razorpay`.** Test suite rewritten to test each
+  layer in isolation, 12→24 tests, full suite 141/141 green.
+- [ ] **Pine Labs — still needs real API docs before a test transaction.**
+  `pinelabs_provider.py`'s own docstring flags exactly what's unverified:
+  the endpoint paths (`/oauth/token`, `/v1/order` are placeholders),
+  the webhook signature scheme (assumed HMAC-SHA256 over the raw body,
+  header `x-pinelabs-signature` — not confirmed), and the webhook
+  payload's field names. Built on the standard OAuth2 client-credentials
+  pattern implied by the client_id/client_secret/MID triple (received
+  2026-09-08, live in `apps/backend/.env` only — gitignored, never
+  committed), but unlike Razorpay's provider (refactored from code
+  already traced against their official SDK), there's no equivalent
+  prior art here. Confirmed `api.pinelabs.com` resolves (a 404 on the
+  bare root is the expected shape for a real API host) — not proof the
+  guessed paths are right, just that the domain guess wasn't absurd.
+  Needs Pavan's Pine Labs dashboard/API docs to fill in for real.
 - [ ] **`support@fracktal.in` (two-way) / `no-reply@fracktal.in`
   (system-only) email identities.** Zero SMTP configured in production
   today (everything just logs). Small code change either way: give
