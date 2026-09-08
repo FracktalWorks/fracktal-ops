@@ -112,17 +112,41 @@ Fixed with a `retryUnlessForbidden` guard on all three staff-gated
 queries, independent of and complementary to PR #152's `isStaffRoute`
 fix. Deployed.
 
-## 🟡 Open, real, founder-gated — slicer-service latency
+## 🟢 Fixed 2026-09-08 — slicer-service/dfm latency (scaling, with Pavan's sign-off)
 
-Same log audit: 7 `/analyze` calls measured 62-151 seconds each over 17
-minutes, all genuinely distinct requests (no duplication). Explained by
-`containerConcurrency=2` on a 2-vCPU container — several of these
-requests' windows genuinely overlapped, and two concurrent CPU-bound
-CuraEngine slices sharing 2 vCPUs roughly doubles each one's wall-clock
-time. This is the exact, already-documented "GCP Cloud Run scaling
-follow-ups" tradeoff at the top of this doc (concurrency/`min-instances`
-tuning, real $ cost) — now confirmed with real production numbers rather
-than a theoretical prediction. Still awaiting your sign-off, not acted on.
+Root cause confirmed via the 2026-09-07 log audit: 7 `/analyze` calls
+measured 62-151 seconds each, all genuinely distinct requests (no
+duplication) — explained by `containerConcurrency=2` on slicer-service's
+2-vCPU container, where several overlapping requests' CPU-bound
+CuraEngine slices contended for the same 2 vCPUs, roughly doubling each
+one's wall-clock time. Checked first whether this was actually redundant
+recomputation (it wasn't — `def_json_resolver.py`'s definition-flattening
+and `material_quality.py`'s quality-profile resolution are both already
+`@lru_cache`d from an earlier pass; the "Generated flattened definition"
+log line just fires on cache hits too, which is what made it look
+uncached in the raw logs). The remaining per-request cost (the actual
+CuraEngine subprocess, trimesh's geometry analysis) is genuinely
+file-specific and can't be cached away — the fix had to be capacity, not
+code.
+
+Applied, with Pavan's explicit go-ahead on the cost tradeoff:
+- `slicer-service`: `--max-instances` 2→4 (per `docs/GCP-CLOUD-RUN-COST-
+  ANALYSIS.md`'s own point — Cloud Run's request-based billing doesn't
+  charge extra for a higher ceiling itself, only for actual request-
+  handling time, so this reduces contention at no real added cost) +
+  `--min-instances=1` (eliminates cold starts on the service that was
+  actually slow; real ongoing cost, one idle instance 24/7 — accepted).
+  `--concurrency` left at 2, matching vCPU count, per the existing
+  scaling proposal — the fix is more instances, not more contention per
+  instance.
+- `dfm`: `--max-instances` 2→4 only (its own steady-state latency was
+  already sub-1s in the same log audit; no `min-instances` change since
+  cold starts were a smaller share of its pain).
+
+Verified live: `gcloud run services describe` confirms `maxScale=4`
+(both) and `minScale=1` (slicer-service only), revisions
+`slicer-service-00003-jm6`/`dfm-00003-fnh` serving 100% of traffic,
+startup probe succeeded.
 
 ---
 
