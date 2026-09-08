@@ -1,5 +1,263 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-07 (later) — found local commits were never pushed, production log audit, merged/closed the rest of the PR backlog
+
+**Important process gap found and fixed**: discovered this entire session's commits (`2c24bf33` through `9716270c`, 8 commits) had only ever been committed locally and deployed straight from local build artifacts — never pushed to GitHub. `origin/main` had been sitting at `bb4060b9` the whole time. This is exactly why PR #162 (below) collided with the already-shipped #156 fix: it was branched from the last state GitHub actually had. Pushed everything immediately (`git push origin main`) so this can't recur, then kept pushing after every subsequent commit this pass.
+
+**New PR #162 ("Fix customer quotes visibility", Aniket) — closed.** Independently arrived at a similar real fix for #156 (a dedicated `GET /api/customers/quotes`), but its branch was based on the stale pre-push commit above. Verified via `git merge-tree` that merging it now produces real conflicts (both branches add a handler at the same route) — closed with an explanation, crediting its `statusActorId IS NULL` heuristic as a reasonable alternative signal worth keeping in mind.
+
+**PR #160 — closed** as superseded, per the existing review comment.
+
+**PR #161 (fixes #157) — merged**, after explicit confirmation (the environment's own safety classifier blocked an unconfirmed merge attempt, correctly — merging to `main` deploys to real customers). Pulling it down surfaced an independent commit (`98850025`, pushed directly to `main` by someone else, not through a PR) that fixes the *same* CustomerHomePage infinite-loop class of bug as my earlier `useAllReferenceData` fix, via a different, complementary mechanism (removing unstable function references from the project-sync effect's own dependency array, not just stabilizing `materials`). Both fixes coexist cleanly — verified via the full suite (62/62) on the merged result. Rebuilt and redeployed.
+
+**Production log audit, all 3 Cloud Run services, in response to Pavan pasting real prod logs and asking specifically about request duplication/health.** Pulled actual structured Cloud Run request logs (not just the truncated console dump) via `gcloud logging read`, correlated by trace ID:
+- **slicer-service**: 7 `/analyze` calls in ~17 minutes, latencies 62-151 seconds — real and concerning, but every trace ID was unique (no duplicate/simultaneous requests). Explained by `containerConcurrency=2` on a 2-vCPU container: several of these requests' time windows genuinely overlapped, and two concurrent CPU-bound CuraEngine slices sharing 2 vCPUs roughly doubles each one's wall-clock time. Ties directly into the already-documented, founder-gated scaling decision in this doc's "GCP Cloud Run scaling follow-ups" section — not a new problem, but now confirmed with real numbers rather than a theoretical prediction.
+- **backend**: confirmed the 403-storm on `/api/admin/machines/`/`/api/admin/processes/` is a real, sequential **retry** pattern (React Query's default 3x exponential-backoff retry on the already-diagnosed stale-staff-role bug), not concurrent duplicate requests — each 403 had a unique trace ID, spaced ~2-4s apart matching react-query's default backoff exactly.
+- **dfm**: healthy. Sub-1s for nearly every request; one early cluster at 11-21s (cold-start-adjacent), settling immediately after.
+
+**Fixed the retry-storm** (`useReferenceData.ts`): added `retryUnlessForbidden`, applied to all three staff-gated queries (`useMachinesQuery`/`useProcessesQuery`/`useMachineMaterialsQuery`) — a 403/401 will never resolve by retrying, so stop trying. Independent of, and complementary to, PR #152's `isStaffRoute` fix (which stops the query from firing on customer routes at all) — this caps the cost of any 403 regardless of context or whether/when that PR lands. Verified (`tsc -b` clean, 62/62 suite), deployed.
+
+**PR #152 — re-reviewed after 4 new commits, verified the specific mechanical question Pavan asked** ("does every Confirm button make its own request individually, or could something be duplicating?"). Merged the PR into current `main` in a disposable worktree (clean, zero conflicts) and wrote 3 real tests against the actual merged `CustomerHomePage.tsx`: confirming one part sends exactly one scoped request; a rapid triple-click on the same button still fires only one (the button goes `disabled` synchronously before any `await`); confirming two different parts sends two separate single-item requests with distinct `quoteLineId`s. All 3 pass, plus the full 65-test suite on the merged result. No duplicate-request bug — mechanics are correct. Posted as a PR comment. The earlier product question (one order per individually-confirmed part → separate shipping per part) is unaffected by this and still awaiting Pavan's call.
+
+## 2026-09-07 — reviewed all open PRs/issues, fixed and closed 4 issues, shipped a real fix superseding a broken PR
+
+Full pass over the open GitHub state: PRs #152/#160/#161 (skipping #153,
+draft) and issues #151/#154/#155/#156/#157/#158/#159. Findings posted as
+PR comments; #154/#156/#158/#159 fixed, tested, deployed, and closed with
+an explanatory comment each. `docs/TEAM-TASKS.md` carries the short
+version; this is the detail.
+
+**PR #161 (fixes #157, guest order leakage) — reviewed, recommend merge.**
+Traced the mechanism: `create_order_from_quote_lines` (`orders.py`)
+merges into an existing open order keyed by `projectId`; since
+`customerJobStore.currentJob.id`/`projectStore.activeSessionProjectId`
+survived logout, a guest checkout right after could merge into the
+previous logged-in user's still-open project — exactly #157's symptom
+(order visible under the old account, un-findable by the guest's own
+email since `userId`/`customerId` still pointed at the old user). Clearing
+both stores plus the `fracktal-guest-orders` cache on logout closes it
+correctly. Small diff, both logout call sites covered, no bypass path
+found (checked for an axios 401-auto-logout interceptor — none exists).
+Only gap: zero test coverage for a real cross-account PII bug — flagged,
+not blocking.
+
+**PR #160 (fixes #156) — reviewed, recommend against merging.** Reads
+quote status through an *Order's* own `quoteLineItems` relation. Traced
+`orders.py::create_order_from_quote_lines` (lines 306-310): every
+QuoteLineItem consumed into *any* order — including a plain direct
+checkout that never touched staff — gets `status: "accepted"` and
+`orderId` connected unconditionally at that moment. So this PR's
+"Approved"/"Complete Payment" badge would show on essentially every order
+a customer has ever placed, not just staff-reviewed ones. Separately,
+confirmed via `quotes.py`'s `update_quote_status` that a merely-`"sent"`
+quote has no `orderId` at all until it's accepted — so the PR's "sent"
+branch can never actually fire through an Order's relation. Both problems
+verified in code, not assumed.
+
+**Issue #156 — real fix shipped instead**, closing it directly. The
+customer-facing single-quote page (`/quote/:id` → `GET /api/quotes/{id}`,
+`quotes.py::get_quote_line_item`) already had a full, working
+Approve/Reject/Pay flow since 2026-08-14 — confirmed by reading it in
+full, including its ownership check (`_assert_quote_owner`: Customer-email
+match, or Project.userId match) and its ban on ever showing a customer a
+`"draft"`-status quote. The actual gap was that nothing ever *listed* a
+customer's own quotes — direct-link-only (the "quote is ready" email).
+Added `GET /api/customers/quotes` (`customer.py`), deliberately registered
+*before* the existing `GET /{customer_id}` route (that catch-all single
+path segment would otherwise swallow the literal `/quotes` path and 403
+it as a non-existent customer id — checked FastAPI's registration-order
+matching before placing it). Scoped by the same ownership rule as
+`_assert_quote_owner`, excludes drafts, reuses `quotes.py`'s existing
+`_serialize_line_item(for_customer=True)` redaction (margin/cost fields,
+internal notes, raw snapshots) rather than re-inventing it. Rewired
+`CustomerQuotesPage.tsx` entirely: real per-quote cards (material, price,
+status badge, expiry) linking into the existing `/quote/:id` flow, instead
+of the old page's re-labeled "confirmed orders" list. New live-DB
+integration tests (`test_customer_quotes.py`, 4 tests): both ownership
+paths return their own quotes, drafts excluded, a *different* customer's
+quotes never leak (the isolation test that actually matters for a
+PII-adjacent endpoint), internal fields redacted, newest-first ordering.
+
+**Issue #158 (checkout doesn't say which field is missing) — fixed.**
+`CheckoutPage.tsx`'s `validateForm()` always computed real per-field
+messages ("Full name is required", etc.) into `errors` state — nothing
+rendered them except the password field, and the submit-time toast said
+only "Please fill in all required fields". Added inline error text +
+red-border styling under every required field (full name, email, phone,
+address line 1, city, state, PIN), cleared the moment the customer edits
+that field, and the toast now names the specific missing field(s)
+(`validateForm` now returns the errors object directly instead of a bare
+boolean, so the toast can read it without a stale-closure risk from
+`setState`'s async timing).
+
+**Issue #159 (checkout state lost navigating home) — fixed.** Traced
+precisely before touching anything: `cart` (the actual line items) is
+NOT cleared by navigating home — no code path does that, confirmed by
+reading every `clearCart`/`clearJob` call site. What genuinely IS lost is
+the checkout form: `customer`/`delivery`/`payment`/`notes` were plain
+`useState` in `CheckoutPage.tsx`, which React discards on every unmount —
+exactly what happens on any navigation away from `/checkout`. New
+`checkoutFormStore.ts`, same persisted-zustand pattern as
+`customerJobStore`'s existing `cart`/`orders`/`quotes`. Reset on
+successful checkout or "Clear all" so the next, unrelated order doesn't
+open pre-filled with a previous one's details. `password` deliberately
+stays local-only in `CheckoutPage`, never persisted, even transiently.
+
+**Verification, all of the above**: `tsc -b` clean; frontend suite
+56→62 (6 new: 3 `checkoutFormStore` unit tests, 3 `CheckoutPage`
+component tests exercising the real validation flow); backend suite
+125→129 (4 new, real-DB integration tests, not mocked). Built, deployed
+(Cloud Run revision `backend-00003-5lg`; Cloudflare Pages bundle
+`index-C8zlIPEO.js`), confirmed live on the custom domain, then closed
+#154/#156/#158/#159 with an explanatory comment on each. PR comments
+posted on #152/#160/#161 with the findings above.
+
+**PR #152 — re-confirmed, recommendation unchanged from the 2026-09-04
+review below**: correct core fix, three non-blocking call-outs, posted
+as a PR comment this pass too.
+
+---
+
+## 2026-09-03/04 — post-cutover fallout: mixed-content file URLs, an infinite-render loop, and PR #152 review
+
+Three separate things, same day, in response to live testing surfacing
+real symptoms of the cutover above and Naveen's e2e testing pass.
+
+**1. Fresh uploads were storing `http://` file URLs post-cutover
+(fixed).** Not just pre-cutover records — a live customer checkout
+console error caught this the same day. Cloud Run terminates TLS at its
+own edge and forwards plain HTTP to the container; `apps/backend`'s
+Uvicorn wasn't told to trust `X-Forwarded-Proto`, so `request.url.scheme`
+always read `http`, and `upload.py`'s `request.url_for()` baked that into
+every `UploadedFile.fileUrl` since the cutover — browsers then blocked
+loading it as mixed content on the `https://` frontend. Fixed with
+`--proxy-headers --forwarded-allow-ips='*'` on the Dockerfile's uvicorn
+command, redeployed (`backend-00002-knf`), verified live: a fresh upload
+now returns `https://` and the file fetches `200`. Also generalized
+`blobRegistry.ts`'s `getCleanModelUrl` to rewrite ANY `/api/files/`-shaped
+URL onto the current `VITE_BACKEND_URL`, not just raw `supabase.co`
+ones — this retroactively repairs every pre-cutover 3D-preview URL too
+(host OR scheme mismatch), with no DB migration. Full writeup:
+`docs/DB-SCHEMA-REVIEW-AND-PROPOSAL-2026-09-02.md`.
+
+**2. `CustomerHomePage` infinite-render loop (fixed) — matches issue
+#154.** `useAllReferenceData()`'s `query.data || []` fallback
+(`useReferenceData.ts`) created a brand-new array literal on every
+render for as long as a query's `.data` stayed undefined (loading,
+erroring, or just slow). `CustomerHomePage.tsx`'s project-sync effect
+(`useEffect` around line 1230) lists `materials` in its dependency array,
+so every one of those renders looked like a "changed" dependency,
+refiring the effect; the effect's own body writes to `useProjectStore`
+(`addProject`/`updateProject`), which `CustomerHomePage` also reactively
+subscribes to, triggering another render — an unbounded cycle with no
+natural end until the materials query finally resolved. Only needs a
+slow/unresolved materials fetch to trigger (a local backend hiccup, or a
+cold Cloud Run start in production) — plausibly a contributing factor to
+the "model wipes and re-figures" symptom Pavan reported live in
+production the day before, not just issue #154's "(frontend local)"
+report. Fixed with a single shared `EMPTY_ARRAY` module-level reference
+so the fallback is referentially stable across renders. Verified: `tsc -b`
+clean, full suite 56/56 passing, deployed.
+
+**3. Reviewed PR #152 ("wire single-item confirm button and isolate
+single orders at checkout") — real findings, not yet actioned, awaiting
+Pavan.** The stated fix (wiring `InlinePartCard`'s dead `onPlaceOrder`
+no-op to a real per-item confirm flow, closes issue #155) is correct and
+reuses `orders.py`'s already-tested `reuse_confirmed_order_for_project`
+parameter cleanly. Three things worth flagging before merge:
+- The diff also blanket-adds `skipRecalc: true` to ~10 config-change
+  handlers (material/color/precision/infill/support/quantity) that
+  previously auto-fired the store's own `calculateItemPricing` — a real,
+  separate `/pricing/calculate` call — on every settings tweak. This is
+  undocumented in the PR description (which only discusses the confirm
+  button), but it's a genuine improvement: it directly cuts down on the
+  exact orphaned-`QuoteLineItem`-per-recalculation waste documented in
+  `docs/ORDER-QUOTE-FLOW-AUDIT-2026-09-02.md`'s Finding 3 addendum. Worth
+  calling out explicitly so it isn't misread as unrelated scope creep or
+  accidentally reverted.
+- Confirming N parts individually now creates N completely separate
+  Orders (separate checkouts/shipping) instead of merging into one —
+  deliberate per the PR description, but a real customer-facing behavior
+  change worth Pavan's explicit sign-off, not just a bug-fix detail.
+- Test coverage: the old "disables Confirm before any Calculate-time
+  result exists" test was replaced rather than kept alongside the new
+  one, so the `!calcResult` (never-calculated) branch of the disabled
+  condition has no dedicated test anymore (the two surviving DFM tests
+  both calculate first). The backend's new `createNewOrder` field/
+  `confirm_order` wiring also has no new test of its own — only the
+  pre-existing `reuse_confirmed_order_for_project=False` test for the
+  *checkout* caller, not this PR's new *confirm-order* caller.
+
+Issue #155 is fixed by this PR but not linked to it (no "Fixes #155" in
+the description) — worth linking manually so it auto-closes on merge.
+
+## 2026-09-02 (later still again) — `backend` fully cut over from Render to Cloud Run
+
+Completed the migration that was deployed-but-not-cut-over earlier the
+same day. Founder noticed live traffic was still hitting Render (correct
+— the frontend's `VITE_BACKEND_URL` was deliberately left pointed there
+until an explicit go-ahead) and asked to complete the cutover.
+
+**Verified before cutting over, not just assumed**: `CORS_ALLOWED_ORIGINS`
+on the Cloud Run backend already covered both real frontend origins
+(carried over from Render's env vars); a Render-minted JWT validated
+correctly against Cloud Run (same `JWT_SECRET_KEY`, confirmed via a real
+authenticated call); a full `/pricing/calculate` round trip (backend →
+slicer-service → dfm, all three now Cloud Run) returned a correct price —
+and notably faster (5.6s vs. the earlier 13-14s Render↔GCP round trip,
+since all three services are now in the same GCP region instead of
+crossing providers).
+
+**Cutover steps executed**: rebuilt + redeployed the frontend with
+`VITE_BACKEND_URL`/`VITE_API_URL` pointed at
+`https://backend-317797157742.asia-south1.run.app`; hit an initial
+Cloudflare edge-cache propagation delay on the custom domain specifically
+(the `.pages.dev` domain updated immediately, the custom domain took
+~90s) — not a failed deploy, just cache TTL; confirmed live via a direct
+bundle fetch (zero `onrender.com` references left anywhere in the
+shipped JS). Suspended (not deleted) the old Render backend service —
+confirmed via the Render API (`suspended: suspended`) and a live check
+(`https://fracktal-backend.onrender.com/` now returns 503). Cloud Run
+backend confirmed still serving correctly with Render off.
+
+**Still open**: the Razorpay webhook URL needs updating to the new Cloud
+Run host once real keys exist (see Pavan's list, TEAM-TASKS.md) — moot
+until then since no webhook is configured either way yet.
+
+---
+
+## 2026-09-02 (later again) — email validation, password-prompt-for-logged-in-customers, project ownership
+
+Three small, real fixes from the same investigation session as the
+order/quote flow audit: `CustomerInfo.email`/`ProjectCreate.customerEmail`
+were plain `str` (only client-side JS validated format, trivially
+bypassed) — changed to `EmailStr`, a dependency already used elsewhere in
+this codebase. `CheckoutPage.tsx` showed "Create a password to track your
+orders" unconditionally, even to an already-logged-in customer, since it
+never reactively read auth state — now hidden when
+`isAuthenticated`. `create_project` never linked a project to the logged-in
+customer's account at all (confirmed live: `userId: null` on an
+authenticated request) — now sets it, same pattern already correct on the
+order-accept path, and a direct step toward fixing "My Quotes" (see the
+audit doc's Finding 1/2). 135/135 backend, 56/56 frontend, `tsc` clean.
+Commit `ad3c9c6b`.
+
+**Also investigated the same session, confirmed NOT a bug**: a report
+that an applied model orientation wasn't reaching the slicer. Traced
+precisely — both the frontend (`InlinePartCard.tsx`) and backend
+(`pricing.py`) threading of `rotationXDeg/YDeg/ZDeg` into the real,
+price-determining slice were already fixed on 2026-08-08 (confirmed by
+reading the code, not just the comment). The actual, narrower bug:
+`InternalOrderDetail.tsx:442` renders `<ModelThumbnail>` for order items
+without ever passing a `rotationDeg` prop, even though the component
+supports one — so the *thumbnail preview* on that one screen shows the
+raw orientation while the real slice/price is correct. Purely cosmetic;
+not fixed yet (needs `OrderItem` to actually carry rotation data first,
+which it doesn't today — `create_order_from_quote_lines` never copies it
+from the originating `QuoteLineItem.configJson`).
+
+---
+
 ## 2026-09-02 — checkout was sending the wrong payload shape, then crashing on its own error
 
 Live report: "Cart contents during checkout... 422", then the whole app

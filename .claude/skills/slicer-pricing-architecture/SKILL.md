@@ -12,27 +12,23 @@ together, or touches the new schema fields below.
 
 **Source of truth, always verify against these before acting — they get
 updated as decisions land:**
-- `docs/SLICER-PRICING-ARCHITECTURE.md` — full proposal: pipeline, schema,
-  machine tiers, formula reference, decisions made, reachability audit
-  (deliberately pure markdown, not HTML — the user's explicit call)
-- `docs/PRICING-ENGINE-V2-PROPOSAL.md` — the broader, all-7-processes
-  umbrella this proposal is a concrete FDM-specific delivery of (mainly its
-  Goal G2 — quote-time accuracy from a real slice at the customer's actual
-  config — and part of G3, machine-fit). Nested, not a duplicate.
 - **`docs/PRICING-ENGINE-SPEC.md` and `docs/ESTIMATION-ENGINE.md`** (founder,
-  pulled 2026-07-31) — supersede most of both docs above for pipeline/schema/
-  formula design (six-level config resolution chain, `Machine`/
-  `MachineMaterial`, `POST /api/pricing/quote`). Both older docs are now
-  headed with a superseded-except banner pointing at their still-unique
-  sections (§3 machine tiers / §7 reachability audit in
-  `SLICER-PRICING-ARCHITECTURE.md`; B10 open questions in
-  `PRICING-ENGINE-V2-PROPOSAL.md`) — read the new docs first, fall back to
-  the old ones only for those sections.
+  pulled 2026-07-31) — the current pipeline/schema/formula design
+  (six-level config resolution chain, `Machine`/`MachineMaterial`,
+  `POST /api/pricing/quote`).
+- `docs/TEAM-TASKS.md`'s "Folded in from deleted proposal docs" section
+  (added 2026-09-08) — the two proposal docs this skill used to point at
+  (`SLICER-PRICING-ARCHITECTURE.md`, `PRICING-ENGINE-V2-PROPOSAL.md`)
+  were deleted in that session's docs cleanup once their live content
+  (`PRICING-ENGINE-SPEC.md`/`ESTIMATION-ENGINE.md`) shipped — the two
+  pieces that were still genuinely open (§3 machine tiers, §7 `profiles/`
+  reachability audit, B10.1 split-plan UX) now live in that TEAM-TASKS.md
+  section instead, not in a standalone doc.
 
 ## Read this first: `docs/TEAM-TASKS.md` is the actual task tracker
 
-This skill and `docs/SLICER-PRICING-ARCHITECTURE.md` are design rationale.
-The checklist to work from is `docs/TEAM-TASKS.md`'s **B0/B3/B4/C1/E6**.
+This skill is design rationale. The checklist to work from is
+`docs/TEAM-TASKS.md`'s **B0/B3/B4/C1/E6**.
 
 **The single highest-priority open item, found independently by an earlier
 session and confirmed still unresolved (`TEAM-TASKS.md` B0.7)**:
@@ -138,8 +134,8 @@ roadmap here.
 
 ## Status
 
-Proposal stage — reviewed, several open decisions already resolved (see
-`docs/SLICER-PRICING-ARCHITECTURE.md` §5), not yet broken into an
+Proposal stage — reviewed, several open decisions already resolved
+(superseded into `docs/PRICING-ENGINE-SPEC.md`), not yet broken into an
 implementation task list. Don't start writing schema migrations or auto-
 selection code until that task breakdown exists, per the user's explicit
 sequencing (plan → discuss → doc → tasks → implementation).

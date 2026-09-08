@@ -24,4 +24,15 @@ RUN uv run prisma generate
 EXPOSE 8001
 
 # Entrypoint — reads $PORT (Railway) with a fallback to 8001
-CMD uv run uvicorn main:app --host 0.0.0.0 --port ${PORT:-8001}
+# --proxy-headers --forwarded-allow-ips='*': Cloud Run (and Render before it)
+# terminates TLS at its own edge and forwards plain HTTP to this container --
+# the container is not directly internet-reachable, only through that trusted
+# proxy, so trusting its X-Forwarded-Proto/-For from any IP is the standard,
+# safe pattern here. Without this, request.url.scheme (and therefore
+# request.url_for(), used by upload.py to build the file-proxy URL stored in
+# UploadedFile.fileUrl) always reads "http" regardless of the real public
+# scheme -- every file uploaded since the Cloud Run cutover (2026-09-02) was
+# silently stored with an http:// URL, which browsers then block as mixed
+# content on the https:// frontend. Found live the same day via a real
+# customer checkout console error.
+CMD uv run uvicorn main:app --host 0.0.0.0 --port ${PORT:-8001} --proxy-headers --forwarded-allow-ips='*'

@@ -75,6 +75,15 @@ export function CustomerLayout() {
 
   const [quotes, setQuotes] = useState<any[]>([]);
 
+  const handleLogout = () => {
+    logout();
+    useCustomerJobStore.getState().clearJob();
+    useProjectStore.getState().clearProjects();
+    setActiveSessionProject(null);
+    localStorage.removeItem('fracktal-guest-orders');
+    navigate('/');
+  };
+
   const fetchQuotesCount = async () => {
     try {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -573,7 +582,7 @@ export function CustomerLayout() {
             <div className="flex flex-col items-center gap-3 py-1">
               {isAuthenticated && user ? (
                 <button
-                  onClick={() => logout()}
+                  onClick={handleLogout}
                   className="h-9 w-9 rounded-full bg-primary/20 flex items-center justify-center text-primary hover:bg-destructive/20 hover:text-destructive transition-colors"
                   title={`Logout (${user.name})`}
                 >
@@ -608,7 +617,7 @@ export function CustomerLayout() {
                     </div>
                   </div>
                   <button
-                    onClick={() => logout()}
+                    onClick={handleLogout}
                     className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
                     title="Logout"
                   >

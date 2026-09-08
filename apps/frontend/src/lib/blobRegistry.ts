@@ -28,6 +28,13 @@ export function isBlobUrlAlive(url: string | null | undefined): boolean {
  * - Live blob URLs are returned as-is.
  * - Stale blob URLs fall back to the provided fallbackUrl.
  * - Direct Supabase URLs (which fail with 400 Bad Request on private buckets) are rewritten to use the backend file proxy.
+ * - Backend file-proxy URLs (`.../api/files/<name>`) are rewritten onto the CURRENT VITE_BACKEND_URL host,
+ *   regardless of which host they were originally stored against. upload.py bakes an absolute URL into
+ *   UploadedFile.fileUrl (and from there into QuoteLineItem/OrderItem.folderPath) at upload time using
+ *   whatever host served that request -- a record uploaded before a backend migration (e.g. Render -> Cloud
+ *   Run) has the OLD host baked in forever otherwise, and would 404/503 rather than resolve to wherever the
+ *   file actually lives today. Keying off the `/api/files/` path shape (not the host) makes this self-healing
+ *   across any future backend migration too.
  */
 export function getCleanModelUrl(
   url: string | null | undefined,
@@ -43,7 +50,7 @@ export function getCleanModelUrl(
     return getCleanModelUrl(fallbackUrl, null);
   }
 
-  if (url.includes('supabase.co')) {
+  if (url.includes('supabase.co') || url.includes('/api/files/')) {
     const filename = url.split('/').pop();
     if (filename) {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';

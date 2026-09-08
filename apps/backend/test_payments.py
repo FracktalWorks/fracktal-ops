@@ -1,19 +1,31 @@
 """
-payments.py — unit tests
-==========================
-Mocks db and razorpay.Client — no real DB, no real Razorpay API calls
-(this repo has no route-test infra beyond direct function calls yet, see
-CLAUDE.md). Same mocking pattern as test_slicer_cache.py.
+app.services.payments — unit tests
+====================================
+Three layers, tested in isolation, matching the PaymentProvider split:
+  1. RazorpayProvider / PineLabsProvider — gateway-adapter logic only, no
+     DB. Mocks the razorpay SDK / httpx respectively.
+  2. service.py's orchestration (create_payment_intent/handle_webhook) —
+     DB + dedupe/idempotency logic only, tested against a fake in-memory
+     PaymentProvider, not a real gateway. This is the point of the split:
+     the business logic (dedupe on eventId, where-guarded Order update)
+     is now testable without ever touching Razorpay/Pine Labs mocking.
+  3. get_provider's registry/selection behavior.
+
+No real DB, no real gateway API calls anywhere in this file.
 """
 
+import hashlib
+import hmac
 import json
 import unittest
+from typing import Mapping, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
+from starlette.datastructures import Headers
 
-import app.services.payments as payments_module
-from app.services.payments import create_payment_intent, handle_webhook, is_gateway_method
+from app.services.payments.base import PaymentIntent, PaymentProvider, WebhookOutcome
+from app.services.payments.service import create_payment_intent, get_provider, handle_webhook, is_gateway_method
 
 
 def make_mock_order(order_id="order-1", total_amount_paise=150000, order_number="FW-TEST1"):
@@ -35,98 +47,328 @@ class TestIsGatewayMethod(unittest.TestCase):
         self.assertFalse(is_gateway_method("pay_later"))
 
 
-class TestCreatePaymentIntent(unittest.IsolatedAsyncioTestCase):
-    async def test_creates_razorpay_order_and_persists_pending_payment_row(self):
+class TestGetProvider(unittest.TestCase):
+    def test_defaults_to_razorpay(self):
+        with patch.dict("os.environ", {"RAZORPAY_KEY_ID": "k", "RAZORPAY_KEY_SECRET": "s"}, clear=True):
+            provider = get_provider()
+            self.assertEqual(provider.name, "razorpay")
+
+    def test_resolves_named_provider_explicitly(self):
+        with patch.dict(
+            "os.environ",
+            {
+                "PINELABS_CLIENT_ID": "c", "PINELABS_CLIENT_SECRET": "s",
+                "PINELABS_MID": "m", "PINELABS_BASE_URL": "https://example.test",
+            },
+            clear=True,
+        ):
+            provider = get_provider("pinelabs")
+            self.assertEqual(provider.name, "pinelabs")
+
+    def test_unknown_provider_name_raises_404(self):
+        with self.assertRaises(HTTPException) as ctx:
+            get_provider("stripe")
+        self.assertEqual(ctx.exception.status_code, 404)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Layer 1a: RazorpayProvider — gateway-adapter logic, mocks the SDK only
+# ─────────────────────────────────────────────────────────────────────────
+
+class TestRazorpayProvider(unittest.IsolatedAsyncioTestCase):
+    def _provider(self, mock_client):
+        from app.services.payments.razorpay_provider import RazorpayProvider
+        with patch.dict("os.environ", {"RAZORPAY_KEY_ID": "rzp_test_key", "RAZORPAY_KEY_SECRET": "secret"}), \
+             patch("app.services.payments.razorpay_provider.razorpay.Client", return_value=mock_client):
+            return RazorpayProvider()
+
+    async def test_create_intent_returns_gateway_neutral_shape(self):
+        mock_client = MagicMock()
+        mock_client.order.create = MagicMock(return_value={"id": "order_RZP123"})
+        provider = self._provider(mock_client)
+
+        intent = await provider.create_intent(order_id="order-1", amount_paise=150000, receipt="FW-TEST1")
+
+        self.assertEqual(intent.intent_id, "order_RZP123")
+        self.assertEqual(intent.amount_paise, 150000)
+        self.assertEqual(intent.currency, "INR")
+        self.assertEqual(intent.client_config, {"keyId": "rzp_test_key"})
+        mock_client.order.create.assert_called_once()
+        call_kwargs = mock_client.order.create.call_args[0][0]
+        self.assertEqual(call_kwargs["amount"], 150000)
+        self.assertEqual(call_kwargs["receipt"], "FW-TEST1")
+
+    async def test_missing_config_raises_503(self):
+        from app.services.payments.razorpay_provider import RazorpayProvider
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(HTTPException) as ctx:
+                RazorpayProvider()
+            self.assertEqual(ctx.exception.status_code, 503)
+
+    async def test_bad_signature_raises_400(self):
+        import app.services.payments.razorpay_provider as rzp_module
+        mock_client = MagicMock()
+        mock_client.utility.verify_webhook_signature = MagicMock(
+            side_effect=rzp_module.razorpay.errors.SignatureVerificationError("bad sig")
+        )
+        provider = self._provider(mock_client)
+        with patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}):
+            with self.assertRaises(HTTPException) as ctx:
+                await provider.parse_webhook(b'{"id":"evt_1"}', Headers({"x-razorpay-signature": "bad"}))
+            self.assertEqual(ctx.exception.status_code, 400)
+
+    async def test_captured_event_parses_to_captured_outcome(self):
+        mock_client = MagicMock()
+        mock_client.utility.verify_webhook_signature = MagicMock(return_value=None)
+        provider = self._provider(mock_client)
+        body = json.dumps({
+            "id": "evt_1", "event": "payment.captured",
+            "payload": {"payment": {"entity": {"order_id": "order_RZP123"}}},
+        }).encode()
+
+        with patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}):
+            outcome = await provider.parse_webhook(body, Headers({"x-razorpay-signature": "good"}))
+
+        self.assertEqual(outcome, WebhookOutcome(intent_id="order_RZP123", event_id="evt_1", result="captured"))
+
+    async def test_failed_event_parses_to_failed_outcome(self):
+        mock_client = MagicMock()
+        mock_client.utility.verify_webhook_signature = MagicMock(return_value=None)
+        provider = self._provider(mock_client)
+        body = json.dumps({
+            "id": "evt_1", "event": "payment.failed",
+            "payload": {"payment": {"entity": {"order_id": "order_RZP123"}}},
+        }).encode()
+
+        with patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}):
+            outcome = await provider.parse_webhook(body, Headers({"x-razorpay-signature": "good"}))
+
+        self.assertEqual(outcome.result, "failed")
+
+    async def test_unrecognized_event_type_is_ignored(self):
+        mock_client = MagicMock()
+        mock_client.utility.verify_webhook_signature = MagicMock(return_value=None)
+        provider = self._provider(mock_client)
+        body = json.dumps({
+            "id": "evt_3", "event": "payment.authorized",
+            "payload": {"payment": {"entity": {"order_id": "order_RZP123"}}},
+        }).encode()
+
+        with patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}):
+            outcome = await provider.parse_webhook(body, Headers({"x-razorpay-signature": "good"}))
+
+        self.assertEqual(outcome.result, "ignored")
+
+    async def test_event_with_no_order_id_is_ignored(self):
+        mock_client = MagicMock()
+        mock_client.utility.verify_webhook_signature = MagicMock(return_value=None)
+        provider = self._provider(mock_client)
+        body = json.dumps({"id": "evt_2", "event": "payment.failed", "payload": {}}).encode()
+
+        with patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}):
+            outcome = await provider.parse_webhook(body, Headers({"x-razorpay-signature": "good"}))
+
+        self.assertEqual(outcome.result, "ignored")
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Layer 1b: PineLabsProvider — construction/config-gating + webhook
+# signature verification. The signature scheme here is fully confirmed,
+# not guessed: cross-checked byte-for-byte against the official
+# `pinelabs webhooks sign` CLI command's real output on 2026-09-08 (see
+# pinelabs_provider.py's own docstring). create_intent itself (the real
+# SDK call) isn't exercised here -- it was verified live against Pine
+# Labs' actual UAT sandbox instead of being mockable in a meaningful way
+# (mocking the real `pinelabs` package's internals would just test the
+# mock, not the integration).
+# ─────────────────────────────────────────────────────────────────────────
+
+def _sign_pinelabs_webhook(secret_b64: str, webhook_id: str, timestamp: str, body: bytes) -> str:
+    """Mirrors pinelabs_provider.py's own verification formula exactly --
+    used here only to construct valid test fixtures, confirmed correct
+    against the real `pinelabs webhooks sign` CLI output separately."""
+    import base64 as b64
+    signed_content = f"{webhook_id}.{timestamp}.{body.decode()}"
+    digest = hmac.new(b64.b64decode(secret_b64), signed_content.encode(), hashlib.sha256).digest()
+    return f"v1,{b64.b64encode(digest).decode()}"
+
+
+class TestPineLabsProvider(unittest.IsolatedAsyncioTestCase):
+    _ENV = {
+        "PINELABS_CLIENT_ID": "test-client-id",
+        "PINELABS_CLIENT_SECRET": "test-secret",
+        "PINELABS_BASE_URL": "https://example.test",
+    }
+    _WEBHOOK_SECRET = "dGVzdC1zZWNyZXQ="  # base64("test-secret"), matches the real CLI-verified example
+
+    async def test_missing_client_config_raises_503(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(HTTPException) as ctx:
+                PineLabsProvider()
+            self.assertEqual(ctx.exception.status_code, 503)
+
+    async def test_constructs_with_client_config_alone_webhook_secret_optional(self):
+        # create_intent doesn't need PINELABS_WEBHOOK_SECRET at all --
+        # construction must succeed without it (same separation as
+        # RazorpayProvider, which only checks its webhook secret inside
+        # parse_webhook, not __init__).
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        with patch.dict("os.environ", self._ENV, clear=True):
+            provider = PineLabsProvider()
+            self.assertEqual(provider.name, "pinelabs")
+
+    async def test_parse_webhook_without_secret_configured_raises_503(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        with patch.dict("os.environ", self._ENV, clear=True):
+            provider = PineLabsProvider()
+            with self.assertRaises(HTTPException) as ctx:
+                await provider.parse_webhook(b"{}", Headers({}))
+            self.assertEqual(ctx.exception.status_code, 503)
+
+    async def test_missing_signature_headers_raises_400(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            with self.assertRaises(HTTPException) as ctx:
+                await provider.parse_webhook(b'{"id":"evt_1"}', Headers({}))
+            self.assertEqual(ctx.exception.status_code, 400)
+
+    async def test_wrong_signature_raises_400(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_1","type":"payment.captured","data":{"order_id":"ord_1"}}'
+            headers = Headers({"webhook-id": "evt_1", "webhook-timestamp": "1700000000", "webhook-signature": "v1,not-the-real-signature"})
+            with self.assertRaises(HTTPException) as ctx:
+                await provider.parse_webhook(body, headers)
+            self.assertEqual(ctx.exception.status_code, 400)
+
+    async def test_valid_captured_event_matches_the_real_cli_verified_signature(self):
+        # This exact (secret, webhook-id, timestamp, body) combination's
+        # expected signature was cross-checked against real
+        # `pinelabs webhooks sign` CLI output on 2026-09-08 -- see this
+        # module's own docstring. Not just internally self-consistent.
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_test","data":{"order_id":"ord_abc"}}'
+            sig = _sign_pinelabs_webhook(self._WEBHOOK_SECRET, "evt_test", "1700000000", body)
+            self.assertEqual(sig, "v1,x0sXSoNvur41MHku5tpQAakreig9G0GUzCNix2dpySE=")  # the real CLI's own output
+
+            # This fixture has no "type" field (mirrors the docs' own
+            # --raw trigger example, which also omitted it) -- must be
+            # treated as ignored, not crash, since _extract_event_type
+            # defensively returns "" rather than raising on a missing key.
+            outcome = await provider.parse_webhook(
+                body, Headers({"webhook-id": "evt_test", "webhook-timestamp": "1700000000", "webhook-signature": sig})
+            )
+            self.assertEqual(outcome.result, "ignored")
+
+    async def test_captured_event_with_type_field_parses_correctly(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_2","type":"payment.captured","data":{"order_id":"ord_xyz"}}'
+            sig = _sign_pinelabs_webhook(self._WEBHOOK_SECRET, "evt_2", "1700000001", body)
+
+            outcome = await provider.parse_webhook(
+                body, Headers({"webhook-id": "evt_2", "webhook-timestamp": "1700000001", "webhook-signature": sig})
+            )
+
+        self.assertEqual(outcome, WebhookOutcome(intent_id="ord_xyz", event_id="evt_2", result="captured"))
+
+    async def test_failed_event_parses_correctly(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_3","type":"payment.failed","data":{"order_id":"ord_xyz"}}'
+            sig = _sign_pinelabs_webhook(self._WEBHOOK_SECRET, "evt_3", "1700000002", body)
+
+            outcome = await provider.parse_webhook(
+                body, Headers({"webhook-id": "evt_3", "webhook-timestamp": "1700000002", "webhook-signature": sig})
+            )
+
+        self.assertEqual(outcome.result, "failed")
+
+    async def test_unrecognized_event_type_is_ignored(self):
+        from app.services.payments.pinelabs_provider import PineLabsProvider
+        env = {**self._ENV, "PINELABS_WEBHOOK_SECRET": self._WEBHOOK_SECRET}
+        with patch.dict("os.environ", env, clear=True):
+            provider = PineLabsProvider()
+            body = b'{"id":"evt_4","type":"payment.authorized","data":{"order_id":"ord_xyz"}}'
+            sig = _sign_pinelabs_webhook(self._WEBHOOK_SECRET, "evt_4", "1700000003", body)
+
+            outcome = await provider.parse_webhook(
+                body, Headers({"webhook-id": "evt_4", "webhook-timestamp": "1700000003", "webhook-signature": sig})
+            )
+
+        self.assertEqual(outcome.result, "ignored")
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Layer 2: service.py's orchestration, against a fake in-memory provider.
+# ─────────────────────────────────────────────────────────────────────────
+
+class FakeProvider(PaymentProvider):
+    """A minimal, real PaymentProvider implementation for exercising
+    service.py's DB/dedupe logic without any gateway involved at all."""
+    name = "fake"
+
+    def __init__(self, intent: Optional[PaymentIntent] = None, outcome: Optional[WebhookOutcome] = None):
+        self._intent = intent
+        self._outcome = outcome
+
+    async def create_intent(self, *, order_id: str, amount_paise: int, receipt: str) -> PaymentIntent:
+        return self._intent or PaymentIntent(intent_id="fake_intent_1", amount_paise=amount_paise, currency="INR")
+
+    async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
+        return self._outcome or WebhookOutcome(intent_id="fake_intent_1", event_id="evt_1", result="captured")
+
+
+class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
+    async def test_persists_pending_payment_row_under_the_providers_own_name(self):
         order = make_mock_order()
+        fake = FakeProvider(intent=PaymentIntent(intent_id="fake_1", amount_paise=150000, currency="INR"))
 
-        mock_razorpay_client = MagicMock()
-        mock_razorpay_client.order.create = MagicMock(return_value={"id": "order_RZP123"})
-
-        with patch("app.services.payments.db") as mock_db, \
-             patch.dict("os.environ", {"RAZORPAY_KEY_ID": "rzp_test_key", "RAZORPAY_KEY_SECRET": "secret"}), \
-             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.order.find_unique = AsyncMock(return_value=order)
             mock_db.payment.create = AsyncMock()
 
             result = await create_payment_intent("order-1")
 
-            self.assertEqual(result["intentId"], "order_RZP123")
-            self.assertEqual(result["amount"], 150000)
-            self.assertEqual(result["currency"], "INR")
-            self.assertEqual(result["keyId"], "rzp_test_key")
-
-            mock_razorpay_client.order.create.assert_called_once()
-            call_kwargs = mock_razorpay_client.order.create.call_args[0][0]
-            self.assertEqual(call_kwargs["amount"], 150000)
-            self.assertEqual(call_kwargs["currency"], "INR")
-
-            mock_db.payment.create.assert_called_once()
+            self.assertEqual(result["intentId"], "fake_1")
+            self.assertEqual(result["orderNumber"], "FW-TEST1")
             created_data = mock_db.payment.create.call_args.kwargs["data"]
-            self.assertEqual(created_data["gateway"], "razorpay")
-            self.assertEqual(created_data["intentId"], "order_RZP123")
+            self.assertEqual(created_data["gateway"], "fake")
             self.assertEqual(created_data["status"], "pending")
-            self.assertEqual(created_data["amount"], 150000)
 
     async def test_missing_order_raises_404(self):
-        with patch("app.services.payments.db") as mock_db:
+        with patch("app.services.payments.service.db") as mock_db:
             mock_db.order.find_unique = AsyncMock(return_value=None)
             with self.assertRaises(HTTPException) as ctx:
                 await create_payment_intent("does-not-exist")
             self.assertEqual(ctx.exception.status_code, 404)
 
-    async def test_missing_gateway_config_raises_503(self):
-        order = make_mock_order()
-        with patch("app.services.payments.db") as mock_db, \
-             patch.dict("os.environ", {}, clear=True):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            with self.assertRaises(HTTPException) as ctx:
-                await create_payment_intent("order-1")
-            self.assertEqual(ctx.exception.status_code, 503)
 
+class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
+    async def test_captured_outcome_transitions_order_to_paid_exactly_once(self):
+        payment = MagicMock(id="payment-1", orderId="order-1", eventId=None)
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="fake_1", event_id="evt_1", result="captured"))
 
-class TestHandleWebhook(unittest.IsolatedAsyncioTestCase):
-    def _captured_event(self, event_id="evt_1", order_id="order_RZP123"):
-        return json.dumps({
-            "id": event_id,
-            "event": "payment.captured",
-            "payload": {"payment": {"entity": {"order_id": order_id}}},
-        }).encode()
-
-    def _failed_event(self, event_id="evt_1", order_id="order_RZP123"):
-        return json.dumps({
-            "id": event_id,
-            "event": "payment.failed",
-            "payload": {"payment": {"entity": {"order_id": order_id}}},
-        }).encode()
-
-    async def test_bad_signature_raises_400(self):
-        mock_razorpay_client = MagicMock()
-        mock_razorpay_client.utility.verify_webhook_signature = MagicMock(
-            side_effect=payments_module.razorpay.errors.SignatureVerificationError("bad sig")
-        )
-        with patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}), \
-             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
-            with self.assertRaises(HTTPException) as ctx:
-                await handle_webhook(self._captured_event(), "bad-signature")
-            self.assertEqual(ctx.exception.status_code, 400)
-
-    async def test_valid_capture_transitions_order_to_paid_exactly_once(self):
-        payment = MagicMock()
-        payment.id = "payment-1"
-        payment.orderId = "order-1"
-        payment.eventId = None
-
-        mock_razorpay_client = MagicMock()
-        mock_razorpay_client.utility.verify_webhook_signature = MagicMock(return_value=None)
-
-        with patch("app.services.payments.db") as mock_db, \
-             patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}), \
-             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock()
 
-            await handle_webhook(self._captured_event(event_id="evt_1"), "good-signature")
+            await handle_webhook("fake", b"{}", Headers({}))
 
             mock_db.payment.update.assert_called_once_with(
                 where={"id": "payment-1"}, data={"status": "succeeded", "eventId": "evt_1"}
@@ -136,96 +378,59 @@ class TestHandleWebhook(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_replayed_event_is_a_no_op(self):
-        """The exact same eventId already recorded on this Payment -- a
-        webhook redelivery must not re-transition the order or re-write
-        the payment row."""
-        payment = MagicMock()
-        payment.id = "payment-1"
-        payment.orderId = "order-1"
-        payment.eventId = "evt_1"  # already processed
+        payment = MagicMock(id="payment-1", orderId="order-1", eventId="evt_1")  # already processed
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="fake_1", event_id="evt_1", result="captured"))
 
-        mock_razorpay_client = MagicMock()
-        mock_razorpay_client.utility.verify_webhook_signature = MagicMock(return_value=None)
-
-        with patch("app.services.payments.db") as mock_db, \
-             patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}), \
-             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock()
 
-            await handle_webhook(self._captured_event(event_id="evt_1"), "good-signature")
+            await handle_webhook("fake", b"{}", Headers({}))
 
             mock_db.payment.update.assert_not_called()
             mock_db.order.update_many.assert_not_called()
 
-    async def test_event_with_no_order_id_in_payload_is_ignored(self):
-        """A webhook body with no payment.entity.order_id at all (not just
-        an unrecognized event type -- payment.captured/.failed are both
-        handled now, see test_payment_failed_marks_payment_row_failed
-        below) short-circuits before any DB lookup."""
-        mock_razorpay_client = MagicMock()
-        mock_razorpay_client.utility.verify_webhook_signature = MagicMock(return_value=None)
-        body = json.dumps({"id": "evt_2", "event": "payment.failed", "payload": {}}).encode()
+    async def test_ignored_outcome_never_touches_the_db(self):
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="", event_id="evt_9", result="ignored"))
 
-        with patch("app.services.payments.db") as mock_db, \
-             patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}), \
-             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.payment.find_first = AsyncMock()
-            mock_db.order.update_many = AsyncMock()
 
-            await handle_webhook(body, "good-signature")
+            await handle_webhook("fake", b"{}", Headers({}))
 
             mock_db.payment.find_first.assert_not_called()
-            mock_db.order.update_many.assert_not_called()
 
-    async def test_unrecognized_event_type_is_ignored(self):
-        mock_razorpay_client = MagicMock()
-        mock_razorpay_client.utility.verify_webhook_signature = MagicMock(return_value=None)
-        body = json.dumps({
-            "id": "evt_3", "event": "payment.authorized",
-            "payload": {"payment": {"entity": {"order_id": "order_RZP123"}}},
-        }).encode()
+    async def test_failed_outcome_marks_payment_but_never_touches_order_status(self):
+        payment = MagicMock(id="payment-1", orderId="order-1", eventId=None)
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="fake_1", event_id="evt_1", result="failed"))
 
-        with patch("app.services.payments.db") as mock_db, \
-             patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}), \
-             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
-            mock_db.payment.find_first = AsyncMock()
-            mock_db.order.update_many = AsyncMock()
-
-            await handle_webhook(body, "good-signature")
-
-            mock_db.payment.find_first.assert_not_called()
-            mock_db.order.update_many.assert_not_called()
-
-    async def test_payment_failed_marks_payment_row_failed(self):
-        """payment.failed previously fell through as a silent no-op --
-        the Payment row stayed 'pending' forever with no record a failure
-        happened. Now marks it 'failed' but deliberately leaves Order.status
-        alone (a staff call, not this webhook's)."""
-        payment = MagicMock()
-        payment.id = "payment-1"
-        payment.orderId = "order-1"
-        payment.eventId = None
-
-        mock_razorpay_client = MagicMock()
-        mock_razorpay_client.utility.verify_webhook_signature = MagicMock(return_value=None)
-
-        with patch("app.services.payments.db") as mock_db, \
-             patch.dict("os.environ", {"RAZORPAY_WEBHOOK_SECRET": "whsec"}), \
-             patch("app.services.payments.razorpay.Client", return_value=mock_razorpay_client):
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock()
 
-            await handle_webhook(self._failed_event(event_id="evt_1"), "good-signature")
+            await handle_webhook("fake", b"{}", Headers({}))
 
             mock_db.payment.update.assert_called_once_with(
                 where={"id": "payment-1"}, data={"status": "failed", "eventId": "evt_1"}
             )
-            # Order.status is never touched by a failed payment -- that's a
-            # staff decision (retry vs. cancel), not automatic.
             mock_db.order.update_many.assert_not_called()
+
+    async def test_unmatched_intent_id_is_a_no_op(self):
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="no-such-intent", event_id="evt_1", result="captured"))
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.payment.find_first = AsyncMock(return_value=None)
+            mock_db.payment.update = AsyncMock()
+
+            await handle_webhook("fake", b"{}", Headers({}))
+
+            mock_db.payment.update.assert_not_called()
 
 
 class TestValidStatusesUnlocked(unittest.TestCase):

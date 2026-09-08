@@ -1,10 +1,18 @@
 """
-payments.py — payment-intent creation + Razorpay webhook receiver.
+payments.py — payment-intent creation + per-provider webhook receiver.
 
 Two routers (mounted separately in main.py under different prefixes,
 matching docs/contracts/orders.md §5's documented shape):
   POST /api/orders/{order_id}/payment-intent
-  POST /api/webhooks/payment
+  POST /api/webhooks/payment/{provider}
+
+The webhook route is deliberately one function with a {provider} path
+segment rather than a single unparameterized URL that guesses the
+gateway from the payload -- each gateway still gets its own explicit,
+stable URL to configure on its own dashboard, and fully trusts only its
+own signature scheme (app.services.payments.get_provider resolves the
+named provider, whose parse_webhook does the actual verification); this
+is just avoiding one near-duplicate route function per gateway.
 """
 
 from typing import Optional
@@ -25,10 +33,11 @@ async def create_order_payment_intent(
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """
-    Creates a Razorpay payment intent for an existing Order. Ownership
-    check mirrors GET /api/customers/orders/{order_id} (CRIT-11): a guest
-    order (no userId) stays reachable by UUID alone; once linked to a
-    registered user, only that user or staff may pay it.
+    Creates a payment intent (via whichever provider PAYMENT_PROVIDER
+    currently names) for an existing Order. Ownership check mirrors
+    GET /api/customers/orders/{order_id} (CRIT-11): a guest order (no
+    userId) stays reachable by UUID alone; once linked to a registered
+    user, only that user or staff may pay it.
     """
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
@@ -41,14 +50,14 @@ async def create_order_payment_intent(
     return await payments_service.create_payment_intent(order_id)
 
 
-@webhook_router.post("/payment")
-async def razorpay_webhook(request: Request):
+@webhook_router.post("/payment/{provider}")
+async def payment_webhook(provider: str, request: Request):
     """
-    Razorpay calls this directly -- no auth dependency, verified instead
-    by the signature header. Must read raw bytes before any JSON parsing,
-    since the signature is computed over the exact raw payload.
+    The named gateway calls this directly -- no auth dependency, verified
+    instead by that provider's own signature scheme. Must read raw bytes
+    before any JSON parsing, since every gateway's signature is computed
+    over the exact raw payload.
     """
     raw_body = await request.body()
-    signature = request.headers.get("X-Razorpay-Signature", "")
-    await payments_service.handle_webhook(raw_body, signature)
+    await payments_service.handle_webhook(provider, raw_body, request.headers)
     return {"status": "ok"}

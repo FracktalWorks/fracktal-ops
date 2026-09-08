@@ -18,6 +18,308 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
+## 📎 Folded in from deleted proposal docs, 2026-09-08
+
+Per Pavan's explicit call to stop letting every proposal become a
+permanent standalone file — these are the still-open fragments worth
+keeping from 4 docs that were otherwise fully superseded/completed;
+the docs themselves are deleted, this is now the only record.
+
+**From `PRICING-ENGINE-V2-PROPOSAL.md` §B10 (open reviewer questions,
+2026-07-10) — only B10.1 is still genuinely open**, the other four
+questions were settled by later work (SliceCache is Postgres, re-slice
+is explicit-click, etc.):
+- [ ] **B10.1 — Split-plan UX for oversize parts**: auto-quote with
+  charges by default, or always route to consult? Proposal's own
+  default was consult (protects against uncalibrated joining rates,
+  flip to surcharge later via the rule row). This is the same open
+  question Reeban's "split-plan for oversize parts" item depends on.
+
+**From `SLICER-PRICING-ARCHITECTURE.md` §3 (machine tiers, real data
+pulled from Fracktory-5.9, not invented) — reference table for whenever
+new machine tiers actually get vendored:**
+
+| | Basic — Julia 250 | High-Temp — Volterra 300 ALF | Large — Twin Dragon 600 |
+|---|---|---|---|
+| Status | ready to vendor | ready to vendor | deferred, needs physical confirm |
+| Build volume | 250×250×300 | 300×300×400 | Upstream 700×600×400 / vendored 700×260×390 (drifted) |
+| Nozzle | 0.4mm | 0.4mm | 0.6mm (intentional) |
+| Heated chamber | no | yes + ring heater, 450°C ceiling | — |
+
+Volterra 300 ALF already has a real material override waiting
+(`fracktal_cf-nylon_175.xml.fdm_material`'s `<machine>` block) — inert
+only because this printer definition was never vendored. Twin Dragon
+600 needs someone who knows the physical unit to confirm its
+dimensions before touching them — the 0.6mm nozzle looks like a
+deliberate shop customization, not an error.
+
+**From the same doc's §7 (`profiles/` reachability audit) — still true,
+not yet acted on:** of 10 vendored printer defs, only `julia_basic` is
+ever reachable (no caller varies `printerId`); of 42 material XML
+profiles, 0 are reachable (`materialKey` never reaches the real pricing
+call — this is the long-standing "wire materialKey into the live
+analyze calls" item elsewhere in this doc). One genuine prune candidate
+found and still unpruned: 7 loose `.inst.cfg` files sitting directly in
+`quality/` (not inside any machine-family subdirectory) are
+unreachable *by construction*, regardless of any future printerId
+wiring — reads like an abandoned earlier layout, safe to delete
+whenever someone's touching that folder anyway.
+
+**From `DB-SCHEMA-REVIEW-AND-PROPOSAL-2026-09-02.md`'s proposal
+section — items #1 and #3 (item #2 already tracked above under the
+QuoteLineItem/duplicate-recalculation items; item #4 duplicates the
+existing Customer↔User identity-model decision):**
+- [ ] **#1 — Store a `UploadedFile.storageKey` instead of a baked-in
+  absolute URL**, resolved to a real URL at read time against whatever
+  the *current* backend host is (mirroring what `getCleanModelUrl`
+  already does client-side). Additive column, not breaking — old rows
+  keep their absolute `fileUrl` as a fallback. Closes the file-URL
+  fragility at the source instead of relying on the frontend pattern-
+  match alone. Not urgent — today's actual break from the Cloud Run
+  cutover is already mitigated.
+- [ ] **#3 — A real `Quote` parent entity**, if/when the QuoteLineItem
+  insert-only problem (item 2, tracked above) gets its server-side fix:
+  a thin `Quote { id, customerId, sentAt, status }` header with
+  `QuoteLineItem.quoteId` FK turns "Quote ID splitting" from an
+  inferred pattern into a real one-to-many relationship. Only build
+  this alongside the insert-only fix, not before it — a parent header
+  without fixing the duplication just gives duplicate rows a parent to
+  duplicate under.
+
+**From `PAYMENT-AND-EMAIL-INTEGRATION-PROPOSAL.md` (written and folded
+in the same session, 2026-09-08) — two open decisions:**
+- [x] **Payment provider abstraction — done 2026-09-08.**
+  `app/services/payments/` is now a real `PaymentProvider` interface
+  (`base.py`), Razorpay moved behind it unchanged (`razorpay_provider.py`,
+  pure refactor — same SDK calls/dedupe behavior), Pine Labs added as a
+  second, test-mode-only provider (`pinelabs_provider.py`), orchestration
+  (DB writes, eventId dedupe, idempotent Order update) factored into
+  `service.py`, depending only on the interface. `PAYMENT_PROVIDER` env
+  var selects the active one (defaults to `razorpay`, the real production
+  plan). Webhook route is now `/api/webhooks/payment/{provider}` —
+  **if/when real Razorpay keys go live, its dashboard webhook URL needs
+  updating from the old `/api/webhooks/payment` to
+  `/api/webhooks/payment/razorpay`.** Test suite rewritten to test each
+  layer in isolation, 12→24 tests, full suite 141/141 green.
+- [x] **Pine Labs — rebuilt on the real, verified API surface, done
+  2026-09-08.** The earlier scaffold's every guess was wrong (wrong base
+  domain, wrong token endpoint, wrong webhook header/scheme) — replaced
+  by actually installing the real `pinelabs-python` SDK, reading its
+  source directly, and verifying every call LIVE against Pine Labs' real
+  UAT sandbox with the real credentials (installed their official CLI,
+  logged in, created a real sandbox order, cross-checked the webhook
+  HMAC byte-for-byte against `pinelabs webhooks sign`'s real output).
+  Real UAT base URL: `https://pluraluat.v2.pinepg.in`; production:
+  `https://api.pluralpay.in`. Uses the real SDK (`AsyncPinelabsApi`) for
+  order creation, matching how `razorpay_provider.py` already uses the
+  real `razorpay` SDK. One found-and-worked-around SDK quirk: its own
+  `authentication.generate_token()` unconditionally attaches a Bearer
+  header even to the token-bootstrap call itself, which the auth server
+  401s — bootstrapped via a direct call to the confirmed real endpoint
+  instead, then the real SDK for everything after. One thing still
+  genuinely unconfirmed (flagged in the module's own docstring, fails
+  safe either way): the exact top-level JSON key for a webhook event's
+  type. 24→29 payment tests, full suite 146/146 green. **Redirect-based
+  checkout, not a widget** — unlike Razorpay's in-page Checkout.js, Pine
+  Labs returns a `redirectUrl` the customer's browser must navigate to;
+  a frontend integration (`pinelabs.ts`, not yet built) needs to account
+  for this UX difference, not reuse `razorpay.ts`'s widget pattern.
+- [ ] **`support@fracktal.in` (two-way) / `no-reply@fracktal.in`
+  (system-only) email identities.** Zero SMTP configured in production
+  today (everything just logs). Small code change either way: give
+  `send_email()`/`send_email_async()` an optional `from_address`/
+  `from_name` param (defaults to today's single `SMTP_FROM`), point
+  order-confirmation/quote-sent at `support@` with matching Reply-To,
+  reserve `no-reply@` for the not-yet-built OTP/verification email.
+  The actual "two-way" part (a human reading replies) is mailbox
+  provisioning at whatever hosts `fracktal.in`'s email — outside this
+  repo, Pavan's call on host/relay (Workspace/365 SMTP relay is
+  fastest if already in use; a dedicated transactional provider
+  gives better deliverability/dashboards at real volume; Mailtrap,
+  already sitting in this doc, is sandbox-only and won't reach real
+  customers regardless of which is picked).
+
+---
+
+## 🟢 Closed 2026-09-07 — issues #154, #156, #158, #159 (fixed, tested, deployed)
+
+All four fixed directly on `main` (not via PR — same pattern as this
+session's other live fixes), verified with real automated tests (not just
+manually eyeballed), deployed, confirmed live, then closed with a
+comment on each explaining the fix. Full detail in `docs/PROGRESS.md`'s
+"2026-09-07" entry.
+
+- **#154** (infinite-render loop) — `useAllReferenceData()`'s `data || []`
+  fallback wasn't referentially stable while a query was still loading,
+  causing an unbounded render/effect cycle in `CustomerHomePage.tsx`.
+  Fixed with a shared `EMPTY_ARRAY` reference.
+- **#156** ("My Quotes" never updates) — real fix, **supersedes PR #160**
+  (recommended against merging — see PR comment: its approach reads quote
+  status through an Order's own relation, but every QuoteLineItem gets
+  marked "accepted" unconditionally the moment ANY order is created,
+  including a plain direct checkout, so it can't actually distinguish a
+  staff-reviewed quote from an ordinary order). Added a real
+  `GET /api/customers/quotes`, scoped by the same ownership rule
+  `quotes.py` already uses, and rewired `CustomerQuotesPage.tsx` to the
+  existing `/quote/:id` review/approve/pay flow (which already worked,
+  just had no list pointing at it).
+- **#158** (checkout doesn't say which field is missing) — the per-field
+  messages already existed in `validateForm()`, they just weren't
+  rendered. Added inline errors + red borders + a toast naming the
+  specific field.
+- **#159** (checkout state lost navigating home) — `customer`/`delivery`/
+  `payment`/`notes` were plain `useState`, wiped on every unmount. Moved
+  into a new persisted `checkoutFormStore.ts`.
+
+## 🔴 OPEN DECISION — PR #152 (single-item confirm button)
+
+Full detail: `docs/PROGRESS.md`'s 2026-09-07 entries. The core fix (wiring
+`InlinePartCard`'s dead `onPlaceOrder` no-op — closes issue **#155**) is
+correct, and the request-level mechanics are now verified with real tests
+against the actual merged result (merged into current `main` in a
+disposable worktree, zero conflicts): confirming one part sends exactly
+one scoped request, a rapid triple-click still only fires one, and
+confirming two different parts sends two genuinely separate single-item
+requests. One real product decision still needs your call before merge:
+
+- [ ] Confirming parts individually now creates one separate Order per
+  part (no merging into one) — meaning separate shipping charges per
+  part too. Deliberate per the PR's own description, but a real
+  checkout/shipping-cost policy change, not just a bug fix — needs an
+  explicit yes from you, not an assumption.
+- [ ] (Minor, non-blocking) Test coverage gap: the `!calcResult`
+  (never-calculated) disabled branch lost its dedicated test; the new
+  `createNewOrder` backend field has no test of its own beyond the
+  pre-existing one for checkout's unrelated use of the same flag.
+- [ ] Link the PR to issue #155 (no "Fixes #155" today).
+
+## 🟢 PR #161 (fixes #157, guest order leakage) — merged 2026-09-07
+
+Verified correct, then merged with your explicit go-ahead. Rebuilt and
+redeployed. Surfaced an unrelated, independently-pushed direct-to-main
+commit (`98850025`) that also fixes the CustomerHomePage infinite-loop
+class of bug — confirmed it coexists cleanly with the earlier
+`useAllReferenceData` fix (full suite green on the merged result).
+
+## 🔴 PR #160 (fixes #156) — closed, superseded
+
+## 🔴 PR #162 (fixes #156, opened after #156 was already closed) — closed
+
+Independently arrived at a similar real fix, but its branch was based on
+a stale pre-push commit (see the "commits were never pushed" note below)
+and would produce real merge conflicts against current `main`. Closed
+with an explanation; its `statusActorId IS NULL` heuristic is a
+reasonable alternative worth remembering if this endpoint is ever
+revisited.
+
+## ⚠️ Process note — this session's commits weren't reaching GitHub
+
+Found 2026-09-07: 8 commits from earlier this session were only ever
+committed locally and deployed from local build artifacts, never pushed
+to `origin/main`. This is exactly why PR #162 collided with an
+already-shipped fix — it was branched from the last state GitHub
+actually had. Pushed everything immediately; every commit since has been
+pushed right after. Worth double-checking `git status`'s ahead/behind
+count stays at 0 going forward.
+
+## 🟢 Fixed 2026-09-07 (later) — pointless retries on a 403/401
+
+Found via a real production log audit (Pavan pasted live Cloud Run logs
+and asked specifically about duplicate requests): the backend's
+`/api/admin/machines/`/`/api/admin/processes/` 403-storm from the
+already-diagnosed stale-staff-role bug was React Query's own default
+retry behavior (3x exponential backoff) hammering an error that can
+never resolve by retrying — confirmed via real trace IDs (each 403 was a
+genuinely separate, sequential request, not concurrent duplicates).
+Fixed with a `retryUnlessForbidden` guard on all three staff-gated
+queries, independent of and complementary to PR #152's `isStaffRoute`
+fix. Deployed.
+
+## 🟢 Fixed 2026-09-08 — slicer-service/dfm latency (scaling, with Pavan's sign-off)
+
+Root cause confirmed via the 2026-09-07 log audit: 7 `/analyze` calls
+measured 62-151 seconds each, all genuinely distinct requests (no
+duplication) — explained by `containerConcurrency=2` on slicer-service's
+2-vCPU container, where several overlapping requests' CPU-bound
+CuraEngine slices contended for the same 2 vCPUs, roughly doubling each
+one's wall-clock time. Checked first whether this was actually redundant
+recomputation (it wasn't — `def_json_resolver.py`'s definition-flattening
+and `material_quality.py`'s quality-profile resolution are both already
+`@lru_cache`d from an earlier pass; the "Generated flattened definition"
+log line just fires on cache hits too, which is what made it look
+uncached in the raw logs). The remaining per-request cost (the actual
+CuraEngine subprocess, trimesh's geometry analysis) is genuinely
+file-specific and can't be cached away — the fix had to be capacity, not
+code.
+
+Applied, with Pavan's explicit go-ahead on the cost tradeoff:
+- `slicer-service`: `--max-instances` 2→4 (per `docs/GCP-CLOUD-RUN-COST-
+  ANALYSIS.md`'s own point — Cloud Run's request-based billing doesn't
+  charge extra for a higher ceiling itself, only for actual request-
+  handling time, so this reduces contention at no real added cost) +
+  `--min-instances=1` (eliminates cold starts on the service that was
+  actually slow; real ongoing cost, one idle instance 24/7 — accepted).
+  `--concurrency` left at 2, matching vCPU count, per the existing
+  scaling proposal — the fix is more instances, not more contention per
+  instance.
+- `dfm`: `--max-instances` 2→4 only (its own steady-state latency was
+  already sub-1s in the same log audit; no `min-instances` change since
+  cold starts were a smaller share of its pain).
+
+Verified live: `gcloud run services describe` confirms `maxScale=4`
+(both) and `minScale=1` (slicer-service only), revisions
+`slicer-service-00003-jm6`/`dfm-00003-fnh` serving 100% of traffic,
+startup probe succeeded.
+
+---
+
+## 🔴 OPEN DECISION, 2026-09-02 — Order/Quote flow audit findings
+
+Full detail, live evidence, and exact numbers: `docs/ORDER-QUOTE-FLOW-AUDIT-2026-09-02.md`.
+Live-tested end to end (real login as both a customer and internal
+staff, real API calls, not just code reading) in response to "the
+internal portal flow is very complex/messy." Six real findings, none
+fixed yet — all need a call on scope/priority:
+
+- [ ] **"My Quotes" and "My Orders" are the same data** — `CustomerQuotesPage.tsx`
+  queries the exact same `Order` endpoint as My Orders, just filtered to
+  `status=confirmed`. The real internal-staff-sent `QuoteLineItem` pipeline
+  has **no customer-facing list view at all** — `GET /api/quotes/` 403s
+  for a customer role outright. This is the direct root cause of "sent
+  quote doesn't show up in My Quotes." Needs a product decision: build a
+  real customer-scoped quote list, or rename/retire "My Quotes" and
+  accept quotes are direct-link-only.
+- [ ] **`create_project` never links the project to the logged-in
+  customer's account** (`projects.py:117` has no `current_user`
+  dependency at all — verified live, an authenticated request still came
+  back `userId: null`). Small, scoped fix — add the dependency, set
+  `userId` when the caller is a logged-in customer, same pattern already
+  correct on the Order-accept path.
+- [ ] **Live-reproduced, not just theoretical**: opening a project in the
+  internal quote builder creates a brand-new `QuoteLineItem` every time
+  (confirmed: two real, different `quoteLineId`s from identical
+  file+config, ~28s of duplicate compute) — same root cause as the
+  already-scoped `ProjectItem` snapshot-fields fix, now with hard
+  evidence it's really happening.
+- [ ] **Quote vs. Order price breakdown, precisely quantified**: GST
+  (18%) is completely absent from the quote the customer accepts, then
+  silently appears at Order creation (a real ₹45.12 jump on the test
+  case) — needs to be shown on the quote itself. Separately, the quote's
+  displayed shipping price is never actually charged — the accept path
+  hardcodes pickup/free delivery regardless, with no customer input.
+  Needs a product call on both.
+- [ ] **"Orders splitting with an assigned Quote ID" explained**: expected
+  per-part traceability (each `OrderItem.quoteLineId` traces back to its
+  origin), made worse by the duplicate-QuoteLineItem issue above — fixing
+  that item directly reduces this.
+- [ ] **Email delivery status unconfirmed** — `POST /quotes/{id}/send`
+  reports `emailSent: true` even though no SMTP provider is confirmed
+  configured in production; unclear if this means "delivered" or just
+  "attempted." Needs verifying directly before trusting it. Ties into the
+  next item below.
+
+---
+
 ## 🔴 PROD END-TO-END TESTING — Naveen, Reeban & Aniket, due 2026-09-04
 
 **Buffer-deadline push, assigned 2026-09-02.** Consolidates the four
@@ -64,54 +366,6 @@ due 2026-09-02) — nothing to test there until that lands. All three: log
 every finding directly in this doc (new dated entries, same pattern as
 the rest of it) rather than a side channel, so nothing gets lost before
 the deadline.
-
----
-
-## 🟡 IN PROGRESS, 2026-09-01 — `backend` migration from Render to Cloud Run
-
-Founder asked to migrate `backend` (previously explicitly staying on
-Render per the 2026-08-26 decision, since it had no crash history —
-`slicer-service`/`dfm` were the ones that OOM'd) alongside a look at
-whether Supabase's free tier is actually a constraint.
-
-**Deployed and independently verified, NOT yet cut over to real
-traffic**: `https://backend-317797157742.asia-south1.run.app` (project
-`calm-segment-184114`, region `asia-south1`, same as `slicer-service`/
-`dfm`). Revision `backend-00001-hc6`. All 9 of Render's actual env vars
-carried over verbatim (pulled directly from the Render API, not
-guessed). `--max-instances=1` set deliberately — the backend has
-real in-memory state that's explicitly single-instance-only (login
-rate limiter, slicer circuit breaker, `reference_cache.py`/`config.py`
-caches); scaling this past 1 instance without addressing that first
-would silently break all of them. `--min-instances` left at 0 (cost-
-neutral, same cold-start behavior as Render today) — raising it removes
-the cold start but has a real ongoing cost, not applied without
-sign-off. Verified live: root path confirms real DB connectivity
-(`"successfully connected with database"`), `/api/materials/` returns
-real data (7.2KB, 0.5s).
-
-**Remaining cutover steps — all touch live production, none done yet:**
-- [ ] Update frontend's `VITE_BACKEND_URL`/`VITE_API_URL` to the new
-  Cloud Run URL, redeploy Cloudflare Pages
-- [ ] Confirm `CORS_ALLOWED_ORIGINS` still covers the real frontend
-  origin post-cutover (should be a no-op, same value carried over)
-- [ ] **Update the Razorpay webhook URL** once real Razorpay keys exist
-  (see Pavan's section below) — easy to miss, breaks payment
-  confirmation silently if forgotten
-- [ ] Suspend (not delete) the old Render backend once the new one's
-  confirmed live — same rollback-safe pattern as the `slicer-service`/
-  `dfm` migration
-
-**Supabase usage check, same pass**: no Supabase Management API token
-or CLI auth available in this environment (only the app's own anon/
-service key, which can't query plan/billing info) — so this is a direct
-Postgres proxy check, not an official dashboard pull. Real numbers:
-**14MB total database size**, 13 of 60 max connections in use, largest
-table (`quote_line_items`) under 1MB. Free tier caps out around 500MB —
-roughly 3% used. **No technical case for migrating off Supabase right
-now** — also worth knowing Supabase is the file-storage backend too
-(every STL upload goes to a Supabase storage bucket), so leaving it
-means a second, separate storage migration, not just a DB swap.
 
 ---
 
@@ -316,8 +570,8 @@ front-loaded to today so they don't block anyone else's deadline.)*
 
 | Task | Due |
 |---|---|
-| **Razorpay keys — confirmed missing from the live backend entirely.** Checked Render's actual env vars directly: `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/`RAZORPAY_WEBHOOK_SECRET` are not set. `payments.py` correctly 503s without them — **every real payment-intent request in production has been failing**, including the "pay for an accepted quote" flow shipped 2026-08-29. Blocks Aniket's invoice/payment work and the entire payment/checkout-edge-cases testing checklist. | **2026-09-02 (today)** |
-| Decide + execute the Render tier upgrade ($50 vs $75/mo) | 2026-09-02 |
+| **Razorpay keys — confirmed missing from the live backend entirely.** `RAZORPAY_KEY_ID`/`RAZORPAY_KEY_SECRET`/`RAZORPAY_WEBHOOK_SECRET` are not set on whichever backend is live (now Cloud Run, see below — checked its env vars directly, still missing, carried over faithfully from Render's own gap). `payments.py` correctly 503s without them — **every real payment-intent request in production has been failing**, including the "pay for an accepted quote" flow shipped 2026-08-29. Once the real keys exist, the Razorpay dashboard's webhook URL also needs updating to point at the new Cloud Run backend host, not the old (now suspended) Render one. Blocks Aniket's invoice/payment work and the entire payment/checkout-edge-cases testing checklist. | **2026-09-02 (today)** |
+| ~~Decide + execute the Render tier upgrade~~ — **moot, 2026-09-02**: `backend` migrated off Render to Cloud Run entirely (see below), no Render tier to upgrade anymore. | — |
 | Mailtrap SMTP sandbox signup (free, no KYC) — unblocks real email testing + the Email OTP item | 2026-09-02 |
 | Write down what "done" means for the product functional testing pass — Reeban/Aniket's e2e push above needs this to exist before they can call anything finished | **2026-09-02 (blocks their 09-04 deadline)** |
 | Rotate the Supabase `service_role` key (go-ahead only — Sandhanam executes) | 2026-09-03 |
@@ -355,76 +609,12 @@ correlation, `SliceCache` hit-rate logging (already existed), CDN/
 `Cache-Control`, code-splitting, the sync-call offloads, the shared
 resolver, and both the DFM-double-call and `get_current_user`
 investigations (both correctly closed as "no change needed," with a real
-reason each). Full detail in `PROGRESS.md`. What's left:
+reason each). Full detail in `PROGRESS.md`.
 
-- [ ] Basic uptime/health check wired into a **scheduled** run (Sentry
-  now catches errors when they happen, but nothing proactively pings the
-  4 services — `scripts/smoke.py` still only runs on-demand)
-- [ ] Rotate the Supabase `service_role` key (execution — needs Pavan's
-  go-ahead first, see his section above)
-- [ ] Confirm the `DFM-Engine` submodule deploy story bumps the pin
-  deliberately going forward (the pin itself was just bumped to `30413a8`
-  as part of wave 2 landing, see `PROGRESS.md`)
-- [ ] Latency/performance test against the real deployed services (not
-  localhost) — genuinely untracked so far; watch specifically for
-  proxy/gateway timeout ceilings
-- [ ] Deployment architecture review (with Pavan) — confirm 4
-  independently-deployed services with no staging/rollback story is the
-  intended shape
-- [ ] Redis-only-if-scaled decision, tied to the deployment-architecture
-  review above, not a standalone task — **audited 2026-08-27,
-  `docs/BACKEND-CACHING-ARCHITECTURE.md`**: proposes an in-process
-  TTL+invalidation cache (same proven shape as `app/services/config.py`)
-  over the reference/catalog tables (`Material`/`Machine`/`Process`/
-  `InfillOption`/`PrecisionOption`/`MachineMaterial`), explicitly **not**
-  Redis — `backend` is single-instance on Render today, confirmed via
-  `docs/RENDER-DEPLOY.md`, so Redis has no replica-sharing problem to
-  solve yet; re-open specifically when backend goes multi-instance, not
-  before. Also verifies (with file:line citations) both the
-  `resolve_by_id_or_label` full-table-scan finding below and the 7×
-  file-transfer finding, and separately flags a live bug (out of scope
-  for that doc to fix): the customer-facing material/machine/process
-  reference-data calls are wired to the staff-only `/api/admin/*`
-  endpoints instead of the public ones, so they 401 for anonymous
-  customers today. Proposal-stage only, not yet built.
-- [ ] Post-deployment bug bash: confirm every env var actually took
-  effect, CORS works from the real Cloudflare origin, the Razorpay
-  webhook fires, SMTP sends (once Mailtrap creds land), plus the
-  latency-test item above — own triaging anything infra-shaped others
-  find
-- [ ] Check in with the `backend` branch's author on whether its
-  `pricing_configurations` table is still relevant (~10-min conversation)
-- [ ] Tune process parameters with real shop numbers — blocked on
-  Pavan/finance supplying invoices/utilization/recoat times; build the
-  plumbing against placeholders now
-- [ ] **Watch-and-raise, not a today-task**: every slice still runs
-  synchronously inside the HTTP request — raise it once concurrent
-  uploads become common or slices regularly exceed ~10-15s
-- [ ] **Watch-and-raise, not a today-task**: comparing DFM engine checks
-  against real pricing/order outcomes, once there's enough real order
-  volume to trust the comparison
-- [ ] **New, 2026-08-24 — the login rate limiter and the circuit breaker
-  are both explicitly single-backend-instance-only** (both say so in
-  their own code comments) — a real, self-documented gap the moment more
-  than one backend replica is ever added: a lockout becomes "5 attempts
-  × N replicas," and the circuit breaker becomes "3 failures × N
-  replicas before the fleet stops hammering a dead dependency" — the
-  exact thing it was built to prevent. Not urgent at 1 replica; flag
-  before ever scaling horizontally.
-- [ ] **New, 2026-08-24 — one real customer flow (upload + one
-  `/pricing/calculate` call) sends the same file over the network 7
-  times** (browser→backend, backend→Supabase, backend→slicer-service ×2,
-  backend→DFM ×2, Supabase→backend) — 4 of those hops are avoidable
-  multipart re-POSTs a shared object-store reference could eliminate.
-  Real, quantified, not urgent at current traffic but worth designing
-  around before volume grows.
-- [ ] **New, 2026-08-24 — the 5 material/machine/process/precision
-  resolution lookups in `pricing.py` (`resolve_by_id_or_label`) fetch the
-  entire active-rows table and filter in Python**, not pushed into SQL —
-  invisible today (dozens of rows), becomes 5 full-table
-  transfers-and-scans per `/pricing/calculate` call if the catalog grows
-  into the thousands (e.g. per-color/per-batch material SKUs). Watch,
-  not urgent yet.
+**Reassigned 2026-09-02**: your remaining backlog (14 items) has been
+split across Naveen, Reeban, and Aniket below, grouped by domain fit,
+each with its own clear task/description/deadline. Nothing left in this
+section — see their sections for the detail.
 
 ---
 
@@ -513,6 +703,43 @@ have to source, not more code:
 TESTING" section at the top of this doc, due 2026-09-04 — not duplicated
 here.)*
 
+**Reassigned from Sandhanam, 2026-09-02** (pricing/DFM-adjacent, grouped
+with your existing domain):
+
+- [ ] **Task: confirm the `DFM-Engine` submodule pin-bump discipline holds
+  going forward.** Description: the pin was bumped to `30413a8` as part
+  of wave 2 (see `PROGRESS.md`) — confirm the team's actual workflow
+  (edit in `apps/dfm`, commit/push there, then bump the pin here) is
+  being followed on every subsequent `DFM-Engine` change, not just that
+  one. Due: **2026-09-03**.
+- [ ] **Task: tune process parameters with real shop numbers.**
+  Description: blocked on Pavan/finance supplying invoices/utilization/
+  recoat times (same blocker as your existing "seed real per-material DFM
+  thresholds" item above) — build the plumbing against placeholders now
+  so it's a data-drop-in once the numbers land, not a code change. Due:
+  **2026-09-04** for the placeholder plumbing; the real tuning itself is
+  blocked on Pavan's data, no fixed date.
+- [ ] **Task: cap `resolve_by_id_or_label`'s full-table scan.**
+  Description: the 5 material/machine/process/precision resolution
+  lookups in `pricing.py` fetch the entire active-rows table and filter
+  in Python, not pushed into SQL — invisible today (dozens of rows),
+  becomes 5 full-table transfers-and-scans per `/pricing/calculate` call
+  if the catalog grows into the thousands (e.g. per-color/per-batch
+  material SKUs). Due: **watch-and-raise, no fixed deadline** — not
+  urgent at today's catalog size, revisit if row counts climb.
+- [ ] **Task: compare DFM engine checks against real pricing/order
+  outcomes.** Description: once there's enough real order volume to
+  trust the comparison, check whether DFM's pass/warn/block verdicts
+  actually correlate with real production outcomes (rework, failed
+  parts, customer complaints). Due: **watch-and-raise, no fixed
+  deadline** — blocked on real order volume existing yet.
+- [ ] **Task: raise the synchronous-slicing design question once traffic
+  justifies it.** Description: every slice still runs synchronously
+  inside the HTTP request — fine at today's traffic, but raise it once
+  concurrent uploads become common or slices regularly exceed ~10-15s
+  (ties into the async-ingestion/Cloud Tasks queue proposal at the top
+  of this doc). Due: **watch-and-raise, no fixed deadline**.
+
 ---
 
 ### Aniket (@aniketmukherjee-jpg)
@@ -524,6 +751,44 @@ email, see `PROGRESS.md`). That closes out the entire P1-4 remainder.
 *(Internal portal + admin console prod e2e testing now tracked under the
 "PROD END-TO-END TESTING" section at the top of this doc, due 2026-09-04
 — not duplicated here.)*
+
+**Reassigned from Sandhanam, 2026-09-02** (infra/deployment-verification,
+grouped with your admin-console prod testing above):
+
+- [ ] **Task: post-deployment infra bug bash.** Description: confirm
+  every env var actually took effect on whichever backend is live (watch
+  the Cloud Run cutover above — verify against the right one), CORS
+  works from the real Cloudflare origin, the Razorpay webhook fires
+  (once Pavan's keys land), SMTP sends (once Mailtrap creds land). Due:
+  **2026-09-04**, same window as your admin-console e2e pass — fold it
+  into the same testing session rather than a separate pass.
+- [ ] **Task: wire a scheduled uptime/health check.** Description:
+  Sentry catches errors when they happen, but nothing proactively pings
+  the 4 live services — `scripts/smoke.py` still only runs on-demand.
+  Due: **2026-09-04**.
+- [ ] **Task: latency/performance test against the real deployed
+  services** (not localhost). Description: genuinely untracked so far —
+  watch specifically for proxy/gateway timeout ceilings on Cloud
+  Run/Render. Due: **2026-09-04**.
+- [ ] **Task: deployment architecture review, with Pavan.** Description:
+  confirm 4 independently-deployed services with no staging/rollback
+  story is the intended shape, now that `backend` is mid-migration to
+  Cloud Run too. Due: **2026-09-04** (schedule the conversation with
+  Pavan by then, doesn't have to conclude by then).
+- [ ] **Task: Redis-only-if-scaled decision** (tied to the deployment
+  review above, not standalone). Description: already audited
+  (`docs/BACKEND-CACHING-ARCHITECTURE.md`) — proposes an in-process
+  TTL+invalidation cache (same shape as `app/services/config.py`,
+  already built and shipped 2026-08-28 for exactly this), explicitly
+  **not** Redis, since `backend` is single-instance; re-open specifically
+  when it goes multi-instance, not before. Due: **no fixed deadline**,
+  decide alongside the architecture review above.
+- [ ] **Task: rotate the Supabase `service_role` key** (execution only —
+  needs Pavan's go-ahead first, due 2026-09-03 on his list). Description:
+  the key was flagged compromised since the original deploy plan; once
+  Pavan says go, execute the rotation and update every backend's env
+  vars (Render + the new Cloud Run service). Due: **2026-09-04**,
+  contingent on Pavan's go-ahead landing first.
 
 ---
 
@@ -546,6 +811,31 @@ full detail (PRs #141/#147/#148/#149/#150).
   session re-test). Same ownership area as before; the difference is
   you're no longer also coordinating the other three checklists solo —
   Reeban and Aniket now own theirs directly.
+
+**Reassigned from Sandhanam, 2026-09-02** (lighter cluster, given your
+main deadline above):
+
+- [ ] **Task: check in with the `backend` branch's author.** Description:
+  ~10-minute conversation to confirm whether that branch's
+  `pricing_configurations` table is still relevant, or safe to drop as
+  dead schema. Due: **2026-09-03**.
+- [ ] **Task: flag the login rate limiter/circuit breaker's
+  single-instance-only assumption before any horizontal scaling.**
+  Description: both explicitly assume one backend replica (own code
+  comments say so) — a lockout becomes "5 attempts × N replicas," and the
+  circuit breaker becomes "3 failures × N replicas" before it stops
+  hammering a dead dependency, the exact thing it exists to prevent. Not
+  urgent at today's 1 replica. Due: **watch-and-raise, no fixed
+  deadline** — re-check specifically before the Cloud Run backend
+  migration above ever goes past `--max-instances=1`.
+- [ ] **Task: design around the 7×-file-transfer inefficiency before
+  volume grows.** Description: one real customer flow (upload + one
+  `/pricing/calculate` call) sends the same file over the network 7
+  times (browser→backend, backend→Supabase, backend→slicer-service ×2,
+  backend→DFM ×2, Supabase→backend) — 4 of those hops are avoidable
+  multipart re-POSTs a shared object-store reference could eliminate.
+  Due: **watch-and-raise, no fixed deadline** — not urgent at current
+  traffic.
 
 ---
 

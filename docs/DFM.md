@@ -84,7 +84,7 @@ actually changing DFM checks, in which case `cd apps/dfm && uv sync && uv
 run uvicorn main:app --port 8006` and override `VITE_DFM_API`/
 `DFM_SERVICE_URL` to `http://localhost:8006`. See `apps/frontend/.env.example`
 / `apps/backend/.env.example` for the exact env var pattern, and
-`docs/RENDER-DEPLOY.md` for how it's deployed.
+`docs/GCP-CLOUD-RUN-DEPLOY.md` for how it's deployed.
 
 ## What it does NOT do
 

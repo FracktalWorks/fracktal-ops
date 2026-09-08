@@ -47,7 +47,13 @@ class AddressInfo(BaseModel):
 
 class CustomerInfo(BaseModel):
     fullName: str
-    email: str
+    # EmailStr, not str -- was accepting any string at all server-side (the
+    # only real validation was client-side JS in CheckoutPage.tsx, trivially
+    # bypassed by any direct API call). A garbage email here silently breaks
+    # every downstream notification for that order with no way to recover
+    # it. Found live 2026-09-02; EmailStr was already imported in this file
+    # and used elsewhere (auth.py) but never actually applied here.
+    email: EmailStr
     phone: str
     company: Optional[str] = None
 
@@ -600,6 +606,79 @@ async def list_customers(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch customers: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/quotes  — the logged-in customer's own quotes
+# ──────────────────────────────────────────────────────────────────────────────
+# Registered BEFORE GET /{customer_id} below deliberately -- that route is a
+# single dynamic path segment and would otherwise swallow this exact literal
+# path (customer_id="quotes") and 403 it (admin/internal only) before this
+# route is ever reached, since FastAPI matches in registration order.
+
+@router.get("/quotes")
+async def list_my_quotes(current_user: dict = Depends(get_current_user)):
+    """
+    Real fix for issue #156 / docs/ORDER-QUOTE-FLOW-AUDIT-2026-09-02.md's
+    Finding 1 ("sent quote doesn't show up in My Quotes"): the customer-
+    facing single-quote page (/quote/{id} -> GET /api/quotes/{item_id})
+    and its Approve/Reject/Pay actions have existed and worked since
+    2026-08-14 (quotes.py's get_quote_line_item/_assert_quote_owner) --
+    the actual gap was that nothing ever LISTED a customer's own quotes,
+    so that page was reachable only via a direct link (the "quote is
+    ready" email), never discoverable from the portal itself.
+
+    Deliberately NOT built by inferring quote status from an Order's own
+    `quoteLineItems` relation (the approach a since-superseded PR took) --
+    every QuoteLineItem consumed into ANY order (including a plain direct
+    checkout that never touched internal staff) gets status "accepted" at
+    that moment (orders.py's create_order_from_quote_lines, unconditional
+    for every caller), and a merely-"sent" quote has no `orderId` at all
+    until it's accepted -- so reading through an Order's relation can
+    never actually surface a pending "please review this quote" state,
+    and would mislabel every ordinary order as an internally-approved one.
+    Querying QuoteLineItem directly, by the customer's own identity, is
+    the only way to see the real state.
+
+    Same ownership rule as quotes.py's _assert_quote_owner (Customer-email
+    match, or Project.userId match -- User and Customer are deliberately
+    decoupled, no stored relation) and the same "draft is not a customer-
+    visible state" rule as GET /api/quotes/{item_id} -- a draft is an
+    internal work-in-progress, never meant to be shown to the customer
+    it's for.
+    """
+    from app.api.routes.quotes import _serialize_line_item
+
+    try:
+        caller_id = current_user.get("id") or current_user.get("sub")
+        caller_email = (current_user.get("email") or "").strip().lower()
+
+        ownership_conditions: typing.List[typing.Any] = []
+        if caller_id:
+            ownership_conditions.append({"project": {"is": {"userId": str(caller_id)}}})
+        if caller_email:
+            ownership_conditions.append({
+                "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}
+            })
+        if not ownership_conditions:
+            return {"quotes": []}
+
+        where: typing.Any = {
+            "status": {"in": ["sent", "accepted", "rejected"]},
+            "OR": ownership_conditions,
+        }
+        items = await db.quotelineitem.find_many(
+            where=where,
+            order={"createdAt": "desc"},
+            include={"customer": True, "order": True, "project": True, "material": True, "process": True},
+        )
+        return {"quotes": [_serialize_line_item(item, for_customer=True) for item in items]}
+    except Exception as e:
+        logger.error(f"Failed to fetch customer quotes: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to fetch quotes: {str(e)}",
         )
 
 

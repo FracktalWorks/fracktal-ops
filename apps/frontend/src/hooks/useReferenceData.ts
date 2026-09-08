@@ -23,6 +23,35 @@ export const QUERY_KEYS = {
 
 const DEFAULT_STALE_TIME = 5 * 60 * 1000; // 5 minutes
 
+// React Query's default retry (3x, exponential backoff) is meant for
+// transient failures (network blips, a 500) -- it makes no sense for a 403,
+// which will never succeed no matter how many times it's retried. Confirmed
+// live in production 2026-09-07: a customer session with a stale cached
+// staff role (see useMachinesQuery/useProcessesQuery's isStaff check below)
+// produced 4 retries each for both queries within ~10 seconds, real traffic
+// hitting the backend for a request that was permission-denied from the
+// first attempt. Caps the pointless-retry cost regardless of whether/when
+// the deeper root cause (the stale role check itself) gets fixed.
+function retryUnlessForbidden(failureCount: number, error: any): boolean {
+  const status = error?.response?.status;
+  if (status === 403 || status === 401) return false;
+  return failureCount < 3;
+}
+
+// Shared, module-level fallback -- `query.data || []` would otherwise
+// create a brand-new array literal on every single render for as long as
+// `.data` stays undefined (loading, or a query that errors/never
+// resolves). Any effect with one of useAllReferenceData()'s return values
+// in its dependency array (e.g. CustomerHomePage.tsx's project-sync
+// effect, which depends on `materials`) then sees a "changed" dependency
+// on every render even though nothing real changed, refires, and if that
+// effect's own body triggers a re-render (it does -- it writes to a
+// zustand store CustomerHomePage also subscribes to), the cycle repeats
+// with no natural end until the query actually resolves. A single shared
+// reference makes the fallback referentially stable across renders so
+// dependent effects only refire when the data genuinely changes.
+const EMPTY_ARRAY: never[] = [];
+
 // ── Materials Hook ─────────────────────────────────────────────────────────
 export function useMaterialsQuery() {
   return useQuery({
@@ -90,6 +119,7 @@ export function useMachinesQuery() {
     },
     enabled: isStaff && isStaffRoute,
     staleTime: DEFAULT_STALE_TIME,
+    retry: retryUnlessForbidden,
   });
 }
 
@@ -120,6 +150,7 @@ export function useProcessesQuery() {
     },
     enabled: isStaff && isStaffRoute,
     staleTime: DEFAULT_STALE_TIME,
+    retry: retryUnlessForbidden,
   });
 }
 
@@ -174,6 +205,7 @@ export function useMachineMaterialsQuery() {
     },
     enabled: isAdmin && isStaffRoute,
     staleTime: DEFAULT_STALE_TIME,
+    retry: retryUnlessForbidden,
   });
 }
 
@@ -201,12 +233,12 @@ export function useAllReferenceData() {
     precisionOptionsQuery.isError;
 
   return {
-    materials: materialsQuery.data || [],
-    machines: machinesQuery.data || [],
-    processes: processesQuery.data || [],
-    infillOptions: infillOptionsQuery.data || [],
-    precisionOptions: precisionOptionsQuery.data || [],
-    machineMaterials: machineMaterialsQuery.data || [],
+    materials: materialsQuery.data || EMPTY_ARRAY,
+    machines: machinesQuery.data || EMPTY_ARRAY,
+    processes: processesQuery.data || EMPTY_ARRAY,
+    infillOptions: infillOptionsQuery.data || EMPTY_ARRAY,
+    precisionOptions: precisionOptionsQuery.data || EMPTY_ARRAY,
+    machineMaterials: machineMaterialsQuery.data || EMPTY_ARRAY,
     isLoading,
     isError,
     refetchAll: async () => {

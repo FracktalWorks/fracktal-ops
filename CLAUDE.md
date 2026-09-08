@@ -57,7 +57,7 @@ repo — `fracktal-ops` only pins a commit SHA, it doesn't own the code.
 - `apps/backend`/`apps/frontend` only hold the consumer-side integration
   (`apps/backend/app/services/dfm_*.py`, `routes/dfm.py`) and env vars
   pointing at wherever it's deployed (`DFM_SERVICE_URL` for backend,
-`VITE_DFM_API` for frontend — see `docs/RENDER-DEPLOY.md`/
+`VITE_DFM_API` for frontend — see `docs/GCP-CLOUD-RUN-DEPLOY.md`/
 `docs/CLOUDFLARE-PAGES-DEPLOY.md`).
 
 Never `rtk` a `uv run` command — rtk is a standalone binary, not a uv-managed
@@ -159,15 +159,15 @@ is what it points at.
   should run in the customer flow (and a live Confirm-gate bug found in
   the process), plus the phased plan for making DFM checks process-aware
   (SLA/SLS/MJF) instead of always-FDM.
-- `docs/RENDER-VS-GCP-COMPARISON.md` (2026-08-25, decided 2026-08-26) —
-  GCP Cloud Run vs. Render Standard for `slicer-service`+`dfm` only.
-  **Decided: Cloud Run** — likely ~$0/mo at current traffic vs. Render's
-  $50/mo, and more memory headroom per request than Render's fixed 2GB.
-- `docs/GCP-CLOUD-RUN-DEPLOY.md` (2026-08-26) — the actual migration
-  runbook (mirrors `docs/RENDER-DEPLOY.md`'s structure): project/billing/
-  region setup (done), Artifact Registry, build+push, `gcloud run
-  deploy`, wiring `backend`'s env vars, smoke-test, Render decommission.
-  Execution in progress, tracked in `docs/TEAM-TASKS.md`.
+- **GCP Cloud Run vs. Render Standard** (decided 2026-08-26, comparison
+  doc since deleted per the 2026-09-08 docs cleanup — decision record
+  kept here): Cloud Run chosen for `slicer-service`+`dfm`, later `backend`
+  too — likely ~$0/mo at current traffic vs. Render's $50/mo, and more
+  memory headroom per request than Render's fixed 2GB. All 3 services
+  and `frontend` are now fully migrated (Render decommissioned/suspended).
+- `docs/GCP-CLOUD-RUN-DEPLOY.md` (2026-08-26) — the actual, current
+  deploy runbook: project/billing/region setup, Artifact Registry,
+  build+push, `gcloud run deploy`, wiring env vars, smoke-test.
 - `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md` (2026-08-24) — full-stack
   Big-O/memory/bandwidth/caching audit. Bottom line: a legitimate
   sub-50MB STL can plausibly exceed 512MB (and 2GB under concurrent
@@ -379,7 +379,9 @@ Phasio because its parametric equations "hallucinated" prices):
   slicer path. `Process.multiplier` (admin knob) scales the whole cost base.
 
 **Open follow-ups (next up when asked):**
-19. ✅ **Phase 1 shipped 2026-07-10** (see docs/PRICING-ENGINE-V2-PROPOSAL.md):
+19. ✅ **Phase 1 shipped 2026-07-10** (proposal doc deleted 2026-09-08 docs
+    cleanup, its one still-open item — split-plan UX, B10.1 — is now in
+    `docs/TEAM-TASKS.md`):
     config tables (`EngineSetting`/`ProcessParameter`/`DfmRule`/
     `PostProcessingCharge`) live in DB (69 seeded rows matching the old
     constants), `app/services/config.py` cache (TTL + write invalidation),
