@@ -18,6 +18,106 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ---
 
+## 📎 Folded in from deleted proposal docs, 2026-09-08
+
+Per Pavan's explicit call to stop letting every proposal become a
+permanent standalone file — these are the still-open fragments worth
+keeping from 4 docs that were otherwise fully superseded/completed;
+the docs themselves are deleted, this is now the only record.
+
+**From `PRICING-ENGINE-V2-PROPOSAL.md` §B10 (open reviewer questions,
+2026-07-10) — only B10.1 is still genuinely open**, the other four
+questions were settled by later work (SliceCache is Postgres, re-slice
+is explicit-click, etc.):
+- [ ] **B10.1 — Split-plan UX for oversize parts**: auto-quote with
+  charges by default, or always route to consult? Proposal's own
+  default was consult (protects against uncalibrated joining rates,
+  flip to surcharge later via the rule row). This is the same open
+  question Reeban's "split-plan for oversize parts" item depends on.
+
+**From `SLICER-PRICING-ARCHITECTURE.md` §3 (machine tiers, real data
+pulled from Fracktory-5.9, not invented) — reference table for whenever
+new machine tiers actually get vendored:**
+
+| | Basic — Julia 250 | High-Temp — Volterra 300 ALF | Large — Twin Dragon 600 |
+|---|---|---|---|
+| Status | ready to vendor | ready to vendor | deferred, needs physical confirm |
+| Build volume | 250×250×300 | 300×300×400 | Upstream 700×600×400 / vendored 700×260×390 (drifted) |
+| Nozzle | 0.4mm | 0.4mm | 0.6mm (intentional) |
+| Heated chamber | no | yes + ring heater, 450°C ceiling | — |
+
+Volterra 300 ALF already has a real material override waiting
+(`fracktal_cf-nylon_175.xml.fdm_material`'s `<machine>` block) — inert
+only because this printer definition was never vendored. Twin Dragon
+600 needs someone who knows the physical unit to confirm its
+dimensions before touching them — the 0.6mm nozzle looks like a
+deliberate shop customization, not an error.
+
+**From the same doc's §7 (`profiles/` reachability audit) — still true,
+not yet acted on:** of 10 vendored printer defs, only `julia_basic` is
+ever reachable (no caller varies `printerId`); of 42 material XML
+profiles, 0 are reachable (`materialKey` never reaches the real pricing
+call — this is the long-standing "wire materialKey into the live
+analyze calls" item elsewhere in this doc). One genuine prune candidate
+found and still unpruned: 7 loose `.inst.cfg` files sitting directly in
+`quality/` (not inside any machine-family subdirectory) are
+unreachable *by construction*, regardless of any future printerId
+wiring — reads like an abandoned earlier layout, safe to delete
+whenever someone's touching that folder anyway.
+
+**From `DB-SCHEMA-REVIEW-AND-PROPOSAL-2026-09-02.md`'s proposal
+section — items #1 and #3 (item #2 already tracked above under the
+QuoteLineItem/duplicate-recalculation items; item #4 duplicates the
+existing Customer↔User identity-model decision):**
+- [ ] **#1 — Store a `UploadedFile.storageKey` instead of a baked-in
+  absolute URL**, resolved to a real URL at read time against whatever
+  the *current* backend host is (mirroring what `getCleanModelUrl`
+  already does client-side). Additive column, not breaking — old rows
+  keep their absolute `fileUrl` as a fallback. Closes the file-URL
+  fragility at the source instead of relying on the frontend pattern-
+  match alone. Not urgent — today's actual break from the Cloud Run
+  cutover is already mitigated.
+- [ ] **#3 — A real `Quote` parent entity**, if/when the QuoteLineItem
+  insert-only problem (item 2, tracked above) gets its server-side fix:
+  a thin `Quote { id, customerId, sentAt, status }` header with
+  `QuoteLineItem.quoteId` FK turns "Quote ID splitting" from an
+  inferred pattern into a real one-to-many relationship. Only build
+  this alongside the insert-only fix, not before it — a parent header
+  without fixing the duplication just gives duplicate rows a parent to
+  duplicate under.
+
+**From `PAYMENT-AND-EMAIL-INTEGRATION-PROPOSAL.md` (written and folded
+in the same session, 2026-09-08) — two open decisions:**
+- [ ] **Payment provider abstraction + Pine Labs test-mode integration.**
+  Current `payments.py` is written directly against the Razorpay SDK
+  with no abstraction — extract a small `PaymentProvider` interface
+  (`create_intent`/`verify_and_parse_webhook`), move Razorpay behind it
+  unchanged (pure refactor), then implement Pine Labs against it as a
+  second, test-mode-only provider (`PAYMENT_PROVIDER` env var selects
+  the active one). `Payment.gateway` is already a plain string column,
+  no schema change needed. Real Razorpay production stays the actual
+  target plan — Pine Labs is for testing the flow now, per Pavan.
+  Needs Pine Labs' real API docs/webhook-signing scheme to implement
+  correctly rather than guessed — credentials received 2026-09-08,
+  MID 121450, client_id/secret in `apps/backend/.env` (gitignored,
+  never committed).
+- [ ] **`support@fracktal.in` (two-way) / `no-reply@fracktal.in`
+  (system-only) email identities.** Zero SMTP configured in production
+  today (everything just logs). Small code change either way: give
+  `send_email()`/`send_email_async()` an optional `from_address`/
+  `from_name` param (defaults to today's single `SMTP_FROM`), point
+  order-confirmation/quote-sent at `support@` with matching Reply-To,
+  reserve `no-reply@` for the not-yet-built OTP/verification email.
+  The actual "two-way" part (a human reading replies) is mailbox
+  provisioning at whatever hosts `fracktal.in`'s email — outside this
+  repo, Pavan's call on host/relay (Workspace/365 SMTP relay is
+  fastest if already in use; a dedicated transactional provider
+  gives better deliverability/dashboards at real volume; Mailtrap,
+  already sitting in this doc, is sandbox-only and won't reach real
+  customers regardless of which is picked).
+
+---
+
 ## 🟢 Closed 2026-09-07 — issues #154, #156, #158, #159 (fixed, tested, deployed)
 
 All four fixed directly on `main` (not via PR — same pattern as this

@@ -118,9 +118,8 @@ WORKFLOW.md              frontend flow reference
 DFM.md                   DFM engine reference (moves with that repo)
 SMOKE-TEST.md            2-minute end-to-end verification
 PR-REVIEW-RUBRIC.md      what reviewers check
-RENDER-DEPLOY.md         backend/slicer-service/dfm deployment
+GCP-CLOUD-RUN-DEPLOY.md  backend/slicer-service/dfm deployment (all 3 on Cloud Run)
 CLOUDFLARE-PAGES-DEPLOY.md  frontend deployment
-AWS-MIGRATION-PLAN.md    planned Render→AWS production migration (not started)
 ```
 
 ---
