@@ -135,8 +135,8 @@ Get this reviewed by an accountant before launch.
 ## 5. Payments
 
 ```http
-POST /api/orders/:id/payment-intent   → gateway intent
-POST /api/webhooks/payment            → gateway → us; MUST be idempotent
+POST /api/orders/:id/payment-intent      → gateway intent (real, live — app/api/routes/payments.py)
+POST /api/webhooks/payment/{provider}    → gateway → us; MUST be idempotent (real, live; {provider} = razorpay|pinelabs, 2026-09-08)
 GET  /api/orders/:id/invoice          → GST invoice PDF
 ```
 
