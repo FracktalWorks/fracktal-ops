@@ -21,14 +21,26 @@ except ImportError:
 
 # Caps the CuraEngine child process's own address space so a pathological
 # mesh OOMs *itself* (a clean, catchable subprocess failure) instead of
-# taking down the whole container -- this service genuinely OOM-crashed in
-# production on a 512MB-limited host (2026-08-19). Sized against that
-# incident's 512MB ceiling (350MB leaves headroom for the Python/uvicorn
-# process's own footprint within it) and never revisited after moving to
-# Cloud Run's 4Gi instances, where this cap is now far more conservative
-# than the container actually needs -- worth raising if it ever clips a
-# legitimately large slice, not treated as load-bearing at this exact number.
-_CURA_ENGINE_MEMORY_LIMIT_BYTES = 350 * 1024 * 1024
+# taking down the whole container. Originally 350MB, sized against a
+# 512MB-limited host this service ran on before Cloud Run (2026-08-19
+# incident) -- never revisited after the move to Cloud Run's 4Gi
+# instances, where it became a real, confirmed-live bug rather than a
+# safety margin. Found 2026-09-09: a genuine customer part (moderately
+# complex geometry, 55% infill -- not a pathological/adversarial input)
+# hit this cap and crashed with "terminate called recursively" (exit 134,
+# SIGABRT) -- a C++ std::bad_alloc thrown while another exception was
+# already unwinding, the classic signature of a real allocation failure
+# under RLIMIT_AS pressure, not a genuine CuraEngine bug. Reproduced
+# directly: the exact failing command against the exact failure-shaped
+# geometry aborts identically under a 350MB cap and slices cleanly under
+# a realistic one. Raised to 3GB, leaving ~1GB of the container's 4Gi for
+# the Python/uvicorn parent (which loads the full mesh into memory
+# itself, uncapped -- see main.py's load_mesh, a separate known gap) plus
+# OS overhead. Still a real ceiling, not removed -- a plausibly
+# adversarial file should still crash cleanly here rather than exhaust
+# the whole container, it's just no longer sized for a platform this
+# service hasn't run on in weeks.
+_CURA_ENGINE_MEMORY_LIMIT_BYTES = 3 * 1024 * 1024 * 1024
 
 
 def _limit_child_memory() -> None:
@@ -262,6 +274,24 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
             if os.path.exists(gcode_path):
                 os.remove(gcode_path)
             error_details = (result.stderr or result.stdout or f"Process exited with code {result.returncode}").strip()
+            # Previously never logged server-side -- the only trace of a
+            # real failure was uvicorn's bare "500 Internal Server Error"
+            # access-log line; the actual cause only ever reached the
+            # caller, buried in a very long HTTPException detail (CuraEngine's
+            # own startup banner + full "-p" settings dump, since that's
+            # whatever's in stdout/stderr when it exits). Found live
+            # 2026-09-09 investigating a real production failure with
+            # nothing to go on in Cloud Run logs. A negative returncode
+            # (POSIX: killed by signal -N, e.g. -9 for SIGKILL) means
+            # _limit_child_memory's RLIMIT_AS cap fired, not a genuine
+            # CuraEngine error -- log it explicitly so that's diagnosable
+            # from logs alone next time, without needing the caller to
+            # paste back a 50KB error body.
+            logger.error(
+                f"CuraEngine exited with code {result.returncode}"
+                f"{' (likely SIGKILL from the RLIMIT_AS memory cap)' if result.returncode < 0 else ''} "
+                f"for command: {generated.command_line}\n--- stdout+stderr tail ---\n{error_details[-4000:]}"
+            )
             raise HTTPException(
                 status_code=500,
                 detail=f"CuraEngine error: {error_details}\nCommand: {generated.command_line}"
