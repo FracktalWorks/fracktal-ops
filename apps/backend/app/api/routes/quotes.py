@@ -436,7 +436,7 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             where={"id": item_id},
             include={
                 "customer": True,
-                "order": True,
+                "order": {"include": {"items": True}},
                 "project": True,
                 "material": True,
                 "machine": True,
@@ -456,7 +456,90 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             # meant to be a customer-visible state at all.
             if item.status == "draft":
                 raise HTTPException(status_code=404, detail="Item not found")
-        return _serialize_line_item(item, for_customer=is_customer)
+
+        d = _serialize_line_item(item, for_customer=is_customer)
+
+        # Enrich line item with fileName, dimensions, volume, infill, precision, process
+        file_name = None
+        infill_label = d.get("infillLabel")
+        precision_label = d.get("precisionLabel")
+        process_name = d.get("process", {}).get("name") if isinstance(d.get("process"), dict) else None
+
+        # Check linked order / order items
+        if getattr(item, "order", None) and getattr(item.order, "items", None):
+            matched = next((it for it in item.order.items if getattr(it, "quoteLineId", None) == item.id), None)
+            if not matched and item.folderPath:
+                fname = item.folderPath.split("/")[-1]
+                matched = next((it for it in item.order.items if it.folderPath and it.folderPath.endswith(fname)), None)
+            if not matched and item.order.items:
+                matched = item.order.items[0]
+            if matched:
+                if matched.fileName:
+                    file_name = matched.fileName
+                if not infill_label and matched.infillLabel:
+                    infill_label = matched.infillLabel
+                if not precision_label and matched.precisionLabel:
+                    precision_label = matched.precisionLabel
+                if not process_name and matched.processName:
+                    process_name = matched.processName
+
+        # Check UploadedFile
+        if item.folderPath:
+            fname = item.folderPath.split("/")[-1]
+            uf = await db.uploadedfile.find_first(
+                where={"fileUrl": {"endswith": fname}}
+            )
+            if uf:
+                if not file_name and uf.originalName:
+                    file_name = uf.originalName
+                if uf.boundingBoxX and uf.boundingBoxY and uf.boundingBoxZ:
+                    d["dimensions"] = {
+                        "x": round(uf.boundingBoxX, 1),
+                        "y": round(uf.boundingBoxY, 1),
+                        "z": round(uf.boundingBoxZ, 1),
+                    }
+                if uf.volumeMm3:
+                    d["volumeMm3"] = round(uf.volumeMm3, 1)
+
+        # Check configJson for infill/precision/rotation
+        if getattr(item, "configJson", None):
+            cfg = item.configJson if isinstance(item.configJson, dict) else {}
+            if isinstance(item.configJson, str):
+                try:
+                    import json
+                    cfg = json.loads(item.configJson)
+                except Exception:
+                    cfg = {}
+            if not infill_label and "infillPercent" in cfg:
+                d["infillPercent"] = cfg["infillPercent"]
+                d["infillLabel"] = f"{cfg['infillPercent']}% Infill"
+            if not precision_label and "precisionId" in cfg:
+                p_id = str(cfg["precisionId"]).lower()
+                d["precisionId"] = p_id
+                d["precisionLabel"] = "0.12mm (Fine)" if p_id == "fine" else "0.20mm (Standard)" if p_id == "standard" else str(cfg["precisionId"])
+            if "rotationXDeg" in cfg or "rotationYDeg" in cfg or "rotationZDeg" in cfg:
+                d["rotationDeg"] = [
+                    float(cfg.get("rotationXDeg", 0.0) or 0.0),
+                    float(cfg.get("rotationYDeg", 0.0) or 0.0),
+                    float(cfg.get("rotationZDeg", 0.0) or 0.0),
+                ]
+
+        if item.folderPath:
+            fname = item.folderPath.split("/")[-1]
+            d["fileUrl"] = f"/api/files/{fname}"
+
+        if file_name:
+            d["fileName"] = file_name
+        if infill_label:
+            d["infillLabel"] = infill_label
+        if precision_label:
+            d["precisionLabel"] = precision_label
+        if process_name:
+            d["process"] = {"name": process_name}
+        elif not d.get("process"):
+            d["process"] = {"name": "FDM"}
+
+        return d
     except HTTPException:
         raise
     except Exception as e:

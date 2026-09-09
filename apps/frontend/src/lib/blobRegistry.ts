@@ -50,7 +50,12 @@ export function getCleanModelUrl(
     return getCleanModelUrl(fallbackUrl, null);
   }
 
-  if (url.includes('supabase.co') || url.includes('/api/files/')) {
+  if (
+    url.includes('supabase.co') ||
+    url.includes('/api/files/') ||
+    url.startsWith('uploads/') ||
+    (!url.startsWith('http') && url.toLowerCase().endsWith('.stl'))
+  ) {
     const filename = url.split('/').pop();
     if (filename) {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';

@@ -678,9 +678,46 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         items = await db.quotelineitem.find_many(
             where=where,
             order={"createdAt": "desc"},
-            include={"customer": True, "order": True, "project": True, "material": True, "process": True},
+            include={
+                "customer": True,
+                "order": {"include": {"items": True}},
+                "project": True,
+                "material": True,
+                "process": True,
+            },
         )
-        return {"quotes": [_serialize_line_item(item, for_customer=True) for item in items]}
+        # Batch resolve uploaded file names
+        filenames = [it.folderPath.split('/')[-1] for it in items if it.folderPath]
+        uf_map = {}
+        if filenames:
+            ufs = await db.uploadedfile.find_many()
+            uf_map = {uf.fileUrl.split('/')[-1]: uf.originalName for uf in ufs if uf.fileUrl}
+
+        quotes_out = []
+        for item in items:
+            d = _serialize_line_item(item, for_customer=True)
+            if item.folderPath:
+                fn = item.folderPath.split('/')[-1]
+                if fn in uf_map:
+                    d["fileName"] = uf_map[fn]
+            if getattr(item, "order", None) and getattr(item.order, "items", None):
+                matched = next((it for it in item.order.items if getattr(it, "quoteLineId", None) == item.id), None)
+                if not matched and item.order.items:
+                    matched = item.order.items[0]
+                if matched:
+                    if not d.get("fileName") and matched.fileName:
+                        d["fileName"] = matched.fileName
+                    if matched.infillLabel:
+                        d["infillLabel"] = matched.infillLabel
+                    if matched.precisionLabel:
+                        d["precisionLabel"] = matched.precisionLabel
+                    if not d.get("process") and matched.processName:
+                        d["process"] = {"name": matched.processName}
+            if not d.get("process"):
+                d["process"] = {"name": "FDM"}
+            quotes_out.append(d)
+
+        return {"quotes": quotes_out}
     except Exception as e:
         logger.error(f"Failed to fetch customer quotes: {e}")
         raise HTTPException(

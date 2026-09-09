@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/api';
 import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
+import { getCleanModelUrl } from '@/lib/blobRegistry';
 import axios from 'axios';
 import {
   FileText,
@@ -15,10 +16,23 @@ import {
   Loader2,
   AlertCircle,
   CreditCard,
+  Box,
+  Layers,
+  Gauge,
+  Clock3,
+  Scale,
+  Download,
+  Sparkles,
+  Sliders,
+  Maximize2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+
+const ModelViewer = lazy(() =>
+  import('@/components/quote/ModelViewer').then((m) => ({ default: m.ModelViewer }))
+);
 
 interface QuoteLineItem {
   id: string;
@@ -29,6 +43,20 @@ interface QuoteLineItem {
   taxAmount: number;
   shippingPrice: number;
   folderPath?: string;
+  fileName?: string;
+  fileUrl?: string;
+  dimensions?: { x: number; y: number; z: number };
+  volumeMm3?: number;
+  infillLabel?: string;
+  infillPercent?: number;
+  precisionLabel?: string;
+  precisionId?: string;
+  printTimeSeconds?: number;
+  filamentGrams?: number;
+  layers?: number;
+  supportType?: string;
+  supportDensity?: number;
+  rotationDeg?: [number, number, number];
   createdAt: string;
   expiresAt?: string;
   material?: { id: string; name: string };
@@ -37,10 +65,26 @@ interface QuoteLineItem {
   customer?: { name?: string; email?: string; phone?: string };
 }
 
-// This page shows a single priced part (QuoteLineItem), not a multi-part
-// "quote" bundle -- there is no parent Quote entity yet (see
-// docs/TEAM-TASKS.md's "No parent Quote entity" finding). Adapting the UI
-// to that reality rather than pretending otherwise until that's built.
+function formatPrintTime(seconds?: number): string {
+  if (!seconds || seconds <= 0) return '—';
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${minutes}m`;
+}
+
+function formatVolume(volumeMm3?: number): string {
+  if (!volumeMm3 || volumeMm3 <= 0) return '—';
+  const cm3 = volumeMm3 / 1000;
+  return `${cm3.toFixed(1)} cm³`;
+}
+
+function formatDimensions(dim?: { x: number; y: number; z: number }): string {
+  if (!dim || !dim.x || !dim.y || !dim.z) return '—';
+  return `${dim.x} × ${dim.y} × ${dim.z} mm`;
+}
+
 export default function QuoteDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -59,7 +103,8 @@ export default function QuoteDetailPage() {
       if (res.status === 403) throw new Error('You need to be logged in to view this quote.');
       if (res.status === 404) throw new Error('This quote does not exist or has expired.');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setQuote(await res.json());
+      const data = await res.json();
+      setQuote(data);
     } catch (err: any) {
       setError(err.message || 'Failed to load this quote.');
     } finally {
@@ -67,7 +112,9 @@ export default function QuoteDetailPage() {
     }
   };
 
-  useEffect(() => { fetchQuote(); }, [id]);
+  useEffect(() => {
+    fetchQuote();
+  }, [id]);
 
   const updateStatus = async (target: 'accepted' | 'rejected') => {
     if (!id) return;
@@ -86,9 +133,10 @@ export default function QuoteDetailPage() {
       setQuote(updated);
       toast({
         title: target === 'accepted' ? 'Quote Approved' : 'Quote Rejected',
-        description: target === 'accepted'
-          ? 'Your order has been created. Our team will be in touch shortly.'
-          : 'The quote has been rejected.',
+        description:
+          target === 'accepted'
+            ? 'Your order has been created. Our team will be in touch shortly.'
+            : 'The quote has been rejected.',
       });
       if (target === 'rejected') navigate('/quotes');
     } catch (err: any) {
@@ -110,7 +158,7 @@ export default function QuoteDetailPage() {
       const { data: intent } = await axios.post(
         `${BACKEND}/orders/${orderId}/payment-intent`,
         {},
-        { headers: getAuthHeaders() },
+        { headers: getAuthHeaders() }
       );
 
       await openRazorpayCheckout(intent, {
@@ -126,15 +174,17 @@ export default function QuoteDetailPage() {
       } else {
         toast({
           title: 'Payment received — confirming',
-          description: "We're confirming your payment with the bank. This page will update once it's done.",
+          description:
+            "We're confirming your payment with the bank. This page will update once it's done.",
         });
       }
     } catch (err: any) {
       toast({
         title: 'Payment not completed',
-        description: err?.message === 'Payment cancelled'
-          ? 'Payment was cancelled. You can retry any time from this page.'
-          : 'Something went wrong starting payment. Please try again.',
+        description:
+          err?.message === 'Payment cancelled'
+            ? 'Payment was cancelled. You can retry any time from this page.'
+            : 'Something went wrong starting payment. Please try again.',
         variant: 'destructive',
       });
     } finally {
@@ -142,10 +192,17 @@ export default function QuoteDetailPage() {
     }
   };
 
+  const resolvedModelUrl = useMemo(() => {
+    if (!quote) return null;
+    const rawUrl = quote.fileUrl || (quote.folderPath ? `${BACKEND}/api/files/${quote.folderPath.split('/').pop()}` : null);
+    return getCleanModelUrl(rawUrl);
+  }, [quote]);
+
   if (loading) {
     return (
-      <div className="max-w-2xl mx-auto text-center py-16">
-        <Loader2 className="h-8 w-8 animate-spin mx-auto text-muted-foreground" />
+      <div className="max-w-2xl mx-auto text-center py-24">
+        <Loader2 className="h-10 w-10 animate-spin mx-auto text-primary" />
+        <p className="text-sm text-muted-foreground mt-4">Loading quote details...</p>
       </div>
     );
   }
@@ -157,7 +214,9 @@ export default function QuoteDetailPage() {
           <AlertCircle className="h-10 w-10 text-muted-foreground" />
         </div>
         <h1 className="text-2xl font-bold text-foreground">Quote Not Found</h1>
-        <p className="text-muted-foreground mt-2">{error || "This quote doesn't exist or has expired"}</p>
+        <p className="text-muted-foreground mt-2">
+          {error || "This quote doesn't exist or has expired"}
+        </p>
         <button onClick={() => navigate('/quotes')} className="btn-primary mt-6">
           View All Quotes
         </button>
@@ -173,7 +232,7 @@ export default function QuoteDetailPage() {
   const statusConfig = {
     draft: { label: 'Draft', color: 'bg-muted text-muted-foreground', icon: Clock },
     sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-500', icon: Clock },
-    accepted: { label: 'Approved', color: 'bg-success/10 text-success', icon: CheckCircle },
+    accepted: { label: 'Approved', color: 'bg-emerald-500/10 text-emerald-500', icon: CheckCircle },
     rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
     expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
   };
@@ -184,193 +243,462 @@ export default function QuoteDetailPage() {
 
   const subtotal = quote.calculatedPrice * quote.quantity;
   const total = subtotal + quote.taxAmount + quote.shippingPrice;
+  const displayName = quote.fileName || quote.folderPath?.split('/').pop() || 'Part Model';
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
-        <div className="animate-fade-in">
-          <Link
-            to="/quotes"
-            className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-2"
-          >
-            <ArrowLeft className="h-3 w-3" />
-            Back to Quotes
-          </Link>
+    <div className="max-w-6xl mx-auto space-y-6 pb-12">
+      {/* Top Header & Breadcrumbs */}
+      <div className="space-y-3">
+        <Link
+          to="/quotes"
+          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Quotes
+        </Link>
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 border border-primary/20 shrink-0">
               <FileText className="h-5 w-5 text-primary" />
             </div>
             <div>
-              <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-bold text-foreground font-mono">
-                  {quote.folderPath?.split('/').pop() || 'Quote'}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-xl sm:text-2xl font-bold text-foreground font-mono tracking-tight break-all">
+                  {displayName}
                 </h1>
                 <span
                   className={cn(
-                    'px-3 py-1 rounded-full text-xs font-medium flex items-center gap-1',
+                    'px-2.5 py-0.5 rounded-full text-xs font-medium inline-flex items-center gap-1 shrink-0',
                     statusInfo.color
                   )}
                 >
                   <StatusIcon className="h-3 w-3" />
                   {statusInfo.label}
                 </span>
+                {quote.order?.orderNumber && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-mono bg-muted text-muted-foreground">
+                    Order {quote.order.orderNumber}
+                  </span>
+                )}
               </div>
-              <p className="text-sm text-muted-foreground">
-                Created {new Date(quote.createdAt).toLocaleDateString()}
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Created on {new Date(quote.createdAt).toLocaleDateString(undefined, { dateStyle: 'long' })}
               </p>
             </div>
           </div>
+
+          {resolvedModelUrl && (
+            <a
+              href={resolvedModelUrl}
+              download={displayName}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border/80 bg-background/60 hover:bg-muted text-xs font-medium text-foreground transition-all shadow-sm"
+              title="Download original 3D CAD file"
+            >
+              <Download className="h-3.5 w-3.5 text-muted-foreground" />
+              Download STL
+            </a>
+          )}
         </div>
       </div>
 
+      {/* Expiry Alerts */}
       {status === 'sent' && !isExpired && daysRemaining !== null && daysRemaining <= 7 && (
-        <div className="p-4 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center gap-3">
-          <Clock className="h-5 w-5 text-amber-500" />
+        <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-3">
+          <Clock className="h-5 w-5 text-amber-500 shrink-0" />
           <div>
-            <p className="font-medium text-amber-500">Quote expires soon</p>
-            <p className="text-sm text-amber-500/80">
-              This quote is valid for {daysRemaining} more day{daysRemaining !== 1 ? 's' : ''}
+            <p className="text-sm font-semibold text-amber-500">Quote expires soon</p>
+            <p className="text-xs text-amber-500/80 mt-0.5">
+              This quote is valid for {daysRemaining} more day{daysRemaining !== 1 ? 's' : ''}. Complete verification and approval to lock in this pricing.
             </p>
           </div>
         </div>
       )}
 
       {isExpired && (
-        <div className="p-4 rounded-lg bg-destructive/10 border border-destructive/20 flex items-center gap-3">
-          <XCircle className="h-5 w-5 text-destructive" />
+        <div className="p-4 rounded-xl bg-destructive/10 border border-destructive/20 flex items-center gap-3">
+          <XCircle className="h-5 w-5 text-destructive shrink-0" />
           <div>
-            <p className="font-medium text-destructive">Quote has expired</p>
-            <p className="text-sm text-destructive/80">
-              Please contact us for an updated quote
+            <p className="text-sm font-semibold text-destructive">Quote has expired</p>
+            <p className="text-xs text-destructive/80 mt-0.5">
+              Please contact our engineering team to refresh pricing and lead times.
             </p>
           </div>
         </div>
       )}
 
+      {/* Main Grid: 3D Preview & Specs on Left, Quote Summary on Right */}
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2 space-y-4">
-          <div className="card-industrial overflow-hidden">
-            <div className="p-4 border-b border-border">
-              <h2 className="font-semibold text-foreground">Part</h2>
+        {/* Left Column (2 Cols) */}
+        <div className="lg:col-span-2 space-y-6">
+          {/* 3D Model Viewer Card */}
+          <div className="card-industrial overflow-hidden border border-border/80 shadow-md">
+            <div className="p-3.5 sm:p-4 border-b border-border flex items-center justify-between bg-card/60">
+              <div className="flex items-center gap-2">
+                <Box className="h-4 w-4 text-primary" />
+                <span className="text-sm font-semibold text-foreground">Interactive 3D CAD Preview</span>
+                <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                  STL
+                </span>
+              </div>
+              <span className="text-[11px] text-muted-foreground hidden sm:inline-flex items-center gap-1">
+                Drag to rotate · Scroll to zoom
+              </span>
             </div>
-            <div className="p-4 flex items-start gap-4">
-              <div className="h-12 w-12 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                <Package className="h-5 w-5 text-muted-foreground" />
+
+            {/* Viewport */}
+            <div className="relative h-[380px] w-full bg-black/40 overflow-hidden">
+              {resolvedModelUrl ? (
+                <Suspense
+                  fallback={
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground bg-background/50">
+                      <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                      <span className="text-xs">Loading 3D mesh...</span>
+                    </div>
+                  }
+                >
+                  <ModelViewer
+                    className="w-full h-full"
+                    fileUrl={resolvedModelUrl}
+                    fileName={displayName}
+                    rotationDeg={quote.rotationDeg}
+                  />
+                </Suspense>
+              ) : (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground p-6 text-center">
+                  <div className="h-12 w-12 rounded-xl bg-muted flex items-center justify-center">
+                    <Package className="h-6 w-6 text-muted-foreground" />
+                  </div>
+                  <p className="text-sm font-medium text-foreground">No 3D file attached to this quote</p>
+                  <p className="text-xs text-muted-foreground max-w-sm">
+                    The CAD geometry is stored under our secure internal storage and cannot be streamed directly.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Quick Metrics Under 3D Viewer */}
+            <div className="p-3 bg-card/80 border-t border-border/60 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+              <div className="p-2 rounded-lg bg-background/50 border border-border/40">
+                <span className="text-[10px] text-muted-foreground uppercase tracking-wider block font-medium">
+                  Dimensions
+                </span>
+                <span className="font-mono text-foreground font-semibold text-xs mt-0.5 block truncate">
+                  {formatDimensions(quote.dimensions)}
+                </span>
               </div>
-              <div className="flex-1 min-w-0">
-                <p className="font-medium text-foreground">
-                  {quote.material?.name || 'Material'}{quote.color ? ` · ${quote.color}` : ''}
-                </p>
-                {quote.process?.name && (
-                  <p className="text-xs text-muted-foreground mt-0.5">{quote.process.name}</p>
-                )}
+              <div className="p-2 rounded-lg bg-background/50 border border-border/40">
+                <span className="text-[10px] text-muted-foreground uppercase tracking-wider block font-medium">
+                  Part Volume
+                </span>
+                <span className="font-mono text-foreground font-semibold text-xs mt-0.5 block truncate">
+                  {formatVolume(quote.volumeMm3)}
+                </span>
               </div>
-              <div className="text-right">
-                <p className="font-mono font-semibold text-foreground">
-                  ₹{subtotal.toLocaleString()}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  ₹{quote.calculatedPrice.toLocaleString()} × {quote.quantity}
-                </p>
+              <div className="p-2 rounded-lg bg-background/50 border border-border/40">
+                <span className="text-[10px] text-muted-foreground uppercase tracking-wider block font-medium">
+                  Est. Print Time
+                </span>
+                <span className="font-mono text-foreground font-semibold text-xs mt-0.5 block truncate">
+                  {formatPrintTime(quote.printTimeSeconds)}
+                </span>
+              </div>
+              <div className="p-2 rounded-lg bg-background/50 border border-border/40">
+                <span className="text-[10px] text-muted-foreground uppercase tracking-wider block font-medium">
+                  Est. Weight
+                </span>
+                <span className="font-mono text-foreground font-semibold text-xs mt-0.5 block truncate">
+                  {quote.filamentGrams ? `${quote.filamentGrams.toFixed(1)} g` : '—'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Manufacturing Specifications Card */}
+          <div className="card-industrial overflow-hidden border border-border/80 shadow-md">
+            <div className="p-3.5 sm:p-4 border-b border-border flex items-center justify-between bg-card/60">
+              <div className="flex items-center gap-2">
+                <Sliders className="h-4 w-4 text-primary" />
+                <h2 className="text-sm font-semibold text-foreground">Manufacturing Specifications</h2>
+              </div>
+              <span className="text-xs text-muted-foreground font-mono">
+                Qty: {quote.quantity}
+              </span>
+            </div>
+
+            <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+              {/* Process */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Technology / Process
+                </span>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-semibold text-sm text-foreground">
+                    {quote.process?.name || 'FDM (Fused Deposition Modeling)'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Material */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Material
+                </span>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-semibold text-sm text-foreground">
+                    {quote.material?.name || 'PLA'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Color */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Color
+                </span>
+                <div className="mt-1 flex items-center gap-2">
+                  <span
+                    className="h-3 w-3 rounded-full border border-border/60 shadow-sm shrink-0"
+                    style={{
+                      backgroundColor:
+                        quote.color?.toLowerCase() === 'white'
+                          ? '#ffffff'
+                          : quote.color?.toLowerCase() === 'black'
+                          ? '#18181b'
+                          : quote.color?.toLowerCase() === 'red'
+                          ? '#ef4444'
+                          : quote.color?.toLowerCase() === 'blue'
+                          ? '#3b82f6'
+                          : quote.color?.toLowerCase() === 'grey' || quote.color?.toLowerCase() === 'gray'
+                          ? '#6b7280'
+                          : '#e2e8f0',
+                    }}
+                  />
+                  <span className="font-semibold text-sm text-foreground">
+                    {quote.color || 'Standard'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Infill */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Infill Density
+                </span>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-semibold text-sm text-foreground font-mono">
+                    {quote.infillLabel || (quote.infillPercent ? `${quote.infillPercent}% Infill` : '20% Infill')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Layer Resolution */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Layer Resolution
+                </span>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-semibold text-sm text-foreground font-mono">
+                    {quote.precisionLabel || (quote.layers ? `${quote.layers} layers` : '0.20mm (Standard)')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Support */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Support Structure
+                </span>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-semibold text-sm text-foreground capitalize">
+                    {quote.supportType && quote.supportType !== 'none'
+                      ? `${quote.supportType}${quote.supportDensity ? ` (${quote.supportDensity}%)` : ''}`
+                      : 'None'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Dimensions */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Bounding Box (X × Y × Z)
+                </span>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-semibold text-sm text-foreground font-mono">
+                    {formatDimensions(quote.dimensions)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Volume */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Part Volume
+                </span>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-semibold text-sm text-foreground font-mono">
+                    {formatVolume(quote.volumeMm3)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Unit Price */}
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                  Unit Price
+                </span>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-semibold text-sm text-foreground font-mono text-primary">
+                    ₹{quote.calculatedPrice.toLocaleString()}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
         </div>
 
+        {/* Right Column (Sticky Quote Summary & Payment Actions) */}
         <div className="space-y-4">
-          <div className="card-industrial p-5 space-y-4 sticky top-6">
-            <h2 className="font-semibold text-foreground">Quote Summary</h2>
+          <div className="card-industrial p-5 space-y-5 sticky top-6 border border-border/80 shadow-md">
+            <div>
+              <h2 className="font-semibold text-foreground text-base">Quote Summary</h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Review pricing and confirm your order
+              </p>
+            </div>
 
-            <div className="space-y-3 text-sm">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Subtotal</span>
-                <span className="font-mono text-foreground">₹{subtotal.toLocaleString()}</span>
+            {/* Line Item preview */}
+            <div className="p-3 rounded-xl bg-muted/30 border border-border/50 flex items-center justify-between">
+              <div className="min-w-0 flex-1 pr-2">
+                <p className="text-xs font-semibold text-foreground truncate font-mono">
+                  {displayName}
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {quote.material?.name || 'PLA'} · {quote.color || 'White'}
+                </p>
               </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">GST (18%)</span>
-                <span className="font-mono text-foreground">₹{quote.taxAmount.toLocaleString()}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Shipping</span>
-                <span className="font-mono text-foreground">₹{quote.shippingPrice.toLocaleString()}</span>
+              <div className="text-right shrink-0">
+                <span className="text-xs font-mono font-semibold text-foreground block">
+                  ₹{subtotal.toLocaleString()}
+                </span>
+                <span className="text-[10px] text-muted-foreground font-mono">
+                  ₹{quote.calculatedPrice.toLocaleString()} × {quote.quantity}
+                </span>
               </div>
             </div>
 
-            <div className="pt-4 border-t border-border">
-              <div className="flex justify-between items-center">
-                <span className="font-semibold text-foreground">Total</span>
-                <span className="font-mono font-bold text-2xl text-foreground">
+            {/* Financial Breakdown */}
+            <div className="space-y-2.5 text-sm pt-1">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground text-xs">Subtotal</span>
+                <span className="font-mono text-xs text-foreground font-medium">
+                  ₹{subtotal.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground text-xs">GST (18%)</span>
+                <span className="font-mono text-xs text-foreground font-medium">
+                  ₹{quote.taxAmount.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground text-xs">Courier Shipping</span>
+                <span className="font-mono text-xs text-foreground font-medium">
+                  ₹{quote.shippingPrice.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            <div className="pt-3.5 border-t border-border">
+              <div className="flex justify-between items-baseline">
+                <span className="font-semibold text-sm text-foreground">Total (Incl. Taxes)</span>
+                <span className="font-mono font-bold text-2xl text-foreground tracking-tight">
                   ₹{total.toLocaleString()}
                 </span>
               </div>
             </div>
 
             {quote.expiresAt && (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground pt-2">
-                <Calendar className="h-4 w-4" />
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground pt-1">
+                <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>Valid until {new Date(quote.expiresAt).toLocaleDateString()}</span>
               </div>
             )}
 
+            {/* Action Buttons */}
             {status === 'sent' && !isExpired && (
-              <div className="space-y-2 pt-4">
-                <button onClick={() => updateStatus('accepted')} disabled={acting} className="w-full btn-primary">
+              <div className="space-y-2 pt-2">
+                <button
+                  onClick={() => updateStatus('accepted')}
+                  disabled={acting}
+                  className="w-full btn-primary py-2.5 flex items-center justify-center gap-2 font-medium"
+                >
                   {acting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
                   Approve Quote
                 </button>
-                <button onClick={() => updateStatus('rejected')} disabled={acting} className="w-full btn-secondary">
-                  <XCircle className="h-4 w-4" />
+                <button
+                  onClick={() => updateStatus('rejected')}
+                  disabled={acting}
+                  className="w-full btn-secondary py-2 flex items-center justify-center gap-2 text-xs text-muted-foreground hover:text-destructive transition-colors"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
                   Reject Quote
                 </button>
               </div>
             )}
 
             {status === 'accepted' && quote.order?.status === 'paid' && (
-              <div className="p-3 rounded-lg bg-success/10 text-center">
-                <CheckCircle className="h-6 w-6 text-success mx-auto mb-1" />
-                <p className="text-sm font-medium text-success">Payment Received</p>
-                <p className="text-xs text-success/80">
-                  Order {quote.order.orderNumber} is confirmed — our team will be in touch shortly.
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
+                <CheckCircle className="h-6 w-6 text-emerald-500 mx-auto mb-1.5" />
+                <p className="text-sm font-semibold text-emerald-500">Payment Received</p>
+                <p className="text-xs text-emerald-500/80 mt-1">
+                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span> is confirmed and has moved to production!
                 </p>
               </div>
             )}
 
             {status === 'accepted' && quote.order?.id && quote.order.status !== 'paid' && (
-              <div className="space-y-2 pt-2">
-                <button onClick={payForOrder} disabled={paying} className="w-full btn-primary">
-                  {paying ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />}
+              <div className="space-y-2.5 pt-1">
+                <button
+                  onClick={payForOrder}
+                  disabled={paying}
+                  className="w-full btn-primary py-3 flex items-center justify-center gap-2 text-base font-semibold shadow-lg shadow-primary/20 hover:shadow-primary/30 transition-all"
+                >
+                  {paying ? <Loader2 className="h-5 w-5 animate-spin" /> : <CreditCard className="h-5 w-5" />}
                   Pay ₹{total.toLocaleString()}
                 </button>
-                <p className="text-xs text-muted-foreground text-center">
-                  Order {quote.order.orderNumber} — payment required to start production
+                <p className="text-[11px] text-muted-foreground text-center">
+                  Order <span className="font-mono font-medium">{quote.order.orderNumber}</span> — payment required to start production
                 </p>
               </div>
             )}
 
             {status === 'accepted' && !quote.order?.id && (
-              <div className="p-3 rounded-lg bg-success/10 text-center">
-                <CheckCircle className="h-6 w-6 text-success mx-auto mb-1" />
-                <p className="text-sm font-medium text-success">Quote Approved</p>
-                <p className="text-xs text-success/80">Our team will contact you shortly</p>
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
+                <CheckCircle className="h-6 w-6 text-emerald-500 mx-auto mb-1.5" />
+                <p className="text-sm font-semibold text-emerald-500">Quote Approved</p>
+                <p className="text-xs text-emerald-500/80 mt-1">Our production team will contact you shortly</p>
               </div>
             )}
 
             {status === 'rejected' && (
-              <div className="p-3 rounded-lg bg-muted text-center">
-                <XCircle className="h-6 w-6 text-muted-foreground mx-auto mb-1" />
-                <p className="text-sm font-medium text-muted-foreground">Quote Rejected</p>
+              <div className="p-3.5 rounded-xl bg-muted/60 border border-border text-center">
+                <XCircle className="h-6 w-6 text-muted-foreground mx-auto mb-1.5" />
+                <p className="text-sm font-semibold text-muted-foreground">Quote Rejected</p>
+                <p className="text-xs text-muted-foreground mt-1">You can request a new quote at any time.</p>
               </div>
             )}
           </div>
 
-          <div className="card-industrial p-4">
-            <h3 className="text-sm font-medium text-foreground mb-2">Questions?</h3>
-            <p className="text-xs text-muted-foreground">
-              Contact our team for any questions about this quote.
+          <div className="card-industrial p-4 border border-border/80">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+              Need Assistance?
+            </h3>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Have questions regarding tolerance, material properties, or lead times? Contact our engineering team.
             </p>
             <a
               href="mailto:quotes@fracktal.in"
-              className="text-xs text-primary hover:underline mt-2 block"
+              className="text-xs font-medium text-primary hover:underline mt-2.5 inline-block"
             >
               quotes@fracktal.in
             </a>
@@ -380,3 +708,4 @@ export default function QuoteDetailPage() {
     </div>
   );
 }
+
