@@ -1,7 +1,9 @@
 # Order/Quote Flow Audit — 2026-09-02
 
 **Method**: live, authenticated testing directly against the deployed production
-backend (`https://fracktal-backend.onrender.com`) — real login as both a
+backend (`https://fracktal-backend.onrender.com` — that Render service is
+now deleted; `backend` has since migrated to Cloud Run, see CLAUDE.md) —
+real login as both a
 customer (`pavan.siddapuram@fracktal.in`) and internal staff
 (`internal-test@fracktal.in`), driving the actual API calls the frontend
 makes at each step, not code-reading alone. No browser automation tool was

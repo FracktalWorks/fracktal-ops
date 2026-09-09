@@ -1,5 +1,86 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-09 — PR #152 shipping-cost finding quantified live, payment hard-gate, admin-configurable email identities, Render fully deleted
+
+**PR #152 verified against a real merged-branch stack, not just unit
+tests.** Merged `fix/bulk-actions-ui` onto `main` in a disposable
+worktree, stood up all 4 services (a real Dockerized CuraEngine slice,
+not a mock, against the live Supabase DB), and drove the literal customer
+API sequence (upload → `/pricing/calculate` → `/customers/confirm-order`
+→ `/customers/checkout`) for a real 2-part order both ways. Confirmed:
+merging both parts into one order and checking out once with courier
+delivery charges ₹150 shipping total; confirming them individually
+(`createNewOrder: true`, what this PR wires the button to send) produces
+two separate orders needing two separate checkouts, charging ₹150 + ₹150
+= ₹300 for the identical two parts. Scales linearly with part count —
+the PR's own flagged shipping-cost concern, now a real number instead of
+a hypothesis. All test data (2 orders, 1 project, 1 customer, upload
+records) was created against the live shared Supabase instance and
+deleted immediately after verification. Also found, unrelated:
+`POST /api/files/upload` with 2+ files intermittently 500s
+(`httpx.RemoteProtocolError` from Supabase Storage under concurrent
+threadpool calls) — one file at a time is reliable. Full detail:
+`docs/TEAM-TASKS.md`'s PR #152 section.
+
+**Send-to-production hard-gated on payment status, per Pavan's explicit
+call** ("hard gated till the payment status gets updated as paid").
+`send_order_to_production` (`customer.py`) now 400s for a card/UPI order
+whose `status` isn't genuinely `"paid"` — no staff override exists for
+this gate, unlike the DFM-score override pattern elsewhere in this app.
+`bank_transfer`/`pay_later` orders keep the pre-existing informational
+note only, since those methods have no automated payment status to gate
+on at all.
+
+**Email sender identities — two rounds.** First pass added
+`from_address`/`from_name`/`reply_to` params to `send_email()`/
+`send_email_async()` and a `support@`/`no-reply@` split
+(`email_identity.py`), env-var-backed. Pavan then asked for these to be
+admin-editable without a redeploy ("add, modify, change mails easily
+without hardcoding") and for "Send to Production" specifically to go out
+as whichever internal staff member is actually handling the order, not a
+fixed address. Rebuilt `email_identity.py` on `app_settings.py`'s
+existing `AppSetting` table (same generic string-config store
+`production_handoff_email` already used) — `email_support_address`/
+`email_support_name`/`email_no_reply_address`/`email_no_reply_name`,
+editable via `PATCH /api/admin/app-settings/{key}` and a new **Admin →
+Settings → Email Identities** panel (`EmailIdentitySettings.tsx`, backed
+by real `fetchAppSettingsApi`/`updateAppSettingApi` calls — the rest of
+`AdminSettings.tsx` is still local Zustand mock state with no backend
+wiring, a pre-existing gap out of scope for this change). `send_order_to_
+production` now sends From/Reply-To `current_user["email"]` — whoever is
+logged in and clicks the button — with nothing to configure for that one,
+by design. Real Workspace/365 relay credentials (`SMTP_HOST`/`SMTP_USER`/
+`SMTP_PASSWORD`) still need creating and setting on the deployed backend
+before any of this actually sends mail; until then everything still logs
+instead, unchanged from before.
+
+**Render fully deleted** (Pavan, manually, in Render's own dashboard —
+no API key/automation exists in this repo for it). Decision was to
+permanently delete rather than keep the old services suspended as a
+rollback path — Cloud Run had been the live stack with no rollback ever
+exercised since 2026-08-26/27. Followed by a repo-wide sweep for
+Render-specific code/doc references: updated code comments in
+`pricing.py`/`slicer.py`/`invoice.py`/`reference_cache.py`/
+`safe_prisma_migrate.py` (backend), `main.py`/`slicer.py`/`test_main.py`
+(slicer-service), and `apps/dfm/rate_limit.py` (DFM-Engine submodule —
+pin bump still pending, see its own repo) to describe current Cloud Run
+reality instead of the old platform; rewrote `docs/GCP-CLOUD-RUN-DEPLOY.md`
+to drop the "migrating off Render" framing, update its example
+`gcloud run deploy` flags to the real current values (`--max-instances`
+2→4, `--min-instances=1` added to `slicer-service`), and replace its
+"decommission Render" section with a completion note; added a platform
+note to `docs/BACKEND-CACHING-ARCHITECTURE.md`/`docs/COMPUTE-SCALING-
+ARCHITECTURE.md`/`docs/CLIENT-SIDE-RENDERING-RESEARCH.md`/`docs/SCALING-
+AND-COMPLEXITY-ANALYSIS.md` rather than rewriting their many embedded
+Render mentions line by line — their actual findings (triangle-count
+ceiling, async-ingestion proposal, etc.) are platform-independent and
+still the live open items in `docs/TEAM-TASKS.md`, only the "which tier
+to buy" framing was stale. Removed the fully-resolved, fully-superseded
+"OPEN DECISION detail — Render reliability incidents" section from
+`docs/TEAM-TASKS.md` (the 2026-08-19 OOM incidents are already recorded
+below, in this file's 2026-08-26 entry, per this repo's own rule that
+resolved-item history belongs in PROGRESS.md, not the day-to-day board).
+
 ## 2026-09-07 (later) — found local commits were never pushed, production log audit, merged/closed the rest of the PR backlog
 
 **Important process gap found and fixed**: discovered this entire session's commits (`2c24bf33` through `9716270c`, 8 commits) had only ever been committed locally and deployed straight from local build artifacts — never pushed to GitHub. `origin/main` had been sitting at `bb4060b9` the whole time. This is exactly why PR #162 (below) collided with the already-shipped #156 fix: it was branched from the last state GitHub actually had. Pushed everything immediately (`git push origin main`) so this can't recur, then kept pushing after every subsequent commit this pass.

@@ -429,20 +429,22 @@ the deadline.
   STLs. Audit found the real bottleneck is `apps/backend` itself, not
   Cloud Run: `upload.py` already accepts up to 50 files/request and fans
   every one out **unthrottled** via `asyncio.gather` (one file = one
-  concurrent slicer + one concurrent dfm call), while `backend` still
-  runs single-instance on Render's **Free 512MB tier** and reads each
-  file's full bytes into memory before forwarding them anywhere — that
-  saturates around single-digit concurrent requests, well before either
-  Cloud Run service is stressed. Proposal: async ingestion (backend
-  returns 202 immediately) + a Cloud Tasks queue in front of
-  `slicer-service`/`dfm` (native per-queue dispatch-rate caps double as
-  the "concurrency-limit guard" already flagged below as deferred), plus
-  the triangle-ceiling/byte-bounded-cache-eviction guardrails this doc
-  already calls out. Also reconciles the tension with the $5 GCP
-  spend-guard — even a modest real-traffic scenario needs it resized.
-  Proposal-stage only, nothing built yet — needs founder sign-off before
-  any of it (including the `backend` Render tier bump, the cheapest/
-  highest-leverage single fix found) gets built.
+  concurrent slicer + one concurrent dfm call), while `backend` reads
+  each file's full bytes into memory before forwarding them anywhere —
+  that saturates around single-digit concurrent requests regardless of
+  the two services doing the actual slicing/DFM work, since neither of
+  those is stressed yet at that volume. (Written when `backend` was
+  still single-instance on Render's Free 512MB tier — it's since fully
+  migrated to Cloud Run, but this bottleneck is in `backend`'s own code,
+  not the platform underneath it, so the finding is unchanged.) Proposal:
+  async ingestion (backend returns 202 immediately) + a Cloud Tasks queue
+  in front of `slicer-service`/`dfm` (native per-queue dispatch-rate caps
+  double as the "concurrency-limit guard" already flagged below as
+  deferred), plus the triangle-ceiling/byte-bounded-cache-eviction
+  guardrails this doc already calls out. Also reconciles the tension with
+  the $5 GCP spend-guard — even a modest real-traffic scenario needs it
+  resized. Proposal-stage only, nothing built yet — needs founder sign-off
+  before any of it gets built.
 
 **Still needed regardless of the platform** — the tier decision was
 never the whole fix:
@@ -529,18 +531,28 @@ something else — full context for each is in the matching dated entry in
   `apps/dfm` returned a 413 on a real upload that didn't look like its
   own clean JSON error response — likely something in front of it (a
   platform/proxy body-size cap) intercepting before FastAPI's handler
-  runs. Revisit if/when `backend` ever also moves off Render.
+  runs. `backend`/`dfm`/`slicer-service` have all since moved to Cloud
+  Run (Render fully decommissioned 2026-09-09) — worth re-checking
+  whether Cloud Run's own proxy has the same behavior on a real upload,
+  not assumed fixed by the platform change alone.
 - [ ] **2026-08-28 — cosmetic only.** The `"PLA "`/`"ABS "` material rows
   still have a trailing space in the DB (shows in admin dropdowns) —
   `resolve_by_id_or_label`'s `.strip()` fix (2026-08-28) means matching
   works regardless now, but worth a quick admin-panel rename when
   convenient.
-- [ ] **2026-08-29 — Email OTP signup verification — requested, but
-  blocked on a prerequisite.** Confirmed via Render's actual production
-  env vars: no SMTP is configured anywhere. Every "send quote"/"send to
-  production" email today silently no-ops to a log line, not an inbox.
-  Real SMTP (Mailtrap or a real provider) needs to land before OTP can do
-  anything at all. (Ties to Pavan's Mailtrap signup item below.)
+- [ ] **2026-08-29 — Email OTP signup verification — requested, still
+  blocked on the same prerequisite as of 2026-09-09.** No real SMTP host
+  is configured on the live Cloud Run backend — every transactional email
+  (order-confirmation, quote-sent, send-to-production) still silently
+  logs instead of sending. The support@/no-reply@ sender-identity code
+  (`app/services/email_identity.py`, admin-editable from Admin → Settings
+  → Email Identities) is done and live, and Pavan confirmed 2026-09-09
+  the real host will be Google Workspace or Microsoft 365 (whichever
+  `fracktal.in` already runs on) — but the actual relay credentials
+  (`SMTP_HOST`/`SMTP_USER`/`SMTP_PASSWORD`) still need creating in that
+  admin console and setting on the deployed backend before anything sends
+  for real, OTP included. See the payment/email section above for full
+  detail.
 - [ ] **2026-08-29 — User/Customer identity model, earlier framing of the
   same question tracked in the OPEN DECISION section below.** Every
   signup creates only a `User` row (role defaults `"customer"`); a
@@ -728,7 +740,7 @@ have to source, not more code:
   happens, see `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md`'s 2026-08-25
   correction) or a byte-bounded cache eviction on `analysis_cache.py`
   (currently bounded by entry count, not bytes) is needed regardless of
-  the Render tier decision.
+  which platform runs the service.
 - [ ] **New, 2026-08-24 — `RLIMIT_AS` (slicer-service's 350MB memory cap)
   only protects the forked CuraEngine child**, not the Python/uvicorn
   parent process loading the mesh (`main.py`'s `load_mesh()`,
@@ -899,47 +911,18 @@ Pavan: real pricing numbers ──► unblocks Sandhanam's D2/P4-7 tuning
 
 Pavan: Razorpay test-mode key signup ──► unblocks Aniket exercising the real checkout-to-paid flow
 
-Pavan: Render tier decision ──► unblocks further infra spend decisions
-
 Reeban: split-plan for oversize parts ──► needed before Phase 3's larger multi-process
                                            pricing work can assume every part fits one machine
 ```
 
 ---
 
-## 🔴 OPEN DECISION detail — Render reliability incidents
-
-Both `slicer-service` and `dfm` crashed for real on Render's free 512MB
-tier on 2026-08-19 — genuine memory-pressure OOMs, not hangs,
-auto-recovering in under a minute each time.
-
-`slicer-service`: `subprocess.run()` calling CuraEngine had no timeout at
-all — fixed with a 180s timeout + clean 504 (commit `c52190ca`). A
-second, different incident happened after that fix deployed: a genuine
-memory spike during an actual slice, crashing the container in ~74s —
-well under the new timeout, confirming a real memory-pressure crash on
-the free tier, not a hang. Same day, `pricing.py`/`slicer.py`/
-`dfm_engine.py` were fixed to parse a failed response for a real `detail`
-field first, instead of dumping Render's raw HTML 502 page into the
-customer-facing UI when a platform-level failure (not a real app error)
-occurred.
-
-`dfm`: hit the identical pattern the same day — surfaced in the browser
-as a confusing CORS error plus a 502, confirmed **not** a CORS
-misconfiguration (`apps/dfm/main.py` already sets `allow_origins=["*"]`)
-— Render's own platform-level 502 page has no CORS headers since the
-request never reached the app while it was down. This is the
-already-known `RISKS-AND-GOTCHAS.md` G-3 risk (trimesh memory spikes on
-complex parts, same 512MB ceiling), not a new bug — just the first time
-it fired live.
-
-**Pavan's decision on 2026-08-19 was to accept this risk for now during
-test-mode QA** rather than upgrade immediately — now under active
-reconsideration, see Pavan's "Decide + execute the Render tier upgrade"
-item above (this incident is specifically about the `backend` service's
-own Render tier — `slicer-service`/`dfm` themselves already moved off
-Render entirely to GCP Cloud Run, see `docs/PROGRESS.md`'s 2026-08-26
-entry).
+<!-- The old "Render reliability incidents" open-decision detail (the
+2026-08-19 OOM crashes that triggered the Cloud Run migration) was removed
+2026-09-09 -- fully resolved, fully superseded (Render is deleted
+entirely), and already recorded as history in docs/PROGRESS.md's
+2026-08-26 entry, per this doc's own header rule that resolved-item
+history belongs there, not here. -->
 
 ---
 

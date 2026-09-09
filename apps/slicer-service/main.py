@@ -202,12 +202,13 @@ async def analyze_file(
         # up to the full 180s timeout. Running it inline on this single
         # uvicorn worker's event loop previously blocked EVERY request,
         # including /health, for that whole duration — indistinguishable
-        # from a hang to Render's platform-level health check, which force-
-        # restarts the container once it goes dark for long enough. This
-        # doesn't cap how many slices can run at once (that's a deliberate,
-        # separate follow-up gated on the Render tier/RAM-sizing decision —
-        # see docs/TEAM-TASKS.md's OPEN DECISION) — it only stops one slice
-        # from starving requests that don't need CuraEngine at all.
+        # from a hang to the hosting platform's own health check, which
+        # force-restarts the container once it goes dark for long enough.
+        # This doesn't cap how many slices can run at once — that's what
+        # Cloud Run's own `--concurrency`/`--max-instances` on this service
+        # bound instead (see docs/GCP-CLOUD-RUN-COST-ANALYSIS.md) — it only
+        # stops one slice from starving requests that don't need CuraEngine
+        # at all.
         slice_result = await asyncio.to_thread(slice_object, temp_path, config, mesh)
         gcode_path = slice_result["gcodePath"]
 

@@ -21,10 +21,13 @@ except ImportError:
 
 # Caps the CuraEngine child process's own address space so a pathological
 # mesh OOMs *itself* (a clean, catchable subprocess failure) instead of
-# taking down the whole container -- this service has genuinely OOM-crashed
-# in production on Render's 512MB tier (2026-08-19). 350MB leaves headroom
-# for the Python/uvicorn process's own footprint within that same 512MB
-# ceiling; deliberately not the full 512MB.
+# taking down the whole container -- this service genuinely OOM-crashed in
+# production on a 512MB-limited host (2026-08-19). Sized against that
+# incident's 512MB ceiling (350MB leaves headroom for the Python/uvicorn
+# process's own footprint within it) and never revisited after moving to
+# Cloud Run's 4Gi instances, where this cap is now far more conservative
+# than the container actually needs -- worth raising if it ever clips a
+# legitimately large slice, not treated as load-bearing at this exact number.
 _CURA_ENGINE_MEMORY_LIMIT_BYTES = 350 * 1024 * 1024
 
 
@@ -224,14 +227,15 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
         # geometry (e.g. a degenerate mesh from STEP tessellation) blocked
         # this call forever. Since slicing runs synchronously in the
         # request path, that didn't just fail one request: it starved the
-        # whole service, including /health, until Render's platform-level
-        # health check gave up and force-restarted the container --
+        # whole service, including /health, until the hosting platform's
+        # own health check gave up and force-restarted the container --
         # a full outage for every other customer's request in flight
-        # during that window. Found live 2026-08-19: slicer-service logs
+        # during that window. Found live 2026-08-19 (on the platform this
+        # service ran on before moving to Cloud Run): slicer-service logs
         # showed a ~9-minute gap with zero log lines (not even /health)
         # immediately followed by a fresh "Started server process", while
-        # Render's own memory metrics stayed flat at ~71MB the whole time
-        # (ruling out OOM) -- a hung subprocess, not a crash, explains
+        # the platform's own memory metrics stayed flat at ~71MB the whole
+        # time (ruling out OOM) -- a hung subprocess, not a crash, explains
         # both the silence and the eventual forced restart.
         try:
             result = subprocess.run(

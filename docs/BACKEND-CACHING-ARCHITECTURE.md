@@ -9,6 +9,17 @@ implement a cache eviction strategy" — and the open, unstaffed
 `docs/TEAM-TASKS.md` (Sandhanam) item: *"Redis-only-if-scaled decision, tied to the
 deployment-architecture review... not a standalone task."*
 
+> **Platform note, 2026-09-09**: written when `backend` still ran on Render.
+> `backend` has since fully migrated to GCP Cloud Run (Render is fully
+> decommissioned — every service deleted, not just suspended), and the two
+> docs this audit cites (`docs/RENDER-DEPLOY.md`, `docs/RENDER-VS-GCP-
+> COMPARISON.md`) are themselves deleted. The "single instance" premise
+> below is still accurate today (Cloud Run's `backend` has no
+> `--min-instances`/`--max-instances` spread configured), so this doc's
+> conclusion (in-process cache, not Redis, until that changes) still holds
+> — read every "Render" mention below as historical context for *why* that
+> premise was true at the time, not a claim about where `backend` runs now.
+
 ---
 
 ## Part A — Executive Summary

@@ -1,10 +1,16 @@
-# GCP Cloud Run Deploy — `slicer-service`, `dfm`
+# GCP Cloud Run Deploy — `slicer-service`, `dfm`, `backend`
 
-For the person driving the migration off Render. Target: `slicer-service`
-and `dfm` only, each as its own Cloud Run service. `frontend` (Cloudflare
-Pages) and `backend` (Render) are **not** moving — neither has crash
-history, no reason to add migration risk to either. Decision record:
-`docs/RENDER-VS-GCP-COMPARISON.md`.
+**Updated 2026-09-09**: originally written for the `slicer-service`+`dfm`
+migration (2026-08-26/27); `backend` migrated the same way shortly after
+(2026-09-02) and the redeploy pattern in §4/§5 below applies to all three
+identically today (`gcloud run deploy <service> --source .` from that
+service's own directory reuses its existing Cloud Run config). All four
+services (these three plus `frontend` on Cloudflare Pages) are fully
+migrated; the old Render services were suspended, then permanently
+deleted 2026-09-09 — there is no rollback path back to Render anymore,
+by deliberate choice (see CLAUDE.md's decision record). §0-§6 below are
+kept as the original historical migration record (real measured numbers,
+not invented); §7 reflects the actual current state.
 
 ## 0. Project state as of 2026-08-26 (already done)
 
@@ -62,8 +68,8 @@ history, no reason to add migration risk to either. Decision record:
 
 | Service | Real risk | Why Cloud Run helps |
 |---|---|---|
-| `slicer-service` | CuraEngine subprocess memory for a modest file is typically tens-to-low-hundreds of MB. `RLIMIT_AS` (350MB) already caps the forked CuraEngine child — but not the Python/uvicorn parent loading the mesh, a known open gap (`TEAM-TASKS.md`, Reeban). | Configurable per-instance memory (not Render's fixed 2GB) — set generously (below) so the parent process has real headroom while the child-process cap stays the actual safety net. |
-| `dfm` | The documented real risk: `docs/RISKS-AND-GOTCHAS.md` G-3 — a 100MB-class STL in trimesh "can occupy several GB," genuinely OOM'd this service twice on Render's free 512MB tier (2026-08-19). | Same fix — real memory headroom per instance, directly targeting the actual crash mechanism instead of hoping the free tier holds. |
+| `slicer-service` | CuraEngine subprocess memory for a modest file is typically tens-to-low-hundreds of MB. `RLIMIT_AS` (350MB) already caps the forked CuraEngine child — but not the Python/uvicorn parent loading the mesh, a known open gap (`TEAM-TASKS.md`, Reeban). | Configurable per-instance memory (set generously below) so the parent process has real headroom while the child-process cap stays the actual safety net. |
+| `dfm` | The documented real risk: `docs/RISKS-AND-GOTCHAS.md` G-3 — a 100MB-class STL in trimesh "can occupy several GB," genuinely OOM'd this service twice in production on a 512MB-limited host (2026-08-19, the platform this service ran on before this migration). | Same fix — real memory headroom per instance, directly targeting the actual crash mechanism instead of hoping a small fixed ceiling holds. |
 
 **This migration does not fix the underlying gap** — no triangle-count
 ceiling exists yet on either service (`TEAM-TASKS.md`'s top-level open
@@ -108,14 +114,16 @@ docker push asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops/dfm:late
 tracks `FracktalWorks/DFM-Engine`'s own repo at whatever SHA
 `fracktal-ops` currently pins — confirm the pin is current
 (`git -C apps/dfm log -1` vs. what's committed in `fracktal-ops`'s git
-index) before building, so you're not shipping a stale DFM version, same
-caution `docs/RENDER-DEPLOY.md` already calls out for the Render path.
+index) before building, so you're not shipping a stale DFM version.
 
 ## 4. Deploy both as Cloud Run services
 
-Memory sized deliberately higher than Render's fixed 2GB ceiling — the
-entire point of this migration was more headroom against the documented
-OOM mechanism, not the same number on a different platform.
+**Updated 2026-09-09 — flags below reflect the actual current live
+config, not the original 2026-08-26 launch values** (`--max-instances`
+was raised 2→4 on both, `--min-instances=1` added to `slicer-service`,
+per the 2026-09-08 latency fix recorded in `docs/TEAM-TASKS.md`). Verify
+against `gcloud run services describe <service>` before trusting this
+doc's numbers over the live config if the two ever drift.
 
 ```
 gcloud run deploy slicer-service \
@@ -124,7 +132,9 @@ gcloud run deploy slicer-service \
   --memory=4Gi \
   --cpu=2 \
   --timeout=180s \
-  --max-instances=2 \
+  --max-instances=4 \
+  --min-instances=1 \
+  --concurrency=2 \
   --allow-unauthenticated \
   --port=8002
 
@@ -134,47 +144,50 @@ gcloud run deploy dfm \
   --memory=4Gi \
   --cpu=2 \
   --timeout=120s \
-  --max-instances=2 \
+  --max-instances=4 \
   --set-env-vars=DFM_INTERNAL_KEY=<same value backend already uses> \
   --allow-unauthenticated \
   --port=8006
 ```
 
-`--max-instances=2` on each is deliberate, not just a default left in —
-it bounds the worst-case concurrent compute (and therefore worst-case
-burn rate) independent of the billing kill-switch above, which reacts to
-lagged cost data rather than instantaneously. Revisit upward only once
-real traffic patterns justify it.
+`--max-instances` bounds the worst-case concurrent compute (and
+therefore worst-case burn rate) independent of the billing kill-switch
+above, which reacts to lagged cost data rather than instantaneously.
+Revisit upward only once real traffic patterns justify it.
+`--min-instances=1` on `slicer-service` (not `dfm`, whose steady-state
+latency was already sub-1s) eliminates its cold start at a small
+always-on cost — added once cold starts became a real measured pain
+point, not part of the original launch config.
 
-`--allow-unauthenticated` matches Render's current posture (no private
-networking there either — `backend` already calls both over the public
-internet, same tradeoff `docs/RENDER-DEPLOY.md` §1 already accepted).
+`--allow-unauthenticated` — no private networking configured between
+these services and `backend`, which calls both over the public internet.
 Revisit before any real customer traffic, not blocking for this
 migration.
 
 `slicer-service` needs no env vars beyond what Cloud Run injects
 (`$PORT`, handled automatically). `dfm` needs `DFM_INTERNAL_KEY` to match
 whatever `backend`'s current value already is — pull it from `backend`'s
-live Render environment variables, don't regenerate a new one (that
-would require updating `backend` too, and both must match exactly).
-
-Cold start: real on Cloud Run (unlike Render Standard, though Render's
-own free tier already sleeps after 15min idle — this isn't a regression
-from what QA has already been living with). `--min-instances=1` removes
-it entirely at a small always-on cost if it becomes a real QA annoyance —
-not set by default above, add it if needed.
+own live Cloud Run environment variables, don't regenerate a new one
+(that would require updating `backend` too, and both must match exactly).
 
 ## 5. Wire `backend` → the new URLs
 
-Each `gcloud run deploy` above prints a `*.run.app` URL on success. On
-Render (`backend`'s dashboard → Environment):
+Each `gcloud run deploy` above prints a `*.run.app` URL on success.
+**Updated 2026-09-09**: `backend` is itself on Cloud Run now (it wasn't
+at the time this doc was first written), so this is just another Cloud
+Run env-var update, same mechanism as everything else here:
 
-- `SLICER_SERVICE_URL` → the new slicer-service `*.run.app` URL
-- `DFM_SERVICE_URL` → the new dfm `*.run.app` URL
+```
+gcloud run services update backend \
+  --region=asia-south1 \
+  --set-env-vars=SLICER_SERVICE_URL=<slicer-service's *.run.app URL>,DFM_SERVICE_URL=<dfm's *.run.app URL>
+```
 
-Redeploy `backend` after changing these (Render env var changes need a
-redeploy to take effect, same as every other var change documented in
-`docs/RENDER-DEPLOY.md`).
+`gcloud run deploy backend --source .` (from `apps/backend`, e.g. after a
+code change) does NOT read the local `.env` file and does NOT clear
+existing env vars — it redeploys the container image while preserving
+whatever env vars are already set on the live service. Use the
+`services update --set-env-vars` form above to actually change one.
 
 ## 6. Verify — real results (2026-08-27)
 
@@ -198,9 +211,10 @@ real cutover request through `backend` on Render.
 - **Sequential latency, realistic small part (5 runs each, box STL,
   `printerId=julia_250`/`materialKey=cf-nylon`/`supportEnabled=true` for
   slicer; `autoOrient=true` for dfm)** — both far faster than anything
-  documented for Render (no comparable number exists in
-  `docs/RENDER-DEPLOY.md`/`TEAM-TASKS.md`/`docs/PROGRESS.md`, so this is
-  the first real baseline captured for either service):
+  documented for Render (no comparable number existed in the old
+  `docs/RENDER-DEPLOY.md`, since deleted, or in `TEAM-TASKS.md`/
+  `docs/PROGRESS.md`, so this is the first real baseline captured for
+  either service):
   - `slicer-service`: `[0.50s, 0.23s, 0.30s, 0.50s, 0.28s]` — min 0.23s,
     max 0.50s, avg 0.36s. `cf-nylon` mass/volume implied density came
     back at 1.140 g/cm³ (exact match, confirms density-correct re-massing
@@ -283,8 +297,9 @@ real cutover request through `backend` on Render.
    access) — the equivalent API-level path (upload → slicer → dfm →
    backend) was verified end-to-end via the cutover check above instead.
 4. ✅ Latency measured directly, real numbers above — no Render baseline
-   existed to compare against (confirmed absent from `RENDER-DEPLOY.md`/
-   `TEAM-TASKS.md`/`PROGRESS.md`), so these numbers are now the first
+   existed to compare against (confirmed absent from the old
+   `RENDER-DEPLOY.md`, since deleted, or `TEAM-TASKS.md`/`PROGRESS.md`),
+   so these numbers are now the first
    baseline for either service on either platform.
 5. ⚠️ **Partially confirmed, with a real caveat, not a clean pass.**
    `dfm` — the service with the actual documented OOM history — now
@@ -299,13 +314,18 @@ real cutover request through `backend` on Render.
    `--timeout`? cap triangle count pre-slice? both remain **1. Real
    limits** and **§8**'s open items, not closed by this pass).
 
-## 7. Decommission the Render services (only after §6 passes)
+## 7. Render decommission — done, 2026-09-09
 
-Don't delete `slicer-service`/`dfm` on Render until the Cloud Run
-versions have been live and verified for a real QA window — keep them as
-an instant rollback path (`SLICER_SERVICE_URL`/`DFM_SERVICE_URL` back to
-the old `.onrender.com` URLs) in case something surfaces only under real
-traffic that `scripts/smoke.py` and a manual walkthrough didn't catch.
+The original plan here was to keep the old Render services suspended (not
+deleted) as an instant rollback path for a real QA window before removing
+them. Cloud Run had been the live stack for real traffic since 2026-08-26/
+27 (`slicer-service`/`dfm`) and 2026-09-02 (`backend`) with no rollback
+ever exercised, so Pavan's call 2026-09-09 was to permanently delete the
+old Render services outright rather than keep a suspended-but-not-deleted
+service sitting around as an unused secret/credential-exposure surface.
+Done — every old Render service is deleted, not just suspended. There is
+no rollback path back to Render anymore; if Cloud Run ever needs to be
+abandoned, that's a fresh migration, not a revert.
 
 ## 8. What this migration does NOT close
 

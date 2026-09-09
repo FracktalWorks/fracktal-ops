@@ -10,10 +10,11 @@ call: `/pricing/calculate` alone did 5-7 separate find_many() round trips
 per request, most fetching the *entire* active-rows table and filtering in
 Python (resolve_by_id_or_label) rather than in SQL.
 
-Deliberately in-process, not Redis — `backend` is single-instance on Render
-today (confirmed in docs/RENDER-DEPLOY.md), so there's no replica-sharing
-problem yet to justify a shared external cache. Revisit when backend goes
-multi-instance, not before (see docs/BACKEND-CACHING-ARCHITECTURE.md).
+Deliberately in-process, not Redis — `backend` is a single Cloud Run
+service with no `--min-instances`/`--max-instances` spread configured
+today, so there's no replica-sharing problem yet to justify a shared
+external cache. Revisit when backend goes multi-instance, not before
+(see docs/BACKEND-CACHING-ARCHITECTURE.md).
 
 Caches the real Prisma model objects (not converted to dicts, unlike
 config.py) so every existing call site's attribute access

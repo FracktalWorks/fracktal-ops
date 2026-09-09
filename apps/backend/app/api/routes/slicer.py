@@ -108,11 +108,12 @@ async def analyze_slicer(
                     SLICER_SERVICE_BREAKER.record_failure()
                 logger.error(f"Slicer service error: {resp.status_code} {resp.text}")
                 # A real error from slicer-service itself (FastAPI) is JSON
-                # with a "detail" field. A platform-level failure (Render's
-                # own 502 proxy page while the service is restarting) is a
-                # full HTML document instead -- previously passed straight
-                # through as the error message, dumping a wall of raw HTML
-                # + base64 font data into the customer-facing UI. Found live
+                # with a "detail" field. A platform-level failure (the
+                # hosting platform's own 502 proxy page while the service is
+                # restarting) is a full HTML document instead -- previously
+                # passed straight through as the error message, dumping a
+                # wall of raw HTML + base64 font data into the customer-
+                # facing UI. Found live
                 # 2026-08-19 during a real slicer-service restart.
                 try:
                     detail = resp.json().get("detail") or resp.text

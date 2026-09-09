@@ -14,8 +14,22 @@ applied to the pricing engine).
 audit follows on from), `docs/GCP-CLOUD-RUN-COST-ANALYSIS.md` (pricing
 methodology reused here), `docs/SCALING-AND-COMPLEXITY-ANALYSIS.md` (the
 triangle-ceiling/cache-eviction findings this doc turns into a concrete
-proposal), `docs/RENDER-VS-GCP-COMPARISON.md` (why Cloud Run was chosen
-at all).
+proposal).
+
+> **Platform note, 2026-09-09**: written when `backend` still ran on
+> Render (this doc's own "not moving" framing was accurate then —
+> `slicer-service`/`dfm` had just migrated to Cloud Run, `backend` hadn't
+> yet). `backend` has since fully migrated to Cloud Run too, and Render is
+> fully decommissioned (every service deleted). That makes this doc's
+> **"Render tier bump" option (§3.8 and elsewhere) moot** — `backend`
+> already got a full platform migration instead of a tier bump on the old
+> platform. The doc's actual recommendation — async ingestion (`backend`
+> returns 202 immediately) + a Cloud Tasks queue in front of
+> `slicer-service`/`dfm` — is unaffected by which platform `backend` runs
+> on and remains the live, unimplemented proposal (see `docs/TEAM-TASKS.md`).
+> `docs/RENDER-DEPLOY.md`/`docs/RENDER-VS-GCP-COMPARISON.md`, cited
+> throughout below, are themselves deleted — read every Render mention as
+> historical context for the numbers/decisions at the time, not current state.
 
 **The question this doc answers:** what does the architecture need to
 look like to handle 50-100 users uploading mid-to-large STL files

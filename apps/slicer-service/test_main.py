@@ -110,7 +110,7 @@ class TestSliceOffloadedToThreadpool(unittest.TestCase):
     call. It must be offloaded (asyncio.to_thread) so the event loop --
     and /health -- stays responsive for the full slice duration, instead of
     the whole single-worker process going dark (previously indistinguishable
-    from a hang to Render's platform-level health check).
+    from a hang to the hosting platform's own health check).
     """
 
     def setUp(self):

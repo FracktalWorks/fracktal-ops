@@ -480,3 +480,24 @@ export const fetchMachineMaterialsApi = async () => {
   const response = await apiClient.get('/admin/engine/machine-materials/');
   return response.data;
 };
+
+// Generic string-valued admin config (app_settings.py's AppSetting table) —
+// starts with production_handoff_email and the email_support_*/
+// email_no_reply_* identity keys (email_identity.py), added 2026-09-09 so
+// those addresses are editable from Admin → Settings instead of only via
+// a direct API call or an env var + redeploy.
+export interface AppSetting {
+  key: string;
+  value: string;
+  description: string | null;
+}
+
+export const fetchAppSettingsApi = async (): Promise<{ settings: AppSetting[] }> => {
+  const response = await apiClient.get('/admin/app-settings/');
+  return response.data;
+};
+
+export const updateAppSettingApi = async (key: string, value: string): Promise<{ setting: AppSetting }> => {
+  const response = await apiClient.patch(`/admin/app-settings/${encodeURIComponent(key)}`, { value });
+  return response.data;
+};

@@ -5,6 +5,14 @@ upgrade the Render tier instead.** Written up here because the question
 came from a real founder conversation about compute cost and deserves a
 recorded answer, not just a chat reply.
 
+> **Platform note, 2026-09-09**: "upgrade the Render tier" was superseded
+> by a full platform migration — `slicer-service`/`dfm`/`backend` all
+> since moved to GCP Cloud Run, and Render is fully decommissioned (every
+> service deleted). This doc's actual conclusion — don't move DFM/slicing
+> compute into the browser, pricing must stay server-authoritative — is
+> unaffected by which platform the server runs on and still holds; only
+> the specific "which tier to buy" recommendation below is stale.
+
 ## The question
 
 `slicer-service` and `dfm` both genuine-OOM-crashed on Render's free

@@ -13,8 +13,8 @@ accidentally pointed at the one shared Postgres instance the whole team
 uses for staging/dev.
 
 This backend's real DATABASE_URL/DIRECT_URL are always Supabase pooler/
-direct connection strings (see .env.example, docs/RENDER-DEPLOY.md) —
-there is no per-engineer local Postgres in this project's normal workflow.
+direct connection strings (see .env.example) — there is no per-engineer
+local Postgres in this project's normal workflow.
 That means, unlike a typical setup where "localhost" is safe and any
 remote host is suspect, here EVERY configured DATABASE_URL is inherently
 "the shared instance" unless it explicitly points at localhost/127.0.0.1

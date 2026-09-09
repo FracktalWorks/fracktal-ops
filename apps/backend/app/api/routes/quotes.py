@@ -565,7 +565,7 @@ async def send_quote_line_item(
                 from app.services.email import send_email_async
                 from app.services.email_identity import support_identity
                 frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                _from_addr, _from_name, _reply_to = support_identity()
+                _from_addr, _from_name, _reply_to = await support_identity()
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",

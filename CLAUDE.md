@@ -153,8 +153,11 @@ is what it points at.
 - `README.md` — updated 2026-07-08 to match reality (per-app `uv`/npm setup,
   no more workspaces/TODO claims). Both should be reliable now.
 - `docs/CLIENT-SIDE-RENDERING-RESEARCH.md` (2026-08-20) — researched and
-  closed: don't move DFM/slicing compute to the browser, upgrade the
-  Render tier instead. Read before this question comes up again.
+  closed: don't move DFM/slicing compute to the browser. (Its original
+  alternative — "upgrade the Render tier instead" — is superseded by the
+  full Cloud Run migration below; the actual conclusion, server-
+  authoritative compute stays server-side, is unaffected by which
+  platform runs it.) Read before this question comes up again.
 - `docs/DFM-SEQUENCING-AND-PROCESS-PLAN.md` (2026-08-20) — when DFM
   should run in the customer flow (and a live Confirm-gate bug found in
   the process), plus the phased plan for making DFM checks process-aware
@@ -186,8 +189,9 @@ is what it points at.
   Big-O/memory/bandwidth/caching audit. Bottom line: a legitimate
   sub-50MB STL can plausibly exceed 512MB (and 2GB under concurrent
   legitimate load) since nothing caps triangle count, only byte size —
-  this directly informs the open Render tier decision below (the
-  upgrade helps but isn't sufficient alone).
+  this is unaffected by the platform decision above (more memory per
+  instance pushes the wall further away, it doesn't close the gap) and
+  remains the top-level open item in `docs/TEAM-TASKS.md`.
 
 ## Working in this repo
 

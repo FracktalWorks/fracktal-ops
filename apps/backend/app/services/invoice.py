@@ -11,9 +11,9 @@ email.py/send_email_async's `attachments` param.
 
 Library choice: reportlab, not weasyprint/xhtml2pdf. reportlab is
 dependency-light (pure Python + Pillow, no system libraries like
-weasyprint's Cairo/Pango/GTK stack, which is a real deployment risk on
-Render's slim Python images -- see docs/RENDER-DEPLOY.md), is the most
-widely used PDF library in the Python ecosystem, and this invoice's
+weasyprint's Cairo/Pango/GTK stack, which is a real deployment risk on a
+slim containerized Python image), is the most widely used PDF library
+in the Python ecosystem, and this invoice's
 layout (a header block + one itemized table + totals) is exactly
 reportlab's Platypus flowable model's sweet spot -- nothing here needs
 HTML/CSS-to-PDF conversion.

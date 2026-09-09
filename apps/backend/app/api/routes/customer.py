@@ -481,7 +481,7 @@ async def place_order(
                 import os as _os
                 from app.services.email import send_email_async
                 from app.services.email_identity import support_identity
-                _from_addr, _from_name, _reply_to = support_identity()
+                _from_addr, _from_name, _reply_to = await support_identity()
                 # This was previously the ONLY thing a guest (no account) got
                 # after checkout with no way to find their order status
                 # again -- the email had no link at all, and the promised
@@ -1124,12 +1124,25 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     lines.append("")
     lines.append(f"Sent by {current_user.get('name') or current_user.get('email') or current_user.get('id')} via Fracktal Quotes.")
 
+    # Sent as the actual internal staff member handling this order, not a
+    # generic system mailbox -- per Pavan 2026-09-09: Fracktory should be
+    # able to see (and reply to) whoever really sent the job, not a
+    # no-reply-style alias. current_user["email"] is the real account
+    # email of whoever is logged in and clicked the button (populated by
+    # get_current_user() from the User row, not user input), so there's
+    # nothing to configure here — it's always exactly the person who did it.
+    sender_email = current_user.get("email")
+    sender_name = current_user.get("name") or sender_email
+
     try:
         sent_via_smtp = await send_email_async(
             to=recipient,
             subject=f"[Production] Order {order.orderNumber} ready",
             body="\n".join(lines),
             attachments=invoice_attachment,
+            from_address=sender_email,
+            from_name=sender_name,
+            reply_to=sender_email,
         )
     except Exception as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")

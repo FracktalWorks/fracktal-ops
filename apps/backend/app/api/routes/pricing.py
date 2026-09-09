@@ -546,10 +546,10 @@ async def calculate_price_endpoint(
                 )
                 if slicer_response.status_code != 200:
                     # A real slicer-service error is JSON with a "detail" field.
-                    # A platform-level failure (Render's own 502 proxy page
-                    # while the service restarts) is a full HTML document
-                    # instead -- previously passed straight through, dumping a
-                    # wall of raw HTML + base64 font data into the
+                    # A platform-level failure (the hosting platform's own 502
+                    # proxy page while the service restarts) is a full HTML
+                    # document instead -- previously passed straight through,
+                    # dumping a wall of raw HTML + base64 font data into the
                     # customer-facing UI as the error message. Found live
                     # 2026-08-19 during a real slicer-service restart.
                     if slicer_response.status_code >= 500:

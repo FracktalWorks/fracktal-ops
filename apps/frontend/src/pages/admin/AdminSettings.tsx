@@ -1,5 +1,6 @@
 import { useAdminStore } from '@/store/adminStore';
 import { Settings, Save, Building2, Mail, Percent, FileText } from 'lucide-react';
+import { EmailIdentitySettings } from '@/components/admin/EmailIdentitySettings';
 
 export default function AdminSettings() {
   const { settings, updateSettings } = useAdminStore();
@@ -141,6 +142,13 @@ export default function AdminSettings() {
           </div>
         </div>
       </div>
+
+      {/* Email Identities — the only section on this page backed by a real
+          API (app_settings.py's AppSetting table). Everything else here
+          (Company Info, Pricing Defaults, Upload Limits, Danger Zone) is
+          local Zustand state with no backend wiring at all — a pre-
+          existing gap, out of scope for this change. */}
+      <EmailIdentitySettings />
 
       {/* Danger Zone */}
       <div className="card-industrial p-5 border-destructive/50">
