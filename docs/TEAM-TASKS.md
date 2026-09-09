@@ -124,20 +124,43 @@ in the same session, 2026-09-08) — two open decisions:**
   Labs returns a `redirectUrl` the customer's browser must navigate to;
   a frontend integration (`pinelabs.ts`, not yet built) needs to account
   for this UX difference, not reuse `razorpay.ts`'s widget pattern.
-- [ ] **`support@fracktal.in` (two-way) / `no-reply@fracktal.in`
-  (system-only) email identities.** Zero SMTP configured in production
-  today (everything just logs). Small code change either way: give
-  `send_email()`/`send_email_async()` an optional `from_address`/
-  `from_name` param (defaults to today's single `SMTP_FROM`), point
-  order-confirmation/quote-sent at `support@` with matching Reply-To,
-  reserve `no-reply@` for the not-yet-built OTP/verification email.
-  The actual "two-way" part (a human reading replies) is mailbox
-  provisioning at whatever hosts `fracktal.in`'s email — outside this
-  repo, Pavan's call on host/relay (Workspace/365 SMTP relay is
-  fastest if already in use; a dedicated transactional provider
-  gives better deliverability/dashboards at real volume; Mailtrap,
-  already sitting in this doc, is sandbox-only and won't reach real
-  customers regardless of which is picked).
+- [x] **`support@fracktal.in` (two-way) / `no-reply@fracktal.in`
+  (system-only) email identities — code done 2026-09-09, relay config
+  still pending.** Pavan confirmed 2026-09-09: real host is Google
+  Workspace or Microsoft 365 (whichever `fracktal.in` already runs on).
+  `send_email()`/`send_email_async()` (`app/services/email.py`) now take
+  optional `from_address`/`from_name`/`reply_to`, all defaulting to
+  today's single `SMTP_FROM` so no existing behavior changed until
+  configured. `app/services/email_identity.py` centralizes the two
+  identities (`SMTP_SUPPORT_EMAIL`/`SMTP_NO_REPLY_EMAIL` env vars, both
+  optional) — order-confirmation (`customer.py`) and quote-sent
+  (`quotes.py`) now send `From: support@` with a matching `Reply-To`
+  once that env var is set. **Still open, Pavan's action item, outside
+  this repo**: create the actual relay credentials in the Workspace/365
+  admin console (an app password or a dedicated relay/service account
+  under `support@fracktal.in`) and set `SMTP_HOST` (`smtp-relay.gmail.com`
+  or `smtp.office365.com`)/`SMTP_USER`/`SMTP_PASSWORD`/`SMTP_SUPPORT_EMAIL`
+  on the deployed Cloud Run backend — the relay account must be allowed to
+  send *as* `support@fracktal.in`, or Workspace/365 will reject the send
+  regardless of what `from_address` says. `no-reply@` is defined but
+  unused — nothing sends through it yet (see the email-verification
+  question below).
+- [ ] **Email verification via link at signup — proposed 2026-09-09, not
+  built.** Recommendation: yes, but *flag not gate* — same pattern as the
+  DFM score and payment status elsewhere in this app. Add
+  `User.emailVerifiedAt` (nullable, additive migration), a short-lived
+  signed token (reuse `JWT_SECRET_KEY`, a `purpose: "verify_email"` claim,
+  no new token table), send it via `no-reply@` on `/register`, a new
+  `GET /api/auth/verify-email?token=` to consume it. Deliberately do
+  **not** block login or ordering on an unverified email at launch — this
+  app's guest-checkout path already lets someone order with zero account
+  at all, so gating account-holder actions on verification would be new
+  friction inconsistent with that, and would lock out every existing
+  User row (none are verified today, retroactively). Revisit gating login
+  specifically if fake/typo'd signup emails become a real support burden.
+  Not implemented yet — needs a schema migration against the live shared
+  Supabase instance (no per-engineer local DB exists), which is worth a
+  deliberate pass on its own, not bundled into this SMTP change.
 
 ---
 
@@ -180,17 +203,46 @@ against the actual merged result (merged into current `main` in a
 disposable worktree, zero conflicts): confirming one part sends exactly
 one scoped request, a rapid triple-click still only fires one, and
 confirming two different parts sends two genuinely separate single-item
-requests. One real product decision still needs your call before merge:
+requests.
+
+**2026-09-09 — the shipping-cost concern below is now empirically
+quantified, not theoretical.** Stood up the actual PR branch merged onto
+`main` (full 4-service stack, a real Dockerized CuraEngine slice — not a
+mock — against the real Supabase DB) and drove the literal customer-flow
+API calls: upload → `/api/pricing/calculate` → `/api/customers/
+confirm-order` → `/api/customers/checkout`, for a real 2-part order, both
+ways. Result: confirming both parts together (`createNewOrder: false`,
+same project) merges into one Order and one courier checkout charges
+**₹150 shipping once**. Confirming them individually (`createNewOrder:
+true`, what this PR wires the button to send) produces two separate
+Orders, each requiring its own checkout — courier delivery on both charges
+**₹150 + ₹150 = ₹300** for the identical two parts. Scales linearly with
+part count. (Test data — 2 orders, 1 project, 1 customer, upload records —
+was created against the live shared Supabase instance and deleted
+immediately after verification; nothing left behind.)
 
 - [ ] Confirming parts individually now creates one separate Order per
   part (no merging into one) — meaning separate shipping charges per
-  part too. Deliberate per the PR's own description, but a real
-  checkout/shipping-cost policy change, not just a bug fix — needs an
-  explicit yes from you, not an assumption.
+  part too, confirmed above at ₹150/part for courier. Deliberate per the
+  PR's own description, but a real checkout/shipping-cost policy change,
+  not just a bug fix — needs an explicit yes from you, not an assumption.
+  Recommendation: don't ship as-is without at least a "combine into one
+  shipment" step at checkout, or every multi-part customer pays N
+  shipping charges instead of one.
 - [ ] (Minor, non-blocking) Test coverage gap: the `!calcResult`
   (never-calculated) disabled branch lost its dedicated test; the new
   `createNewOrder` backend field has no test of its own beyond the
   pre-existing one for checkout's unrelated use of the same flag.
+
+**Unrelated finding surfaced while testing** — `POST /api/files/upload`
+with 2+ files in one request intermittently 500s
+(`httpx.RemoteProtocolError: Server disconnected` from the Supabase
+Storage call). `upload.py`'s `process_single_file` calls run concurrently
+via `asyncio.gather`, each doing a synchronous `supabase-py` upload
+offloaded to the threadpool — this doesn't look reliably safe under real
+concurrency. Uploading one file at a time always worked. Worth a look
+before a customer's routine "drop 3 files at once" becomes a real support
+ticket.
 - [ ] Link the PR to issue #155 (no "Fixes #155" today).
 
 ## 🟢 PR #161 (fixes #157, guest order leakage) — merged 2026-09-07
@@ -591,7 +643,7 @@ front-loaded to today so they don't block anyone else's deadline.)*
 | Material coverage: which of Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`peek`/`plapluss`/`ultem9085` to support, and whether `fracktal_aquatek-bvoh`/`fracktal_cpe` stay | 2026-09-04 |
 | "CPE" material has zero real physics data — source it or retire the row | 2026-09-04 |
 | Send-to-production email handoff — who receives it, what details, email vs. shared drive/queue | 2026-09-04 |
-| Quote/order lifecycle Phase 2 sign-off — payment-confirmation gate before production handoff, "send to factory for manual price confirmation" escalation path | 2026-09-04 |
+| Quote/order lifecycle Phase 2 sign-off — ~~payment-confirmation gate before production handoff~~ (done 2026-09-09, hard gate on card/UPI orders), "send to factory for manual price confirmation" escalation path still open | 2026-09-04 |
 
 **Post-deployment bug bash** (sequenced after the Razorpay keys land above):
 - [ ] A real Razorpay test-mode payment end to end (card + UPI) through the deployed checkout — 2026-09-04
@@ -943,8 +995,16 @@ section above):
   itself now exists as of wave 2, see `PROGRESS.md`, but it's only wired
   to the order-confirmation email, not the quote email specifically) + a
   payment-request flow.
-- **No payment-confirmation gate before production handoff** — founder
-  wants a manual internal confirmation step, not automatic trust.
+- ✅ **Fixed 2026-09-09 (partial).** Founder confirmed: hard-gate, not
+  just a flagged note. `send_order_to_production` (`customer.py`) now
+  400s for a card/UPI order whose `status` isn't genuinely `"paid"` (set
+  only by the Razorpay/Pine Labs webhook — no staff override exists for
+  this gate). `bank_transfer`/`pay_later` orders still get the pre-
+  existing informational note only, since those methods have no
+  automated payment status to gate on at all. Still open: this is a hard
+  gate on the *existing* ad-hoc "Send to Production" button, not the
+  real `Quote`-entity/escalation-path redesign below — those two items
+  are unaffected.
 - **No "send to factory for manual price confirmation" escalation
   path** — net-new UI/workflow, doesn't exist at all today.
 

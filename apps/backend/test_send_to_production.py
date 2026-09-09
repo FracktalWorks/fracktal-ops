@@ -72,6 +72,38 @@ class TestSendToProduction(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call_kwargs["attachments"][0][0], "invoice-FW-TEST1.pdf")
         self.assertIn("Payment status: PAID", call_kwargs["body"])
 
+    async def test_unpaid_gateway_order_is_hard_blocked(self):
+        """Card/UPI orders must be genuinely 'paid' (set only by the payment
+        webhook) before production can be handed the job -- no override."""
+        order = make_order(status="pending_payment", payment_method="card")
+
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+
+            with self.assertRaises(HTTPException) as ctx:
+                await send_order_to_production(
+                    order_id="order-1",
+                    current_user={"id": "u1", "role": "internal", "name": "Staff"},
+                )
+            self.assertEqual(ctx.exception.status_code, 400)
+            self.assertIn("paid", ctx.exception.detail)
+
+    async def test_paid_gateway_order_is_allowed(self):
+        order = make_order(status="paid", payment_method="card")
+
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.api.routes.app_settings.get_app_setting", new=AsyncMock(return_value="ops@fracktal.in")), \
+             patch("app.services.invoice.generate_invoice_pdf", return_value=b"%PDF-fake"), \
+             patch("app.services.email.send_email_async", new=AsyncMock(return_value=True)):
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.update = AsyncMock(return_value=order)
+
+            result = await send_order_to_production(
+                order_id="order-1",
+                current_user={"id": "u1", "role": "internal", "name": "Staff"},
+            )
+        self.assertTrue(result["sentViaSmtp"])
+
     async def test_unpaid_manual_method_flags_it_explicitly_in_the_body(self):
         order = make_order(status="pending_payment", payment_method="bank_transfer")
 

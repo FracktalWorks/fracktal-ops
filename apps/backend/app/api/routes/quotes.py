@@ -563,7 +563,9 @@ async def send_quote_line_item(
             try:
                 import os
                 from app.services.email import send_email_async
+                from app.services.email_identity import support_identity
                 frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
+                _from_addr, _from_name, _reply_to = support_identity()
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
@@ -574,6 +576,9 @@ async def send_quote_line_item(
                         f"View it here: {frontend_url}/quote/{updated.id}\n\n"
                         "— Fracktal Works"
                     ),
+                    from_address=_from_addr,
+                    from_name=_from_name,
+                    reply_to=_reply_to,
                 )
                 email_sent = True
             except Exception as e:

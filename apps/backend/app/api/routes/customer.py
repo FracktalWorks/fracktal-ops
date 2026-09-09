@@ -480,6 +480,8 @@ async def place_order(
             try:
                 import os as _os
                 from app.services.email import send_email_async
+                from app.services.email_identity import support_identity
+                _from_addr, _from_name, _reply_to = support_identity()
                 # This was previously the ONLY thing a guest (no account) got
                 # after checkout with no way to find their order status
                 # again -- the email had no link at all, and the promised
@@ -525,6 +527,9 @@ async def place_order(
                         "— Fracktal Works"
                     ),
                     attachments=invoice_attachment,
+                    from_address=_from_addr,
+                    from_name=_from_name,
+                    reply_to=_reply_to,
                 )
             except Exception as e:
                 logger.error(f"Order {order.orderNumber} placed, but confirmation email failed: {e}")
@@ -1034,6 +1039,22 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     if not order.items:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This order has no items to send.")
 
+    # Hard gate, per Pavan 2026-09-09: a card/UPI order must show a real
+    # "paid" status (set only by the Razorpay/Pine Labs webhook, never by
+    # this route) before production can be handed the job -- no manual
+    # override. bank_transfer/pay_later stay on the pre-existing flagged-
+    # note behavior below: those methods have no automated payment status
+    # at all, so gating them the same way would make the button permanently
+    # unusable for a manual-confirmation order.
+    from app.services.payments import is_gateway_method
+    if is_gateway_method(order.paymentMethod) and order.status != "paid":
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Order {order.orderNumber} was paid by {order.paymentMethod} but its status is "
+            f"'{order.status}', not 'paid'. Wait for the payment webhook to confirm the charge "
+            "before sending this to production.",
+        )
+
     recipient = await get_app_setting(
         "production_handoff_email",
         default="",
@@ -1048,10 +1069,9 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     # Payment status text + invoice attachment -- previously this email
     # carried neither: just part specs, no proof of payment and nothing
     # attached, so Fracktory had no way to confirm a job was actually paid
-    # for from the handoff email alone. Deliberately informational only,
-    # not a gate -- this route still allows sending regardless of
-    # order.status (see the route's own comment below on why that's not
-    # decided here).
+    # for from the handoff email alone. Gateway methods are now hard-gated
+    # above; this line is purely informational for bank_transfer/pay_later,
+    # which have no automated status to gate on.
     payment_status_line = f"Payment status: {order.status.upper()}"
     if order.status != "paid" and order.paymentMethod in ("bank_transfer", "pay_later"):
         payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"

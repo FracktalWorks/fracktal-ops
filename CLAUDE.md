@@ -164,7 +164,21 @@ is what it points at.
   kept here): Cloud Run chosen for `slicer-service`+`dfm`, later `backend`
   too — likely ~$0/mo at current traffic vs. Render's $50/mo, and more
   memory headroom per request than Render's fixed 2GB. All 3 services
-  and `frontend` are now fully migrated (Render decommissioned/suspended).
+  and `frontend` are now fully migrated. **Render decision finalized
+  2026-09-09 (Pavan): permanently delete the old Render services, not
+  keep them suspended as a rollback path** — Cloud Run has been the live
+  stack for real traffic since 2026-08-26/27 with no rollback ever
+  exercised, and a suspended-but-not-deleted service is a live secret/
+  credential-exposure surface (its own env vars, including the old
+  Supabase creds) sitting untouched for no real benefit. **Not yet
+  executed** — this repo holds no Render API key/automation (checked, none
+  exists), so deletion has to happen manually in Render's own dashboard:
+  Dashboard → each of the 3 old services (`backend`/`slicer-service`/`dfm`,
+  or whatever they're named there) → Settings → Delete Service. Do this
+  once nothing is still pointed at their `.onrender.com` URLs (confirmed:
+  nothing is — `backend`'s live env vars only reference the Cloud Run
+  `SLICER_SERVICE_URL`/`DFM_SERVICE_URL`, and DNS/frontend `VITE_*` vars
+  point at Cloud Run too).
 - `docs/GCP-CLOUD-RUN-DEPLOY.md` (2026-08-26) — the actual, current
   deploy runbook: project/billing/region setup, Artifact Registry,
   build+push, `gcloud run deploy`, wiring env vars, smoke-test.
