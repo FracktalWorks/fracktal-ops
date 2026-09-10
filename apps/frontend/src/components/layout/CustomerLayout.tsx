@@ -375,17 +375,17 @@ export function CustomerLayout() {
                                     if (e.key === 'Enter') handleSaveProjectName(project.id);
                                     if (e.key === 'Escape') setEditingProjectId(null);
                                   }}
-                                  className="flex-1 bg-input border border-primary/50 rounded px-1.5 py-0.5 text-xs text-foreground focus:outline-none"
+                                  className="flex-1 min-w-0 bg-input border border-primary/50 rounded px-1.5 py-0.5 text-xs text-foreground focus:outline-none"
                                 />
                                 <button
                                   onClick={() => handleSaveProjectName(project.id)}
-                                  className="text-emerald-400 hover:text-emerald-300 transition-colors"
+                                  className="text-emerald-400 hover:text-emerald-300 transition-colors shrink-0"
                                 >
                                   <Check className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   onClick={() => setEditingProjectId(null)}
-                                  className="text-muted-foreground hover:text-foreground transition-colors"
+                                  className="text-muted-foreground hover:text-foreground transition-colors shrink-0"
                                 >
                                   <X className="h-3.5 w-3.5" />
                                 </button>
