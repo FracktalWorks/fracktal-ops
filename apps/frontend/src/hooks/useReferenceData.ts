@@ -90,6 +90,7 @@ export function useMaterialsQuery() {
 export function useMachinesQuery() {
   const user = useStaffAuthStore((state) => state.user);
   const isStaff = user?.role === 'admin' || user?.role === 'internal';
+  const isStaffRoute = /^\/(dashboard|internal|admin)(\/|$)/.test(window.location.pathname);
 
   return useQuery({
     queryKey: QUERY_KEYS.machines,
@@ -116,7 +117,7 @@ export function useMachinesQuery() {
         maxNozzleTempC: m.maxNozzleTempC ?? undefined,
       }));
     },
-    enabled: isStaff,
+    enabled: isStaff && isStaffRoute,
     staleTime: DEFAULT_STALE_TIME,
     retry: retryUnlessForbidden,
   });
@@ -131,6 +132,7 @@ export function useMachinesQuery() {
 export function useProcessesQuery() {
   const user = useStaffAuthStore((state) => state.user);
   const isStaff = user?.role === 'admin' || user?.role === 'internal';
+  const isStaffRoute = /^\/(dashboard|internal|admin)(\/|$)/.test(window.location.pathname);
 
   return useQuery({
     queryKey: QUERY_KEYS.processes,
@@ -146,7 +148,7 @@ export function useProcessesQuery() {
         isActive: pr.isActive ?? true,
       }));
     },
-    enabled: isStaff,
+    enabled: isStaff && isStaffRoute,
     staleTime: DEFAULT_STALE_TIME,
     retry: retryUnlessForbidden,
   });
@@ -192,6 +194,7 @@ export function usePrecisionOptionsQuery() {
 export function useMachineMaterialsQuery() {
   const user = useStaffAuthStore((state) => state.user);
   const isAdmin = user?.role === 'admin';
+  const isStaffRoute = /^\/(dashboard|internal|admin)(\/|$)/.test(window.location.pathname);
 
   return useQuery({
     queryKey: QUERY_KEYS.machineMaterials,
@@ -200,7 +203,7 @@ export function useMachineMaterialsQuery() {
       if (!data || !Array.isArray(data.machineMaterials)) return [];
       return data.machineMaterials as MachineMaterial[];
     },
-    enabled: isAdmin,
+    enabled: isAdmin && isStaffRoute,
     staleTime: DEFAULT_STALE_TIME,
     retry: retryUnlessForbidden,
   });

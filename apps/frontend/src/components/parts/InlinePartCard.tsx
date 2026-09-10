@@ -166,6 +166,7 @@ export interface InlinePartCardProps {
   onFileUploaded?: (url: string) => void;
   /** Place Order — navigate to checkout/orders */
   onPlaceOrder: () => void;
+  isConfirmLoading?: boolean;
   /** Get Help — save to projects page and notify team */
   onGetHelp: () => void;
   isHelpLoading?: boolean;
@@ -221,6 +222,7 @@ export function InlinePartCard({
   onSlicerAnalyzed,
   onFileUploaded,
   onPlaceOrder,
+  isConfirmLoading = false,
   onGetHelp,
   isHelpLoading,
   onCalculate,
@@ -1282,12 +1284,12 @@ export function InlinePartCard({
                                     selectedProcessKey: proc.id,
                                     materialId: realDefaultMat.id,
                                     color: proc.colors[0] || 'White',
-                                  });
+                                  }, { skipRecalc: true });
                                 } else {
                                   onConfigChange({
                                     selectedProcessKey: proc.id,
                                     color: proc.colors[0] || 'White',
-                                  });
+                                  }, { skipRecalc: true });
                                 }
                                 setMaterialSearchQuery('');
                                 setCalcResult(null);
@@ -1352,7 +1354,7 @@ export function InlinePartCard({
                               const val = e.target.value;
                               if (val) {
                                 setSelectedProcessMaterialId(val);
-                                 onConfigChange({ materialId: val });
+                                 onConfigChange({ materialId: val }, { skipRecalc: true });
                                  setCalcResult(null);
                               }
                             }}
@@ -1393,7 +1395,7 @@ export function InlinePartCard({
                               <button
                                 key={c}
                                 onClick={() => {
-                                  onConfigChange({ color: c });
+                                  onConfigChange({ color: c }, { skipRecalc: true });
                                   setCalcResult(null);
                                 }}
                                 className={cn(
@@ -1434,7 +1436,7 @@ export function InlinePartCard({
                             <select
                               value={precisionOptionId || ''}
                               onChange={(e) => {
-                                onConfigChange({ precisionOptionId: e.target.value });
+                                onConfigChange({ precisionOptionId: e.target.value }, { skipRecalc: true });
                                 setCalcResult(null);
                               }}
                               className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
@@ -1477,11 +1479,11 @@ export function InlinePartCard({
                               onChange={(e) => {
                                 const val = e.target.value;
                                 if (val === 'custom') {
-                                  onConfigChange({ infillOptionId: null });
+                                  onConfigChange({ infillOptionId: null }, { skipRecalc: true });
                                 } else {
                                   const opt = infillOptions.find((o) => o.id === val);
                                   if (opt) {
-                                    onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent });
+                                    onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent }, { skipRecalc: true });
                                   }
                                 }
                                 setCalcResult(null);
@@ -1509,7 +1511,7 @@ export function InlinePartCard({
                                   step="5"
                                   value={infillPercent}
                                   onChange={(e) => {
-                                    onConfigChange({ infillPercent: parseInt(e.target.value) });
+                                    onConfigChange({ infillPercent: parseInt(e.target.value) }, { skipRecalc: true });
                                     setCalcResult(null);
                                   }}
                                   className="w-full h-1.5 bg-secondary rounded-lg appearance-none cursor-pointer accent-primary"
@@ -1526,7 +1528,7 @@ export function InlinePartCard({
                                 type="checkbox"
                                 checked={supportEnabled}
                                 onChange={(e) => {
-                                  onConfigChange({ supportEnabled: e.target.checked });
+                                  onConfigChange({ supportEnabled: e.target.checked }, { skipRecalc: true });
                                   setCalcResult(null);
                                 }}
                                 className="h-3.5 w-3.5 rounded border-border bg-secondary text-primary focus:ring-primary accent-primary cursor-pointer"
@@ -1558,7 +1560,7 @@ export function InlinePartCard({
                             <button
                               onClick={() => {
                                 if (quantity > 1) {
-                                  onConfigChange({ quantity: quantity - 1 });
+                                  onConfigChange({ quantity: quantity - 1 }, { skipRecalc: true });
                                   setCalcResult(null);
                                 }
                               }}
@@ -1574,13 +1576,13 @@ export function InlinePartCard({
                               value={quantity}
                               onChange={(e) => {
                                 const val = parseInt(e.target.value) || 1;
-                                onConfigChange({ quantity: Math.max(1, Math.min(999, val)) });
+                                onConfigChange({ quantity: Math.max(1, Math.min(999, val)) }, { skipRecalc: true });
                                 setCalcResult(null);
                               }}
                               className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                             />
                             <button
-                              onClick={() => { onConfigChange({ quantity: quantity + 1 }); setCalcResult(null); }}
+                              onClick={() => { onConfigChange({ quantity: quantity + 1 }, { skipRecalc: true }); setCalcResult(null); }}
                               className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
                             >
                               +
@@ -1930,6 +1932,7 @@ export function InlinePartCard({
               <div className="grid grid-cols-2 border-t border-border">
                 {/* Confirm */}
                 <button
+                  id={`btn-confirm-${id}`}
                   onClick={onPlaceOrder}
                   // Gated on the real, material-aware Calculate-time DFM
                   // verdict only. Previously this also included `isDfmFail`
@@ -1940,7 +1943,7 @@ export function InlinePartCard({
                   // blocked here by a stale score. The upload-time badge
                   // stays visible elsewhere (the pre-calc banner above) as
                   // early, advisory feedback; it no longer gates Confirm.
-                  disabled={!calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
+                  disabled={isConfirmLoading || !calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
                   title={
                     calcResult?.dfmVerdict === 'block'
                       ? 'DFM auto-quote blocked — please check warnings or use Get Help'
@@ -1950,13 +1953,22 @@ export function InlinePartCard({
                   }
                   className={cn(
                     'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                    calcResult && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
+                    !isConfirmLoading && calcResult && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
                       : 'bg-secondary text-muted-foreground cursor-not-allowed'
                   )}
                 >
-                  <Check className="h-4 w-4" />
-                  Confirm
+                  {isConfirmLoading ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Confirming...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="h-4 w-4" />
+                      Confirm
+                    </>
+                  )}
                 </button>
 
                 {/* Get Help */}

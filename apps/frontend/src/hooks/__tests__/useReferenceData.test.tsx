@@ -43,6 +43,10 @@ function createWrapper() {
 describe('useReferenceData React Query Hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    Object.defineProperty(window, 'location', {
+      value: { pathname: '/dashboard/test' },
+      writable: true,
+    });
   });
 
   afterEach(() => {

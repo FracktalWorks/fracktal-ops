@@ -97,6 +97,7 @@ export default function InternalQuoteBuilder() {
   const isSavingRef = useRef(false);
 
   const [isLoadingOrder, setIsLoadingOrder] = useState(false);
+  const [orderProjectId, setOrderProjectId] = useState<string | null>(null);
   const [showAddLineItem, setShowAddLineItem] = useState(false);
   const [newLineItem, setNewLineItem] = useState({
     description: '',
@@ -120,6 +121,7 @@ export default function InternalQuoteBuilder() {
           });
           if (!res.ok) throw new Error('Failed to load order');
           const order = await res.json();
+          if (order.projectId) setOrderProjectId(order.projectId);
           
           // Populate customer
           if (order.customer) {
@@ -578,7 +580,7 @@ export default function InternalQuoteBuilder() {
     const payload = currentInternalQuote.items.map(i => ({
       customerId: customerId,
       orderId: orderId || undefined,
-      projectId: projectId || undefined,
+      projectId: projectId || orderProjectId || undefined,
       status: 'draft',
       quantity: i.config.quantity,
       folderPath: i.file.url,
@@ -683,29 +685,32 @@ export default function InternalQuoteBuilder() {
 
   const handleSaveDraft = async () => {
     try {
-      setIsCalculating(true);
+      setIsSavingDraft(true);
       await saveQuoteToBackend('draft');
       navigate('/dashboard/quotes');
     } catch (err: any) {
       alert(`Error saving draft: ${err.message}`);
     } finally {
-      setIsCalculating(false);
+      setIsSavingDraft(false);
     }
   };
 
   const handleSend = async () => {
     try {
-      setIsCalculating(true);
+      setIsSending(true);
       await saveQuoteToBackend('sent');
       navigate('/dashboard/quotes');
     } catch (err: any) {
       alert(`Error sending quote: ${err.message}`);
     } finally {
-      setIsCalculating(false);
+      setIsSending(false);
     }
   };
 
   const [isCalculating, setIsCalculating] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
+  const isBusy = isCalculating || isSending || isSavingDraft;
   const [hasCalculated, setHasCalculated] = useState(() => {
     return currentInternalQuote?.items.some(i => i.pricing.finalPrice > 0) || false;
   });
@@ -854,14 +859,20 @@ export default function InternalQuoteBuilder() {
           </div>
         </div>
         <div className="flex gap-3">
-          <button onClick={handleSaveDraft} disabled={isCalculating} className="btn-secondary">
-            <Save className="h-4 w-4" />
-            Save Draft
+          <button onClick={handleSaveDraft} disabled={isBusy} className="btn-secondary">
+            {isSavingDraft ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            {isSavingDraft ? "Saving..." : "Save Draft"}
           </button>
-          <button onClick={handleSend} disabled={isCalculating} className="btn-primary group">
-            <Send className="h-4 w-4" />
-            Send to Customer
-            <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
+          <button
+            onClick={handleSend}
+            disabled={isBusy || currentInternalQuote.items.some(i => !i.slicerOutput)}
+            className="btn-primary group"
+          >
+            {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            {isSending ? "Sending..." : "Send to Customer"}
+            {!isSending && (
+              <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
+            )}
           </button>
         </div>
       </div>
@@ -1282,7 +1293,7 @@ export default function InternalQuoteBuilder() {
             <div className="space-y-2 pt-4">
               <button 
                 onClick={handleCalculate} 
-                disabled={isCalculating || currentInternalQuote.items.some(i => !i.slicerOutput)} 
+                disabled={isBusy || currentInternalQuote.items.some(i => !i.slicerOutput)} 
                 className="w-full btn-primary"
                 title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
               >
@@ -1297,16 +1308,28 @@ export default function InternalQuoteBuilder() {
               </button>
               <button
                 onClick={handleSend}
-                disabled={isCalculating || currentInternalQuote.items.some(i => !i.slicerOutput)}
+                disabled={isBusy || currentInternalQuote.items.some(i => !i.slicerOutput)}
                 className="w-full btn-primary"
                 title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
               >
-                <Send className="h-4 w-4 mr-2" />
-                Save & Send to Customer
+                {isSending ? (
+                  <Loader2 className="h-4 w-4 animate-spin mx-auto" />
+                ) : (
+                  <>
+                    <Send className="h-4 w-4 mr-2" />
+                    Save & Send to Customer
+                  </>
+                )}
               </button>
-              <button onClick={handleSaveDraft} disabled={isCalculating} className="w-full btn-secondary">
-                <Save className="h-4 w-4 mr-2" />
-                Save as Draft
+              <button onClick={handleSaveDraft} disabled={isBusy} className="w-full btn-secondary">
+                {isSavingDraft ? (
+                  <Loader2 className="h-4 w-4 animate-spin mx-auto" />
+                ) : (
+                  <>
+                    <Save className="h-4 w-4 mr-2" />
+                    Save as Draft
+                  </>
+                )}
               </button>
             </div>
           </div>

@@ -254,6 +254,17 @@ export default function InternalOrderDetail() {
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
         <div className="flex items-center gap-3">
+          {order.status === 'placed' && (
+            <button
+              onClick={() => handleStatusUpdate('confirmed')}
+              disabled={updating}
+              className="btn-secondary flex items-center gap-1.5 text-sm"
+              title="Confirm this order and move it to the Confirmed stage"
+            >
+              <CheckCircle className="h-4 w-4 text-blue-500" />
+              Confirm Order
+            </button>
+          )}
           {!order.sentToProductionAt && !order.reviewedByStaff && (
             <span
               className="text-[11px] text-amber-600 flex items-center gap-1"

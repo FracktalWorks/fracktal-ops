@@ -206,22 +206,45 @@ export default function OrderPage() {
           })}
         </div>
 
-        {/* Status history mock */}
-        {order.placedAt && (
+        {/* Status history */}
+        {currentStepIndex >= 0 && (
           <div className="mt-6 pt-6 border-t border-border">
             <h3 className="text-sm font-medium text-foreground mb-3">
               Status History
             </h3>
-            <div className="space-y-2">
-              <div className="flex items-center gap-3 text-sm">
-                <div className="h-2 w-2 rounded-full bg-primary" />
-                <span className="text-foreground capitalize">
-                  Placed
-                </span>
-                <span className="text-muted-foreground">
-                  {new Date(order.placedAt).toLocaleString()}
-                </span>
-              </div>
+            <div className="space-y-3">
+              {statusSteps.slice(0, currentStepIndex + 1).map((step, idx) => {
+                const isLatest = idx === currentStepIndex;
+                let stepTime = order.placedAt || order.createdAt;
+                if (step.key === 'confirmed') {
+                  stepTime = order.updatedAt || order.placedAt;
+                } else if (step.key === 'in_production') {
+                  stepTime = order.sentToProductionAt || order.updatedAt || order.placedAt;
+                } else if (idx > 0) {
+                  stepTime = order.updatedAt || order.placedAt;
+                }
+
+                return (
+                  <div key={step.key} className="flex items-center gap-3 text-sm">
+                    <div
+                      className={cn(
+                        'h-2 w-2 rounded-full shrink-0',
+                        isLatest
+                          ? 'bg-primary ring-4 ring-primary/20 animate-pulse'
+                          : 'bg-primary/60'
+                      )}
+                    />
+                    <span className={cn('capitalize', isLatest ? 'text-foreground font-medium' : 'text-muted-foreground')}>
+                      {step.label}
+                    </span>
+                    {stepTime && (
+                      <span className="text-xs text-muted-foreground ml-auto">
+                        {new Date(stepTime).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
