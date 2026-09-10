@@ -1034,6 +1034,8 @@ export default function CustomerHomePage() {
 
   // ── Load active project items into job store on mount ────────
   useEffect(() => {
+    let isSubscribed = true;
+
     const loadProjectData = async () => {
       if (!activeSessionProjectId) return;
 
@@ -1067,6 +1069,8 @@ export default function CustomerHomePage() {
 
       // Helper to reconstruct items and update job store
       const applyProjectToJobStore = async (projData: any) => {
+        if (!isSubscribed) return;
+
         const currentJob = useCustomerJobStore.getState().currentJob;
         const existingItems = currentJob?.id === activeSessionProjectId ? currentJob.items : [];
 
@@ -1175,6 +1179,8 @@ export default function CustomerHomePage() {
           };
         }));
 
+        if (!isSubscribed) return;
+
         // Set the state in job store
         const dedupedItems = dedupeById(reconstructedItems);
         useCustomerJobStore.getState().setCurrentJob({
@@ -1216,7 +1222,7 @@ export default function CustomerHomePage() {
 
       // 1. If we have the project locally in memory, load it instantly!
       if (localProj) {
-        applyProjectToJobStore(localProj);
+        await applyProjectToJobStore(localProj);
       } else {
         // Show blocking loader only if we don't have local data
         setIsLoadingProject(true);
@@ -1230,6 +1236,8 @@ export default function CustomerHomePage() {
           activeProj = await fetchProjectFromBackend(fetchId);
         }
 
+        if (!isSubscribed) return;
+
         if (activeProj) {
           if (activeProj.status === 'ordered') {
             setActiveSessionProject(null);
@@ -1241,11 +1249,17 @@ export default function CustomerHomePage() {
       } catch (err) {
         console.error('Error fetching project details from backend:', err);
       } finally {
-        setIsLoadingProject(false);
+        if (isSubscribed) {
+          setIsLoadingProject(false);
+        }
       }
     };
 
     loadProjectData();
+
+    return () => {
+      isSubscribed = false;
+    };
   }, [activeSessionProjectId, materials, configsLoaded]);
 
   // ── Sync job items with projectStore automatically ───────────
@@ -1260,6 +1274,12 @@ export default function CustomerHomePage() {
     // including them in the dep array — doing so caused an infinite loop:
     // updateProject → Zustand setState → re-render → new fn reference → effect fires again.
     const { addProject: addProj, updateProject: updateProj, setActiveSessionProject: setActiveProj, activeSessionProjectId: sessionProjectId, projects } = useProjectStore.getState();
+    
+    if (sessionProjectId && currentJob.id !== sessionProjectId) {
+      // Prevent cross-contamination during project switching race conditions
+      return;
+    }
+
     const projectExists = projects.some((p) => p.id === sessionProjectId);
 
     if (jobItems.length === 0) {
