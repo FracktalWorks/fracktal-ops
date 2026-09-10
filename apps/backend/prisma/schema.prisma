@@ -619,6 +619,16 @@ model Project {
   userId         String?         @db.Uuid
   name           String
   customerEmail  String?
+  // Added 2026-09-10 (migration 20260910120000) for a guest-contact
+  // collection flow that was then superseded before shipping by PR
+  // #173/#174's AuthModal (a guest must sign in before Get Help, so a real
+  // account email is always attached instead). The columns already exist
+  // in the live DB from that applied migration, so they stay declared here
+  // to keep this schema honest -- nullable, additive, and currently unused
+  // by any code path. Safe to wire up if a lighter guest-contact flow is
+  // ever wanted again; harmless to leave as-is.
+  customerName   String?
+  customerPhone  String?
   status         ProjectStatus   @default(needs_help)
   totalPrice     Float?
   totalPricePaise Int?
