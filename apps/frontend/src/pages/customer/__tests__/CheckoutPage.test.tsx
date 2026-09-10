@@ -68,7 +68,7 @@ function seedCartWithOnePricedItem() {
   });
 }
 
-describe('CheckoutPage — field-level validation errors (issue #158)', () => {
+describe('CheckoutPage — field-level validation errors & disabled submit gate', () => {
   beforeEach(() => {
     seedCartWithOnePricedItem();
     useCheckoutFormStore.getState().reset();
@@ -80,51 +80,58 @@ describe('CheckoutPage — field-level validation errors (issue #158)', () => {
     useCustomerJobStore.setState({ cart: [] });
   });
 
-  it('shows a specific message under each empty required field, and does not submit', () => {
+  it('keeps Place Order button disabled when required fields are empty, and shows advisory text', () => {
     render(
       <MemoryRouter>
         <CheckoutPage />
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /place order/i }));
-
-    expect(screen.getByText('Full name is required')).toBeInTheDocument();
-    expect(screen.getByText('Email is required')).toBeInTheDocument();
-    expect(screen.getByText('Phone number is required')).toBeInTheDocument();
+    const placeOrderBtn = screen.getByRole('button', { name: /place order/i });
+    expect(placeOrderBtn).toBeDisabled();
+    expect(
+      screen.getByText('Please complete all required customer & delivery fields to enable Place Order.')
+    ).toBeInTheDocument();
     expect(mockPost).not.toHaveBeenCalled();
   });
 
-  it('names the specific field in the validation toast, not a generic message', () => {
+  it('enables Place Order button once all required details are valid and permits order submission', async () => {
     render(
       <MemoryRouter>
         <CheckoutPage />
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /place order/i }));
+    const placeOrderBtn = screen.getByRole('button', { name: /place order/i });
+    expect(placeOrderBtn).toBeDisabled();
 
-    // The toast renders via a portal at the app root, mounted by this
-    // render tree's own Toaster-less setup -- assert on the underlying
-    // errors state's effect instead: the field labels appear somewhere
-    // on screen (inline messages), which is the actual user-facing fix.
-    expect(screen.getByText('Full name is required')).toBeInTheDocument();
-    expect(screen.queryByText('Please fill in all required fields')).not.toBeInTheDocument();
+    // Fill in required fields
+    fireEvent.change(screen.getByPlaceholderText('Enter full name'), { target: { value: 'Jane Doe' } });
+    fireEvent.change(screen.getByPlaceholderText('name@company.com'), { target: { value: 'jane@example.com' } });
+    fireEvent.change(screen.getByPlaceholderText('Phone number'), { target: { value: '9876543210' } });
+
+    // Now button should be enabled
+    expect(placeOrderBtn).not.toBeDisabled();
+
+    mockPost.mockResolvedValueOnce({ data: { orderId: 'ord-123', orderNumber: 'FW-1001' } });
+    fireEvent.click(placeOrderBtn);
+
+    expect(mockPost).toHaveBeenCalled();
   });
 
-  it('clears a field error as soon as the customer starts typing in it', () => {
+  it('disables Place Order button if an invalid email format is entered', () => {
     render(
       <MemoryRouter>
         <CheckoutPage />
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /place order/i }));
-    expect(screen.getByText('Email is required')).toBeInTheDocument();
+    const placeOrderBtn = screen.getByRole('button', { name: /place order/i });
 
-    const emailInput = screen.getByPlaceholderText('name@company.com');
-    fireEvent.change(emailInput, { target: { value: 'jane@example.com' } });
+    fireEvent.change(screen.getByPlaceholderText('Enter full name'), { target: { value: 'Jane Doe' } });
+    fireEvent.change(screen.getByPlaceholderText('name@company.com'), { target: { value: 'invalid-email' } });
+    fireEvent.change(screen.getByPlaceholderText('Phone number'), { target: { value: '9876543210' } });
 
-    expect(screen.queryByText('Email is required')).not.toBeInTheDocument();
+    expect(placeOrderBtn).toBeDisabled();
   });
 });

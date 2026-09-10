@@ -155,8 +155,15 @@ async function driveToCalculatedResult(props: InlinePartCardProps) {
   });
 }
 
+import { useCustomerAuthStore } from '@/store/authStore';
+
 beforeEach(() => {
   vi.clearAllMocks();
+  useCustomerAuthStore.getState().setCredentials('mock-token', {
+    id: 'user-1',
+    name: 'Test Customer',
+    email: 'test@example.com',
+  });
   mockUploadFiles.mockResolvedValue({ files: [{ url: 'https://files.example.com/bracket.stl' }] });
   mockAnalyzeDfm.mockResolvedValue(makeDfmReport(20)); // keep the badge "failing" throughout
   mockCalculatePrice.mockResolvedValue(makePricingResponse());
@@ -368,6 +375,78 @@ describe('InlinePartCard — default precision doesn\'t loop on an unstable onCo
     const precisionCalls = onConfigChangeCalls.filter((c) => 'precisionOptionId' in c);
     expect(precisionCalls.length).toBe(1);
     expect(precisionCalls[0].precisionOptionId).toBe('prec-standard');
+  });
+});
+
+describe('InlinePartCard — Guest user flow authentication gate', () => {
+  it('opens AuthModal when guest user clicks Calculate Price', async () => {
+    useCustomerAuthStore.getState().logout();
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+
+    fireEvent.click(screen.getByText('SLS'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+
+    const calcBtn = document.getElementById(`btn-calculate-${props.id}`) as HTMLButtonElement;
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Sign In to Calculate Price')).toBeInTheDocument();
+    });
+  });
+
+  it('opens AuthModal when guest user clicks Get Help', async () => {
+    useCustomerAuthStore.getState().logout();
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+
+    const getHelpBtn = screen.getByRole('button', { name: /get help/i });
+    fireEvent.click(getHelpBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Sign In to Request Support')).toBeInTheDocument();
+    });
+  });
+
+  it('disables Get Help button and shows "Help Requested" when isHelpRequested is true', () => {
+    useCustomerAuthStore.getState().setCredentials('mock-token', { id: 'user-1', name: 'Tester', email: 'test@example.com' });
+    const props = baseProps({ isHelpRequested: true });
+    render(<InlinePartCard {...props} />);
+
+    const helpBtn = screen.getByRole('button', { name: /help requested/i });
+    expect(helpBtn).toBeDisabled();
+  });
+
+  it('disables Confirm button when isHelpRequested is true', () => {
+    useCustomerAuthStore.getState().setCredentials('mock-token', { id: 'user-1', name: 'Tester', email: 'test@example.com' });
+    const props = baseProps({ isHelpRequested: true });
+    render(<InlinePartCard {...props} />);
+
+    const confirmBtn = screen.getByRole('button', { name: /confirm/i });
+    expect(confirmBtn).toBeDisabled();
+  });
+
+  it('disables Get Help button after user submits a support request', async () => {
+    useCustomerAuthStore.getState().setCredentials('mock-token', { id: 'user-1', name: 'Tester', email: 'test@example.com' });
+    const onGetHelp = vi.fn().mockResolvedValue(undefined);
+    const props = baseProps({ onGetHelp });
+    render(<InlinePartCard {...props} />);
+
+    const getHelpBtn = screen.getByRole('button', { name: /get help/i });
+    fireEvent.click(getHelpBtn);
+
+    const textarea = await screen.findByPlaceholderText(/optimize|assistance|orientation/i);
+    fireEvent.change(textarea, { target: { value: 'Need help with layer height' } });
+
+    const submitBtn = screen.getByRole('button', { name: /submit request/i });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(onGetHelp).toHaveBeenCalledWith('Need help with layer height');
+      expect(screen.getByRole('button', { name: /help requested/i })).toBeDisabled();
+    });
   });
 });
 

@@ -34,6 +34,9 @@ import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
 import { uploadFiles, calculatePrice, extractErrorMessage } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
+import { useCustomerAuthStore } from '@/store/authStore';
+import { AuthModal } from '@/components/auth/AuthModal';
+import { GetHelpModal } from '@/components/customer/GetHelpModal';
 import type { PricingBreakdown, SlicerAnalysisResult } from '@/types';
 import {
   APPLICATION_CATEGORIES,
@@ -109,6 +112,7 @@ export interface InlinePartCardProps {
   unitPrice?: number;
   totalPrice?: number;
   projectStatus?: 'configuring' | 'needs_help' | 'in_review' | 'quoted' | 'ordered';
+  isHelpRequested?: boolean;
 
   // Callbacks
   onRemove: () => void;
@@ -167,7 +171,7 @@ export interface InlinePartCardProps {
   /** Place Order — navigate to checkout/orders */
   onPlaceOrder: () => void;
   /** Get Help — save to projects page and notify team */
-  onGetHelp: () => void;
+  onGetHelp: (description?: string) => void | Promise<void>;
   isHelpLoading?: boolean;
   onCalculate?: () => void;
   show3D?: boolean;
@@ -215,6 +219,7 @@ export function InlinePartCard({
   unitPrice: propUnitPrice,
   totalPrice: propTotalPrice,
   projectStatus,
+  isHelpRequested: propIsHelpRequested,
   onRemove,
   onConfigChange,
   onPriceCalculated,
@@ -262,6 +267,46 @@ export function InlinePartCard({
   const isCalculatingRef = useRef(false);
   const lastDfmMaterialIdRef = useRef<string | null>(null);
   const localDfm = dfm;
+
+  // ── Auth & Help Modal state for guest flow ──────────────────────
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalTitle, setAuthModalTitle] = useState('');
+  const [authModalDescription, setAuthModalDescription] = useState('');
+  const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
+  const [isHelpRequested, setIsHelpRequested] = useState(false);
+  const pendingActionRef = useRef<(() => void) | null>(null);
+
+  const handleCalculateClick = () => {
+    const isAuthenticated = useCustomerAuthStore.getState().isAuthenticated;
+    if (!isAuthenticated) {
+      setAuthModalTitle('Sign In to Calculate Price');
+      setAuthModalDescription('Please sign in or create an account to calculate the price for your STL file. Your selected configuration options will be preserved.');
+      pendingActionRef.current = () => handleCalculate();
+      setIsAuthModalOpen(true);
+      return;
+    }
+    handleCalculate();
+  };
+
+  const handleGetHelpClick = () => {
+    const isAuthenticated = useCustomerAuthStore.getState().isAuthenticated;
+    if (!isAuthenticated) {
+      setAuthModalTitle('Sign In to Request Support');
+      setAuthModalDescription('A guest user cannot raise a support request. Please sign in or create an account to submit your request.');
+      pendingActionRef.current = () => setIsHelpModalOpen(true);
+      setIsAuthModalOpen(true);
+      return;
+    }
+    setIsHelpModalOpen(true);
+  };
+
+  const handleAuthSuccess = () => {
+    if (pendingActionRef.current) {
+      const action = pendingActionRef.current;
+      pendingActionRef.current = null;
+      setTimeout(() => action(), 100);
+    }
+  };
 
   // ── Full DFM Report (apps/dfm's raw report, incl. cavity/build-volume) —
   // visible, optional, does NOT affect pricing/DfmRule actions. Deliberately
@@ -1694,7 +1739,7 @@ export function InlinePartCard({
                     <>
                       <button
                         id={`btn-calculate-${id}`}
-                        onClick={handleCalculate}
+                        onClick={handleCalculateClick}
                         disabled={isCalculating || activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)}
                         className={cn(
                           'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
@@ -1929,72 +1974,110 @@ export function InlinePartCard({
               {/* Action buttons */}
               <div className="grid grid-cols-2 border-t border-border">
                 {/* Confirm */}
-                <button
-                  onClick={onPlaceOrder}
-                  // Gated on the real, material-aware Calculate-time DFM
-                  // verdict only. Previously this also included `isDfmFail`
-                  // — a badge computed once at upload time against generic
-                  // 45°/2mm thresholds, before any material was even
-                  // selected, that never refreshes — so a part the accurate
-                  // Calculate-time check had already passed could still be
-                  // blocked here by a stale score. The upload-time badge
-                  // stays visible elsewhere (the pre-calc banner above) as
-                  // early, advisory feedback; it no longer gates Confirm.
-                  disabled={!calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult'}
-                  title={
-                    calcResult?.dfmVerdict === 'block'
-                      ? 'DFM auto-quote blocked — please check warnings or use Get Help'
-                      : calcResult?.dfmVerdict === 'consult'
-                        ? 'DFM requires manual review — use Get Help'
-                        : undefined
-                  }
-                  className={cn(
-                    'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
-                    calcResult && calcResult.dfmVerdict !== 'block' && calcResult.dfmVerdict !== 'consult'
-                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                      : 'bg-secondary text-muted-foreground cursor-not-allowed'
-                  )}
-                >
-                  <Check className="h-4 w-4" />
-                  Confirm
-                </button>
+                {(() => {
+                  const isItemHelpRequested = Boolean(propIsHelpRequested || isHelpRequested);
+                  const isConfirmDisabled = !calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult' || isItemHelpRequested;
+                  return (
+                    <button
+                      onClick={onPlaceOrder}
+                      disabled={isConfirmDisabled}
+                      title={
+                        isItemHelpRequested
+                          ? 'Support request raised — awaiting internal team review before confirming'
+                          : calcResult?.dfmVerdict === 'block'
+                            ? 'DFM auto-quote blocked — please check warnings or use Get Help'
+                            : calcResult?.dfmVerdict === 'consult'
+                              ? 'DFM requires manual review — use Get Help'
+                              : undefined
+                      }
+                      className={cn(
+                        'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',
+                        !isConfirmDisabled
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                          : 'bg-secondary text-muted-foreground cursor-not-allowed'
+                      )}
+                    >
+                      <Check className="h-4 w-4" />
+                      Confirm
+                    </button>
+                  );
+                })()}
 
                 {/* Get Help */}
-                <button
-                  onClick={onGetHelp}
-                  disabled={isHelpLoading || projectStatus === 'needs_help' || projectStatus === 'in_review'}
-                  className={cn(
-                    'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all',
-                    isHelpLoading
-                      ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
-                      : projectStatus === 'needs_help' || projectStatus === 'in_review'
-                        ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
-                        : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
-                  )}
-                >
-                  {isHelpLoading ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
-                      Submitting...
-                    </>
-                  ) : projectStatus === 'needs_help' || projectStatus === 'in_review' ? (
-                    <>
-                      <Check className="h-4 w-4 text-amber-400" />
-                      Help Requested
-                    </>
-                  ) : (
-                    <>
-                      <HelpCircle className="h-4 w-4" />
-                      Get Help
-                    </>
-                  )}
-                </button>
+                {(() => {
+                  const isItemHelpRequested = Boolean(propIsHelpRequested || isHelpRequested);
+                  return (
+                    <button
+                      onClick={handleGetHelpClick}
+                      disabled={isHelpLoading || isItemHelpRequested}
+                      className={cn(
+                        'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all',
+                        isHelpLoading
+                          ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
+                          : isItemHelpRequested
+                            ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
+                            : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
+                      )}
+                    >
+                      {isHelpLoading ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
+                          Submitting...
+                        </>
+                      ) : isItemHelpRequested ? (
+                        <>
+                          <Check className="h-4 w-4 text-amber-400" />
+                          Help Requested
+                        </>
+                      ) : (
+                        <>
+                          <HelpCircle className="h-4 w-4" />
+                          Get Help
+                        </>
+                      )}
+                    </button>
+                  );
+                })()}
               </div>
             </div>
           )}
         </div>
 
       </div>
+
+      {/* Auth Modal for Guest Flow */}
+      <AuthModal
+        open={isAuthModalOpen}
+        onOpenChange={setIsAuthModalOpen}
+        onSuccess={handleAuthSuccess}
+        title={authModalTitle}
+        description={authModalDescription}
+      />
+
+      {/* Get Help Modal displaying STL details and description field */}
+      <GetHelpModal
+        open={isHelpModalOpen}
+        onOpenChange={setIsHelpModalOpen}
+        onSubmit={async (description) => {
+          await onGetHelp(description);
+          setIsHelpRequested(true);
+        }}
+        isLoading={isHelpLoading}
+        partDetails={{
+          id,
+          fileName: name,
+          processName: activeProcessDef?.label || 'FDM',
+          materialName: selectedMaterial?.name || 'PLA',
+          color,
+          infillPercent,
+          quantity,
+          boundingBox,
+          volumeMm3,
+          totalPrice: displayTotal,
+          unitPrice: displayUnit,
+          dfmScore,
+        }}
+      />
     </div>
   );
 }
