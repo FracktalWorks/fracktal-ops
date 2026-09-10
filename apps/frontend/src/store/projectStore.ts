@@ -42,6 +42,7 @@ export interface SavedProjectItem {
   dfmScore?: number;
   dfmVerdict?: string;
   dfmCheckedAt?: string;
+  helpRequested?: boolean;
 }
 
 export interface SavedProject {
@@ -357,6 +358,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
                 dfmScore: item.dfmScore ?? undefined,
                 dfmVerdict: item.dfmVerdict || undefined,
                 dfmCheckedAt: item.dfmCheckedAt || undefined,
+                helpRequested: Boolean(item.helpRequested),
               })),
             };
 

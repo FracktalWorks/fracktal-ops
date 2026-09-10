@@ -37,6 +37,8 @@ interface CheckoutFormActions {
   setPayment: (payment: PaymentInfo) => void;
   setNotes: (notes: string) => void;
   setCreateAccount: (createAccount: boolean) => void;
+  /** Populate customer info from authenticated user profile */
+  populateFromUser: (user: { name?: string; email?: string; phone?: string; company?: string }) => void;
   /** Called after a successful order placement so the next, unrelated
    * checkout doesn't inherit this one's details. */
   reset: () => void;
@@ -55,6 +57,14 @@ export const useCheckoutFormStore = create<CheckoutFormState & CheckoutFormActio
       setPayment: (payment) => set({ payment }),
       setNotes: (notes) => set({ notes }),
       setCreateAccount: (createAccount) => set({ createAccount }),
+      populateFromUser: (user) => set((state) => ({
+        customer: {
+          fullName: user.name || state.customer.fullName,
+          email: user.email || state.customer.email,
+          phone: user.phone || state.customer.phone,
+          company: user.company || state.customer.company,
+        },
+      })),
       reset: () => set({
         customer: DEFAULT_CUSTOMER,
         delivery: DEFAULT_DELIVERY,

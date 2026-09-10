@@ -19,6 +19,9 @@ import {
   ChevronRight,
   X,
   Trash2,
+  HelpCircle,
+  Check,
+  AlertTriangle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
@@ -140,6 +143,10 @@ export default function CustomerHomePage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null);
+  const [helpRequestedItemIds, setHelpRequestedItemIds] = useState<Set<string>>(new Set());
+  const [isSplitProjectDialogOpen, setIsSplitProjectDialogOpen] = useState(false);
+  const [pendingHelpItems, setPendingHelpItems] = useState<typeof jobItems>([]);
+  const [pendingReadyItems, setPendingReadyItems] = useState<typeof jobItems>([]);
   const ITEMS_PER_PAGE = 10;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -710,13 +717,19 @@ export default function CustomerHomePage() {
     // Pricing is managed in InlinePartCard local state (calcResult); no store update needed.
   };
 
-  // ── Confirm Order (Single part or Entire Project) ──────────────────────
-  const handleConfirmOrder = async (targetItemId?: string) => {
+  // ── Confirm Order (single part, entire project, or an explicit subset) ──
+  // explicitItems (new, for the ready/help-split flow below) takes priority
+  // over targetItemId when both could apply -- the split dialog knows
+  // exactly which items are "ready" and passes them directly rather than
+  // re-deriving a single id's worth of filtering.
+  const handleConfirmOrder = async (targetItemId?: string, explicitItems?: typeof jobItems) => {
     if (!currentJob || currentJob.items.length === 0 || isPlacingOrder || confirmingItemId) return;
 
-    const itemsToConfirm = targetItemId
-      ? currentJob.items.filter((i) => i.id === targetItemId)
-      : currentJob.items;
+    const itemsToConfirm = explicitItems
+      ? explicitItems
+      : targetItemId
+        ? currentJob.items.filter((i) => i.id === targetItemId)
+        : currentJob.items;
 
     if (itemsToConfirm.length === 0) return;
 
@@ -805,7 +818,6 @@ export default function CustomerHomePage() {
             const res = await uploadFiles([item.file.rawFile]);
             const persistentUrl = res.files?.[0]?.url;
             if (persistentUrl) {
-              // Revoke the old blob URL to prevent memory leaks
               if (item.file.url && item.file.url.startsWith('blob:')) {
                 URL.revokeObjectURL(item.file.url);
               }
@@ -818,19 +830,6 @@ export default function CustomerHomePage() {
             console.warn('Failed to finalize upload on Confirm:', e);
           }
         }
-
-        const fileUrl =
-          item.config.fileUrl ||
-          (item.file.url && !item.file.url.startsWith('blob:') ? item.file.url : '') ||
-          '';
-
-        const selectedMat = materials.find((m) => m.id === item.config.materialId || m.name === item.config.materialId);
-        const selectedInfill = item.config.infillOptionId
-          ? infillOptions.find((o) => o.id === item.config.infillOptionId)
-          : null;
-        const selectedPrecision = item.config.precisionOptionId
-          ? precisionOptions.find((o) => o.id === item.config.precisionOptionId)
-          : null;
 
         itemsPayload.push({
           quoteLineId: item.pricing?.quoteLineId,
@@ -851,15 +850,6 @@ export default function CustomerHomePage() {
         createNewOrder: !!targetItemId,
       };
 
-      // Was missing the Authorization header entirely (raw fetch(), just
-      // Content-Type) — a logged-in customer's own real userId was sent
-      // in the payload above with no token to prove it was actually them,
-      // so the backend correctly rejected it as an unauthenticated guest
-      // trying to claim a real account (401 "Guests cannot link orders to
-      // a user account"). getAuthHeaders() correctly omits Authorization
-      // entirely for a real anonymous guest (userId is undefined for
-      // them too, so the backend's guest-checkout path is unaffected) —
-      // this only fixes the logged-in case. Found live 2026-08-11.
       const res = await fetch(`${BACKEND}/api/customers/confirm-order`, {
         method: 'POST',
         headers: getAuthHeaders(),
@@ -867,9 +857,6 @@ export default function CustomerHomePage() {
       });
 
       if (res.status === 401) {
-        // Session token missing/expired for a customer who appears logged
-        // in client-side (stale/cleared token) — send them to log back in
-        // instead of a generic, unactionable "Order Failed" toast.
         toast({
           title: 'Please log in to continue',
           description: 'Your session has expired or you need to sign in to place this order.',
@@ -909,22 +896,117 @@ export default function CustomerHomePage() {
     }
   };
 
-  const handlePlaceProjectOrder = () => handleConfirmOrder();
+  // "Get Quote for Entire Project" -- before confirming everything at once,
+  // checks whether any part is held back (already flagged via Get Help, or
+  // failing DFM outright) and routes those separately from the "ready"
+  // ones instead of silently including them in one order or silently
+  // refusing the whole batch. Merged from #173/#174 on top of the
+  // already-tested handleConfirmOrder (below) rather than a separate
+  // duplicate order-submission function -- both now go through the same,
+  // single confirm path (createNewOrder handling, DFM re-check, upload
+  // finalization, etc.), just with a pre-filtered item list when split.
+  const handlePlaceProjectOrder = async () => {
+    if (!currentJob || currentJob.items.length === 0) return;
+
+    const helpItems = currentJob.items.filter((i) => {
+      const score = i.file.dfm?.printability_score;
+      const isDfmBlocked = score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
+      const isDfmVerdictBlocked = i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult';
+      const isItemHelp =
+        Boolean((i.config as any)?.helpRequested) ||
+        helpRequestedItemIds.has(i.id) ||
+        helpRequestedItemIds.has(i.file.id) ||
+        Boolean(activeProj?.items?.find((pi) => (pi.id === i.id || pi.fileId === i.file.id || pi.fileName === i.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested));
+
+      return isItemHelp || isDfmBlocked || isDfmVerdictBlocked;
+    });
+
+    const readyItems = currentJob.items.filter((i) => !helpItems.some((h) => h.id === i.id));
+
+    if (helpItems.length > 0) {
+      if (readyItems.length > 0) {
+        setPendingHelpItems(helpItems);
+        setPendingReadyItems(readyItems);
+        setIsSplitProjectDialogOpen(true);
+        return;
+      } else {
+        toast({
+          title: 'Support Review Pending',
+          description: 'All components in this project are awaiting internal team review. Please wait for internal response before placing an order.',
+          variant: 'destructive',
+        });
+        return;
+      }
+    }
+
+    await handleConfirmOrder();
+  };
+
   const handlePlaceSingleOrder = (itemId: string) => handleConfirmOrder(itemId);
 
+  const handleCreateNewProjectForReadyItems = async () => {
+    if (pendingReadyItems.length === 0) return;
+    setIsSplitProjectDialogOpen(false);
+
+    const { useCustomerAuthStore } = await import('@/store/authStore');
+    const authedUser = useCustomerAuthStore.getState().user;
+
+    let projectTotalPrice = 0;
+    const projectItems = pendingReadyItems.map((i) => {
+      const mat = materials.find((m) => m.id === i.config.materialId);
+      if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
+
+      return {
+        id: i.id,
+        fileName: i.file.name.replace(/\.[^/.]+$/, ''),
+        materialName: mat?.name ?? 'PLA',
+        processName: 'FDM',
+        applicationCategory: i.config.applicationCategoryId ?? undefined,
+        subApplication: i.config.subApplicationId ?? undefined,
+        color: i.config.color,
+        infillPercent: i.config.infillPercent,
+        quantity: i.config.quantity,
+        unitPrice: i.pricing?.unitPrice,
+        totalPrice: i.pricing?.totalPrice,
+        fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
+        dfm: i.file.dfm,
+      };
+    });
+
+    const newProjId = addProject({
+      name: `Project ${pendingReadyItems[0]?.file.name.replace(/\.[^/.]+$/, '')} (Ready)`,
+      status: 'configuring',
+      items: projectItems,
+      totalPrice: projectTotalPrice,
+      customerEmail: authedUser?.email || undefined,
+    });
+
+    setActiveSessionProject(newProjId);
+
+    // Keep only readyItems in active job session for checkout
+    useCustomerJobStore.setState((state) => ({
+      currentJob: state.currentJob
+        ? { ...state.currentJob, items: pendingReadyItems }
+        : null,
+    }));
+
+    toast({
+      title: 'New Project Created for Ready Components',
+      description: `Created a new project for ${pendingReadyItems.length} ready component${pendingReadyItems.length > 1 ? 's' : ''}. Proceeding to checkout.`,
+    });
+
+    // explicitItems (not a targetItemId) -- goes through the same confirm
+    // path as everything else, scoped to just the ready subset, with the
+    // real createNewOrder/DFM/upload-finalization logic intact.
+    await handleConfirmOrder(undefined, pendingReadyItems);
+  };
+
   // ── Get Help → sync project to backend ────
-  const handleGetHelp = async (itemId: string) => {
+  const handleGetHelp = async (itemId: string, description?: string) => {
     setSubmittingHelpId(itemId);
+    setHelpRequestedItemIds((prev) => new Set(prev).add(itemId));
+    updateItemConfig(itemId, { helpRequested: true } as any);
     try {
-      // Staff need a way to reach whoever filed this "needs_help" lead, but
-      // this handler previously never populated Project.customerEmail at
-      // all -- for a customer who is logged in, the email is already
-      // sitting in authStore (handlePlaceOrder above reads the same store
-      // for userId), it just was never read here. This only covers the
-      // logged-in case; a genuine guest (never authenticated, hasn't
-      // reached checkout yet) still has no email anywhere in client state
-      // to grab -- that gap needs an actual collection form, flagged
-      // separately, not silently worked around here.
       const { useCustomerAuthStore } = await import('@/store/authStore');
       const authedUser = useCustomerAuthStore.getState().user;
 
@@ -976,6 +1058,7 @@ export default function CustomerHomePage() {
             totalPrice: i.pricing?.totalPrice,
             fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
             dfm: i.file.dfm,
+            helpRequested: Boolean((i.config as any)?.helpRequested) || i.id === itemId || i.file.id === itemId,
           };
         });
 
@@ -984,20 +1067,33 @@ export default function CustomerHomePage() {
           items: projectItems,
           totalPrice: projectTotalPrice,
           customerEmail: authedUser?.email || undefined,
+          notes: description || undefined,
         });
         setActiveSessionProject(projectId);
       } else {
-        // Ensure status is needs_help. Also backfill customerEmail if it
-        // was never set (e.g. Get Help was clicked while still a guest,
-        // and the customer has since logged in before clicking it again)
-        // -- same reasoning as the new-project branch above.
         const proj = projects.find((p) => p.id === projectId);
+        const updatedItems = (proj?.items || []).map((pi) => {
+          if (
+            pi.id === itemId ||
+            pi.fileId === itemId ||
+            pi.fileName === currentJob?.items.find((i) => i.id === itemId || i.file.id === itemId)?.file.name.replace(/\.[^/.]+$/, '')
+          ) {
+            return { ...pi, helpRequested: true };
+          }
+          return pi;
+        });
         updateProject(projectId, {
           status: 'needs_help',
+          items: updatedItems,
           ...(!proj?.customerEmail && authedUser?.email ? { customerEmail: authedUser.email } : {}),
+          ...(description ? { notes: description } : {}),
         });
         if (proj?.backendId) {
-          await patchBackend(projectId, { status: 'needs_help' });
+          await patchBackend(projectId, {
+            status: 'needs_help',
+            items: updatedItems,
+            ...(description ? { notes: description } : {}),
+          });
         } else {
           await syncToBackend(projectId);
         }
@@ -1170,6 +1266,7 @@ export default function CustomerHomePage() {
               subApplicationId: item.subApplication || null,
               selectedProcessKey: item.processName || null,
               fileUrl: item.fileUrl,
+              helpRequested: Boolean((item as any).helpRequested),
             },
             viewer: {
               units: 'mm' as const,
@@ -1317,6 +1414,7 @@ export default function CustomerHomePage() {
         triangleCount: i.file.triangleCount,
         slicer: i.file.slicer,
         dfm: i.file.dfm,
+        helpRequested: Boolean((i.config as any)?.helpRequested),
       };
     });
 
@@ -1607,13 +1705,19 @@ export default function CustomerHomePage() {
                         rotationZDeg={item.config.rotationZDeg}
                         unitPrice={item.pricing?.unitPrice}
                         totalPrice={item.pricing?.totalPrice}
+                        isHelpRequested={
+                          Boolean((item.config as any)?.helpRequested) ||
+                          helpRequestedItemIds.has(item.id) ||
+                          helpRequestedItemIds.has(item.file.id) ||
+                          Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id || pi.fileName === item.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested))
+                        }
                         onRemove={() => handleRemoveFile(item.file.id)}
                         onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
                         onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
                         onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                         onPlaceOrder={() => handlePlaceSingleOrder(item.id)}
                         isConfirmLoading={confirmingItemId === item.id || isPlacingOrder}
-                        onGetHelp={() => handleGetHelp(item.id)}
+                        onGetHelp={(description) => handleGetHelp(item.id, description)}
                         isHelpLoading={submittingHelpId === item.id}
                         show3D={active3DId === item.id}
                         onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
@@ -1893,6 +1997,75 @@ export default function CustomerHomePage() {
             >
               Confirm
               <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Split Project Dialog for Mixed Help & Ready Components */}
+      <Dialog open={isSplitProjectDialogOpen} onOpenChange={setIsSplitProjectDialogOpen}>
+        <DialogContent className="bg-card border-border text-foreground max-w-lg rounded-2xl shadow-elevated p-6">
+          <DialogHeader className="space-y-2">
+            <DialogTitle className="text-xl font-bold text-foreground tracking-tight flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-400" />
+              <span>Support Request Pending for Components</span>
+            </DialogTitle>
+            <DialogDescription className="text-muted-foreground text-xs leading-relaxed">
+              Hey! You have requested help for component(s) in this project. You can wait for the internal team to respond, or create a new project for ready components so you can proceed immediately.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-3">
+            {/* Help Items Box */}
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-3.5 space-y-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                <HelpCircle className="h-3.5 w-3.5" />
+                Awaiting Internal Team Response ({pendingHelpItems.length})
+              </span>
+              <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
+                {pendingHelpItems.map((item) => (
+                  <div key={item.id} className="flex items-center justify-between text-xs py-1 px-2.5 rounded-lg bg-card/60 border border-amber-500/10">
+                    <span className="font-semibold text-foreground truncate">{item.file.name}</span>
+                    <span className="text-[10px] font-medium text-amber-400 shrink-0">Help Requested</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Ready Items Box */}
+            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3.5 space-y-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                <Check className="h-3.5 w-3.5" />
+                Ready to Quote & Order ({pendingReadyItems.length})
+              </span>
+              <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
+                {pendingReadyItems.map((item) => (
+                  <div key={item.id} className="flex items-center justify-between text-xs py-1 px-2.5 rounded-lg bg-card/60 border border-emerald-500/10">
+                    <span className="font-semibold text-foreground truncate">{item.file.name}</span>
+                    <span className="font-mono text-emerald-400 font-bold shrink-0">
+                      ₹{item.pricing?.totalPrice?.toLocaleString('en-IN') ?? '0'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-center justify-end gap-3 pt-3 border-t border-border">
+            <button
+              type="button"
+              onClick={() => setIsSplitProjectDialogOpen(false)}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-border bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors text-center"
+            >
+              Wait for Internal Response
+            </button>
+            <button
+              type="button"
+              onClick={handleCreateNewProjectForReadyItems}
+              className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl font-semibold text-xs transition-all shadow-glow font-medium"
+            >
+              <FolderPlus className="h-4 w-4" />
+              <span>Create New Project for Ready Components</span>
             </button>
           </div>
         </DialogContent>

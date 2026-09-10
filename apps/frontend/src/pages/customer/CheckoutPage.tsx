@@ -100,6 +100,11 @@ interface FormErrors {
 // below); this is not meant to be an elaborate policy, just a sane floor.
 const PASSWORD_MIN_LENGTH = 8;
 
+// Client-side regex pattern validators for email, phone, pincode
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_PATTERN = /^(?:\+91[\-\s]?)?[6-9]\d{9}$/; // Indian mobile: 10 digits, starts 6-9, optional +91
+const PINCODE_PATTERN = /^[1-9][0-9]{5}$/; // Indian PIN code: 6 digits, can't start with 0
+
 interface CheckoutDisplayItem {
   id: string;
   name: string;
@@ -270,25 +275,40 @@ export default function CheckoutPage() {
   const {
     customer, delivery, payment, notes, createAccount,
     setCustomer, setDelivery, setPayment, setNotes, setCreateAccount,
+    populateFromUser,
     reset: resetCheckoutForm,
   } = useCheckoutFormStore();
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Optional account creation at checkout -- unchecked by default. When
-  // checked, an OPTIONAL `password` is sent along with the checkout
-  // payload; the backend (apps/backend/app/api/routes/customer.py) either
-  // creates a real account and returns a JWT (customer is logged straight
-  // in), or -- if the email already belongs to an existing account --
-  // places the order as a guest anyway and signals that back via
-  // `accountExists` instead of failing the checkout.
-  //
-  // `password` deliberately stays local-only, never persisted -- see
-  // checkoutFormStore.ts's own note on why.
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const user = useCustomerAuthStore((s) => s.user);
   const isCustomerLoggedIn = useCustomerAuthStore((s) => s.isAuthenticated);
+
+  // Auto-populate customer details if logged in
+  useEffect(() => {
+    if (user) {
+      populateFromUser(user);
+    }
+  }, [user, populateFromUser]);
+
+  const isFormValid = useMemo(() => {
+    if (!customer.fullName.trim()) return false;
+    if (!customer.email.trim() || !EMAIL_PATTERN.test(customer.email.trim())) return false;
+    if (!customer.phone.trim() || !PHONE_PATTERN.test(customer.phone.trim().replace(/[\s\-]/g, ''))) return false;
+    if (delivery.method === 'courier') {
+      if (!delivery.address?.line1?.trim()) return false;
+      if (!delivery.address?.city?.trim()) return false;
+      if (!delivery.address?.state?.trim()) return false;
+      if (!delivery.address?.postalCode?.trim() || !PINCODE_PATTERN.test(delivery.address.postalCode.trim())) return false;
+    }
+    if (createAccount) {
+      if (!password.trim() || password.length < PASSWORD_MIN_LENGTH) return false;
+    }
+    return true;
+  }, [customer, delivery, createAccount, password]);
 
   useEffect(() => {
     // Only redirect home if no orderId AND cart is empty
@@ -463,12 +483,7 @@ export default function CheckoutPage() {
     navigate('/');
   };
 
-  // Client-side only -- catches obvious typos before a round trip, never
-  // trusted as the real check (the backend doesn't validate these formats
-  // today; that's a separate, server-side gap, not fixed here).
-  const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  const PHONE_PATTERN = /^(?:\+91[\-\s]?)?[6-9]\d{9}$/; // Indian mobile: 10 digits, starts 6-9, optional +91
-  const PINCODE_PATTERN = /^[1-9][0-9]{5}$/; // Indian PIN code: 6 digits, can't start with 0
+
 
   const validateForm = (): FormErrors => {
     const newErrors: FormErrors = {};
@@ -530,6 +545,8 @@ export default function CheckoutPage() {
     postalCode: 'PIN code',
     password: 'Password',
   };
+
+
 
   const handleSubmit = async () => {
     const validationErrors = validateForm();
@@ -1189,8 +1206,13 @@ export default function CheckoutPage() {
 
               <button
                 onClick={handleSubmit}
-                disabled={isSubmitting}
-                className="mt-6 w-full py-3.5 text-sm font-bold uppercase tracking-wider rounded-2xl bg-primary/80 backdrop-blur-md border border-primary/50 text-primary-foreground hover:bg-primary/90 hover:-translate-y-0.5 transition-all duration-300 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={isSubmitting || !isFormValid}
+                className={cn(
+                  'mt-6 w-full py-3.5 text-sm font-bold uppercase tracking-wider rounded-2xl transition-all duration-300',
+                  isFormValid && !isSubmitting
+                    ? 'bg-primary text-primary-foreground hover:bg-primary/90 hover:-translate-y-0.5 shadow-glow cursor-pointer'
+                    : 'bg-secondary text-muted-foreground border border-border opacity-50 cursor-not-allowed'
+                )}
               >
                 {isSubmitting ? (
                   <span className="inline-flex items-center gap-2">
@@ -1201,6 +1223,12 @@ export default function CheckoutPage() {
                   'Place Order'
                 )}
               </button>
+
+              {!isFormValid && (
+                <p className="mt-2 text-center text-xs text-amber-500/90 font-medium">
+                  Please complete all required customer &amp; delivery fields to enable Place Order.
+                </p>
+              )}
 
               <p className="mt-3 text-center text-xs text-muted-foreground">
                 By placing this order, you agree to our terms and conditions
