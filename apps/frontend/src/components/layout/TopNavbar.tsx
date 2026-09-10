@@ -21,12 +21,23 @@ const routeLabels: Record<string, string> = {
   ...dashboardRouteLabels,
 };
 
-function getBreadcrumbs(pathname: string) {
+export function getBreadcrumbs(pathname: string) {
+  const isDashboard = pathname.startsWith("/dashboard");
+  const rootPath = isDashboard ? "/dashboard" : "/";
+
   const crumbs: { label: string; path: string }[] = [
-    { label: "Home", path: "/" },
+    { label: "Home", path: rootPath },
   ];
 
-  if (pathname !== "/") {
+  if (pathname !== rootPath) {
+    const segments = pathname.split("/").filter(Boolean);
+    if (isDashboard && segments.length > 2) {
+      const parentPath = `/${segments[0]}/${segments[1]}`;
+      if (parentPath !== pathname && routeLabels[parentPath]) {
+        crumbs.push({ label: routeLabels[parentPath], path: parentPath });
+      }
+    }
+
     const label = routeLabels[pathname] || pathname.split("/").filter(Boolean).pop() || "";
     crumbs.push({ label, path: pathname });
   }
