@@ -15,7 +15,7 @@ from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenErro
 from app.api.core.request_context import outbound_request_id_header
 from app.services.resolve import resolve_by_id_or_label
 from app.services import reference_cache
-from prisma.enums import ProcessFamily
+from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
 from typing import Any, Optional, cast
 from app.api.routes.auth import get_current_user_optional
@@ -629,6 +629,35 @@ async def calculate_price_endpoint(
         "slicer": slicer_result.get("slicer", {}),
         "config": request.config.model_dump()
     }
+    
+    # Store the calculated geometry values back to the UploadedFile table.
+    # We update unconditionally to capture the latest rotation/configuration changes.
+    geometry_data = slicer_result.get("geometry", {})
+    if geometry_data:
+        bbox = geometry_data.get("boundingBox", [])
+        try:
+            # We also pass the base properties as requested (originalName, fileUrl, etc.)
+            await db.uploadedfile.update(
+                where={"id": uploaded_file.id},
+                data={
+                    "originalName": uploaded_file.originalName,
+                    "fileUrl": uploaded_file.fileUrl,
+                    "fileSizeBytes": uploaded_file.fileSizeBytes,
+                    "fileType": uploaded_file.fileType,
+                    "uploadedAt": uploaded_file.uploadedAt,
+                    "volumeMm3": geometry_data.get("volumeMm3"),
+                    "surfaceAreaMm2": geometry_data.get("surfaceAreaMm2"),
+                    "boundingBoxX": bbox[0] if len(bbox) > 0 else None,
+                    "boundingBoxY": bbox[1] if len(bbox) > 1 else None,
+                    "boundingBoxZ": bbox[2] if len(bbox) > 2 else None,
+                    "triangleCount": geometry_data.get("triangleCount"),
+                    "isManifold": geometry_data.get("isManifold"),
+                    "analysisStatus": AnalysisStatus.ready
+                }
+            )
+        except Exception as e:
+            logger.error(f"Failed to persist geometry to UploadedFile {uploaded_file.id}: {str(e)}")
+
     if resolved_material:
         payload["resolvedMaterial"] = resolved_material
     if resolved_machine:
