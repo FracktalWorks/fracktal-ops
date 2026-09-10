@@ -487,6 +487,8 @@ async def calculate_price_endpoint(
         (resolved_material.get("slicerMaterialKey") if resolved_material else None)
         or (resolved_material["label"] if resolved_material else "PLA")
     )
+    if not resolved_material_key.startswith("fracktal_"):
+        resolved_material_key = f"fracktal_{resolved_material_key}"
     # qualityType was never sent alongside layerHeight — slicer-service's
     # main.py defaults it to "normal" (main.py:48), so every real quote
     # got its correct numeric layer height (0.3/0.2/0.12mm from the DB

@@ -401,22 +401,11 @@ export default function CustomerHomePage() {
           });
       }
 
-      // 3. Save to local IndexedDB cache and Upload to Supabase silently in the background
+      // 3. Save to local IndexedDB cache only — upload happens when the user
+      //    clicks Confirm & Calculate in InlinePartCard (single-slice architecture,
+      //    2026-09-10). Upload no longer fires on file drop to avoid the slicer-
+      //    service duplication race and the unnecessary default-config slicer hit.
       LocalFileCache.saveFile(fileWithStatus.id, fileWithStatus.file).catch(console.warn);
-      uploadFiles([fileWithStatus.file])
-        .then((uploadRes) => {
-          const persistentUrl = uploadRes.files?.[0]?.url;
-          if (persistentUrl) {
-            // Update both file.url and config.fileUrl to the persistent cloud URL
-            const store = useCustomerJobStore.getState();
-            store.updateFileInJob(fileWithStatus.id, { url: persistentUrl });
-            // Also patch config.fileUrl so folderPath uses the real URL on confirm
-            store.updateItemConfig(fileWithStatus.id, { fileUrl: persistentUrl } as any);
-          }
-        })
-        .catch((uploadErr) => {
-          console.warn('Background upload failed, blob URL will be used:', uploadErr);
-        });
 
       return analyzed;
     } catch (err) {
@@ -613,15 +602,10 @@ export default function CustomerHomePage() {
 
   const handleConfigChange = (itemId: string, config: any, options?: { skipRecalc?: boolean }) => {
     updateItemConfig(itemId, config);
-    // skipRecalc: the caller (InlinePartCard's orientation apply/revert
-    // flow) is about to trigger its own full, real recalculation directly
-    // (handleCalculate) and report the result back via onPriceCalculated —
-    // running this store-level recalc too would be a second, redundant
-    // real /pricing/calculate request whose result gets overwritten a
-    // moment later anyway. See InlinePartCardProps.onConfigChange's doc.
-    if (!options?.skipRecalc) {
-      calculateItemPricing(itemId);
-    }
+    // Auto-recalc on config change removed (single-slice architecture, 2026-09-10).
+    // Slicer-service is called ONLY when the user clicks Confirm & Calculate in the
+    // InlinePartCard dialog. calculateItemPricing() was the source of Call 3 in the
+    // duplicate-call audit (slicer_call_audit.md).
   };
 
   // ── Price calculated → auto-save project & upload file ──────
@@ -681,38 +665,11 @@ export default function CustomerHomePage() {
       };
     });
 
-    // 2. Upload file to Supabase storage in background
-    if (item.file.rawFile) {
-      try {
-        const res = await uploadFiles([item.file.rawFile]);
-        const fileUrl = res?.files?.[0]?.url ?? (res as any)?.[0]?.url ?? undefined;
-        if (fileUrl) {
-          updateItemConfig(itemId, { fileUrl } as any);
-
-          // Revoke the old blob URL to prevent memory leaks
-          if (item.file.url && item.file.url.startsWith('blob:')) {
-            URL.revokeObjectURL(item.file.url);
-          }
-
-          // Also update the main file URL so that subsequent renders immediately use the backend URL
-          useCustomerJobStore.setState((state) => {
-            if (!state.currentJob) return {};
-            return {
-              currentJob: {
-                ...state.currentJob,
-                items: state.currentJob.items.map((i) =>
-                  i.id === itemId
-                    ? { ...i, file: { ...i.file, url: fileUrl } }
-                    : i
-                ),
-              },
-            };
-          });
-        }
-      } catch (err) {
-        console.warn('Background upload failed:', err);
-      }
-    }
+    // Upload removed from here (single-slice architecture, 2026-09-10).
+    // The file is uploaded by InlinePartCard.handleCalculate() inside the
+    // Confirm & Calculate flow, before /pricing/calculate is called.
+    // Keeping this second upload here would cause a duplicate PUT /files/upload
+    // for every successful Calculate.
 
     // Pricing is managed in InlinePartCard local state (calcResult); no store update needed.
   };
@@ -1310,10 +1267,11 @@ export default function CustomerHomePage() {
         // real quoteLineId is already in place by the time the customer
         // tries to confirm — same calculation path a manual Recalculate
         // click would trigger, just proactive instead of reactive.
-        const staleItems = dedupedItems.filter((i) => i.pricing && !i.pricing.quoteLineId && i.file.slicer);
-        for (const item of staleItems) {
-          calculateItemPricing(item.id);
-        }
+        // Session-restore auto-recalc removed (single-slice architecture, 2026-09-10).
+        // Proactively re-pricing stale items on every page load was Call 4 in the
+        // duplicate-call audit. Users must explicitly click Confirm & Calculate to refresh.
+        // const staleItems = dedupedItems.filter((i) => i.pricing && !i.pricing.quoteLineId && i.file.slicer);
+        // for (const item of staleItems) { calculateItemPricing(item.id); }
       };
 
       // If active project status is already 'ordered', do not load it into quote builder — clear active session so user sees a fresh page!
