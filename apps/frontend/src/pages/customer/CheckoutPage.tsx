@@ -706,8 +706,14 @@ export default function CheckoutPage() {
       }
 
       // 4. Update local project status to 'ordered' immediately for instant UI feedback
-      if (currentProject?.id) {
-        updateProject(currentProject.id, { status: 'ordered' });
+      const projectToMark = currentProject || useProjectStore.getState().projects.find((p) =>
+        (checkoutProjectId && (p.id === checkoutProjectId || p.backendId === checkoutProjectId)) ||
+        (checkoutProjectName && p.name === checkoutProjectName) ||
+        (useProjectStore.getState().activeSessionProjectId && p.id === useProjectStore.getState().activeSessionProjectId) ||
+        (currentJob?.id && p.id === currentJob.id)
+      );
+      if (projectToMark?.id) {
+        useProjectStore.getState().markProjectOrdered(projectToMark.id);
       }
 
       // Clear active session project and current job state so returning to instant quote page starts fresh

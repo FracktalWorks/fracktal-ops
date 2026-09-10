@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
+import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/api';
@@ -65,6 +66,8 @@ export function CustomerLayout() {
     patchBackend,
     activeSessionProjectId,
   } = useProjectStore();
+
+  const projectOptions = useMemo(() => buildProjectDropdownOptions(projects), [projects]);
 
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
@@ -298,14 +301,16 @@ export function CustomerLayout() {
             {getQuoteExpanded && (
               <div className={cn('space-y-1', !collapsed && 'pl-4 border-l border-sidebar-border/30 ml-5 mt-1 mb-2')}>
                 {/* Empty State placeholder */}
-                {!collapsed && projects.length === 0 && (
+                {!collapsed && projectOptions.length === 0 && (
                   <div className="px-4 py-2 text-[11px] text-muted-foreground/60 italic">
                     No projects. Click + to start.
                   </div>
                 )}
 
                 {/* Projects tree */}
-                {projects.map((project) => {
+                {projectOptions.map((opt) => {
+                  const project = opt.project;
+                  const displayName = /^Project \d+$/i.test(project.name) ? opt.label : project.name;
                   const isProjectActive = activeSessionProjectId === project.id;
                   const isExpanded = expandedProjects[project.id] ?? false;
                   const folderColor =
@@ -329,7 +334,7 @@ export function CustomerLayout() {
                             : 'text-muted-foreground hover:bg-sidebar-accent/40 hover:text-foreground',
                           collapsed && 'justify-center px-2'
                         )}
-                        title={collapsed ? `${project.name} (${project.items.length} parts)` : undefined}
+                        title={collapsed ? `${displayName} (${project.items.length} parts)` : undefined}
                       >
                         {/* Left side: Chevron (only if not collapsed) */}
                         {!collapsed && (
@@ -383,7 +388,7 @@ export function CustomerLayout() {
                             ) : (
                               <>
                                 <span className="font-medium truncate leading-none py-1">
-                                  {project.name}
+                                  {displayName}
                                 </span>
 
                                 {/* Hover actions & Muted badge */}
@@ -421,7 +426,7 @@ export function CustomerLayout() {
                         {/* Tooltip when sidebar collapsed */}
                         {collapsed && (
                           <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-xs rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                            {project.name} ({project.items?.length || 0} parts)
+                            {displayName} ({project.items?.length || 0} parts)
                           </div>
                         )}
                       </div>

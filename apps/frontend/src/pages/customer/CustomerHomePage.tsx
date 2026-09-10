@@ -1,9 +1,10 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useAllReferenceData } from '@/hooks/useReferenceData';
 import { useProjectStore } from '@/store/projectStore';
+import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
 import {
@@ -101,12 +102,15 @@ export default function CustomerHomePage() {
     addProject,
     updateProject,
     removeProject,
+    markProjectOrdered,
     syncToBackend,
     activeSessionProjectId,
     setActiveSessionProject,
     fetchProjectFromBackend,
     patchBackend,
   } = useProjectStore();
+
+  const projectOptions = useMemo(() => buildProjectDropdownOptions(projects), [projects]);
 
   const activeProj = activeSessionProjectId ? projects.find((p) => p.id === activeSessionProjectId) : null;
   const projectStatus = activeProj?.status;
@@ -147,15 +151,19 @@ export default function CustomerHomePage() {
   // ── Set default target project ID when prompt opens ──────────
   useEffect(() => {
     if (isUploadPromptOpen) {
-      if (currentJob) {
-        setTargetProjectId(currentJob.id);
-      } else if (activeSessionProjectId) {
-        setTargetProjectId(activeSessionProjectId);
-      } else if (projects.length > 0) {
-        setTargetProjectId(projects[0].id);
+      if (projectOptions.length === 0) {
+        setSelectedPromptOption('new');
+        setTargetProjectId('');
+      } else {
+        const matchingOpt =
+          projectOptions.find((opt) => opt.id === targetProjectId) ||
+          projectOptions.find((opt) => opt.id === currentJob?.id) ||
+          projectOptions.find((opt) => opt.id === activeSessionProjectId) ||
+          projectOptions[0];
+        setTargetProjectId(matchingOpt ? matchingOpt.id : '');
       }
     }
-  }, [isUploadPromptOpen, activeSessionProjectId, projects, currentJob]);
+  }, [isUploadPromptOpen, projectOptions, activeSessionProjectId, currentJob?.id]);
 
   // ── Scroll to selected item if query param matches ───────────
   useEffect(() => {
@@ -519,7 +527,7 @@ export default function CustomerHomePage() {
 
     setIsRenamePromptOpen(false);
     
-    if (projects.length === 0) {
+    if (projectOptions.length === 0) {
       setPendingRenameFiles([]);
       setRenameValues({});
       processFiles(renamedFiles, { type: 'auto' });
@@ -857,6 +865,16 @@ export default function CustomerHomePage() {
       }
 
       const confirmedOrder = await res.json();
+
+      // Mark the ordered project status as 'ordered' immediately
+      const targetProj = useProjectStore.getState().projects.find((p) =>
+        (activeProjId && p.id === activeProjId) ||
+        (currentJob?.id && p.id === currentJob.id) ||
+        (projectName && p.name === projectName)
+      );
+      if (targetProj) {
+        markProjectOrdered(targetProj.id);
+      }
 
       toast({
         title: 'Project Order Confirmed',
@@ -1730,9 +1748,11 @@ export default function CustomerHomePage() {
             {/* Option 1: Existing Project */}
             <button
               type="button"
+              disabled={projectOptions.length === 0}
               onClick={() => setSelectedPromptOption('existing')}
               className={cn(
                 'flex flex-col text-left p-4 rounded-xl border transition-all duration-300 relative group overflow-hidden bg-secondary/60',
+                projectOptions.length === 0 && 'opacity-50 cursor-not-allowed',
                 selectedPromptOption === 'existing'
                   ? 'border-primary bg-primary/10 shadow-glow'
                   : 'border-border hover:border-primary/40 hover:bg-secondary'
@@ -1785,20 +1805,22 @@ export default function CustomerHomePage() {
                 Select Project
               </label>
               <select
+                aria-label="Select Project"
                 value={targetProjectId}
                 onChange={(e) => setTargetProjectId(e.target.value)}
                 className="w-full px-3.5 py-2.5 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent cursor-pointer font-medium"
               >
-                {currentJob && !projects.some((p) => p.id === currentJob.id) && (
-                  <option key={currentJob.id} value={currentJob.id}>
-                    {currentJob.name || 'Current Project'} ({currentJob.items?.length || 0} {currentJob.items?.length === 1 ? 'part' : 'parts'})
+                {projectOptions.length === 0 ? (
+                  <option value="" disabled>
+                    No available projects
                   </option>
+                ) : (
+                  projectOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.displayText}
+                    </option>
+                  ))
                 )}
-                {projects.map((proj) => (
-                  <option key={proj.id} value={proj.id}>
-                    {proj.name} ({proj.items?.length || 0} {proj.items?.length === 1 ? 'part' : 'parts'})
-                  </option>
-                ))}
               </select>
             </div>
           )}
