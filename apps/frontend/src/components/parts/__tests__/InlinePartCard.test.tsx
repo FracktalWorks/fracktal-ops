@@ -362,14 +362,9 @@ describe.skip('InlinePartCard — blob URL cleanup (Task 4)', () => {
     const createSpy = vi.spyOn(URL, 'createObjectURL');
     const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
 
-    const rawFile = new File(['fake data'], 'missing_url.stl', { type: 'model/stl' });
-    const propsWithRawFile = {
-      ...defaultProps,
-      item: {
-        ...defaultProps.item,
-        file: rawFile,
-      },
-    };const props = baseProps();
+    // No fileUrl/thumbnailUrl -> getCleanModelUrl() resolves to null ->
+    // the effectiveModelUrl effect falls back to URL.createObjectURL(rawFile).
+    const props = baseProps();
     const { unmount } = render(<InlinePartCard {...props} />);
 
     await waitFor(() => {
