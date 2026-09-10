@@ -152,6 +152,15 @@ export interface AnalyzeParams {
    * overhang thresholds server-side. Ignored per-field wherever an explicit
    * overhangThreshold/thinWallLimit is also given (explicit always wins). */
   materialKey?: string;
+  /** Score the pose-dependent checks (overhang/thin-wall/support-risk/
+   * warping/build-volume) as if the mesh were rotated by this much first —
+   * e.g. after the customer applies auto-orient's recommendation. Omit for
+   * the as-uploaded pose (issue #176 — previously there was no way to ask
+   * for anything else, so the score/markers stayed stuck on the original
+   * pose even after the viewer visually rotated). */
+  rotationXDeg?: number;
+  rotationYDeg?: number;
+  rotationZDeg?: number;
 }
 
 export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
@@ -171,6 +180,9 @@ export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
   if (params.bedX) formData.append('bedX', String(params.bedX));
   if (params.bedY) formData.append('bedY', String(params.bedY));
   if (params.bedZ) formData.append('bedZ', String(params.bedZ));
+  if (params.rotationXDeg) formData.append('rotationXDeg', String(params.rotationXDeg));
+  if (params.rotationYDeg) formData.append('rotationYDeg', String(params.rotationYDeg));
+  if (params.rotationZDeg) formData.append('rotationZDeg', String(params.rotationZDeg));
 
   const response = await dfmClient.post<DFMReport>('/analyze', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },

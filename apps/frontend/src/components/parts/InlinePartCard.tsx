@@ -456,7 +456,17 @@ export function InlinePartCard({
       // Real slicer key, not the display name — same fix as the slice call
       // below; apps/dfm's material_thresholds.py normalizes the same way
       // and expects "cf-nylon", not "Carbon Fiber".
-      const report = await analyzeDfm({ file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name });
+      // appliedOrientation (issue #176): previously this call always scored
+      // the as-uploaded pose even after the customer applied a rotation —
+      // the real slice re-ran (handleCalculate, below) but the DFM score/
+      // markers on this card kept describing the ORIGINAL pose. Passing it
+      // through here, and re-running this call whenever it changes (see
+      // the effect below), keeps what's on screen matching what was
+      // actually scored.
+      const report = await analyzeDfm({
+        file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
+        rotationXDeg: appliedOrientation?.[0], rotationYDeg: appliedOrientation?.[1], rotationZDeg: appliedOrientation?.[2],
+      });
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
         const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;
@@ -490,6 +500,24 @@ export function InlinePartCard({
       runFullDfmReport();
     }
   }, [rawFile, dfmV2Requested, dfmV2Loading, dfmV2Report, dfmV2Error]);
+
+  // Re-score the DFM report when orientation is applied/reverted (issue
+  // #176) — mirrors the material-change re-check effect further down.
+  // Only fires once an initial report already exists (dfmV2Requested),
+  // and skips firing on the very first orientation set — that first
+  // report fetch above already reads appliedOrientation directly, so
+  // re-running here too would just be a redundant duplicate of the same
+  // request racing it.
+  const prevAppliedOrientationRef = useRef(appliedOrientation);
+  useEffect(() => {
+    const changed = prevAppliedOrientationRef.current !== appliedOrientation
+      && JSON.stringify(prevAppliedOrientationRef.current) !== JSON.stringify(appliedOrientation);
+    prevAppliedOrientationRef.current = appliedOrientation;
+    if (changed && dfmV2Requested && !dfmV2Loading) {
+      runFullDfmReport();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedOrientation]);
 
   // ── Application selection local state ─────────────────────────
   const deriveStep = (): SelectionStep => {

@@ -26,6 +26,9 @@ playwright-report/
 .env
 .env.local
 .env.*.local
+# Vite production build vars (real Cloud Run URLs) -- set locally per
+# docs/CLOUDFLARE-PAGES-DEPLOY.md, not committed
+apps/frontend/.env.production
 
 # Test outputs
 test-results/
