@@ -1194,7 +1194,16 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
 
     update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
-    if order.status in ("placed", "confirmed"):
+    # "paid" included alongside "placed"/"confirmed" -- a card/UPI order's
+    # real lifecycle is pending_payment -> paid (set directly by the
+    # payment webhook, see place_order's initial_order_status), so it
+    # never passes through "placed"/"confirmed" at all. Without this, a
+    # paid order sent to production stayed stuck at status="paid" forever
+    # -- confirmed live via a real test during PR #163's review (issue
+    # #169), since OrderPage.tsx's own stepper already (correctly) treats
+    # "paid" as equivalent to "placed" for display, but the backend never
+    # advanced it past that point.
+    if order.status in ("placed", "confirmed", "paid"):
         update_data["status"] = "in_production"
     updated = await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, update_data))
     if not updated:
