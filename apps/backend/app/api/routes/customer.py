@@ -81,6 +81,7 @@ class ConfirmOrderRequest(BaseModel):
     projectName: Optional[str] = None
     projectId: Optional[str] = None
     items: List[ConfirmOrderItemPayload]
+    createNewOrder: bool = False
 
 
 class CheckoutRequest(BaseModel):
@@ -174,6 +175,7 @@ async def confirm_order(
             dfm_override_reason=(
                 next((item.overrideReason for item in body.items if item.ignoreDfm and item.overrideReason), None)
             ),
+            reuse_confirmed_order_for_project=not body.createNewOrder,
         )
         order_updated = result["order"]
 
@@ -660,9 +662,16 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         ownership_conditions: typing.List[typing.Any] = []
         if caller_id:
             ownership_conditions.append({"project": {"is": {"userId": str(caller_id)}}})
+            ownership_conditions.append({"order": {"is": {"userId": str(caller_id)}}})
         if caller_email:
             ownership_conditions.append({
                 "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}
+            })
+            ownership_conditions.append({
+                "order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}}
+            })
+            ownership_conditions.append({
+                "project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}}
             })
         if not ownership_conditions:
             return {"quotes": []}
@@ -674,9 +683,46 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         items = await db.quotelineitem.find_many(
             where=where,
             order={"createdAt": "desc"},
-            include={"customer": True, "order": True, "project": True, "material": True, "process": True},
+            include={
+                "customer": True,
+                "order": {"include": {"items": True}},
+                "project": True,
+                "material": True,
+                "process": True,
+            },
         )
-        return {"quotes": [_serialize_line_item(item, for_customer=True) for item in items]}
+        # Batch resolve uploaded file names
+        filenames = [it.folderPath.split('/')[-1] for it in items if it.folderPath]
+        uf_map = {}
+        if filenames:
+            ufs = await db.uploadedfile.find_many()
+            uf_map = {uf.fileUrl.split('/')[-1]: uf.originalName for uf in ufs if uf.fileUrl}
+
+        quotes_out = []
+        for item in items:
+            d = _serialize_line_item(item, for_customer=True)
+            if item.folderPath:
+                fn = item.folderPath.split('/')[-1]
+                if fn in uf_map:
+                    d["fileName"] = uf_map[fn]
+            if getattr(item, "order", None) and getattr(item.order, "items", None):
+                matched = next((it for it in item.order.items if getattr(it, "quoteLineId", None) == item.id), None)
+                if not matched and item.order.items:
+                    matched = item.order.items[0]
+                if matched:
+                    if not d.get("fileName") and matched.fileName:
+                        d["fileName"] = matched.fileName
+                    if matched.infillLabel:
+                        d["infillLabel"] = matched.infillLabel
+                    if matched.precisionLabel:
+                        d["precisionLabel"] = matched.precisionLabel
+                    if not d.get("process") and matched.processName:
+                        d["process"] = {"name": matched.processName}
+            if not d.get("process"):
+                d["process"] = {"name": "FDM"}
+            quotes_out.append(d)
+
+        return {"quotes": quotes_out}
     except Exception as e:
         logger.error(f"Failed to fetch customer quotes: {e}")
         raise HTTPException(
@@ -1147,7 +1193,19 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     except Exception as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
 
-    updated = await db.order.update(where={"id": order_id}, data={"sentToProductionAt": datetime.utcnow()})
+    update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
+    # "paid" included alongside "placed"/"confirmed" -- a card/UPI order's
+    # real lifecycle is pending_payment -> paid (set directly by the
+    # payment webhook, see place_order's initial_order_status), so it
+    # never passes through "placed"/"confirmed" at all. Without this, a
+    # paid order sent to production stayed stuck at status="paid" forever
+    # -- confirmed live via a real test during PR #163's review (issue
+    # #169), since OrderPage.tsx's own stepper already (correctly) treats
+    # "paid" as equivalent to "placed" for display, but the backend never
+    # advanced it past that point.
+    if order.status in ("placed", "confirmed", "paid"):
+        update_data["status"] = "in_production"
+    updated = await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, update_data))
     if not updated:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
 

@@ -55,4 +55,19 @@ describe('checkoutFormStore', () => {
     const state = useCheckoutFormStore.getState();
     expect(state).not.toHaveProperty('password');
   });
+
+  it('populateFromUser fills customer info from user object', () => {
+    useCheckoutFormStore.getState().populateFromUser({
+      name: 'Alice Smith',
+      email: 'alice@example.com',
+      phone: '9876543210',
+      company: 'Acme Corp',
+    });
+
+    const state = useCheckoutFormStore.getState();
+    expect(state.customer.fullName).toBe('Alice Smith');
+    expect(state.customer.email).toBe('alice@example.com');
+    expect(state.customer.phone).toBe('9876543210');
+    expect(state.customer.company).toBe('Acme Corp');
+  });
 });

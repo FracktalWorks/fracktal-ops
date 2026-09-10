@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight } from 'lucide-react';
+import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight, FileText } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { getAuthHeaders } from '@/lib/api';
@@ -13,6 +13,11 @@ const statusConfig: Record<string, { label: string; icon: any; color: string }> 
     label: 'Placed',
     icon: CheckCircle,
     color: 'bg-green-100 text-green-800',
+  },
+  confirmed: {
+    label: 'Confirmed',
+    icon: FileText,
+    color: 'bg-blue-100 text-blue-800',
   },
   in_production: {
     label: 'In Production',
@@ -83,9 +88,9 @@ export default function OrdersListPage() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
 
-      // Filter out 'confirmed' and 'draft' orders (basically draft quotes)
+      // Filter out draft / unplaced cart orders
       const validOrders = (data.orders || []).filter((o: any) => {
-        return o.status !== 'confirmed' && o.status !== 'draft';
+        return o.status !== 'draft';
       });
       
       setOrders(validOrders);

@@ -133,6 +133,72 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
         returned_ids = [q["id"] for q in body["quotes"]]
         self.assertEqual(returned_ids, [self.sent_quote.id, self.project_quote.id])
 
+    async def test_order_linked_quote_visibility_and_status_sync(self):
+        # 1. Create an order in 'placed' status for the user
+        order_id = str(uuid.uuid4())
+        order = await db.order.create(data={
+            "id": order_id,
+            "orderNumber": f"FW-TEST-{int(datetime.utcnow().timestamp()*1000)}",
+            "userId": self.user.id,
+            "customerId": self.customer.id,
+            "status": "placed",
+            "deliveryMethod": "standard",
+            "deliveryCost": 50.0,
+            "estimatedDays": 5,
+            "paymentMethod": "card",
+            "subtotal": 100.0,
+            "taxAmount": 18.0,
+            "totalAmount": 168.0,
+        })
+
+        # 2. Create a quote line linked to that order with updated price 350.0
+        quote_id = str(uuid.uuid4())
+        quote = await db.quotelineitem.create(data={
+            "id": quote_id,
+            "orderId": order_id,
+            "status": "sent",
+            "quantity": 1,
+            "calculatedPrice": 350.0,
+            "taxAmount": 63.0,
+            "shippingPrice": 50.0,
+        })
+
+        try:
+            # 3. Verify quote is visible in GET /api/customers/quotes with the new price
+            headers = {"Authorization": f"Bearer {self.token}"}
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                resp = await ac.get("/api/customers/quotes", headers=headers)
+            self.assertEqual(resp.status_code, 200, msg=resp.text)
+            body = resp.json()
+            order_quotes = [q for q in body["quotes"] if q["id"] == quote_id]
+            self.assertEqual(len(order_quotes), 1, "Order-linked quote must appear in customer quotes list")
+            self.assertEqual(order_quotes[0]["calculatedPrice"], 350.0)
+
+            # 4. Accept the quote
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                accept_resp = await ac.patch(
+                    f"/api/quotes/{quote_id}/status",
+                    headers=headers,
+                    json={"status": "accepted"},
+                )
+            self.assertEqual(accept_resp.status_code, 200, msg=accept_resp.text)
+
+            # 5. Order should advance from 'placed' to 'confirmed', and totals should sync
+            updated_order = await db.order.find_unique(where={"id": order_id})
+            self.assertIsNotNone(updated_order)
+            self.assertEqual(updated_order.status, "confirmed")
+            self.assertEqual(updated_order.subtotal, 350.0)
+            self.assertEqual(updated_order.totalAmount, round(350.0 + 350.0 * 0.18 + 50.0, 2))
+        finally:
+            try:
+                await db.quotelineitem.delete(where={"id": quote_id})
+            except Exception:
+                pass
+            try:
+                await db.order.delete(where={"id": order_id})
+            except Exception:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()
