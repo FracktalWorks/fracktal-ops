@@ -30,7 +30,6 @@ import {
   User,
   LogOut,
   LogIn,
-  HelpCircle,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -216,9 +215,7 @@ export function CustomerLayout() {
 
   const { isAuthenticated, user, logout } = useCustomerAuthStore();
 
-  const supportCount = projects.filter(
-    (p) => p.status === 'needs_help' || p.status === 'in_review' || p.items?.some((i) => i.helpRequested)
-  ).length;
+
 
   const renderSidebarContent = () => (
     <>
@@ -506,49 +503,7 @@ export function CustomerLayout() {
             </NavLink>
           </div>
 
-          {/* Support Requests NavLink */}
-          <div className="pt-2">
-            <NavLink
-              to="/support"
-              className={({ isActive }) =>
-                cn(
-                  'nav-item group relative flex items-center justify-between',
-                  isActive && 'nav-item-active',
-                  collapsed && 'justify-center px-2'
-                )
-              }
-            >
-              <div className="flex items-center">
-                <div className="relative">
-                  <HelpCircle className="h-5 w-5 shrink-0" />
-                  {supportCount > 0 && (
-                    <span className="absolute -top-1 -right-1 flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
-                    </span>
-                  )}
-                </div>
-                {!collapsed && (
-                  <span className="transition-all duration-300 whitespace-nowrap ml-3">
-                    Support Requests
-                  </span>
-                )}
-              </div>
-
-              {!collapsed && supportCount > 0 && (
-                <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 mr-2">
-                  {supportCount}
-                </span>
-              )}
-
-              {/* Tooltip for collapsed state */}
-              {collapsed && (
-                <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  Support Requests ({supportCount})
-                </div>
-              )}
-            </NavLink>
-          </div>
+          {/* Support Requests NavLink removed per user request */}
 
           {/* 2. My Quotes NavLink */}
           <div className="pt-3">
