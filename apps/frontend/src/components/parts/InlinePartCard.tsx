@@ -31,7 +31,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
-import { uploadFiles, calculatePrice, extractErrorMessage } from '@/lib/api';
+import { uploadFiles, calculatePrice, extractErrorMessage, rotateAndSaveFile } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
 import { useCustomerAuthStore } from '@/store/authStore';
@@ -180,6 +180,13 @@ export interface InlinePartCardProps {
   onRetry?: () => void;
   isSelectedForBulk?: boolean;
   onSelectForBulk?: (selected: boolean) => void;
+  /**
+   * Fires when the "Optimise Model" bake succeeds with the new uploadedFileId.
+   * The parent (job store / CustomerHomePage) must swap its uploadedFileId for
+   * the returned one so subsequent pricing calls slice the pre-rotated mesh.
+   * If omitted the bake still runs but the parent won't track the new ID.
+   */
+  onFileIdChange?: (newUploadedFileId: string, originalFileId: string) => void;
 }
 
 // ── Which selection step we're on ──────────────────────────────────
@@ -236,6 +243,7 @@ export function InlinePartCard({
   onRetry,
   isSelectedForBulk,
   onSelectForBulk,
+  onFileIdChange,
 }: InlinePartCardProps) {
   const [isHovered, setIsHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -252,6 +260,10 @@ export function InlinePartCard({
   const [calcError, setCalcError] = useState<string | null>(null);
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
+  // "Optimise Model" bake state — separate from isCalculating so the bake
+  // spinner doesn't conflict with the price-calculate spinner.
+  const [isBakingRotation, setIsBakingRotation] = useState(false);
+  const [bakeError, setBakeError] = useState<string | null>(null);
   // Confirm dialog — shown before the actual slicer call so the customer
   // can review and lock the config. Only the Confirm button fires handleCalculate.
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
@@ -440,6 +452,57 @@ export function InlinePartCard({
     // above; the same copy-paste duplicate existed here too.
     onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined }, { skipRecalc: true });
     setCalcResult(null); // Mark price for re-calculation/re-slicing
+  };
+
+  // ── "Optimise Model" handler ──────────────────────────────────────────────
+  // Bakes the DFM auto-orient rotation into the STL mesh server-side.
+  // On success: swaps uploadedFileId via onFileIdChange, resets rotation
+  // degrees to 0 (already baked), and marks price for re-calculation.
+  // No extra DFM or slicer calls are made here — the user will trigger
+  // Confirm → single slicer call when they're ready.
+  const handleOptimiseModel = async () => {
+    if (!recommendedOrientation || isBakingRotation) return;
+    const [rx, ry, rz] = recommendedOrientation;
+
+    // The backend needs the stored file's path/key, not the local job item UUID.
+    // fileUrl (Supabase-persisted) is the source of truth once the file has been
+    // uploaded; thumbnailUrl is the fallback (same URL, different prop).
+    // Strip any query params (e.g. Supabase signed-URL tokens) so the backend
+    // receives a clean storage path it can resolve via StorageService.
+    const rawUrl = fileUrl || thumbnailUrl || '';
+    if (!rawUrl || rawUrl.startsWith('blob:')) {
+      setBakeError('File must be uploaded to storage before it can be optimised. Click Calculate first.');
+      return;
+    }
+    // The backend's rotate endpoint looks up the UploadedFile by its UUID
+    // `id` field, not by URL — pass the job item `id` which IS the
+    // UploadedFile DB record id in the current store shape.
+    const fileId = id;
+    setBakeError(null);
+    setIsBakingRotation(true);
+    try {
+      const result = await rotateAndSaveFile({
+        uploadedFileId: fileId,
+        rotationXDeg: rx,
+        rotationYDeg: ry,
+        rotationZDeg: rz,
+      });
+      // Swap file ID in the parent store so future pricing calls use the
+      // pre-rotated mesh.
+      onFileIdChange?.(result.uploadedFileId, fileId);
+      // Reset rotation to 0 — the baked mesh is already oriented correctly.
+      setAppliedOrientation([0, 0, 0]);
+      onConfigChange(
+        { rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined },
+        { skipRecalc: true }
+      );
+      // Mark price as stale so the user recalculates with the new file.
+      setCalcResult(null);
+    } catch (err: any) {
+      setBakeError(extractErrorMessage(err, 'Optimise Model failed — try again.'));
+    } finally {
+      setIsBakingRotation(false);
+    }
   };
 
   const runFullDfmReport = async () => {
@@ -1313,6 +1376,34 @@ export function InlinePartCard({
                                       )}
                                     </div>
                                   )}
+                                    {/* ── Optimise Model button ── */}
+                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient &&
+                                      dfmV2Report.auto_orient.improvement_percent > 0 &&
+                                      recommendedOrientation && (
+                                        <div className="mt-3">
+                                          {bakeError && (
+                                            <p className="text-[10px] text-red-400 mb-1.5">{bakeError}</p>
+                                          )}
+                                          <button
+                                            id={`optimise-model-${id}`}
+                                            onClick={handleOptimiseModel}
+                                            disabled={isBakingRotation}
+                                            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 hover:border-emerald-500/50 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+                                          >
+                                            {isBakingRotation ? (
+                                              <>
+                                                <Loader2 className="h-3 w-3 animate-spin" />
+                                                Baking rotation…
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Sparkles className="h-3 w-3" />
+                                                Optimise Model
+                                              </>
+                                            )}
+                                          </button>
+                                        </div>
+                                      )}
                                 </div>
                               );
                             })}

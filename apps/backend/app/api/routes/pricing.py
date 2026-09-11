@@ -7,7 +7,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.api.core.supabase import supabase
-from app.services.pricing_engine import calculate_price
+from app.services.pricing_engine import calculate_price, compute_startup_cost
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
@@ -425,6 +425,24 @@ async def calculate_price_endpoint(
                     "layerHeightMm": ps_match.layerHeightMm,
                 }
 
+    # ── Phase A: Validation-time startup cost ──────────────────────────
+    # Runs before the slicer call because it depends only on already-resolved
+    # configuration — no geometry or slicer output needed.
+    # Formula: (startup_cost_base × precision_mul) / quantity
+    # Result is injected into the pricing payload so calculate_price() reuses
+    # it (Phase B) instead of recomputing the same value a second time.
+    phase_a_payload: dict = {
+        "config":           request.config.model_dump(),
+        "resolvedMaterial":  resolved_material,
+        "resolvedPrecision": resolved_precision,
+        "resolvedConfig":    await engine_config.get_config(),
+    }
+    startup_phase_a = compute_startup_cost(phase_a_payload)
+    logger.debug(
+        f"Phase A startup_cost={startup_phase_a['startup_cost']:.2f} ₹ "
+        f"(precision_mul={startup_phase_a['precision_mul']}, qty={startup_phase_a['quantity']})"
+    )
+
     # 2. Resolve custom DFM thresholds — computed before the two network
     # calls below since it depends only on already-resolved process/material
     # context (not on the slicer's response), so both calls can start with
@@ -669,6 +687,11 @@ async def calculate_price_endpoint(
     # DB-configured engine settings + process params (cached; falls back to
     # the engine's code defaults if config is empty/unavailable).
     payload["resolvedConfig"] = await engine_config.get_config()
+
+    # ── Phase A result injected here so calculate_price() reuses it ────────
+    # Phase B (surface_area_cost + dfm_surcharge_total) is computed inside
+    # calculate_price() after geometry is available from the slicer output.
+    payload["phaseA"] = startup_phase_a
 
     # DFM Rules integration
     dfm_charges = []

@@ -165,6 +165,49 @@ export const uploadFiles = async (
   return response.data;
 };
 
+// ── Files: Rotation Bake ───────────────────────────────────────────────────
+
+export interface RotateAndSaveParams {
+  /** ID of the original UploadedFile (must be a .stl) */
+  uploadedFileId: string;
+  /** Rotation degrees — from DFM auto_orient.best_orientation */
+  rotationXDeg: number;
+  rotationYDeg: number;
+  rotationZDeg: number;
+}
+
+export interface RotateAndSaveResult {
+  /** New UploadedFile ID — use this for all subsequent /pricing/calculate calls */
+  uploadedFileId: string;
+  /** Original file ID (unchanged in storage) */
+  originalFileId: string;
+  /** Display filename, e.g. "bracket_opt.stl" */
+  storedFilename: string;
+  /** Actual rotation applied [rx, ry, rz] */
+  appliedRotation: [number, number, number];
+}
+
+/**
+ * POST /api/files/rotate-and-save
+ *
+ * Physically bakes the DFM auto-orient rotation into the STL mesh server-side
+ * (Rz·Ry·Rx, same convention as slicer-service) and saves the result as a new
+ * UploadedFile named "{stem}_opt.stl". Returns the new uploadedFileId.
+ *
+ * After calling this, pass the returned uploadedFileId to /pricing/calculate
+ * with rotationXDeg=0/rotationYDeg=0/rotationZDeg=0 — the rotation is already
+ * baked in. No additional slicer calls are needed from this function itself.
+ */
+export const rotateAndSaveFile = async (
+  params: RotateAndSaveParams
+): Promise<RotateAndSaveResult> => {
+  const response = await apiClient.post<RotateAndSaveResult>(
+    '/files/rotate-and-save',
+    params
+  );
+  return response.data;
+};
+
 // ── Slicer Service ─────────────────────────────────────────────────────────
 
 export interface AnalyzeParams {

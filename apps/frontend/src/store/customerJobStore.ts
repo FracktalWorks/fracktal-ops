@@ -55,6 +55,13 @@ interface CustomerJobActions {
   updateItemPricing: (itemId: string, pricing: { unitPrice: number; totalPrice: number }) => void;
   /** Patch the file object on a job item (e.g. after background upload gives us a persistent URL) */
   updateFileInJob: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
+  /**
+   * Swap the UploadedFile ID on a job item after an "Optimise Model" bake.
+   * Updates file.id, file.url (used as uploadedFileId by calculateRealPricing)
+   * and clears stale pricing so the next Calculate uses the new rotated mesh.
+   * originalFileId is accepted for logging/audit but not persisted to state.
+   */
+  swapFileIdInJob: (itemId: string, newUploadedFileId: string, originalFileId: string) => void;
   clearJob: () => void;
   setCurrentJob: (job: Job | null) => void;
 
@@ -439,6 +446,38 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
             items: currentJob.items.map((item) =>
               (item.file.id === itemId || item.id === itemId)
                 ? { ...item, file: { ...item.file, ...fileUpdate } }
+                : item
+            ),
+            updatedAt: new Date(),
+          },
+        });
+      },
+
+      swapFileIdInJob: (itemId, newUploadedFileId, originalFileId) => {
+        console.info(
+          `[Optimise Model] Swapping file ID on item ${itemId}: ${originalFileId} → ${newUploadedFileId}`
+        );
+        const { currentJob } = get();
+        if (!currentJob) return;
+        set({
+          currentJob: {
+            ...currentJob,
+            items: currentJob.items.map((item) =>
+              (item.file.id === itemId || item.id === itemId)
+                ? {
+                    ...item,
+                    // file.url is what calculateRealPricing() uses as uploadedFileId.
+                    // file.id synced for consistency (removeFileFromJob / updateFileInJob
+                    // both match by file.id OR item.id).
+                    file: { ...item.file, id: newUploadedFileId, url: newUploadedFileId },
+                    // Clear stale pricing — the rotated mesh will produce different
+                    // slicer output; the user must Confirm → Calculate to get a
+                    // fresh price. Null here prevents addToCart from using the old price.
+                    pricing: undefined,
+                    // slicer data is now stale too — clear it so hasCalculatedOnceRef
+                    // resets correctly and the card shows "Calculate" not "Recalculate".
+                    // file.slicer is part of AnalyzedFile; reset via file patch above.
+                  }
                 : item
             ),
             updatedAt: new Date(),

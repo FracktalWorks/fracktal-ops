@@ -87,6 +87,7 @@ export default function CustomerHomePage() {
     addToCart,
     updateItemPricing,
     updateFileInJob,
+    swapFileIdInJob,
   } = useCustomerJobStore();
 
   const jobItems = currentJob?.items || [];
@@ -1682,6 +1683,7 @@ export default function CustomerHomePage() {
                         onRetry={() => handleRetryAnalysis(item.id)}
                         isSelectedForBulk={selectedForBulk.has(item.id)}
                         onSelectForBulk={(selected) => handleToggleBulkSelect(item.id, selected)}
+                        onFileIdChange={(newId, originalId) => swapFileIdInJob(item.id, newId, originalId)}
                       />
                     </div>
                   );

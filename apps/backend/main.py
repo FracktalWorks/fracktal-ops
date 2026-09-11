@@ -57,6 +57,7 @@ from app.api.routes import app_settings
 from app.api.routes import dfm
 from app.api.routes import slicer
 from app.api.routes import payments
+from app.api.routes import rotate
 
 logger = logging.getLogger("uvicorn")
 install_request_id_logging()
@@ -94,6 +95,7 @@ app.add_middleware(
 app.add_middleware(RequestIDMiddleware)
 
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
+app.include_router(rotate.router,     prefix="/api/files",             tags=["files"])
 app.include_router(materials.router,  prefix="/api/admin/materials",   tags=["materials"])
 app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["processes"])
 app.include_router(machines.router,   prefix="/api/admin/machines",    tags=["machines"])
