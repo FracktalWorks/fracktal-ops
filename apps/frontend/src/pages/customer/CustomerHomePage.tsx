@@ -930,13 +930,8 @@ export default function CustomerHomePage() {
       const score = i.file.dfm?.printability_score;
       const isDfmBlocked = score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
       const isDfmVerdictBlocked = i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult';
-      const isItemHelp =
-        Boolean((i.config as any)?.helpRequested) ||
-        helpRequestedItemIds.has(i.id) ||
-        helpRequestedItemIds.has(i.file.id) ||
-        Boolean(activeProj?.items?.find((pi) => (pi.id === i.id || pi.fileId === i.file.id || pi.fileName === i.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested));
 
-      return isItemHelp || isDfmBlocked || isDfmVerdictBlocked;
+      return isDfmBlocked || isDfmVerdictBlocked;
     });
 
     const readyItems = currentJob.items.filter((i) => !helpItems.some((h) => h.id === i.id));
@@ -1081,7 +1076,7 @@ export default function CustomerHomePage() {
         });
 
         projectId = addProject({
-          status: 'needs_help',
+          status: 'configuring',
           items: projectItems,
           totalPrice: projectTotalPrice,
           customerEmail: authedUser?.email || undefined,
@@ -1101,14 +1096,12 @@ export default function CustomerHomePage() {
           return pi;
         });
         updateProject(projectId, {
-          status: 'needs_help',
           items: updatedItems,
           ...(!proj?.customerEmail && authedUser?.email ? { customerEmail: authedUser.email } : {}),
           ...(description ? { notes: description } : {}),
         });
         if (proj?.backendId) {
           await patchBackend(projectId, {
-            status: 'needs_help',
             items: updatedItems,
             ...(description ? { notes: description } : {}),
           });
