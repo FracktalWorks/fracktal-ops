@@ -27,11 +27,15 @@ Object.defineProperty(window, "matchMedia", {
 if (typeof window.URL.createObjectURL === "undefined") {
   Object.defineProperty(window.URL, "createObjectURL", {
     value: vi.fn(() => "blob:fake-url"),
+    configurable: true,
+    writable: true,
   });
 }
 if (typeof window.URL.revokeObjectURL === "undefined") {
   Object.defineProperty(window.URL, "revokeObjectURL", {
     value: vi.fn(),
+    configurable: true,
+    writable: true,
   });
 }
 
