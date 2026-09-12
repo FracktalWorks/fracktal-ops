@@ -283,6 +283,7 @@ export interface CalculateRequest {
     manifold: boolean;
     support_burn: number;
     oversize: boolean;
+    score?: number;
   };
 }
 
