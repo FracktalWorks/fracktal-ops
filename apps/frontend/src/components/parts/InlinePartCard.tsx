@@ -1001,7 +1001,8 @@ export function InlinePartCard({
           thin_wall: dfmV2Report.wall_thickness?.thin_wall_percentage ?? 0,
           manifold: dfmV2Report.mesh_integrity?.is_manifold ?? true,
           support_burn: 0,
-          oversize: false,
+          oversize: dfmV2Report.build_volume ? !dfmV2Report.build_volume.fits : false,
+          trapped_volume: dfmV2Report.cavity?.total_trapped_volume_mm3 ?? 0,
           score: dfmV2Report.score,
         } : (localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
