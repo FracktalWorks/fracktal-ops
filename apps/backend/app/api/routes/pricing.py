@@ -82,6 +82,7 @@ class DfmMeasurements(BaseModel):
     oversize: bool = False
     trapped_volume: float = 0.0
     powder_escape: float = 9999.0
+    score: Optional[float] = None
     # "clearance" field removed 2026-08-20 — no caller (frontend or
     # otherwise) ever populated it with a real measurement; it was always
     # the hardcoded 999.0 default that could never violate any threshold.
@@ -610,7 +611,10 @@ async def calculate_price_endpoint(
 
     slicer_result, (dfm_result, dfm_error) = await asyncio.gather(_run_slicer(), _run_dfm())
 
-    dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
+    if request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
+        dfm_score = request.dfmMeasurements.score
+    else:
+        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
 
     # Server-Side DFM Gate — reads EngineSetting.DFM_MIN_SCORE via the same
     # db_config already resolved above, matching the pattern
@@ -719,17 +723,6 @@ async def calculate_price_endpoint(
         trapped_volume_val = 0.0
         powder_escape_val = 999.0
 
-        if request.dfmMeasurements:
-            manifold_val = request.dfmMeasurements.manifold
-            overhang_val = request.dfmMeasurements.overhang
-            thin_wall_val = request.dfmMeasurements.thin_wall
-            support_burn_val = request.dfmMeasurements.support_burn
-            oversize_val = request.dfmMeasurements.oversize
-            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
-                trapped_volume_val = request.dfmMeasurements.trapped_volume
-            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
-                powder_escape_val = request.dfmMeasurements.powder_escape
-
         if dfm_result:
             if "manifold" in dfm_result:
                 manifold_val = dfm_result["manifold"].get("is_manifold", True)
@@ -744,6 +737,17 @@ async def calculate_price_endpoint(
                     powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
             if "build_volume" in dfm_result and dfm_result["build_volume"]:
                 oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
+
+        if request.dfmMeasurements:
+            manifold_val = request.dfmMeasurements.manifold
+            overhang_val = request.dfmMeasurements.overhang
+            thin_wall_val = request.dfmMeasurements.thin_wall
+            support_burn_val = request.dfmMeasurements.support_burn
+            oversize_val = request.dfmMeasurements.oversize
+            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
+                trapped_volume_val = request.dfmMeasurements.trapped_volume
+            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
+                powder_escape_val = request.dfmMeasurements.powder_escape
 
         measurements_dict = {
             "overhang": overhang_val,

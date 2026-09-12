@@ -996,13 +996,20 @@ export function InlinePartCard({
           // regardless of what was actually picked (issue #132).
           color,
         },
-        dfmMeasurements: localDfm ? {
+        dfmMeasurements: dfmV2Report ? {
+          overhang: dfmV2Report.overhang?.overhang_percentage ?? 0,
+          thin_wall: dfmV2Report.wall_thickness?.thin_wall_percentage ?? 0,
+          manifold: dfmV2Report.mesh_integrity?.is_manifold ?? true,
+          support_burn: 0,
+          oversize: false,
+          score: dfmV2Report.score,
+        } : (localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
           thin_wall: localDfm.thin_wall?.thin_wall_percentage ?? 0,
           manifold: localDfm.manifold?.is_manifold ?? true,
           support_burn: 0,
           oversize: false,
-        } : undefined,
+        } : undefined),
       });
 
       const slicerStats = pricing.slicer ?? {};
