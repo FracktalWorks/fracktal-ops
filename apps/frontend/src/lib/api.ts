@@ -284,6 +284,7 @@ export interface CalculateRequest {
     support_burn: number;
     oversize: boolean;
     score?: number;
+    trapped_volume?: number;
   };
 }
 
