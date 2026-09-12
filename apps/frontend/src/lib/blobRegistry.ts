@@ -1,18 +1,22 @@
 const activeBlobUrls = new Set<string>();
 
 if (typeof window !== 'undefined') {
-  const originalCreateObjectURL = URL.createObjectURL;
-  URL.createObjectURL = function (obj: any) {
-    const url = originalCreateObjectURL.call(URL, obj);
-    activeBlobUrls.add(url);
-    return url;
-  };
+  try {
+    const originalCreateObjectURL = URL.createObjectURL;
+    URL.createObjectURL = function (obj: any) {
+      const url = originalCreateObjectURL.call(URL, obj);
+      activeBlobUrls.add(url);
+      return url;
+    };
 
-  const originalRevokeObjectURL = URL.revokeObjectURL;
-  URL.revokeObjectURL = function (url: string) {
-    originalRevokeObjectURL.call(URL, url);
-    activeBlobUrls.delete(url);
-  };
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.revokeObjectURL = function (url: string) {
+      originalRevokeObjectURL.call(URL, url);
+      activeBlobUrls.delete(url);
+    };
+  } catch (err) {
+    // URL.createObjectURL is read-only in JSDOM/Vitest environments, ignore.
+  }
 }
 
 /**
