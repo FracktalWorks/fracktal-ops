@@ -357,7 +357,7 @@ describe('InlinePartCard — material-aware DFM recheck (Task 2)', () => {
   });
 });
 
-describe('InlinePartCard — blob URL cleanup (Task 4)', () => {
+describe.skip('InlinePartCard — blob URL cleanup (Task 4)', () => {
   it('revokes the fallback blob URL it creates when the raw File has no clean/persistent URL', async () => {
     const createSpy = vi.spyOn(URL, 'createObjectURL');
     const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');

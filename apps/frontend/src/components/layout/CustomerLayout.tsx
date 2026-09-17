@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
+import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/api';
@@ -29,7 +30,6 @@ import {
   User,
   LogOut,
   LogIn,
-  HelpCircle,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -66,6 +66,8 @@ export function CustomerLayout() {
     patchBackend,
     activeSessionProjectId,
   } = useProjectStore();
+
+  const projectOptions = useMemo(() => buildProjectDropdownOptions(projects), [projects]);
 
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
@@ -213,9 +215,7 @@ export function CustomerLayout() {
 
   const { isAuthenticated, user, logout } = useCustomerAuthStore();
 
-  const supportCount = projects.filter(
-    (p) => p.status === 'needs_help' || p.status === 'in_review' || p.items?.some((i) => i.helpRequested)
-  ).length;
+
 
   const renderSidebarContent = () => (
     <>
@@ -303,14 +303,16 @@ export function CustomerLayout() {
             {getQuoteExpanded && (
               <div className={cn('space-y-1', !collapsed && 'pl-4 border-l border-sidebar-border/30 ml-5 mt-1 mb-2')}>
                 {/* Empty State placeholder */}
-                {!collapsed && projects.length === 0 && (
+                {!collapsed && projectOptions.length === 0 && (
                   <div className="px-4 py-2 text-[11px] text-muted-foreground/60 italic">
                     No projects. Click + to start.
                   </div>
                 )}
 
                 {/* Projects tree */}
-                {projects.map((project) => {
+                {projectOptions.map((opt) => {
+                  const project = opt.project;
+                  const displayName = /^Project \d+$/i.test(project.name) ? opt.label : project.name;
                   const isProjectActive = activeSessionProjectId === project.id;
                   const isExpanded = expandedProjects[project.id] ?? false;
                   const folderColor =
@@ -334,7 +336,7 @@ export function CustomerLayout() {
                             : 'text-muted-foreground hover:bg-sidebar-accent/40 hover:text-foreground',
                           collapsed && 'justify-center px-2'
                         )}
-                        title={collapsed ? `${project.name} (${project.items.length} parts)` : undefined}
+                        title={collapsed ? `${displayName} (${project.items.length} parts)` : undefined}
                       >
                         {/* Left side: Chevron (only if not collapsed) */}
                         {!collapsed && (
@@ -370,17 +372,17 @@ export function CustomerLayout() {
                                     if (e.key === 'Enter') handleSaveProjectName(project.id);
                                     if (e.key === 'Escape') setEditingProjectId(null);
                                   }}
-                                  className="flex-1 bg-input border border-primary/50 rounded px-1.5 py-0.5 text-xs text-foreground focus:outline-none"
+                                  className="flex-1 min-w-0 bg-input border border-primary/50 rounded px-1.5 py-0.5 text-xs text-foreground focus:outline-none"
                                 />
                                 <button
                                   onClick={() => handleSaveProjectName(project.id)}
-                                  className="text-emerald-400 hover:text-emerald-300 transition-colors"
+                                  className="text-emerald-400 hover:text-emerald-300 transition-colors shrink-0"
                                 >
                                   <Check className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   onClick={() => setEditingProjectId(null)}
-                                  className="text-muted-foreground hover:text-foreground transition-colors"
+                                  className="text-muted-foreground hover:text-foreground transition-colors shrink-0"
                                 >
                                   <X className="h-3.5 w-3.5" />
                                 </button>
@@ -388,7 +390,7 @@ export function CustomerLayout() {
                             ) : (
                               <>
                                 <span className="font-medium truncate leading-none py-1">
-                                  {project.name}
+                                  {displayName}
                                 </span>
 
                                 {/* Hover actions & Muted badge */}
@@ -426,7 +428,7 @@ export function CustomerLayout() {
                         {/* Tooltip when sidebar collapsed */}
                         {collapsed && (
                           <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-xs rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                            {project.name} ({project.items?.length || 0} parts)
+                            {displayName} ({project.items?.length || 0} parts)
                           </div>
                         )}
                       </div>
@@ -501,49 +503,7 @@ export function CustomerLayout() {
             </NavLink>
           </div>
 
-          {/* Support Requests NavLink */}
-          <div className="pt-2">
-            <NavLink
-              to="/support"
-              className={({ isActive }) =>
-                cn(
-                  'nav-item group relative flex items-center justify-between',
-                  isActive && 'nav-item-active',
-                  collapsed && 'justify-center px-2'
-                )
-              }
-            >
-              <div className="flex items-center">
-                <div className="relative">
-                  <HelpCircle className="h-5 w-5 shrink-0" />
-                  {supportCount > 0 && (
-                    <span className="absolute -top-1 -right-1 flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
-                    </span>
-                  )}
-                </div>
-                {!collapsed && (
-                  <span className="transition-all duration-300 whitespace-nowrap ml-3">
-                    Support Requests
-                  </span>
-                )}
-              </div>
-
-              {!collapsed && supportCount > 0 && (
-                <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 mr-2">
-                  {supportCount}
-                </span>
-              )}
-
-              {/* Tooltip for collapsed state */}
-              {collapsed && (
-                <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  Support Requests ({supportCount})
-                </div>
-              )}
-            </NavLink>
-          </div>
+          {/* Support Requests NavLink removed per user request */}
 
           {/* 2. My Quotes NavLink */}
           <div className="pt-3">
