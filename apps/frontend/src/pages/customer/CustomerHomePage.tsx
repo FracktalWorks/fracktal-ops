@@ -1010,99 +1010,66 @@ export default function CustomerHomePage() {
       const { useCustomerAuthStore } = await import('@/store/authStore');
       const authedUser = useCustomerAuthStore.getState().user;
 
-      let projectId = useProjectStore.getState().activeSessionProjectId;
-      const projectExists = useProjectStore.getState().projects.some((p) => p.id === projectId);
+      const store = useCustomerJobStore.getState();
+      const job = store.currentJob;
+      const itemToHelp = job?.items.find((i) => i.id === itemId || i.file.id === itemId);
 
-      if (!projectId || !projectExists) {
-        // Ensure pending background uploads are finished before saving!
-        const store = useCustomerJobStore.getState();
-        const pendingUploads = (currentJob?.items || []).filter((i) => i.file.url?.startsWith('blob:'));
-        if (pendingUploads.length > 0) {
-          for (const i of pendingUploads) {
-            if (i.file.rawFile) {
-              try {
-                const res = await uploadFiles([i.file.rawFile]);
-                const persistentUrl = res.files?.[0]?.url;
-                if (persistentUrl) {
-                  store.updateFileInJob(i.file.id, { url: persistentUrl });
-                  store.updateItemConfig(i.file.id, { fileUrl: persistentUrl } as any);
-                }
-              } catch (e) {
-                console.warn('Failed to finalize upload on Get Help:', e);
-              }
-            }
+      if (!itemToHelp) return;
+
+      // Ensure pending background uploads are finished for this item!
+      if (itemToHelp.file.url?.startsWith('blob:') && itemToHelp.file.rawFile) {
+        try {
+          const res = await uploadFiles([itemToHelp.file.rawFile]);
+          const persistentUrl = res.files?.[0]?.url;
+          if (persistentUrl) {
+            store.updateFileInJob(itemToHelp.file.id, { url: persistentUrl });
+            store.updateItemConfig(itemToHelp.file.id, { fileUrl: persistentUrl } as any);
+            itemToHelp.file.url = persistentUrl;
+            itemToHelp.config.fileUrl = persistentUrl;
           }
-        }
-
-        // Re-fetch jobItems to get the updated URLs
-        const updatedJobItems = useCustomerJobStore.getState().currentJob?.items || [];
-        let projectTotalPrice = 0;
-        const projectItems = updatedJobItems.map((i) => {
-          const mat = materials.find((m) => m.id === i.config.materialId);
-          const processKey = i.config.selectedProcessKey;
-          const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
-
-          if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
-
-          return {
-            id: i.id,
-            fileName: i.file.name.replace(/\.[^/.]+$/, ''),
-            materialName: mat?.name ?? 'PLA',
-            processName: 'FDM',
-            applicationCategory: i.config.applicationCategoryId ?? undefined,
-            subApplication: i.config.subApplicationId ?? undefined,
-            color: i.config.color,
-            infillPercent: i.config.infillPercent,
-            quantity: i.config.quantity,
-            unitPrice: i.pricing?.unitPrice,
-            totalPrice: i.pricing?.totalPrice,
-            fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
-            dfm: i.file.dfm,
-            helpRequested: Boolean((i.config as any)?.helpRequested) || i.id === itemId || i.file.id === itemId,
-          };
-        });
-
-        projectId = addProject({
-          status: 'needs_help',
-          items: projectItems,
-          totalPrice: projectTotalPrice,
-          customerEmail: authedUser?.email || undefined,
-          notes: description || undefined,
-        });
-        setActiveSessionProject(projectId);
-      } else {
-        const proj = projects.find((p) => p.id === projectId);
-        const updatedItems = (proj?.items || []).map((pi) => {
-          if (
-            pi.id === itemId ||
-            pi.fileId === itemId ||
-            pi.fileName === currentJob?.items.find((i) => i.id === itemId || i.file.id === itemId)?.file.name.replace(/\.[^/.]+$/, '')
-          ) {
-            return { ...pi, helpRequested: true };
-          }
-          return pi;
-        });
-        updateProject(projectId, {
-          status: 'needs_help',
-          items: updatedItems,
-          ...(!proj?.customerEmail && authedUser?.email ? { customerEmail: authedUser.email } : {}),
-          ...(description ? { notes: description } : {}),
-        });
-        if (proj?.backendId) {
-          await patchBackend(projectId, {
-            status: 'needs_help',
-            items: updatedItems,
-            ...(description ? { notes: description } : {}),
-          });
-        } else {
-          await syncToBackend(projectId);
+        } catch (e) {
+          console.warn('Failed to finalize upload on Get Help:', e);
         }
       }
 
+      const mat = materials.find((m) => m.id === itemToHelp.config.materialId);
+      
+      const projectItem = {
+        id: itemToHelp.id,
+        fileName: itemToHelp.file.name.replace(/\.[^/.]+$/, ''),
+        materialName: mat?.name ?? 'PLA',
+        processName: 'FDM',
+        applicationCategory: itemToHelp.config.applicationCategoryId ?? undefined,
+        subApplication: itemToHelp.config.subApplicationId ?? undefined,
+        color: itemToHelp.config.color,
+        infillPercent: itemToHelp.config.infillPercent,
+        quantity: itemToHelp.config.quantity,
+        unitPrice: itemToHelp.pricing?.unitPrice,
+        totalPrice: itemToHelp.pricing?.totalPrice,
+        fileUrl: itemToHelp.config.fileUrl || (itemToHelp.file.url?.startsWith('http') ? itemToHelp.file.url : undefined),
+        dfm: itemToHelp.file.dfm,
+        helpRequested: true,
+      };
+
+      const helpProjectId = addProject({
+        name: `${job?.name || 'Project'} - Support Request`,
+        status: 'needs_help',
+        items: [projectItem],
+        totalPrice: projectItem.totalPrice || 0,
+        customerEmail: authedUser?.email || undefined,
+        notes: description || undefined,
+      });
+
+      await syncToBackend(helpProjectId);
+
       toast({
         title: 'Help Request Submitted',
-        description: 'Your request has been submitted to the internal support team. We will get back to you shortly.',
+        description: 'Your request for this part has been submitted to our support team.',
       });
+
+      // Remove the part from the current configuration session
+      handleRemoveFile(itemToHelp.file.id);
+
     } catch (err) {
       console.error('Failed to submit help request:', err);
       toast({
