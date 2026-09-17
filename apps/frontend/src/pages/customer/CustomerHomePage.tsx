@@ -144,9 +144,6 @@ export default function CustomerHomePage() {
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null);
   const [helpRequestedItemIds, setHelpRequestedItemIds] = useState<Set<string>>(new Set());
-  const [isSplitProjectDialogOpen, setIsSplitProjectDialogOpen] = useState(false);
-  const [pendingHelpItems, setPendingHelpItems] = useState<typeof jobItems>([]);
-  const [pendingReadyItems, setPendingReadyItems] = useState<typeof jobItems>([]);
   const ITEMS_PER_PAGE = 10;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -907,99 +904,10 @@ export default function CustomerHomePage() {
   // finalization, etc.), just with a pre-filtered item list when split.
   const handlePlaceProjectOrder = async () => {
     if (!currentJob || currentJob.items.length === 0) return;
-
-    const helpItems = currentJob.items.filter((i) => {
-      const score = i.file.dfm?.printability_score;
-      const isDfmBlocked = score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
-      const isDfmVerdictBlocked = i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult';
-      const isItemHelp =
-        Boolean((i.config as any)?.helpRequested) ||
-        helpRequestedItemIds.has(i.id) ||
-        helpRequestedItemIds.has(i.file.id) ||
-        Boolean(activeProj?.items?.find((pi) => (pi.id === i.id || pi.fileId === i.file.id || pi.fileName === i.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested));
-
-      return isItemHelp || isDfmBlocked || isDfmVerdictBlocked;
-    });
-
-    const readyItems = currentJob.items.filter((i) => !helpItems.some((h) => h.id === i.id));
-
-    if (helpItems.length > 0) {
-      if (readyItems.length > 0) {
-        setPendingHelpItems(helpItems);
-        setPendingReadyItems(readyItems);
-        setIsSplitProjectDialogOpen(true);
-        return;
-      } else {
-        toast({
-          title: 'Support Review Pending',
-          description: 'All components in this project are awaiting internal team review. Please wait for internal response before placing an order.',
-          variant: 'destructive',
-        });
-        return;
-      }
-    }
-
     await handleConfirmOrder();
   };
 
   const handlePlaceSingleOrder = (itemId: string) => handleConfirmOrder(itemId);
-
-  const handleCreateNewProjectForReadyItems = async () => {
-    if (pendingReadyItems.length === 0) return;
-    setIsSplitProjectDialogOpen(false);
-
-    const { useCustomerAuthStore } = await import('@/store/authStore');
-    const authedUser = useCustomerAuthStore.getState().user;
-
-    let projectTotalPrice = 0;
-    const projectItems = pendingReadyItems.map((i) => {
-      const mat = materials.find((m) => m.id === i.config.materialId);
-      if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
-
-      return {
-        id: i.id,
-        fileName: i.file.name.replace(/\.[^/.]+$/, ''),
-        materialName: mat?.name ?? 'PLA',
-        processName: 'FDM',
-        applicationCategory: i.config.applicationCategoryId ?? undefined,
-        subApplication: i.config.subApplicationId ?? undefined,
-        color: i.config.color,
-        infillPercent: i.config.infillPercent,
-        quantity: i.config.quantity,
-        unitPrice: i.pricing?.unitPrice,
-        totalPrice: i.pricing?.totalPrice,
-        fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
-        dfm: i.file.dfm,
-      };
-    });
-
-    const newProjId = addProject({
-      name: `Project ${pendingReadyItems[0]?.file.name.replace(/\.[^/.]+$/, '')} (Ready)`,
-      status: 'configuring',
-      items: projectItems,
-      totalPrice: projectTotalPrice,
-      customerEmail: authedUser?.email || undefined,
-    });
-
-    setActiveSessionProject(newProjId);
-
-    // Keep only readyItems in active job session for checkout
-    useCustomerJobStore.setState((state) => ({
-      currentJob: state.currentJob
-        ? { ...state.currentJob, items: pendingReadyItems }
-        : null,
-    }));
-
-    toast({
-      title: 'New Project Created for Ready Components',
-      description: `Created a new project for ${pendingReadyItems.length} ready component${pendingReadyItems.length > 1 ? 's' : ''}. Proceeding to checkout.`,
-    });
-
-    // explicitItems (not a targetItemId) -- goes through the same confirm
-    // path as everything else, scoped to just the ready subset, with the
-    // real createNewOrder/DFM/upload-finalization logic intact.
-    await handleConfirmOrder(undefined, pendingReadyItems);
-  };
 
   // ── Get Help → sync project to backend ────
   const handleGetHelp = async (itemId: string, description?: string) => {
@@ -1997,75 +1905,6 @@ export default function CustomerHomePage() {
             >
               Confirm
               <ArrowRight className="h-4 w-4" />
-            </button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* Split Project Dialog for Mixed Help & Ready Components */}
-      <Dialog open={isSplitProjectDialogOpen} onOpenChange={setIsSplitProjectDialogOpen}>
-        <DialogContent className="bg-card border-border text-foreground max-w-lg rounded-2xl shadow-elevated p-6">
-          <DialogHeader className="space-y-2">
-            <DialogTitle className="text-xl font-bold text-foreground tracking-tight flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-amber-400" />
-              <span>Support Request Pending for Components</span>
-            </DialogTitle>
-            <DialogDescription className="text-muted-foreground text-xs leading-relaxed">
-              Hey! You have requested help for component(s) in this project. You can wait for the internal team to respond, or create a new project for ready components so you can proceed immediately.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-3">
-            {/* Help Items Box */}
-            <div className="rounded-xl bg-amber-500/10 border border-amber-500/20 p-3.5 space-y-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                <HelpCircle className="h-3.5 w-3.5" />
-                Awaiting Internal Team Response ({pendingHelpItems.length})
-              </span>
-              <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
-                {pendingHelpItems.map((item) => (
-                  <div key={item.id} className="flex items-center justify-between text-xs py-1 px-2.5 rounded-lg bg-card/60 border border-amber-500/10">
-                    <span className="font-semibold text-foreground truncate">{item.file.name}</span>
-                    <span className="text-[10px] font-medium text-amber-400 shrink-0">Help Requested</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Ready Items Box */}
-            <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3.5 space-y-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                <Check className="h-3.5 w-3.5" />
-                Ready to Quote & Order ({pendingReadyItems.length})
-              </span>
-              <div className="space-y-1 max-h-32 overflow-y-auto pr-1">
-                {pendingReadyItems.map((item) => (
-                  <div key={item.id} className="flex items-center justify-between text-xs py-1 px-2.5 rounded-lg bg-card/60 border border-emerald-500/10">
-                    <span className="font-semibold text-foreground truncate">{item.file.name}</span>
-                    <span className="font-mono text-emerald-400 font-bold shrink-0">
-                      ₹{item.pricing?.totalPrice?.toLocaleString('en-IN') ?? '0'}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-center justify-end gap-3 pt-3 border-t border-border">
-            <button
-              type="button"
-              onClick={() => setIsSplitProjectDialogOpen(false)}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-border bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors text-center"
-            >
-              Wait for Internal Response
-            </button>
-            <button
-              type="button"
-              onClick={handleCreateNewProjectForReadyItems}
-              className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl font-semibold text-xs transition-all shadow-glow font-medium"
-            >
-              <FolderPlus className="h-4 w-4" />
-              <span>Create New Project for Ready Components</span>
             </button>
           </div>
         </DialogContent>
