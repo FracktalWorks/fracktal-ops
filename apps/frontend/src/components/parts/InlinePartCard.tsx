@@ -2020,7 +2020,7 @@ export function InlinePartCard({
                   // clears it) -- neither should drop the other, they gate
                   // different concerns.
                   const isItemHelpRequested = Boolean(propIsHelpRequested || isHelpRequested);
-                  const isConfirmDisabled = isConfirmLoading || !calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult' || isItemHelpRequested;
+                  const isConfirmDisabled = isConfirmLoading || !calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult';
                   return (
                     <button
                       id={`btn-confirm-${id}`}
@@ -2036,13 +2036,11 @@ export function InlinePartCard({
                       // early, advisory feedback; it no longer gates Confirm.
                       disabled={isConfirmDisabled}
                       title={
-                        isItemHelpRequested
-                          ? 'Support request raised — awaiting internal team review before confirming'
-                          : calcResult?.dfmVerdict === 'block'
-                            ? 'DFM auto-quote blocked — please check warnings or use Get Help'
-                            : calcResult?.dfmVerdict === 'consult'
-                              ? 'DFM requires manual review — use Get Help'
-                              : undefined
+                        calcResult?.dfmVerdict === 'block'
+                          ? 'DFM auto-quote blocked — please check warnings or use Get Help'
+                          : calcResult?.dfmVerdict === 'consult'
+                            ? 'DFM requires manual review — use Get Help'
+                            : undefined
                       }
                       className={cn(
                         'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',

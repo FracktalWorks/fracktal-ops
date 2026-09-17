@@ -1,9 +1,10 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useAllReferenceData } from '@/hooks/useReferenceData';
 import { useProjectStore } from '@/store/projectStore';
+import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
 import {
@@ -105,12 +106,15 @@ export default function CustomerHomePage() {
     addProject,
     updateProject,
     removeProject,
+    markProjectOrdered,
     syncToBackend,
     activeSessionProjectId,
     setActiveSessionProject,
     fetchProjectFromBackend,
     patchBackend,
   } = useProjectStore();
+
+  const projectOptions = useMemo(() => buildProjectDropdownOptions(projects), [projects]);
 
   const activeProj = activeSessionProjectId ? projects.find((p) => p.id === activeSessionProjectId) : null;
   const projectStatus = activeProj?.status;
@@ -156,15 +160,19 @@ export default function CustomerHomePage() {
   // ── Set default target project ID when prompt opens ──────────
   useEffect(() => {
     if (isUploadPromptOpen) {
-      if (currentJob) {
-        setTargetProjectId(currentJob.id);
-      } else if (activeSessionProjectId) {
-        setTargetProjectId(activeSessionProjectId);
-      } else if (projects.length > 0) {
-        setTargetProjectId(projects[0].id);
+      if (projectOptions.length === 0) {
+        setSelectedPromptOption('new');
+        setTargetProjectId('');
+      } else {
+        const matchingOpt =
+          projectOptions.find((opt) => opt.id === targetProjectId) ||
+          projectOptions.find((opt) => opt.id === currentJob?.id) ||
+          projectOptions.find((opt) => opt.id === activeSessionProjectId) ||
+          projectOptions[0];
+        setTargetProjectId(matchingOpt ? matchingOpt.id : '');
       }
     }
-  }, [isUploadPromptOpen, activeSessionProjectId, projects, currentJob]);
+  }, [isUploadPromptOpen, projectOptions, activeSessionProjectId, currentJob?.id]);
 
   // ── Scroll to selected item if query param matches ───────────
   useEffect(() => {
@@ -528,7 +536,7 @@ export default function CustomerHomePage() {
 
     setIsRenamePromptOpen(false);
     
-    if (projects.length === 0) {
+    if (projectOptions.length === 0) {
       setPendingRenameFiles([]);
       setRenameValues({});
       processFiles(renamedFiles, { type: 'auto' });
@@ -872,6 +880,16 @@ export default function CustomerHomePage() {
 
       const confirmedOrder = await res.json();
 
+      // Mark the ordered project status as 'ordered' immediately
+      const targetProj = useProjectStore.getState().projects.find((p) =>
+        (activeProjId && p.id === activeProjId) ||
+        (currentJob?.id && p.id === currentJob.id) ||
+        (projectName && p.name === projectName)
+      );
+      if (targetProj) {
+        markProjectOrdered(targetProj.id);
+      }
+
       toast({
         title: targetItemId ? 'Order Confirmed' : 'Project Order Confirmed',
         description: `Order ${confirmedOrder.orderNumber} has been confirmed. View it in "My Quotes".`,
@@ -912,13 +930,8 @@ export default function CustomerHomePage() {
       const score = i.file.dfm?.printability_score;
       const isDfmBlocked = score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
       const isDfmVerdictBlocked = i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult';
-      const isItemHelp =
-        Boolean((i.config as any)?.helpRequested) ||
-        helpRequestedItemIds.has(i.id) ||
-        helpRequestedItemIds.has(i.file.id) ||
-        Boolean(activeProj?.items?.find((pi) => (pi.id === i.id || pi.fileId === i.file.id || pi.fileName === i.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested));
 
-      return isItemHelp || isDfmBlocked || isDfmVerdictBlocked;
+      return isDfmBlocked || isDfmVerdictBlocked;
     });
 
     const readyItems = currentJob.items.filter((i) => !helpItems.some((h) => h.id === i.id));
@@ -1110,6 +1123,8 @@ export default function CustomerHomePage() {
 
   // ── Load active project items into job store on mount ────────
   useEffect(() => {
+    let isSubscribed = true;
+
     const loadProjectData = async () => {
       if (!activeSessionProjectId) return;
 
@@ -1143,6 +1158,8 @@ export default function CustomerHomePage() {
 
       // Helper to reconstruct items and update job store
       const applyProjectToJobStore = async (projData: any) => {
+        if (!isSubscribed) return;
+
         const currentJob = useCustomerJobStore.getState().currentJob;
         const existingItems = currentJob?.id === activeSessionProjectId ? currentJob.items : [];
 
@@ -1252,6 +1269,8 @@ export default function CustomerHomePage() {
           };
         }));
 
+        if (!isSubscribed) return;
+
         // Set the state in job store
         const dedupedItems = dedupeById(reconstructedItems);
         useCustomerJobStore.getState().setCurrentJob({
@@ -1293,7 +1312,7 @@ export default function CustomerHomePage() {
 
       // 1. If we have the project locally in memory, load it instantly!
       if (localProj) {
-        applyProjectToJobStore(localProj);
+        await applyProjectToJobStore(localProj);
       } else {
         // Show blocking loader only if we don't have local data
         setIsLoadingProject(true);
@@ -1307,6 +1326,8 @@ export default function CustomerHomePage() {
           activeProj = await fetchProjectFromBackend(fetchId);
         }
 
+        if (!isSubscribed) return;
+
         if (activeProj) {
           if (activeProj.status === 'ordered') {
             setActiveSessionProject(null);
@@ -1318,11 +1339,17 @@ export default function CustomerHomePage() {
       } catch (err) {
         console.error('Error fetching project details from backend:', err);
       } finally {
-        setIsLoadingProject(false);
+        if (isSubscribed) {
+          setIsLoadingProject(false);
+        }
       }
     };
 
     loadProjectData();
+
+    return () => {
+      isSubscribed = false;
+    };
   }, [activeSessionProjectId, materials, configsLoaded]);
 
   // ── Sync job items with projectStore automatically ───────────
@@ -1337,6 +1364,12 @@ export default function CustomerHomePage() {
     // including them in the dep array — doing so caused an infinite loop:
     // updateProject → Zustand setState → re-render → new fn reference → effect fires again.
     const { addProject: addProj, updateProject: updateProj, setActiveSessionProject: setActiveProj, activeSessionProjectId: sessionProjectId, projects } = useProjectStore.getState();
+    
+    if (sessionProjectId && currentJob.id !== sessionProjectId) {
+      // Prevent cross-contamination during project switching race conditions
+      return;
+    }
+
     const projectExists = projects.some((p) => p.id === sessionProjectId);
 
     if (jobItems.length === 0) {
@@ -1844,9 +1877,11 @@ export default function CustomerHomePage() {
             {/* Option 1: Existing Project */}
             <button
               type="button"
+              disabled={projectOptions.length === 0}
               onClick={() => setSelectedPromptOption('existing')}
               className={cn(
                 'flex flex-col text-left p-4 rounded-xl border transition-all duration-300 relative group overflow-hidden bg-secondary/60',
+                projectOptions.length === 0 && 'opacity-50 cursor-not-allowed',
                 selectedPromptOption === 'existing'
                   ? 'border-primary bg-primary/10 shadow-glow'
                   : 'border-border hover:border-primary/40 hover:bg-secondary'
@@ -1899,20 +1934,22 @@ export default function CustomerHomePage() {
                 Select Project
               </label>
               <select
+                aria-label="Select Project"
                 value={targetProjectId}
                 onChange={(e) => setTargetProjectId(e.target.value)}
                 className="w-full px-3.5 py-2.5 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent cursor-pointer font-medium"
               >
-                {currentJob && !projects.some((p) => p.id === currentJob.id) && (
-                  <option key={currentJob.id} value={currentJob.id}>
-                    {currentJob.name || 'Current Project'} ({currentJob.items?.length || 0} {currentJob.items?.length === 1 ? 'part' : 'parts'})
+                {projectOptions.length === 0 ? (
+                  <option value="" disabled>
+                    No available projects
                   </option>
+                ) : (
+                  projectOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.displayText}
+                    </option>
+                  ))
                 )}
-                {projects.map((proj) => (
-                  <option key={proj.id} value={proj.id}>
-                    {proj.name} ({proj.items?.length || 0} {proj.items?.length === 1 ? 'part' : 'parts'})
-                  </option>
-                ))}
               </select>
             </div>
           )}

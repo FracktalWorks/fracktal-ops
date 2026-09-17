@@ -133,7 +133,25 @@ export default function InternalProjectsList() {
         </div>
         {Object.entries(statusLabels).map(([key, label]) => (
           <div key={key} className="card-industrial p-4">
-            <p className="text-2xl font-bold text-foreground">{projects.filter((p) => p.status === key).length}</p>
+            <p className="text-2xl font-bold text-foreground">
+              {
+                projects.filter((p) =>
+                  key === 'needs_help'
+                    // The backend stopped auto-forcing Project.status to
+                    // 'needs_help' from a DFM score alone (removed
+                    // 2026-09-17, projects.py's _needs_help_override) --
+                    // that flag now only ever gets set when a customer
+                    // explicitly clicks Get Help (its own dedicated
+                    // single-item project). A project a customer never
+                    // flagged, but that still has a failing-DFM item, would
+                    // otherwise vanish from this count entirely -- fall
+                    // back to the same per-item dfmVerdict signal the
+                    // "Needs Review Only" toggle above already uses.
+                    ? p.status === key || p.items.some((i) => i.dfmVerdict === 'fail')
+                    : p.status === key
+                ).length
+              }
+            </p>
             <p className="text-sm text-muted-foreground">{label}</p>
           </div>
         ))}
