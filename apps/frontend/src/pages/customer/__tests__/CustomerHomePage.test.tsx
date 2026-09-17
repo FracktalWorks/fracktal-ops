@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import axios from 'axios';
 import CustomerHomePage from '../CustomerHomePage';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
@@ -279,5 +280,73 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     expect(body2.createNewOrder).toBe(true);
     expect(body2.items).toHaveLength(1);
     expect(body2.items[0].quoteLineId).toBe('ql-item-2');
+  });
+});
+
+describe('CustomerHomePage — split-dialog "Wait for Internal Response" actually submits (issue found 2026-09-17)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+
+    const projectId = 'proj-session-2';
+
+    useCustomerAuthStore.setState({
+      user: { id: 'cust-user-1', email: 'user@example.com' } as any,
+    });
+
+    useProjectStore.setState({
+      activeSessionProjectId: null,
+      projects: [],
+    });
+
+    useCustomerJobStore.setState({
+      currentJob: {
+        id: projectId,
+        status: 'configuring',
+        items: [
+          // dfmVerdict-blocked, not score-blocked -- a low file.dfm.printability_score
+          // would also disable the "Get Quote for Entire Project" button itself
+          // (a separate, pre-existing issue, not this test's concern).
+          { ...makeMockJobItem('item-help', 'ql-help', 'blocked-part.stl'), pricing: { quoteLineId: 'ql-help', totalPrice: 200, dfmVerdict: 'block' } } as any,
+          makeMockJobItem('item-ready', 'ql-ready', 'ready-part.stl') as any,
+        ],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+  });
+
+  it('creates and syncs a needs_help project for the blocked item when "Wait for Internal Response" is clicked', async () => {
+    const postSpy = vi.spyOn(axios, 'post').mockResolvedValue({ data: { project: { id: 'backend-proj-1' } } } as any);
+
+    render(<CustomerHomePage />);
+
+    fireEvent.click(screen.getByText('Get Quote for Entire Project'));
+
+    // Split dialog should appear, showing the blocked part as pending help
+    // and the other part as ready.
+    expect(await screen.findByText(/Awaiting Internal Team Response \(1\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Ready to Quote & Order \(1\)/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Wait for Internal Response'));
+
+    // Before the fix, nothing called the backend at all here -- the dialog
+    // just closed with the customer believing internal had been notified.
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/projects/'),
+        expect.objectContaining({
+          status: 'needs_help',
+          items: expect.arrayContaining([
+            expect.objectContaining({ fileName: 'blocked-part' }),
+          ]),
+        })
+      );
+    });
+
+    // Dialog closes once the submission completes.
+    await waitFor(() => {
+      expect(screen.queryByText('Wait for Internal Response')).not.toBeInTheDocument();
+    });
   });
 });
