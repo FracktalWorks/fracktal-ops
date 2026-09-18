@@ -487,5 +487,39 @@ class TestProcessFamilyResolution(unittest.TestCase):
         self.assertIsNone(resolve_process_family(None))
 
 
+class TestQualityTypeResolution(unittest.TestCase):
+    """_resolve_quality_type() lives in app/api/routes/pricing.py (not
+    pricing_engine.py), but it's pure and pricing-adjacent enough to belong
+    here. Regression test for the 2026-09-17 fix: this used to be a
+    magic-number threshold on the raw layerHeightMm value that only
+    classified "High" correctly because the DB's "High" PrecisionOption was
+    itself wrong (0.12mm instead of the real 0.15mm) -- fixing the seed
+    data alone would have silently flipped "High" to classify as "normal"
+    tier. These pin the real precision labels to their real tiers
+    independent of whatever mm value happens to be seeded."""
+
+    def test_high_precision_classifies_as_high_at_the_correct_015mm_value(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        # The exact case that broke under the old threshold: correcting
+        # "High" to the real 0.15mm value must NOT reclassify it as "normal".
+        result = _resolve_quality_type({"label": "High", "layerHeightMm": 0.15, "multiplier": 1.0, "id": "x"})
+        self.assertEqual(result, "high")
+
+    def test_draft_and_standard_classify_correctly(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        self.assertEqual(
+            _resolve_quality_type({"label": "Draft", "layerHeightMm": 0.3, "multiplier": 1.0, "id": "x"}),
+            "draft",
+        )
+        self.assertEqual(
+            _resolve_quality_type({"label": "Standard", "layerHeightMm": 0.2, "multiplier": 1.0, "id": "x"}),
+            "standard",
+        )
+
+    def test_no_resolved_precision_falls_back_to_normal(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        self.assertEqual(_resolve_quality_type(None), "normal")
+
+
 if __name__ == "__main__":
     unittest.main()

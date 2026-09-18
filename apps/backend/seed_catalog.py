@@ -192,10 +192,28 @@ async def main() -> None:
             where={"key": {"in": ["precision_factor_draft", "precision_factor_standard", "precision_factor_high"]}}
         )
     }
+    # "High" was 0.12mm until 2026-09-17 -- wrong against both the real
+    # Cura/Fracktory reference (0.15mm, confirmed against slicer-service's
+    # own canonical QUALITY_TO_LAYER_HEIGHT table and a Fracktory desktop
+    # screenshot) and, independently, against pricing.py's own
+    # resolved_quality_type tier-classification threshold (< 0.15 -> "high"),
+    # which only classified "High" correctly *because* of this wrong value --
+    # see pricing.py's matching fix, same date.
+    #
+    # This script never overwrites an existing row (see the module
+    # docstring -- an admin may have deliberately changed it), so correcting
+    # this source value only fixes a *fresh* seed. A database that already
+    # has a "High" row at 0.12mm needs a real, one-time, deliberately-run
+    # correction against that live DB (not done here, and not something
+    # this environment can run without real DB credentials):
+    #   await db.precisionoption.update(
+    #       where={"label": "High"}, data={"layerHeightMm": 0.15}
+    #   )
+    # -- run once, by hand, against the environment(s) that actually matter.
     for label, layer_height, setting_key in [
         ("Draft", 0.3, "precision_factor_draft"),
         ("Standard", 0.2, "precision_factor_standard"),
-        ("High", 0.12, "precision_factor_high"),
+        ("High", 0.15, "precision_factor_high"),
     ]:
         existing = await db.precisionoption.find_unique(where={"label": label})
         if existing is None:

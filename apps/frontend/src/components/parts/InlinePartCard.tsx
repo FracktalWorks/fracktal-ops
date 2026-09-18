@@ -879,15 +879,6 @@ export function InlinePartCard({
     setSlicerResult(null);
 
     try {
-      const selectedPrecisionOpt = precisionOptions?.find(o => o.id === precisionOptionId);
-      const resolvedLayerHeight = selectedPrecisionOpt
-        ? selectedPrecisionOpt.layerHeight
-        : (precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2);
-
-      const resolvedQualityType = selectedPrecisionOpt
-        ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
-        : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
-
       if (!fileToAnalyze) {
         throw new Error('No file available to slice.');
       }
