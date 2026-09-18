@@ -34,7 +34,10 @@ import os
 import uuid as uuid_lib
 from io import BytesIO
 from pathlib import Path
-from typing import Optional
+from typing import Optional, cast
+
+import trimesh
+import numpy as np
 
 from fastapi import APIRouter, HTTPException, status, Request
 from pydantic import BaseModel, Field
@@ -98,14 +101,6 @@ def _apply_rotation_and_export(content: bytes, rx: float, ry: float, rz: float) 
     3. Re-ground: translate so bounds[0] == [0,0,0] on all three axes.
     4. Export as binary STL bytes and return.
     """
-    try:
-        import trimesh
-        import numpy as np
-    except ImportError as e:
-        raise RuntimeError(
-            f"trimesh is required for rotation baking but is not installed: {e}. "
-            "Add trimesh to apps/backend/pyproject.toml."
-        )
 
     mesh = trimesh.load(BytesIO(content), file_type="stl", force="mesh")
 
@@ -125,7 +120,7 @@ def _apply_rotation_and_export(content: bytes, rx: float, ry: float, rz: float) 
     # slicer.py (2026-08-13 fix, extended to X/Y 2026-08-17).
     mesh.apply_translation(-mesh.bounds[0])
 
-    rotated_bytes: bytes = mesh.export(file_type="stl")
+    rotated_bytes = cast(bytes, mesh.export(file_obj=None, file_type="stl"))
     return rotated_bytes
 
 
