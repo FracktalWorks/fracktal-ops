@@ -81,6 +81,36 @@ to buy" framing was stale. Removed the fully-resolved, fully-superseded
 below, in this file's 2026-08-26 entry, per this repo's own rule that
 resolved-item history belongs in PROGRESS.md, not the day-to-day board).
 
+## 2026-09-08 — Cloud Run scaling bump (slicer-service/dfm) and a pointless-retry-storm fix
+
+**Pointless retries on a 403/401, fixed.** A real production log audit
+(Pavan pasted live Cloud Run logs asking about duplicate requests) showed
+the backend's `/api/admin/machines/`/`/api/admin/processes/` 403-storm
+from the already-diagnosed stale-staff-role bug was actually React
+Query's own default retry behavior (3x exponential backoff) hammering an
+error that can never resolve by retrying — confirmed via real trace IDs
+(each 403 was a genuinely separate, sequential request, not concurrent
+duplicates). Fixed with a `retryUnlessForbidden` guard on all three
+staff-gated queries, independent of and complementary to PR #152's
+`isStaffRoute` fix. Deployed.
+
+**slicer-service/dfm latency — root-caused as capacity, not code, fixed
+with Pavan's sign-off.** Same log audit: 7 `/analyze` calls measured
+62-151 seconds each, all genuinely distinct requests — explained by
+`containerConcurrency=2` on slicer-service's 2-vCPU container, where
+several overlapping requests' CPU-bound CuraEngine slices contended for
+the same 2 vCPUs, roughly doubling wall-clock time each. Ruled out
+redundant recomputation first (`def_json_resolver.py`/`material_quality.py`
+were already `@lru_cache`d from an earlier pass — the "Generated
+flattened definition" log line fires on cache hits too, which is what
+made it look uncached). Applied: `slicer-service` `--max-instances` 2→4 +
+`--min-instances=1` (eliminates cold starts, real ongoing cost of one
+idle instance 24/7, accepted); `--concurrency` left at 2 (matches vCPU
+count). `dfm` `--max-instances` 2→4 only (steady-state latency was
+already sub-1s; no min-instances change needed). Verified live:
+`maxScale=4` (both), `minScale=1` (slicer-service only), revisions
+`slicer-service-00003-jm6`/`dfm-00003-fnh` serving 100% traffic.
+
 ## 2026-09-07 (later) — found local commits were never pushed, production log audit, merged/closed the rest of the PR backlog
 
 **Important process gap found and fixed**: discovered this entire session's commits (`2c24bf33` through `9716270c`, 8 commits) had only ever been committed locally and deployed straight from local build artifacts — never pushed to GitHub. `origin/main` had been sitting at `bb4060b9` the whole time. This is exactly why PR #162 (below) collided with the already-shipped #156 fix: it was branched from the last state GitHub actually had. Pushed everything immediately (`git push origin main`) so this can't recur, then kept pushing after every subsequent commit this pass.
@@ -1137,6 +1167,31 @@ submodule), the `.3mf` upload bug and real per-variant quality profiles
 invoice PDF generation.
 
 ---
+
+## 2026-08-17/18 — auth session hijacked across tabs, a 5-day zero-margin pricing window, a near-miss doc revert
+
+**Auth session hijacked across browser tabs, fixed `725bc36`.** A single
+shared `localStorage` key across customer/internal/admin portals meant
+logging into any one portal in one tab silently hijacked every other open
+tab's session. Fixed with two independently-persisted auth stores. (A
+live two-tab browser re-test to fully close this out was still open as of
+this entry — folded into the guest-auth-gate regression testing in
+`docs/TEAM-TASKS.md`'s PROD END-TO-END TESTING v2 section once PR
+#173/#174 replaced the auth flow this touches.)
+
+**`default_margin_percent` sat at 0% in the live DB for ~5 days
+(2026-08-12 to 2026-08-17)** — every real quote in that window priced at
+bare cost, zero markup. Root cause was almost certainly incidental live
+testing of admin config earlier in a session. Fixed by resetting to the
+documented 25% value. No audit trail exists to confirm who/what was
+affected — if any real orders were placed in that window, they were
+undercharged; this is the exact gap an `EngineConfigAudit` table (schema
+exists, nothing reads/writes it yet) is meant to close.
+
+**Near-miss**: a PR briefly reverted `docs/TEAM-TASKS.md` to a much older
+state when merged, wiping several days of sections. Caught and restored
+same-day — a reminder that a doc revert inside a code PR is easy to miss
+during a code-focused review.
 
 ## 2026-08-19/20 — full deployed-stack flow verification (customer + internal), 5 more real bugs found and fixed, nav/perf cleanup
 
