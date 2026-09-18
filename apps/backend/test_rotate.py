@@ -1,0 +1,245 @@
+"""
+Tests for app/api/routes/rotate.py -- the "Optimise Model" rotation-bake
+endpoint (PR #178). Added because the endpoint shipped with zero test
+coverage despite mutating storage/DB state and depending on a rotation
+composition order that must match apps/dfm and slicer-service exactly
+(see rotate.py's own module docstring on Rz*Ry*Rx).
+
+Two layers, matching this repo's existing convention (test_geometry.py,
+test_pricing_engine.py):
+  - Pure math/geometry helpers (_rotation_matrix_3x3, _apply_rotation_and_export)
+    tested directly, no mocking.
+  - The HTTP endpoint tested via httpx.AsyncClient + ASGITransport, mocking
+    db/storage_service the same way test_routes_integration.py does for
+    upload.py/pricing.py.
+"""
+import math
+import unittest
+import uuid
+from io import BytesIO
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import numpy as np
+import trimesh
+from httpx import ASGITransport, AsyncClient
+
+from app.api.routes.rotate import _apply_rotation_and_export, _rotation_matrix_3x3
+from main import app
+
+
+def _box_stl_bytes(extents=(10.0, 20.0, 30.0)) -> bytes:
+    """A real, valid binary STL for a box, used as rotation input."""
+    mesh = trimesh.creation.box(extents=extents)
+    return mesh.export(file_obj=None, file_type="stl")
+
+
+class TestRotationMatrix(unittest.TestCase):
+    """_rotation_matrix_3x3 -- pure math, no mocking needed."""
+
+    def test_zero_rotation_is_identity(self):
+        m = np.array(_rotation_matrix_3x3(0.0, 0.0, 0.0))
+        np.testing.assert_allclose(m, np.eye(3), atol=1e-12)
+
+    def test_90deg_about_z_rotates_x_axis_to_y_axis(self):
+        m = np.array(_rotation_matrix_3x3(0.0, 0.0, 90.0))
+        rotated = m @ np.array([1.0, 0.0, 0.0])
+        np.testing.assert_allclose(rotated, [0.0, 1.0, 0.0], atol=1e-9)
+
+    def test_90deg_about_x_rotates_y_axis_to_z_axis(self):
+        m = np.array(_rotation_matrix_3x3(90.0, 0.0, 0.0))
+        rotated = m @ np.array([0.0, 1.0, 0.0])
+        np.testing.assert_allclose(rotated, [0.0, 0.0, 1.0], atol=1e-9)
+
+    def test_composition_order_is_rz_ry_rx(self):
+        """
+        rotate.py's docstring claims Rz.Ry.Rx specifically (matching
+        apps/dfm and slicer-service) -- a real, previously-fixed bug class
+        in this codebase was rotation order mismatches producing a silently
+        different pose than what DFM scored. Verify the matrix product
+        order directly rather than trusting the docstring.
+        """
+        rx, ry, rz = 30.0, 45.0, 60.0
+        actual = np.array(_rotation_matrix_3x3(rx, ry, rz))
+
+        def axis_matrix(axis: str, deg: float) -> np.ndarray:
+            t = math.radians(deg)
+            c, s = math.cos(t), math.sin(t)
+            if axis == "x":
+                return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+            if axis == "y":
+                return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+            return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+        expected = axis_matrix("z", rz) @ axis_matrix("y", ry) @ axis_matrix("x", rx)
+        np.testing.assert_allclose(actual, expected, atol=1e-9)
+
+        # A different order (Rx.Ry.Rz) must NOT match -- this is the exact
+        # failure mode the docstring warns about.
+        wrong_order = axis_matrix("x", rx) @ axis_matrix("y", ry) @ axis_matrix("z", rz)
+        self.assertFalse(np.allclose(actual, wrong_order, atol=1e-6))
+
+
+class TestApplyRotationAndExport(unittest.TestCase):
+    """_apply_rotation_and_export -- real trimesh geometry, no mocking."""
+
+    def test_regrounds_mesh_so_min_bound_is_origin(self):
+        content = _box_stl_bytes()
+        rotated_bytes = _apply_rotation_and_export(content, 37.0, 12.0, 81.0)
+
+        mesh = trimesh.load(BytesIO(rotated_bytes), file_type="stl", force="mesh")
+        np.testing.assert_allclose(mesh.bounds[0], [0.0, 0.0, 0.0], atol=1e-6)
+
+    def test_preserves_topology(self):
+        content = _box_stl_bytes()
+        original = trimesh.load(BytesIO(content), file_type="stl", force="mesh")
+
+        rotated_bytes = _apply_rotation_and_export(content, 15.0, 0.0, 0.0)
+        rotated = trimesh.load(BytesIO(rotated_bytes), file_type="stl", force="mesh")
+
+        self.assertEqual(len(rotated.faces), len(original.faces))
+        self.assertEqual(len(rotated.vertices), len(original.vertices))
+
+    def test_zero_rotation_still_reground_but_shape_unchanged(self):
+        # Box centered at the origin by default -- zero rotation should
+        # still re-ground it flush to Z=0 (and X/Y=0), not leave it
+        # straddling negative coordinates.
+        content = _box_stl_bytes(extents=(10.0, 10.0, 10.0))
+        rotated_bytes = _apply_rotation_and_export(content, 0.0, 0.0, 0.0)
+        mesh = trimesh.load(BytesIO(rotated_bytes), file_type="stl", force="mesh")
+
+        np.testing.assert_allclose(mesh.bounds[0], [0.0, 0.0, 0.0], atol=1e-6)
+        np.testing.assert_allclose(mesh.extents, [10.0, 10.0, 10.0], atol=1e-6)
+
+    def test_raises_value_error_on_empty_or_corrupt_content(self):
+        with self.assertRaises(Exception):
+            _apply_rotation_and_export(b"not a real stl file", 10.0, 0.0, 0.0)
+
+
+class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
+    """POST /api/files/rotate-and-save -- HTTP-level, db/storage mocked."""
+
+    async def asyncSetUp(self):
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+        self.file_id = str(uuid.uuid4())
+
+    def _uploaded_file(self, file_type=".stl"):
+        return MagicMock(
+            id=self.file_id,
+            fileType=file_type,
+            fileUrl=f"http://testserver/files/{self.file_id}.stl",
+            originalName="bracket.stl",
+        )
+
+    async def test_rejects_zero_rotation(self):
+        async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+            res = await client.post("/api/files/rotate-and-save", json={
+                "uploadedFileId": self.file_id,
+                "rotationXDeg": 0.0, "rotationYDeg": 0.0, "rotationZDeg": 0.0,
+            })
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("non-zero", res.json()["detail"])
+
+    async def test_rejects_invalid_uuid(self):
+        async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+            res = await client.post("/api/files/rotate-and-save", json={
+                "uploadedFileId": "not-a-uuid",
+                "rotationXDeg": 45.0,
+            })
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("valid UUID", res.json()["detail"])
+
+    async def test_404_when_file_not_found(self):
+        with patch("app.api.routes.rotate.db") as mock_db:
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/files/rotate-and-save", json={
+                    "uploadedFileId": self.file_id,
+                    "rotationXDeg": 45.0,
+                })
+        self.assertEqual(res.status_code, 404)
+
+    async def test_422_for_non_stl_file(self):
+        with patch("app.api.routes.rotate.db") as mock_db:
+            mock_db.uploadedfile.find_unique = AsyncMock(
+                return_value=self._uploaded_file(file_type=".step")
+            )
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/files/rotate-and-save", json={
+                    "uploadedFileId": self.file_id,
+                    "rotationXDeg": 45.0,
+                })
+        self.assertEqual(res.status_code, 422)
+
+    async def test_success_creates_new_record_with_pending_geometry(self):
+        content = _box_stl_bytes()
+        new_record = MagicMock(id="new-file-id-1")
+
+        with patch("app.api.routes.rotate.db") as mock_db, \
+             patch("app.api.routes.rotate.supabase") as mock_supabase, \
+             patch("app.api.routes.rotate.storage_service") as mock_storage:
+
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+            mock_db.uploadedfile.create = AsyncMock(return_value=new_record)
+            mock_supabase.storage.from_.return_value.download.return_value = content
+            mock_storage.store_file.return_value = (True, None)
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/files/rotate-and-save", json={
+                    "uploadedFileId": self.file_id,
+                    "rotationXDeg": 30.0, "rotationYDeg": 0.0, "rotationZDeg": 90.0,
+                })
+
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["uploadedFileId"], "new-file-id-1")
+        self.assertEqual(body["originalFileId"], self.file_id)
+        self.assertEqual(body["storedFilename"], "bracket_opt.stl")
+        self.assertEqual(body["appliedRotation"], [30.0, 0.0, 90.0])
+
+        # Geometry fields must be null / pending -- re-analyzed at
+        # /pricing/calculate time under the single-slice architecture, not
+        # baked in here.
+        create_kwargs = mock_db.uploadedfile.create.call_args.kwargs["data"]
+        self.assertIsNone(create_kwargs["volumeMm3"])
+        self.assertIsNone(create_kwargs["isManifold"])
+        self.assertEqual(create_kwargs["analysisStatus"], "pending")
+        self.assertEqual(create_kwargs["originalName"], "bracket_opt.stl")
+
+    async def test_500_when_storage_write_fails(self):
+        content = _box_stl_bytes()
+        with patch("app.api.routes.rotate.db") as mock_db, \
+             patch("app.api.routes.rotate.supabase") as mock_supabase, \
+             patch("app.api.routes.rotate.storage_service") as mock_storage:
+
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+            mock_supabase.storage.from_.return_value.download.return_value = content
+            mock_storage.store_file.return_value = (False, "disk full")
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/files/rotate-and-save", json={
+                    "uploadedFileId": self.file_id,
+                    "rotationXDeg": 45.0,
+                })
+
+        self.assertEqual(res.status_code, 500)
+        self.assertIn("disk full", res.json()["detail"])
+
+    async def test_400_when_uploaded_content_is_not_a_valid_mesh(self):
+        with patch("app.api.routes.rotate.db") as mock_db, \
+             patch("app.api.routes.rotate.supabase") as mock_supabase:
+
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+            mock_supabase.storage.from_.return_value.download.return_value = b"garbage, not an stl"
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/files/rotate-and-save", json={
+                    "uploadedFileId": self.file_id,
+                    "rotationXDeg": 45.0,
+                })
+
+        self.assertEqual(res.status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()
