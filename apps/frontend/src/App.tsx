@@ -26,7 +26,6 @@ import OrdersListPage from "@/pages/customer/OrdersListPage";
 import CustomerQuotesPage from "@/pages/customer/CustomerQuotesPage";
 import QuoteDetailPage from "@/pages/customer/QuoteDetailPage";
 import ProjectsPage from "@/pages/customer/ProjectsPage";
-import SupportPage from "@/pages/customer/SupportPage";
 
 // Merged Internal+Admin dashboard — every page below this line (plus its
 // layout) is staff-only, reachable only after /dashboard's ProtectedRoute
@@ -92,7 +91,6 @@ const router = createBrowserRouter(
         { path: "/register", element: <RegisterPage /> },
         { path: "/quote/:id", element: <QuoteDetailPage /> },
         { path: "/projects", element: <ProjectsPage /> },
-        { path: "/support", element: <SupportPage /> },
       ],
     },
     // Standalone public tools (no auth, no portal layout)
