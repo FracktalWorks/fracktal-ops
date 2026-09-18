@@ -1,6 +1,18 @@
 import axios from 'axios';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
+// Generated from the live backend OpenAPI schema (apps/backend/main.py) via
+// `npm run generate:api-types` — see that script + apps/backend/
+// export_openapi.py. Only wired in below at the handful of call sites whose
+// backend endpoint actually declares a real response_model; most routes in
+// this backend still return a plain dict with none, so schema['components']
+// won't have an accurate response shape for them yet (a real, separate gap,
+// tracked in the API Surface Map artifact, not something this generation
+// step can paper over — request bodies ARE always accurate here, since
+// FastAPI derives those from the Pydantic parameter type regardless of
+// response_model).
+import type { components } from '@/types/api-schema';
+type ApiSchemas = components['schemas'];
 
 // Customer and staff (internal+admin) portals live on separate URL
 // prefixes (see App.tsx's router) and now carry separate, independently-
@@ -75,33 +87,36 @@ export const getAuthHeaders = (): Record<string, string> => {
 };
 
 // ── Auth API ───────────────────────────────────────────────────────────────
-export const registerUser = async (data: any) => {
-  const response = await apiClient.post('/auth/register', data);
+// Request AND response types below come straight from the backend's own
+// Pydantic models (RegisterRequest/RegisterResponse etc. in auth.py) via the
+// generated schema — these 4 endpoints were deliberately given real
+// response_model declarations 2026-09-12 specifically so this typing would
+// be accurate, not just request-side.
+export const registerUser = async (data: ApiSchemas['RegisterRequest']): Promise<ApiSchemas['RegisterResponse']> => {
+  const response = await apiClient.post<ApiSchemas['RegisterResponse']>('/auth/register', data);
   return response.data;
 };
 
-export const registerInternalUser = async (data: any) => {
-  const response = await apiClient.post('/auth/internal/register', data);
+// Staff auth used to be four separate functions calling four separate
+// backend routes (/auth/internal/register, /auth/admin/register,
+// /auth/internal/login, /auth/admin/login) that were each byte-for-byte
+// duplicates differing only in a hardcoded role. Consolidated 2026-09-12,
+// backend and frontend together, to one login call and one register call
+// (role now an explicit field, not an accident of which function/URL was
+// used) — see StaffLoginPage.tsx/StaffRegisterPage.tsx, the single pages
+// that replaced the four old Internal*/Admin* ones.
+export const loginStaffUser = async (data: ApiSchemas['LoginRequest']): Promise<ApiSchemas['LoginResponse']> => {
+  const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/login', data);
   return response.data;
 };
 
-export const loginUser = async (data: any) => {
-  const response = await apiClient.post('/auth/login', data);
+export const registerStaffUser = async (data: ApiSchemas['StaffRegisterRequest']): Promise<ApiSchemas['StaffRegisterResponse']> => {
+  const response = await apiClient.post<ApiSchemas['StaffRegisterResponse']>('/auth/staff/register', data);
   return response.data;
 };
 
-export const loginInternalUser = async (data: any) => {
-  const response = await apiClient.post('/auth/internal/login', data);
-  return response.data;
-};
-
-export const loginAdminUser = async (data: any) => {
-  const response = await apiClient.post('/auth/admin/login', data);
-  return response.data;
-};
-
-export const registerAdminUser = async (data: any) => {
-  const response = await apiClient.post('/auth/admin/register', data);
+export const loginUser = async (data: ApiSchemas['LoginRequest']): Promise<ApiSchemas['LoginResponse']> => {
+  const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/login', data);
   return response.data;
 };
 
@@ -346,17 +361,24 @@ export interface CalculateRequest {
  * priced result to diverge (and no way to guarantee applied rotation was
  * even sent to both).
  */
-export const calculatePrice = async (request: CalculateRequest): Promise<any> => {
-  const response = await apiClient.post<any>('/pricing/calculate', request);
+export const calculatePrice = async (request: CalculateRequest): Promise<PricingBreakdown> => {
+  const response = await apiClient.post<ApiSchemas['PriceResponse']>('/pricing/calculate', request);
   const d = response.data;
   return {
     quoteLineId: d.quoteLineId,
     dfmVerdict: d.dfmVerdict,
     dfmScore: d.dfmScore,
-    material_cost: d.break_down?.material_cost ?? d.material_cost ?? 0,
-    machineTime_price: d.break_down?.machineTime_price ?? d.machineTime_price ?? 0,
-    support_cost: d.break_down?.support_cost ?? d.support_cost ?? 0,
-    post_processing_cost: d.break_down?.post_processing_cost ?? d.post_processing_cost ?? 0,
+    // d.break_down is the only shape the backend has ever sent this under
+    // (verified against the real PriceResponse model — there is no flat
+    // top-level material_cost/machineTime_price/etc. variant); the "?? d.x"
+    // fallbacks this used to have were dead code for a response shape the
+    // backend never actually produces. Same finding applies to the
+    // `totalCharges` field this used to also read — no such field exists
+    // on PriceResponse and nothing downstream ever populated from it.
+    material_cost: d.break_down.material_cost,
+    machineTime_price: d.break_down.machineTime_price,
+    support_cost: d.break_down.support_cost,
+    post_processing_cost: d.break_down.post_processing_cost,
     margin_price: d.margin_price,
     marginPercent: d.marginPercent,
     unit_price: d.unit_price,
@@ -364,9 +386,17 @@ export const calculatePrice = async (request: CalculateRequest): Promise<any> =>
     shipping_price: d.shipping_price,
     calculatedPrice: d.calculatedPrice,
     minimumApplied: d.minimumApplied,
-    charges: d.charges,
-    fitReport: d.fitReport,
-    totalCharges: d.totalCharges,
+    // charges/fitReport/resolvedMachine: PriceResponse declares these as
+    // bare `Optional[list]`/`Optional[dict]` on the backend (pricing.py),
+    // not the typed shapes PricingBreakdown expects — the item shapes below
+    // come from actually reading what pricing_engine.py/dfm_policy.py put
+    // there, not a guess, but the backend itself doesn't enforce them, so a
+    // real backend-side model (ChargeItem/FitReportEntry/ResolvedMachine)
+    // is the actual fix — tracked as a follow-up, not done here to avoid
+    // touching pricing_engine.py's charge-building logic without the same
+    // careful verification the auth/dfmScore fixes above got.
+    charges: d.charges as PricingBreakdown['charges'],
+    fitReport: d.fitReport as PricingBreakdown['fitReport'],
     // This request's own real slice — geometry/slicer stats, same shape
     // analyzeFile() used to be the only source of.
     geometry: d.geometry,
@@ -374,7 +404,7 @@ export const calculatePrice = async (request: CalculateRequest): Promise<any> =>
     // Which real machine this price is actually based on (auto-selected
     // by build-volume fit + material temperature compatibility, or the
     // internal quote builder's explicit pick) — {id, name, buildVolumeMm}.
-    resolvedMachine: d.resolvedMachine,
+    resolvedMachine: d.resolvedMachine as PricingBreakdown['resolvedMachine'],
   };
 };
 
@@ -487,11 +517,11 @@ export const analyzeDFM = async (
 // ── Reference Data APIs (React Query endpoints) ────────────────────────────
 
 export const fetchMaterialsApi = async () => {
-  // /materials/ (no "admin" prefix) is the genuinely public, no-auth route
-  // materials.py's public_router exposes for exactly this call — /admin/
-  // materials/ requires a staff bearer token and was 401ing every
-  // anonymous customer session. Found live 2026-08-27: confirmed via a
-  // direct unauthenticated curl against the deployed backend.
+  // /materials/ (no "internal" prefix) is the genuinely public, no-auth
+  // route materials.py's public_router exposes for exactly this call —
+  // /internal/materials/ requires a staff bearer token and was 401ing
+  // every anonymous customer session. Found live 2026-08-27: confirmed via
+  // a direct unauthenticated curl against the deployed backend.
   const response = await apiClient.get('/materials/');
   return response.data;
 };
@@ -499,17 +529,17 @@ export const fetchMaterialsApi = async () => {
 // machines.py/processes.py have no public route at all (GET / is
 // require_role(["internal","admin"]) on both, unlike materials.py) --
 // unlike fetchMaterialsApi above, there's no public endpoint to redirect
-// these to. Kept pointed at /admin/... since these are only ever called
+// these to. Kept pointed at /internal/... since these are only ever called
 // from useMachinesQuery/useProcessesQuery, which are now gated to staff
 // callers only (see useReferenceData.ts) -- a non-staff caller never
 // invokes these functions at all.
 export const fetchMachinesApi = async () => {
-  const response = await apiClient.get('/admin/machines/');
+  const response = await apiClient.get('/internal/machines/');
   return response.data;
 };
 
 export const fetchProcessesApi = async () => {
-  const response = await apiClient.get('/admin/processes/');
+  const response = await apiClient.get('/internal/processes/');
   return response.data;
 };
 
@@ -524,7 +554,11 @@ export const fetchPrecisionLevelsApi = async () => {
 };
 
 export const fetchMachineMaterialsApi = async () => {
-  const response = await apiClient.get('/admin/engine/machine-materials/');
+  // Moved off /internal/engine/machine-materials/ 2026-09-12 — machine
+  // materials was never really an "engine" config concern, just filed
+  // there for convenience (flagged in the API surface audit). Own
+  // top-level resource now, a peer of /internal/machines.
+  const response = await apiClient.get('/internal/machine-materials/');
   return response.data;
 };
 
@@ -532,7 +566,10 @@ export const fetchMachineMaterialsApi = async () => {
 // starts with production_handoff_email and the email_support_*/
 // email_no_reply_* identity keys (email_identity.py), added 2026-09-09 so
 // those addresses are editable from Admin → Settings instead of only via
-// a direct API call or an env var + redeploy.
+// a direct API call or an env var + redeploy. Lives at /api/internal/
+// app-settings/ (URL namespace unified 2026-09-12) but is still
+// require_role(["admin"])-only at the route level -- only Settings page
+// staff (admins) can actually call this, regardless of the URL.
 export interface AppSetting {
   key: string;
   value: string;
@@ -540,11 +577,11 @@ export interface AppSetting {
 }
 
 export const fetchAppSettingsApi = async (): Promise<{ settings: AppSetting[] }> => {
-  const response = await apiClient.get('/admin/app-settings/');
+  const response = await apiClient.get('/internal/app-settings/');
   return response.data;
 };
 
 export const updateAppSettingApi = async (key: string, value: string): Promise<{ setting: AppSetting }> => {
-  const response = await apiClient.patch(`/admin/app-settings/${encodeURIComponent(key)}`, { value });
+  const response = await apiClient.patch(`/internal/app-settings/${encodeURIComponent(key)}`, { value });
   return response.data;
 };

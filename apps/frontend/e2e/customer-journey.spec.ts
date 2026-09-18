@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 test.describe('E2E Customer Journey Integration Suite', () => {
   test.beforeEach(async ({ page }) => {
     // Mock the reference configuration endpoints
-    await page.route('**/api/admin/materials/', async (route) => {
+    await page.route('**/api/internal/materials/', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -23,7 +23,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
       });
     });
 
-    await page.route('**/api/admin/machines/', async (route) => {
+    await page.route('**/api/internal/machines/', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -46,7 +46,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
       });
     });
 
-    await page.route('**/api/admin/processes/', async (route) => {
+    await page.route('**/api/internal/processes/', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',

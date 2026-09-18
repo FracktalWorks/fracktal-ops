@@ -4,7 +4,7 @@ Made admin-configurable 2026-09-09 (Pavan: "add, modify, change mails
 easily without hardcoding those mail IDs") — backed by AppSetting
 (app_settings.py's generic string-config table, same one
 "production_handoff_email" already lives in), editable via
-PATCH /api/admin/app-settings/{key} and the Admin → Settings → Email
+PATCH /api/internal/app-settings/{key} and the Admin → Settings → Email
 Identities panel. No schema migration needed; AppSetting rows are
 lazily seeded with their default on first read (get_app_setting).
 

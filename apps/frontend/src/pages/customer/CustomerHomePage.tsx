@@ -152,6 +152,7 @@ export default function CustomerHomePage() {
   const [isSplitProjectDialogOpen, setIsSplitProjectDialogOpen] = useState(false);
   const [pendingHelpItems, setPendingHelpItems] = useState<typeof jobItems>([]);
   const [pendingReadyItems, setPendingReadyItems] = useState<typeof jobItems>([]);
+  const [isSubmittingHelpBatch, setIsSubmittingHelpBatch] = useState(false);
   const ITEMS_PER_PAGE = 10;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1052,6 +1053,36 @@ export default function CustomerHomePage() {
       });
     } finally {
       setSubmittingHelpId(null);
+    }
+  };
+
+  // "Wait for Internal Response" in the split-project dialog (below) used to
+  // just close the dialog — the copy claims a help request was already made
+  // ("Awaiting Internal Team Response"), but pendingHelpItems is populated
+  // purely from a live DFM check (handlePlaceProjectOrder above), not from
+  // an actual handleGetHelp() call. Nothing ever created a project or
+  // notified internal for these items; a customer landing here via "Get
+  // Quote for Entire Project" without ever touching an individual card's
+  // Get Help button would see a confident "awaiting response" with internal's
+  // queue staying completely empty. Fixed by actually submitting each
+  // pending item through the same, already-tested per-item handleGetHelp()
+  // — sequential, not Promise.all, since handleGetHelp mutates shared state
+  // (setSubmittingHelpId, the current job's item list via handleRemoveFile)
+  // that isn't safe to race across concurrent calls.
+  const handleSubmitPendingHelpItems = async () => {
+    if (pendingHelpItems.length === 0) {
+      setIsSplitProjectDialogOpen(false);
+      return;
+    }
+    setIsSubmittingHelpBatch(true);
+    try {
+      for (const item of pendingHelpItems) {
+        await handleGetHelp(item.id);
+      }
+      setIsSplitProjectDialogOpen(false);
+      setPendingHelpItems([]);
+    } finally {
+      setIsSubmittingHelpBatch(false);
     }
   };
 
@@ -2020,15 +2051,17 @@ export default function CustomerHomePage() {
           <div className="flex flex-col sm:flex-row items-center justify-end gap-3 pt-3 border-t border-border">
             <button
               type="button"
-              onClick={() => setIsSplitProjectDialogOpen(false)}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-border bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors text-center"
+              onClick={handleSubmitPendingHelpItems}
+              disabled={isSubmittingHelpBatch}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-border bg-secondary hover:bg-secondary/80 text-muted-foreground hover:text-foreground text-xs font-semibold transition-colors text-center disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              Wait for Internal Response
+              {isSubmittingHelpBatch ? 'Submitting…' : 'Wait for Internal Response'}
             </button>
             <button
               type="button"
               onClick={handleCreateNewProjectForReadyItems}
-              className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl font-semibold text-xs transition-all shadow-glow font-medium"
+              disabled={isSubmittingHelpBatch}
+              className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl font-semibold text-xs transition-all shadow-glow font-medium disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <FolderPlus className="h-4 w-4" />
               <span>Create New Project for Ready Components</span>

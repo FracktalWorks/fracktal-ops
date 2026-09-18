@@ -404,9 +404,11 @@ Phasio because its parametric equations "hallucinated" prices):
     `PostProcessingCharge`) live in DB (69 seeded rows matching the old
     constants), `app/services/config.py` cache (TTL + write invalidation),
     engine reads DB values with code-constant fallback, admin CRUD under
-    `/api/admin/engine/*` with min/max validation, and the Admin → Pricing
-    Engine page (4 tabs). Verified live: margin edit reflected in next quote
-    without restart. **Still open:** tuning the seeded process params against
+    `/api/admin/engine/*` (renamed `/api/internal/engine/*` 2026-09-12 —
+    see "Admin/Internal API consolidation" below) with min/max validation,
+    and the Admin → Pricing Engine page (4 tabs). Verified live: margin
+    edit reflected in next quote without restart. **Still open:** tuning
+    the seeded process params against
     real shop costs (they're engineering estimates); DfmRule/charge rows are
     stored but *evaluation wiring* is Phase 2–3. NOTE: teammate's
     `pricing_configurations` table (from the `backend` branch) overlaps in
@@ -582,3 +584,114 @@ apps/dfm).
 
 A companion Field Manual artifact (published, ask the user for the link)
 covers the same material visually with diagrams per pipeline stage.
+
+## Admin/Internal API consolidation (2026-09-12)
+
+A full API-surface audit found the Internal+Admin portal merge (Slicer
+Service section above; the dashboard shell itself) had never been carried
+through to auth or URL naming — traced end to end and fixed:
+
+- **Auth was genuinely duplicated.** `/api/auth/internal/{login,register}`
+  and `/api/auth/admin/{login,register}` were four handlers, byte-for-byte
+  identical except a hardcoded role. Removed. Staff login now goes through
+  the pre-existing universal `POST /api/auth/login` (already returned
+  whatever role an account really has, no restriction — the two dedicated
+  endpoints added nothing over it except a friendlier 403 message, which
+  moved to the frontend). Register is now one `POST /api/auth/staff/
+  register` taking an explicit `role: "internal" | "admin"` field instead
+  of the role being an accident of which URL was called.
+- **Frontend had two near-identical login pages and two near-identical
+  register pages** (`InternalLoginPage`/`AdminLoginPage`,
+  `InternalRegister`/`AdminRegisterPage`) calling the four old endpoints.
+  Replaced with one `StaffLoginPage.tsx` (`/staff/login`) and one
+  `StaffRegisterPage.tsx` (`/staff/register`, with an explicit
+  Internal/Admin choice on the form). `ProtectedRoute.tsx` had its own
+  real bug from having two login pages to redirect between (checking
+  'admin' before 'internal' made `/internal/login` unreachable via any
+  redirect, found live 2026-08-10) — gone now that there's only one
+  destination. Old `/internal/login`, `/admin/login`, `/internal/
+  register`, `/admin/register` URLs still work, as plain redirects into
+  the two new ones, not separate pages.
+- **`/api/admin/{materials,processes,machines,infill,precision,engine,
+  app-settings}` renamed to `/api/internal/{...}`.** Verified first: every
+  one of these routers' `require_role(...)` dependency was already
+  `["internal", "admin"]` (checked directly in each route file) except
+  `app_settings.py`, which is `["admin"]` only — so "admin" was never an
+  accurate name for six of the seven, just historical from before the
+  portals merged. `app_settings` moved to the same `/api/internal/*` URL
+  namespace too (one staff portal, one namespace) but its own
+  `require_role(["admin"])` dependency is unchanged — the URL was never
+  the actual permission boundary, RBAC on each route already was.
+- Updated every real caller: `apps/frontend/src/store/adminStore.ts` (22
+  call sites), `lib/api.ts`, `AdminEngine.tsx`'s axios instance,
+  `test_routes_integration.py`, `test_auth_rate_limit.py`, `scripts/
+  smoke.py`, `seed_admin.py`'s printed instructions, and the Playwright
+  `e2e/customer-journey.spec.ts` route mocks. Verified after: 131/131
+  backend tests, `tsc -b` clean, 78/78 frontend tests.
+- **Deliberately not done in this pass**: the React component files
+  themselves are still named `AdminMaterials.tsx`/`AdminMachines.tsx`/etc.
+  even though the routes/URLs they call are no longer "admin"-branded —
+  a purely cosmetic rename with real mechanical risk (import paths,
+  `lazy()` references) and zero functional/API-surface impact, so it was
+  scoped out rather than bundled in. Worth doing if/when those files are
+  next touched for an unrelated reason, not as its own pass.
+- Full API-surface trace (every endpoint, the design issues found, the
+  root-route role-guard bug this audit also surfaced) is in the published
+  "API Surface Map" artifact — ask the user for the link.
+
+## OpenAPI-generated frontend types (2026-09-12)
+
+Follow-up to the audit above, closing its "OpenAPI client" recommendation.
+**Real finding first**: `grep -c response_model app/api/routes/*.py` showed
+exactly one file (`pricing.py`, 2 routes) had ever declared a real FastAPI
+`response_model` — every other route in the backend (all of `quotes.py`,
+`customer.py`, `auth.py`, every CRUD router) returns a plain dict with no
+declared response schema and no return-type annotation either. This caps
+what generated response types can cover today — request bodies are always
+accurate (FastAPI derives those from the Pydantic parameter type
+regardless of `response_model`), but a generated response type for an
+undeclared route is just `unknown`, not a real win. Scoped this pass to
+where it's genuinely accurate rather than claiming full coverage:
+
+- `apps/backend/export_openapi.py` — dumps `app.openapi()` to
+  `openapi.json` without starting a server or touching the DB (pure route/
+  Pydantic-model introspection). `uv run python export_openapi.py` from
+  `apps/backend`.
+- `apps/frontend`: `npm run generate:api-types` runs `openapi-typescript`
+  against that JSON into `src/types/api-schema.d.ts` (committed — the
+  intermediate `openapi.json` is gitignored, regenerate on demand).
+  Rerun both steps after any backend Pydantic model change that a frontend
+  caller depends on.
+- Added `response_model=` to `auth.py`'s 4 endpoints (`/register`,
+  `/login`, `/staff/register`, `/me`) — each new model mirrors that
+  endpoint's actual `return {...}` dict exactly (verified line-by-line, not
+  guessed), so this is purely additive to the schema, zero wire-format
+  change. `lib/api.ts`'s `registerUser`/`loginStaffUser`/
+  `registerStaffUser`/`loginUser`/`calculatePrice` now use the generated
+  types instead of `data: any`/`Promise<any>`.
+- **A real bug this surfaced**: `pricing.py`'s `/calculate` has always set
+  `price_data["dfmScore"] = dfm_score` on its response dict (twice), but
+  `PriceResponse` never declared a `dfmScore` field — the exact same
+  declared-model-vs-dict-key gap the `resolvedMachine` comment in that file
+  already documented once before (2026-08-17), just not caught for this
+  field. Pydantic's default `extra="ignore"` silently dropped it from
+  every real response; `pricing.dfmScore` on the frontend
+  (`customerJobStore.ts`, `CustomerHomePage.tsx`'s `handlePriceCalculated`,
+  `GetHelpModal.tsx`'s displayed score) has been `undefined` since it was
+  wired in. **Confirmed not a safety gap**: the real order-confirmation DFM
+  gate (`CustomerHomePage.tsx`'s `failingDfmItems`) reads `dfmVerdict`
+  (a field that WAS declared correctly), not `dfmScore` — this only ever
+  broke a displayed number in `GetHelpModal`, never bypassed a block. Fixed
+  by adding `dfmScore: Optional[int] = None` to `PriceResponse`.
+- **Left as an explicit follow-up, not rushed**: `PriceResponse.charges`/
+  `.fitReport`/`.resolvedMachine`/`.geometry`/`.slicer` are all declared as
+  bare `Optional[list]`/`Optional[dict]` on the backend — real shapes exist
+  (built in `pricing_engine.py`/`dfm_policy.py`) but aren't backed by
+  Pydantic models, so the frontend casts them at the one point they're
+  consumed (`api.ts`'s `calculatePrice`, `InlinePartCard.tsx`) rather than
+  pretending a generated type covers them. Doing this properly means
+  reading `pricing_engine.py`'s charge-building logic with the same care
+  the `dfmScore` fix got — a real next step, not done speculatively here.
+  Same applies to every other route file's missing `response_model` — this
+  pass proves the pattern works, extending it everywhere is separate work.
+- Verified: 128/128 backend tests, `tsc -b` clean, 82/82 frontend tests.

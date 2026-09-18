@@ -8,10 +8,12 @@ import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import type { MachineMaterial } from '@/types/internal';
 import { extractErrorMessage } from '@/lib/api';
 
-export default function AdminMachineMaterials() {
-  // Reads migrated to useReferenceData.ts (machineMaterials is the
-  // admin-only query — gated on role==='admin' inside the hook itself,
-  // matching this route's own ProtectedRoute guard). Mutations stay on
+export default function InternalMachineMaterials() {
+  // Reads migrated to useReferenceData.ts's useMachineMaterialsQuery —
+  // staff-only (internal+admin), matching this route's own ProtectedRoute
+  // guard (fixed 2026-09-12: the query was previously admin-only, silently
+  // showing internal users an empty table instead of real data — see that
+  // hook's own comment for the full story). Mutations stay on
   // adminStore.ts's real network calls, followed by invalidateMachineMaterials()
   // so the table reflects the write instead of showing stale cached data.
   const { data: machines = [] } = useMachinesQuery();

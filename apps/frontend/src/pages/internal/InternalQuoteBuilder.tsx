@@ -60,8 +60,8 @@ export default function InternalQuoteBuilder() {
 
   // Reads migrated to useReferenceData.ts's react-query hooks (was
   // adminStore.ts's own independent fetch/localStorage-persisted store) —
-  // same pattern already applied to AdminMachines/AdminMachineMaterials/
-  // AdminMaterials/AdminInfill/AdminEngine. This component has no
+  // same pattern already applied to InternalMachines/InternalMachineMaterials/
+  // InternalMaterials/InternalInfill/InternalEngine. This component has no
   // machine/process/material/precision mutations of its own, so unlike
   // those pages there's no invalidate*() to wire up here.
   const { data: machines = [] } = useMachinesQuery();
@@ -594,7 +594,16 @@ export default function InternalQuoteBuilder() {
       
       calculatedPrice: i.pricing.calculatedPrice || i.pricing.finalPrice,
       taxAmount: currentInternalQuote.tax > 0 ? (currentInternalQuote.tax / currentInternalQuote.items.length) : 0,
-      shippingPrice: 150.0,
+      // Was a hardcoded flat 150.0 on every single line item regardless of
+      // part count -- unlike taxAmount right above, which correctly spreads
+      // the total across items.length, this repeated the same flat number
+      // per part and got genuinely summed on the customer's quotes list
+      // (CustomerQuotesPage.tsx), inflating a real ~₹40-80 shipment into
+      // ₹150×N. Now uses this part's own real, weight-based estimate from
+      // the same /pricing/calculate call everything else on this line
+      // already comes from — falls back to 0 (visibly missing, not
+      // silently wrong) if pricing hasn't resolved yet.
+      shippingPrice: i.pricing.shippingPrice ?? 0,
       materialCost: i.pricing.breakdown?.material_cost,
       machineTimeCost: i.pricing.breakdown?.machineTime_price,
       supportCost: i.pricing.breakdown?.support_cost,

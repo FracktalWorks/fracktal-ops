@@ -952,15 +952,6 @@ export function InlinePartCard({
     setSlicerResult(null);
 
     try {
-      const selectedPrecisionOpt = precisionOptions?.find(o => o.id === precisionOptionId);
-      const resolvedLayerHeight = selectedPrecisionOpt
-        ? selectedPrecisionOpt.layerHeight
-        : (precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2);
-
-      const resolvedQualityType = selectedPrecisionOpt
-        ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
-        : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
-
       if (!fileToAnalyze) {
         throw new Error('No file available to slice.');
       }
@@ -1014,8 +1005,15 @@ export function InlinePartCard({
         } : undefined),
       });
 
-      const slicerStats = pricing.slicer ?? {};
-      const geometryStats = pricing.geometry ?? {};
+      // pricing.slicer/.geometry are honestly typed as untyped dicts (the
+      // backend's PriceResponse model declares them as bare `Optional[dict]`
+      // — see api.ts's calculatePrice) — this cast asserts the same shape
+      // this code already implicitly assumed before that typing existed,
+      // now explicit instead of hidden behind an `any`. Not newly verified
+      // here; narrowing the backend model itself is the real fix, tracked
+      // as a follow-up alongside charges/fitReport/resolvedMachine.
+      const slicerStats = (pricing.slicer ?? {}) as SlicerAnalysisResult['slicer'];
+      const geometryStats = (pricing.geometry ?? {}) as SlicerAnalysisResult['geometry'];
       setSlicerResult({ slicer: slicerStats, geometry: geometryStats });
       // Persist to the store so config changes elsewhere can reflect the
       // real slice that actually produced this price.

@@ -9,7 +9,13 @@ Computes a detailed price breakdown for a 3D printing job based on:
 """
 
 import math
-from app.services.money import to_paise
+from app.services.money import (
+    to_paise,
+    compute_shipping_price,
+    SHIPPING_WEIGHT_BUFFER,
+    SHIPPING_RATE_PER_KG,
+    SHIPPING_MINIMUM,
+)
 
 # ---------------------------------------------------------------------------
 # Precision (layer height) multipliers — applied to machine + startup cost
@@ -30,10 +36,10 @@ DEFAULT_PRINTER_COST_PER_HR: float = 100.0   # ₹/hour
 SUPPORT_COST_FACTOR:         float = 0.5     # support material is cheaper / wasted
 MINIMUM_UNIT_PRICE:          float = 150.0   # INR floor
 
-# Shipping constants
-SHIPPING_WEIGHT_BUFFER:      float = 1.20    # 20% packaging overhead
-SHIPPING_RATE_PER_KG:        float = 80.0    # ₹/kg
-SHIPPING_MINIMUM:            float = 40.0    # ₹ minimum per order
+# Shipping constants + compute_shipping_price() now live in money.py (see
+# its own comment) so customer.py's real checkout and the internal quote
+# builder can share them -- SHIPPING_WEIGHT_BUFFER/SHIPPING_RATE_PER_KG/
+# SHIPPING_MINIMUM are imported above, not redeclared here.
 
 POST_PROCESSING_COST_FACTOR: float = 1.0     # multiplier reserved for future scaling
 
@@ -323,8 +329,17 @@ def calculate_price(payload: dict) -> dict:
     total_price = unit_price * quantity
 
     # ── 5. Shipping price ──────────────────────────────────────────────────
-    gross_weight_kg  = (filament_grams * _setting("shipping_weight_buffer", SHIPPING_WEIGHT_BUFFER) * quantity) / 1000.0
-    shipping_price   = max(gross_weight_kg * _setting("shipping_rate_per_kg", SHIPPING_RATE_PER_KG), _setting("shipping_minimum", SHIPPING_MINIMUM))
+    # Formula lives in money.py (compute_shipping_price) so customer.py's
+    # real checkout can use the exact same one instead of an unrelated
+    # hardcoded flat rate -- this function still owns resolving the
+    # admin-configurable inputs (EngineSetting overrides, code default
+    # otherwise), it just no longer duplicates the arithmetic itself.
+    shipping_price = compute_shipping_price(
+        filament_grams * quantity,
+        weight_buffer=_setting("shipping_weight_buffer", SHIPPING_WEIGHT_BUFFER),
+        rate_per_kg=_setting("shipping_rate_per_kg", SHIPPING_RATE_PER_KG),
+        minimum=_setting("shipping_minimum", SHIPPING_MINIMUM),
+    )
 
     # ── Round all monetary values to 2 decimal places & compute paise ─────
     total_price_rnd = round(total_price, 2)

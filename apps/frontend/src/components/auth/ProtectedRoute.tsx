@@ -18,22 +18,17 @@ export function ProtectedRoute({ allowedRoles, children }: ProtectedRouteProps) 
   // routes, so it reads the staff-scoped session unconditionally.
   const { isAuthenticated, user } = useStaffAuthStore();
 
-  // Not authenticated → redirect to appropriate login.
-  // Check 'internal' first: /internal/login's backend accepts BOTH
-  // internal and admin roles (auth.py's internal_login), while
-  // /admin/login only accepts admin. The merged dashboard's outer guard
-  // allows both roles (["internal", "admin"]) — checking 'admin' first
-  // meant every unauthenticated visit, regardless of whether it came from
-  // /internal or /admin, landed on /admin/login, making /internal/login
-  // unreachable via any redirect. Only routes that are genuinely
-  // admin-exclusive (allowedRoles = ["admin"], no "internal") still land
-  // on /admin/login. Found live 2026-08-10.
+  // Not authenticated → redirect to login. Used to branch between
+  // /internal/login and /admin/login depending on allowedRoles, which had
+  // its own real bug (checking 'admin' first made /internal/login
+  // unreachable via any redirect, found live 2026-08-10) purely because
+  // there were two separate staff login pages to choose between. One
+  // staff login page (2026-09-12) removes the branch entirely — every
+  // staff-only route (allowedRoles containing 'internal' and/or 'admin')
+  // sends an unauthenticated visitor to the same place.
   if (!isAuthenticated || !user) {
-    if (allowedRoles.includes('internal')) {
-      return <Navigate to="/internal/login" replace />;
-    }
-    if (allowedRoles.includes('admin')) {
-      return <Navigate to="/admin/login" replace />;
+    if (allowedRoles.includes('internal') || allowedRoles.includes('admin')) {
+      return <Navigate to="/staff/login" replace />;
     }
     return <Navigate to="/login" replace />;
   }
