@@ -35,19 +35,28 @@ export default function SupportPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
 
+  // A project only ever gets status 'needs_help' today from an explicit
+  // Get Help click (its own dedicated single-item project) -- the backend's
+  // blanket DFM-score auto-flag was removed 2026-09-17
+  // (projects.py's _needs_help_override). `helpRequested` on an item is a
+  // client-only hint that never round-trips through the backend (no such
+  // Prisma column), so it only reflects the current, not-yet-refreshed
+  // session -- dfmVerdict/dfmScore are the real persisted-and-refetched
+  // signal, so they're what a project reopened later or fetched fresh
+  // still needs to fall back on.
+  const isProjectPending = (p: SavedProject) =>
+    p.status === 'needs_help' ||
+    p.items?.some((item: any) => item.helpRequested || item.dfmVerdict === 'fail');
+
   // Filter projects/tickets that have requested support
-  const supportTickets = projects.filter((p) => {
-    const isProjectHelp = p.status === 'needs_help' || p.status === 'in_review';
-    const hasItemHelp = p.items?.some((item: any) => item.helpRequested);
-    return isProjectHelp || hasItemHelp;
-  });
+  const supportTickets = projects.filter((p) => isProjectPending(p) || p.status === 'in_review');
 
   const filteredTickets = supportTickets.filter((ticket) => {
     const matchesTab =
       activeTab === 'all'
         ? true
         : activeTab === 'needs_help'
-          ? ticket.status === 'needs_help'
+          ? isProjectPending(ticket)
           : activeTab === 'in_review'
             ? ticket.status === 'in_review'
             : activeTab === 'quoted'
@@ -63,7 +72,7 @@ export default function SupportPage() {
     return matchesTab && matchesSearch;
   });
 
-  const pendingCount = supportTickets.filter((t) => t.status === 'needs_help').length;
+  const pendingCount = supportTickets.filter((t) => isProjectPending(t)).length;
   const inReviewCount = supportTickets.filter((t) => t.status === 'in_review').length;
   const quotedCount = supportTickets.filter((t) => t.status === 'quoted').length;
 
