@@ -169,6 +169,34 @@ class TestShipping(unittest.TestCase):
         self.assertLess(light["shipping_price"], heavy["shipping_price"])
 
 
+class TestComputeShippingPriceDirect(unittest.TestCase):
+    """Regression tests for the 2026-09-18 shipping-cost fix: money.py's
+    compute_shipping_price() is now the one real formula shared by
+    pricing_engine.py's preview AND customer.py's real checkout, instead
+    of the checkout path hardcoding an unrelated flat ₹150. These pin the
+    real ₹80/kg, ₹40-floor behavior in isolation from calculate_price()'s
+    other terms."""
+
+    def test_floor_applies_to_a_light_part(self):
+        from app.services.money import compute_shipping_price
+        # 10g, well under the floor -- (10 * 1.2 / 1000) * 80 = 0.96, floored to 40.
+        self.assertEqual(compute_shipping_price(10.0), 40.0)
+
+    def test_real_formula_above_the_floor(self):
+        from app.services.money import compute_shipping_price
+        # 1000g * 1.2 buffer / 1000 = 1.2kg * ₹80/kg = ₹96.
+        self.assertEqual(compute_shipping_price(1000.0), 96.0)
+
+    def test_negative_weight_treated_as_zero_not_an_error(self):
+        from app.services.money import compute_shipping_price
+        self.assertEqual(compute_shipping_price(-500.0), 40.0)
+
+    def test_overrides_are_honored(self):
+        from app.services.money import compute_shipping_price
+        result = compute_shipping_price(1000.0, weight_buffer=1.0, rate_per_kg=100.0, minimum=10.0)
+        self.assertEqual(result, 100.0)
+
+
 class TestPrinterResolution(unittest.TestCase):
     """
     Machine cost belongs to the machine: resolvedMachine.costPerHour drives

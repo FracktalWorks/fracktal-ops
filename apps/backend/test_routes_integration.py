@@ -502,5 +502,62 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertLess(elapsed, 0.35, "slicer + DFM calls do not appear to have run concurrently")
 
 
+class TestCheckoutShippingWeight(unittest.TestCase):
+    """Regression tests for the 2026-09-18 shipping-cost fix: place_order
+    (customer.py) now computes real, weight-based delivery cost from the
+    order's actual items instead of a hardcoded flat ₹150 -- these pin the
+    two small pure helpers that sum weight for each of place_order's two
+    paths (an existing confirmed order vs. the legacy direct-cart
+    checkout), independent of DB mocking."""
+
+    def test_sums_existing_order_items_via_their_linked_quote_line(self):
+        from app.api.routes.customer import _sum_existing_order_weight_grams
+
+        item_a = MagicMock(quantity=2, quoteLine=MagicMock(filamentGrams=100.0))
+        item_b = MagicMock(quantity=1, quoteLine=MagicMock(filamentGrams=50.0))
+        # A part with no linked quote line (data-quality gap) contributes 0,
+        # not an error -- checkout should never fail over this.
+        item_c = MagicMock(quantity=3, quoteLine=None)
+
+        total = _sum_existing_order_weight_grams([item_a, item_b, item_c])
+        self.assertEqual(total, 2 * 100.0 + 1 * 50.0)
+
+    def test_sums_cart_items_against_fetched_quote_lines(self):
+        from app.api.routes.customer import _sum_cart_weight_grams
+
+        cart_items = [
+            MagicMock(quoteLineId="ql-1", quantity=2),
+            MagicMock(quoteLineId="ql-2", quantity=1),
+        ]
+        quote_lines = [
+            MagicMock(id="ql-1", filamentGrams=100.0),
+            MagicMock(id="ql-2", filamentGrams=50.0),
+        ]
+
+        total = _sum_cart_weight_grams(cart_items, quote_lines)
+        self.assertEqual(total, 2 * 100.0 + 1 * 50.0)
+
+    def test_multi_item_order_produces_a_real_shipping_charge_not_a_flat_rate(self):
+        """End-to-end of the fix's actual point: a 3-part order's real
+        combined weight, run through the same compute_shipping_price()
+        pricing_engine.py already uses, must NOT equal the old hardcoded
+        ₹150 -- it should reflect the real combined weight of everything
+        in this one order/shipment."""
+        from app.api.routes.customer import _sum_existing_order_weight_grams
+        from app.services.money import compute_shipping_price
+
+        items = [
+            MagicMock(quantity=1, quoteLine=MagicMock(filamentGrams=g))
+            for g in (30.0, 45.0, 20.0)
+        ]
+        total_weight = _sum_existing_order_weight_grams(items)
+        delivery_cost = compute_shipping_price(total_weight)
+
+        self.assertEqual(total_weight, 95.0)
+        self.assertNotEqual(delivery_cost, 150.0)
+        # 95g * 1.2 buffer / 1000 = 0.114kg -- under the ₹40 floor.
+        self.assertEqual(delivery_cost, 40.0)
+
+
 if __name__ == "__main__":
     unittest.main()

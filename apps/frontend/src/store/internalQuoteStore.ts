@@ -154,6 +154,12 @@ const calculateRealInternalPricing = async (
     },
     margin_price: Math.round(result.margin_price),
     marginPercent: result.marginPercent,
+    // Real, weight-based per-part estimate (money.py's
+    // compute_shipping_price) — was previously not captured at all here,
+    // so InternalQuoteBuilder.tsx hardcoded an unrelated flat ₹150 on
+    // every line item instead of using this real number. See
+    // PricingBreakdown.shipping_price in api.ts's calculatePrice().
+    shippingPrice: result.shipping_price,
   };
 };
 
