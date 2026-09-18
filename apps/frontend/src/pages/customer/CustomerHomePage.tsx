@@ -1033,35 +1033,7 @@ export default function CustomerHomePage() {
 
       await syncToBackend(helpProjectId);
 
-      const mat = materials.find((m) => m.id === itemToHelp.config.materialId);
-      
-      const projectItem = {
-        id: itemToHelp.id,
-        fileName: itemToHelp.file.name.replace(/\.[^/.]+$/, ''),
-        materialName: mat?.name ?? 'PLA',
-        processName: 'FDM',
-        applicationCategory: itemToHelp.config.applicationCategoryId ?? undefined,
-        subApplication: itemToHelp.config.subApplicationId ?? undefined,
-        color: itemToHelp.config.color,
-        infillPercent: itemToHelp.config.infillPercent,
-        quantity: itemToHelp.config.quantity,
-        unitPrice: itemToHelp.pricing?.unitPrice,
-        totalPrice: itemToHelp.pricing?.totalPrice,
-        fileUrl: itemToHelp.config.fileUrl || (itemToHelp.file.url?.startsWith('http') ? itemToHelp.file.url : undefined),
-        dfm: itemToHelp.file.dfm,
-        helpRequested: true,
-      };
 
-      const helpProjectId = addProject({
-        name: `${job?.name || 'Project'} - Support Request`,
-        status: 'needs_help',
-        items: [projectItem],
-        totalPrice: projectItem.totalPrice || 0,
-        customerEmail: authedUser?.email || undefined,
-        notes: description || undefined,
-      });
-
-      await syncToBackend(helpProjectId);
 
       toast({
         title: 'Help Request Submitted',
