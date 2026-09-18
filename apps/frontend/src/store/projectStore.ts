@@ -80,6 +80,7 @@ interface ProjectActions {
    */
   updateProject: (id: string, updates: Partial<Omit<SavedProject, 'id'>>) => void;
   removeProject: (id: string) => void;
+  markProjectOrdered: (id: string) => void;
   clearProjects: () => void;
   setActiveSessionProject: (id: string | null) => void;
   /** POST to backend — called when user clicks Get Help */
@@ -104,7 +105,7 @@ interface ProjectActions {
 
 function generateProjectName(existingCount: number): string {
   const index = existingCount + 1;
-  return `Project ${String(index).padStart(2, '0')}`;
+  return `Project ${index}`;
 }
 
 /**
@@ -230,6 +231,21 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           projects: state.projects.filter((p) => p.id !== id),
           activeSessionProjectId: state.activeSessionProjectId === id ? null : state.activeSessionProjectId,
         }));
+      },
+
+      markProjectOrdered: (id) => {
+        set((state) => ({
+          projects: state.projects.map((p) =>
+            p.id === id
+              ? { ...p, status: 'ordered', savedAt: new Date().toISOString() }
+              : p
+          ),
+          activeSessionProjectId: state.activeSessionProjectId === id ? null : state.activeSessionProjectId,
+        }));
+        const project = get().projects.find((p) => p.id === id);
+        if (project?.backendId) {
+          get().patchBackend(id, { status: 'ordered' });
+        }
       },
 
       clearProjects: () => {

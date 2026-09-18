@@ -132,13 +132,13 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_admin_create_material_requires_auth(self):
         """Protected admin route must reject unauthenticated requests with 401."""
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.post("/api/admin/materials/", json={"name": "Test"})
+            res = await client.post("/api/internal/materials/", json={"name": "Test"})
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_create_machine_requires_auth(self):
         """Protected admin route must reject unauthenticated requests with 401."""
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.post("/api/admin/machines/", json={"name": "Test Machine"})
+            res = await client.post("/api/internal/machines/", json={"name": "Test Machine"})
             self.assertEqual(res.status_code, 401)
 
     async def test_anonymous_orders_all_without_ids_returns_empty_orders_dict(self):
@@ -158,7 +158,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_slice_cache_metrics_requires_admin_auth(self):
         """Protected admin route must reject unauthenticated requests with 401."""
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/engine/slice-cache/metrics")
+            res = await client.get("/api/internal/engine/slice-cache/metrics")
             self.assertEqual(res.status_code, 401)
 
     async def test_slice_cache_metrics_returns_correct_aggregation(self):
@@ -181,13 +181,13 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             ]
             mock_entries[0].configJson = {"infillPercent": "20"}
             
-            with patch("app.api.routes.engine_config.db") as mock_db:
+            with patch("app.api.routes.engine_ops.db") as mock_db:
                 mock_db.slicecache.count = AsyncMock(return_value=1)
                 mock_db.query_raw = AsyncMock(return_value=[{"total_hits": 5}])
                 mock_db.slicecache.find_many = AsyncMock(return_value=mock_entries)
                 
                 async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-                    res = await client.get("/api/admin/engine/slice-cache/metrics")
+                    res = await client.get("/api/internal/engine/slice-cache/metrics")
                     self.assertEqual(res.status_code, 200)
                     data = res.json()
                     
@@ -210,27 +210,27 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_material_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/materials/")
+            res = await client.get("/api/internal/materials/")
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_machine_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/machines/")
+            res = await client.get("/api/internal/machines/")
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_process_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/processes/")
+            res = await client.get("/api/internal/processes/")
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_infill_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/infill/")
+            res = await client.get("/api/internal/infill/")
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_precision_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/precision/")
+            res = await client.get("/api/internal/precision/")
             self.assertEqual(res.status_code, 401)
 
     async def test_public_materials_endpoint_redacts_cost_fields_for_anonymous(self):
@@ -299,7 +299,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         (the global catch-all) instead of the resolved family. This
         assertion on the persisted `processFamily` would have failed
         (found None instead of sla) before the fix."""
-        from app.api.routes.engine_config import create_dfm_rule, DfmRuleCreate
+        from app.api.routes.engine_pricing_rules import create_dfm_rule, DfmRuleCreate
         from prisma.enums import ProcessFamily
 
         fake_process = MagicMock(family=ProcessFamily.sla)
@@ -310,7 +310,13 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             created_calls.append(data)
             return MagicMock(**data)
 
-        with patch("app.api.routes.engine_config.db") as mock_db:
+        # Two patches, not one: create_dfm_rule's own `db` (engine_pricing_
+        # rules.py) and resolve_process_family's `db` (engine_shared.py,
+        # split out 2026-09-12) are two separate module-level references to
+        # the same underlying object -- patching only one leaves the other
+        # module still holding the real (disconnected-in-tests) client.
+        with patch("app.api.routes.engine_pricing_rules.db") as mock_db, \
+             patch("app.api.routes.engine_shared.db", mock_db):
             mock_db.process.find_unique = AsyncMock(return_value=fake_process)
             mock_db.material.find_unique = AsyncMock(return_value=None)
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
@@ -335,9 +341,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         returned every rule for every process regardless of the query
         param. This assertion on the find_many call's `where` kwarg would
         have failed (found None) before the fix."""
-        from app.api.routes.engine_config import list_dfm_rules
+        from app.api.routes.engine_pricing_rules import list_dfm_rules
 
-        with patch("app.api.routes.engine_config.db") as mock_db:
+        with patch("app.api.routes.engine_pricing_rules.db") as mock_db:
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
             await list_dfm_rules(processId="proc-sla-1")
 
@@ -494,6 +500,63 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             f"expected an overall_score entry in fitReport, got {body.get('fitReport')}",
         )
         self.assertLess(elapsed, 0.35, "slicer + DFM calls do not appear to have run concurrently")
+
+
+class TestCheckoutShippingWeight(unittest.TestCase):
+    """Regression tests for the 2026-09-18 shipping-cost fix: place_order
+    (customer.py) now computes real, weight-based delivery cost from the
+    order's actual items instead of a hardcoded flat ₹150 -- these pin the
+    two small pure helpers that sum weight for each of place_order's two
+    paths (an existing confirmed order vs. the legacy direct-cart
+    checkout), independent of DB mocking."""
+
+    def test_sums_existing_order_items_via_their_linked_quote_line(self):
+        from app.api.routes.customer import _sum_existing_order_weight_grams
+
+        item_a = MagicMock(quantity=2, quoteLine=MagicMock(filamentGrams=100.0))
+        item_b = MagicMock(quantity=1, quoteLine=MagicMock(filamentGrams=50.0))
+        # A part with no linked quote line (data-quality gap) contributes 0,
+        # not an error -- checkout should never fail over this.
+        item_c = MagicMock(quantity=3, quoteLine=None)
+
+        total = _sum_existing_order_weight_grams([item_a, item_b, item_c])
+        self.assertEqual(total, 2 * 100.0 + 1 * 50.0)
+
+    def test_sums_cart_items_against_fetched_quote_lines(self):
+        from app.api.routes.customer import _sum_cart_weight_grams
+
+        cart_items = [
+            MagicMock(quoteLineId="ql-1", quantity=2),
+            MagicMock(quoteLineId="ql-2", quantity=1),
+        ]
+        quote_lines = [
+            MagicMock(id="ql-1", filamentGrams=100.0),
+            MagicMock(id="ql-2", filamentGrams=50.0),
+        ]
+
+        total = _sum_cart_weight_grams(cart_items, quote_lines)
+        self.assertEqual(total, 2 * 100.0 + 1 * 50.0)
+
+    def test_multi_item_order_produces_a_real_shipping_charge_not_a_flat_rate(self):
+        """End-to-end of the fix's actual point: a 3-part order's real
+        combined weight, run through the same compute_shipping_price()
+        pricing_engine.py already uses, must NOT equal the old hardcoded
+        ₹150 -- it should reflect the real combined weight of everything
+        in this one order/shipment."""
+        from app.api.routes.customer import _sum_existing_order_weight_grams
+        from app.services.money import compute_shipping_price
+
+        items = [
+            MagicMock(quantity=1, quoteLine=MagicMock(filamentGrams=g))
+            for g in (30.0, 45.0, 20.0)
+        ]
+        total_weight = _sum_existing_order_weight_grams(items)
+        delivery_cost = compute_shipping_price(total_weight)
+
+        self.assertEqual(total_weight, 95.0)
+        self.assertNotEqual(delivery_cost, 150.0)
+        # 95g * 1.2 buffer / 1000 = 0.114kg -- under the ₹40 floor.
+        self.assertEqual(delivery_cost, 40.0)
 
 
 if __name__ == "__main__":

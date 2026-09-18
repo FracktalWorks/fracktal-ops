@@ -82,6 +82,7 @@ class DfmMeasurements(BaseModel):
     oversize: bool = False
     trapped_volume: float = 0.0
     powder_escape: float = 9999.0
+    score: Optional[float] = None
     # "clearance" field removed 2026-08-20 — no caller (frontend or
     # otherwise) ever populated it with a real measurement; it was always
     # the hardcoded 999.0 default that could never violate any threshold.
@@ -134,6 +135,21 @@ class PriceResponse(BaseModel):
     # break_down.* is unaffected since that shape is untouched.
     processBreakdown: Optional[dict] = None
     dfmVerdict: Optional[str] = None
+    # Missing from this model despite the endpoint always setting
+    # price_data["dfmScore"] below (twice) — the exact same
+    # declared-dict-vs-model-field gap the resolvedMachine comment above
+    # already hit once. Pydantic's default extra="ignore" silently dropped
+    # it from every real response with no error anywhere, so
+    # `pricing.dfmScore` on the frontend (customerJobStore.ts,
+    # CustomerHomePage.tsx's handlePriceCalculated, GetHelpModal.tsx) has
+    # always been undefined. Found 2026-09-12 while wiring an OpenAPI-
+    # generated frontend type for this response — comparing the declared
+    # schema against every field the frontend already expected surfaced
+    # this immediately. The real order-confirmation DFM gate
+    # (CustomerHomePage.tsx's failingDfmItems) reads dfmVerdict, not this
+    # field, so it was never actually bypassed — this only fixes a blank
+    # score in GetHelpModal's display.
+    dfmScore: Optional[int] = None
     charges: Optional[list] = None
     fitReport: Optional[list] = None
     # The real slice's own geometry + slicer stats — added so /calculate is
@@ -168,6 +184,25 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     resolvedMachine are staff-only regardless of whether the caller happens
     to be logged in as an ordinary customer."""
     return bool(current_user) and current_user.get("role") in ("internal", "admin")
+
+
+def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
+    """The CuraEngine quality tier to send alongside layerHeight.
+
+    Was a magic-number threshold on the raw mm value (`< 0.15` -> "high",
+    `> 0.25` -> "low") until 2026-09-17 — it only classified "High"
+    correctly because the DB's "High" PrecisionOption was itself wrong
+    (0.12mm instead of the real 0.15mm Cura reference). Correcting that
+    seed value alone would have flipped this threshold's own
+    classification of "High" to "normal" (0.15 < 0.15 is false), silently
+    downgrading every High-precision quote's actual CuraEngine tier.
+    Passes the resolved precision's own real label through directly
+    instead — nozzle_selector.py's `_QUALITY_ALIAS` already maps
+    "draft"/"standard"/"high"/"ultra" (and "low"/"normal"/"fine"/"fast"/
+    "medium" as synonyms) to the right canonical tier, so there's no
+    numeric guessing left to get wrong. Falls back to "normal" only when
+    nothing resolved at all (no precisionId sent)."""
+    return resolved_precision["label"].lower() if resolved_precision else "normal"
 
 
 @router.post("/calculate", response_model=PriceResponse)
@@ -492,16 +527,10 @@ async def calculate_price_endpoint(
     # got its correct numeric layer height (0.3/0.2/0.12mm from the DB
     # PrecisionOption) but was internally validated/nozzle-selected as if
     # it were always a "normal"-tier job, regardless of whether the
-    # customer picked Draft or High. Same 3-bucket mapping the frontend
-    # already uses (InlinePartCard/InternalQuoteBuilder) for consistency —
-    # "low" is nozzle_selector.py's canonical tier name (its _QUALITY_ALIAS
-    # also accepts "draft" as a synonym, but this avoids the extra hop).
+    # customer picked Draft or High. See _resolve_quality_type()'s
+    # docstring above for the tier-classification landmine this replaced.
     resolved_layer_height = resolved_precision["layerHeightMm"] if resolved_precision else 0.2
-    resolved_quality_type = (
-        "high" if resolved_layer_height < 0.15
-        else "low" if resolved_layer_height > 0.25
-        else "normal"
-    )
+    resolved_quality_type = _resolve_quality_type(resolved_precision)
 
     async def _run_slicer() -> dict:
         # Circuit breaker: after repeated consecutive slicer-service
@@ -590,7 +619,10 @@ async def calculate_price_endpoint(
 
     slicer_result, (dfm_result, dfm_error) = await asyncio.gather(_run_slicer(), _run_dfm())
 
-    dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
+    if request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
+        dfm_score = request.dfmMeasurements.score
+    else:
+        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
 
     # Server-Side DFM Gate — reads EngineSetting.DFM_MIN_SCORE via the same
     # db_config already resolved above, matching the pattern
@@ -665,17 +697,6 @@ async def calculate_price_endpoint(
         trapped_volume_val = 0.0
         powder_escape_val = 999.0
 
-        if request.dfmMeasurements:
-            manifold_val = request.dfmMeasurements.manifold
-            overhang_val = request.dfmMeasurements.overhang
-            thin_wall_val = request.dfmMeasurements.thin_wall
-            support_burn_val = request.dfmMeasurements.support_burn
-            oversize_val = request.dfmMeasurements.oversize
-            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
-                trapped_volume_val = request.dfmMeasurements.trapped_volume
-            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
-                powder_escape_val = request.dfmMeasurements.powder_escape
-
         if dfm_result:
             if "manifold" in dfm_result:
                 manifold_val = dfm_result["manifold"].get("is_manifold", True)
@@ -690,6 +711,17 @@ async def calculate_price_endpoint(
                     powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
             if "build_volume" in dfm_result and dfm_result["build_volume"]:
                 oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
+
+        if request.dfmMeasurements:
+            manifold_val = request.dfmMeasurements.manifold
+            overhang_val = request.dfmMeasurements.overhang
+            thin_wall_val = request.dfmMeasurements.thin_wall
+            support_burn_val = request.dfmMeasurements.support_burn
+            oversize_val = request.dfmMeasurements.oversize
+            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
+                trapped_volume_val = request.dfmMeasurements.trapped_volume
+            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
+                powder_escape_val = request.dfmMeasurements.powder_escape
 
         measurements_dict = {
             "overhang": overhang_val,

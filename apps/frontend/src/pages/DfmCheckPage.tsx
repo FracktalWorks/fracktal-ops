@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, lazy, Suspense } from 'react';
+import { useCallback, useEffect, useRef, useState, lazy, Suspense } from 'react';
 import {
   UploadCloud, Loader2, CheckCircle2, AlertTriangle, XCircle,
   RotateCcw, Sparkles,
@@ -174,7 +174,16 @@ function getKindsForCheck(checkName: string): NonNullable<ModelMarker['kind']>[]
 export default function DfmCheckPage() {
   const [file, setFile] = useState<File | null>(null);
   const [fileUrl, setFileUrl] = useState<string | null>(null);
-  const [report, setReport] = useState<DFMReport | null>(null);
+  // originalReport: always the as-uploaded pose, fetched once per upload/
+  // material change. rotatedReport: lazily fetched the first time
+  // "Recommended" is clicked, re-scored at that exact pose (issue #176 —
+  // previously this toggle only rotated the viewer, so the score/markers
+  // kept describing originalReport's pose no matter which button was
+  // selected). Both are cached so toggling back and forth after the first
+  // click is instant, not a re-fetch every time.
+  const [originalReport, setOriginalReport] = useState<DFMReport | null>(null);
+  const [rotatedReport, setRotatedReport] = useState<DFMReport | null>(null);
+  const [rescoring, setRescoring] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -191,6 +200,8 @@ export default function DfmCheckPage() {
   const [showRecommendedPose, setShowRecommendedPose] = useState(true);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const report = showRecommendedPose ? (rotatedReport ?? originalReport) : originalReport;
+
   const runAnalysis = useCallback(async (selected: File, material: string) => {
     if (!selected.name.toLowerCase().endsWith('.stl')) {
       setError('Only STL files are supported right now.');
@@ -198,7 +209,8 @@ export default function DfmCheckPage() {
     }
     setFile(selected);
     setFileUrl(URL.createObjectURL(selected));
-    setReport(null);
+    setOriginalReport(null);
+    setRotatedReport(null); // a new file/material invalidates any cached rotated score
     setError(null);
     setSelectedCheck(null);
     setShowRecommendedPose(true);
@@ -216,7 +228,7 @@ export default function DfmCheckPage() {
           ? { file: selected, autoOrient: true, materialKey: material }
           : { file: selected, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 }
       );
-      setReport(result);
+      setOriginalReport(result);
     } catch (err: any) {
       if (err?.response?.status === 429) {
         setError("You've hit the rate limit for this tool — try again in a minute.");
@@ -252,7 +264,8 @@ export default function DfmCheckPage() {
   const reset = () => {
     setFile(null);
     setFileUrl(null);
-    setReport(null);
+    setOriginalReport(null);
+    setRotatedReport(null);
     setError(null);
     setSelectedCheck(null);
     if (inputRef.current) inputRef.current.value = '';
@@ -261,19 +274,56 @@ export default function DfmCheckPage() {
   const markers = report && selectedCheck ? getMarkersForCheck(report, selectedCheck) ?? undefined : undefined;
   const highlights = report && selectedCheck ? getFaceHighlightsForCheck(report, selectedCheck) ?? undefined : undefined;
 
-  // Same "genuine improvement only" gate as before — the engine can
-  // recommend a pose that trades worse overhang% for better stability, and
-  // improvement_percent is already clamped to 0 when the pose isn't better.
+  // Derived from originalReport specifically, not the currently-displayed
+  // `report` (which may already BE the rotated one) — the recommendation
+  // and its improvement% describe a search rooted at the as-uploaded pose;
+  // re-deriving them from an already-rotated report would describe a
+  // second, different candidate search from a different starting point,
+  // which isn't what these two toggle buttons mean to the user.
   const hasBetterOrientation = !!(
-    report?.auto_orient?.best_orientation && report.auto_orient.improvement_percent > 0
+    originalReport?.auto_orient?.best_orientation && originalReport.auto_orient.improvement_percent > 0
   );
   const recommendedRotationDeg: [number, number, number] | undefined = hasBetterOrientation
     ? [
-        report!.auto_orient!.best_orientation.rotation_x_deg,
-        report!.auto_orient!.best_orientation.rotation_y_deg,
-        report!.auto_orient!.best_orientation.rotation_z_deg,
+        originalReport!.auto_orient!.best_orientation.rotation_x_deg,
+        originalReport!.auto_orient!.best_orientation.rotation_y_deg,
+        originalReport!.auto_orient!.best_orientation.rotation_z_deg,
       ]
     : undefined;
+
+  // Re-scores at the recommended pose. Used both by the toggle button and
+  // by the effect below (since showRecommendedPose defaults to true, a
+  // fresh upload needs this to fire automatically too — otherwise the
+  // viewer would show the rotated pose by default while the score/markers
+  // still described the as-uploaded one, the exact bug this exists to fix,
+  // just happening on first load instead of only after a manual toggle).
+  // Cached in rotatedReport afterward, so switching back and forth is
+  // instant, not a re-fetch on every click.
+  const rescoreAtRecommendedPose = async (targetFile: File, targetMaterial: string, rotation: [number, number, number]) => {
+    setRescoring(true);
+    try {
+      const result = await analyzeDfm(
+        targetMaterial
+          ? { file: targetFile, autoOrient: true, materialKey: targetMaterial, rotationXDeg: rotation[0], rotationYDeg: rotation[1], rotationZDeg: rotation[2] }
+          : { file: targetFile, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45, rotationXDeg: rotation[0], rotationYDeg: rotation[1], rotationZDeg: rotation[2] }
+      );
+      setRotatedReport(result);
+    } catch (err: any) {
+      setError(extractErrorMessage(err, 'Could not re-score the recommended orientation. Please try again.'));
+      setShowRecommendedPose(false);
+    } finally {
+      setRescoring(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showRecommendedPose && file && recommendedRotationDeg && !rotatedReport && !rescoring) {
+      rescoreAtRecommendedPose(file, materialKey, recommendedRotationDeg);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showRecommendedPose, originalReport, recommendedRotationDeg]);
+
+  const handleShowRecommended = () => setShowRecommendedPose(true);
 
   return (
     <div className="force-light min-h-screen bg-background">
@@ -416,14 +466,15 @@ export default function DfmCheckPage() {
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        Recommended: rotate X={report!.auto_orient!.best_orientation.rotation_x_deg}°,
-                        {' '}Y={report!.auto_orient!.best_orientation.rotation_y_deg}°,
-                        {' '}Z={report!.auto_orient!.best_orientation.rotation_z_deg}°
+                        Recommended: rotate X={originalReport!.auto_orient!.best_orientation.rotation_x_deg}°,
+                        {' '}Y={originalReport!.auto_orient!.best_orientation.rotation_y_deg}°,
+                        {' '}Z={originalReport!.auto_orient!.best_orientation.rotation_z_deg}°
                       </p>
                       <div className="flex items-center gap-1.5 pt-0.5">
                         <button
                           type="button"
                           onClick={() => setShowRecommendedPose(false)}
+                          disabled={rescoring}
                           className={cn(
                             'px-2.5 py-1 rounded text-xs font-medium transition-colors',
                             !showRecommendedPose ? 'bg-secondary text-foreground ring-1 ring-inset ring-border' : 'text-muted-foreground hover:text-foreground'
@@ -433,15 +484,20 @@ export default function DfmCheckPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setShowRecommendedPose(true)}
+                          onClick={handleShowRecommended}
+                          disabled={rescoring}
                           className={cn(
-                            'px-2.5 py-1 rounded text-xs font-medium transition-colors',
+                            'px-2.5 py-1 rounded text-xs font-medium transition-colors inline-flex items-center gap-1.5',
                             showRecommendedPose ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
                           )}
                         >
+                          {rescoring && <Loader2 className="h-3 w-3 animate-spin" />}
                           Recommended
                         </button>
                       </div>
+                      {rescoring && (
+                        <p className="text-[11px] text-muted-foreground">Re-scoring at the recommended orientation…</p>
+                      )}
                     </div>
                   )}
 

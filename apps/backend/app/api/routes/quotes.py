@@ -220,7 +220,12 @@ class QuoteLineItemCreate(BaseModel):
     calculatedPricePaise: Optional[int] = None
     taxAmount: float = 0.0
     taxAmountPaise: Optional[int] = None
-    shippingPrice: float = 150.0
+    # Was 150.0 -- an unrelated, uncalibrated flat number (real shipping is
+    # money.py's compute_shipping_price(), ₹80/kg with a ₹40 floor) that
+    # every real caller (InternalQuoteBuilder.tsx) has always overridden
+    # anyway. 0.0 fails safe -- a caller that forgets to send a real value
+    # now shows up as visibly missing shipping, not silently wrong shipping.
+    shippingPrice: float = 0.0
     shippingPricePaise: Optional[int] = None
     internalNotes: Optional[str] = None
     createdAt: Optional[datetime] = None

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from threading import Lock
 import jwt
 import os
-from typing import Optional, List
+from typing import Literal, Optional, List
 
 from app.api.core.db import db
 
@@ -288,23 +288,89 @@ class RegisterRequest(BaseModel):
     password: str
     confirm_password: str
 
-class InternalRegisterRequest(BaseModel):
+class StaffRegisterRequest(BaseModel):
     name: str
     email: EmailStr
     phone: str
     password: str
     confirm_password: str
+    # Explicit, not inferred from which URL the caller happened to use --
+    # replaces the old separate /internal/register and /admin/register
+    # endpoints (see staff_register() below), which differed ONLY in this
+    # one value, hardcoded per-route, duplicating the entire rest of the
+    # handler.
+    role: Literal["internal", "admin"] = "internal"
 
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
 
 
+# Response models — added 2026-09-12 as part of the OpenAPI-generated
+# frontend client work (API surface audit item). Each mirrors its
+# endpoint's actual `return {...}` dict exactly (verified field-by-field
+# against the code below, not guessed), so declaring these is purely
+# additive to the OpenAPI schema — no wire-format change for any existing
+# caller. Kept per-endpoint rather than one shared shape because the three
+# `user` sub-objects genuinely differ (register has no phone, staff_register
+# has no company) — a shared superset model would silently inject null
+# fields into responses that don't have them today.
+class RegisterUserOut(BaseModel):
+    id: str
+    name: str
+    email: str
+    company: Optional[str] = None
+    role: str
+
+class RegisterResponse(BaseModel):
+    message: str
+    access_token: str
+    token_type: str
+    user: RegisterUserOut
+
+
+class LoginUserOut(BaseModel):
+    id: str
+    name: str
+    email: str
+    phone: Optional[str] = None
+    company: Optional[str] = None
+    role: str
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str
+    user: LoginUserOut
+
+
+class StaffRegisterUserOut(BaseModel):
+    id: str
+    name: str
+    email: str
+    phone: Optional[str] = None
+    role: str
+
+class StaffRegisterResponse(BaseModel):
+    message: str
+    access_token: str
+    token_type: str
+    user: StaffRegisterUserOut
+
+
+class CurrentUserOut(BaseModel):
+    id: str
+    name: str
+    email: str
+    phone: Optional[str] = None
+    company: Optional[str] = None
+    role: str
+
+
 # ──────────────────────────────────────────────
 # POST /register — Customer registration
 # ──────────────────────────────────────────────
 
-@router.post("/register", status_code=status.HTTP_201_CREATED)
+@router.post("/register", status_code=status.HTTP_201_CREATED, response_model=RegisterResponse)
 async def register(body: RegisterRequest):
     if body.password != body.confirm_password:
         raise HTTPException(
@@ -345,7 +411,7 @@ async def register(body: RegisterRequest):
 # POST /login — Universal login (returns role)
 # ──────────────────────────────────────────────
 
-@router.post("/login", status_code=status.HTTP_200_OK)
+@router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
     _check_login_rate_limit(request, str(body.email))
     user = await db.user.find_unique(where={"email": str(body.email)})
@@ -384,11 +450,16 @@ async def login(body: LoginRequest, request: Request):
 
 
 # ──────────────────────────────────────────────
-# POST /internal/register — Internal user registration
+# POST /staff/register — Internal or admin user registration
 # ──────────────────────────────────────────────
+# Replaces the old /internal/register and /admin/register endpoints
+# (removed 2026-09-12) — those were two byte-for-byte identical handlers
+# differing only in a hardcoded role string. An admin creating a new
+# teammate now says explicitly which role that teammate gets, instead of
+# the role being an accident of which URL they happened to POST to.
 
-@router.post("/internal/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
-async def internal_register(body: InternalRegisterRequest):
+@router.post("/staff/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))], response_model=StaffRegisterResponse)
+async def staff_register(body: StaffRegisterRequest):
     if body.password != body.confirm_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -402,25 +473,16 @@ async def internal_register(body: InternalRegisterRequest):
             detail="Email is already registered."
         )
 
-    hashed_password = get_password_hash(body.password)
-    
-    new_user = await db.user.create(
-        data={
-            "name": body.name,
-            "email": str(body.email),
-            "phone": body.phone,
-            "passwordHash": hashed_password,
-            "role": "internal",
-        }
-    )
-
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": new_user.id, "role": "internal"}, expires_delta=access_token_expires
+    new_user, access_token = await create_user_account(
+        name=body.name,
+        email=str(body.email),
+        password=body.password,
+        role=body.role,
+        phone=body.phone,
     )
 
     return {
-        "message": "Internal registration successful",
+        "message": f"{body.role.capitalize()} registration successful",
         "access_token": access_token,
         "token_type": "bearer",
         "user": {
@@ -433,159 +495,25 @@ async def internal_register(body: InternalRegisterRequest):
     }
 
 
-# ──────────────────────────────────────────────
-# POST /internal/login — Internal user login
-# ──────────────────────────────────────────────
-
-@router.post("/internal/login", status_code=status.HTTP_200_OK)
-async def internal_login(body: LoginRequest, request: Request):
-    _check_login_rate_limit(request, str(body.email))
-    user = await db.user.find_unique(where={"email": str(body.email)})
-    
-    if not user or not user.passwordHash:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-        
-    if not verify_password(body.password, user.passwordHash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # Only allow internal and admin users
-    if user.role not in ("internal", "admin"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This account does not have internal access.",
-        )
-
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.id, "role": user.role}, expires_delta=access_token_expires
-    )
-
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "name": user.name,
-            "email": user.email,
-            "phone": user.phone,
-            "company": user.company,
-            "role": user.role,
-        }
-    }
-
-
-# ──────────────────────────────────────────────
-# POST /admin/register — Admin user registration
-# (Same fields as internal: name, email, phone, password)
-# ──────────────────────────────────────────────
-
-@router.post("/admin/register", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["admin"]))])
-async def admin_register(body: InternalRegisterRequest):
-    if body.password != body.confirm_password:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Passwords do not match."
-        )
-
-    existing_user = await db.user.find_unique(where={"email": str(body.email)})
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email is already registered."
-        )
-
-    hashed_password = get_password_hash(body.password)
-    
-    new_user = await db.user.create(
-        data={
-            "name": body.name,
-            "email": str(body.email),
-            "phone": body.phone,
-            "passwordHash": hashed_password,
-            "role": "admin",
-        }
-    )
-
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": new_user.id, "role": "admin"}, expires_delta=access_token_expires
-    )
-
-    return {
-        "message": "Admin registration successful",
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": {
-            "id": new_user.id,
-            "name": new_user.name,
-            "email": new_user.email,
-            "phone": new_user.phone,
-            "role": new_user.role,
-        }
-    }
-
-
-# ──────────────────────────────────────────────
-# POST /admin/login — Admin-only login
-# ──────────────────────────────────────────────
-
-@router.post("/admin/login", status_code=status.HTTP_200_OK)
-async def admin_login(body: LoginRequest, request: Request):
-    _check_login_rate_limit(request, str(body.email))
-    user = await db.user.find_unique(where={"email": str(body.email)})
-    
-    if not user or not user.passwordHash:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-        
-    if not verify_password(body.password, user.passwordHash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # Only allow admin users
-    if user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This account does not have admin access.",
-        )
-
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.id, "role": user.role}, expires_delta=access_token_expires
-    )
-
-    return {
-        "access_token": access_token,
-        "token_type": "bearer",
-        "user": {
-            "id": user.id,
-            "name": user.name,
-            "email": user.email,
-            "phone": user.phone,
-            "company": user.company,
-            "role": user.role,
-        }
-    }
+# Staff login now goes through the same universal POST /login above
+# (removed 2026-09-12: /internal/login and /admin/login were two more
+# byte-for-byte-identical handlers, differing only in which roles they'd
+# accept and the wording of the 403 they raised for the wrong one — /login
+# already looked up the user, verified the password, and returned their
+# real role with no restriction at all, so the other two added nothing
+# `/login` didn't already do except a friendlier rejection message. That
+# per-audience "does this account actually belong on this page" check
+# moved to the frontend, which already has the role in the response and
+# can react to a customer-role account landing on a staff login page
+# without needing the server to reject the credentials themselves — the
+# real security boundary was never which login URL was used, it's the
+# require_role() dependency on every actual staff/admin route.
 
 
 # ──────────────────────────────────────────────
 # GET /me — Get current user info (protected)
 # ──────────────────────────────────────────────
 
-@router.get("/me", status_code=status.HTTP_200_OK)
+@router.get("/me", status_code=status.HTTP_200_OK, response_model=CurrentUserOut)
 async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user

@@ -169,6 +169,34 @@ class TestShipping(unittest.TestCase):
         self.assertLess(light["shipping_price"], heavy["shipping_price"])
 
 
+class TestComputeShippingPriceDirect(unittest.TestCase):
+    """Regression tests for the 2026-09-18 shipping-cost fix: money.py's
+    compute_shipping_price() is now the one real formula shared by
+    pricing_engine.py's preview AND customer.py's real checkout, instead
+    of the checkout path hardcoding an unrelated flat ₹150. These pin the
+    real ₹80/kg, ₹40-floor behavior in isolation from calculate_price()'s
+    other terms."""
+
+    def test_floor_applies_to_a_light_part(self):
+        from app.services.money import compute_shipping_price
+        # 10g, well under the floor -- (10 * 1.2 / 1000) * 80 = 0.96, floored to 40.
+        self.assertEqual(compute_shipping_price(10.0), 40.0)
+
+    def test_real_formula_above_the_floor(self):
+        from app.services.money import compute_shipping_price
+        # 1000g * 1.2 buffer / 1000 = 1.2kg * ₹80/kg = ₹96.
+        self.assertEqual(compute_shipping_price(1000.0), 96.0)
+
+    def test_negative_weight_treated_as_zero_not_an_error(self):
+        from app.services.money import compute_shipping_price
+        self.assertEqual(compute_shipping_price(-500.0), 40.0)
+
+    def test_overrides_are_honored(self):
+        from app.services.money import compute_shipping_price
+        result = compute_shipping_price(1000.0, weight_buffer=1.0, rate_per_kg=100.0, minimum=10.0)
+        self.assertEqual(result, 100.0)
+
+
 class TestPrinterResolution(unittest.TestCase):
     """
     Machine cost belongs to the machine: resolvedMachine.costPerHour drives
@@ -485,6 +513,40 @@ class TestProcessFamilyResolution(unittest.TestCase):
         from app.services.process_models import resolve_process_family
         self.assertIsNone(resolve_process_family("CNC Machining"))
         self.assertIsNone(resolve_process_family(None))
+
+
+class TestQualityTypeResolution(unittest.TestCase):
+    """_resolve_quality_type() lives in app/api/routes/pricing.py (not
+    pricing_engine.py), but it's pure and pricing-adjacent enough to belong
+    here. Regression test for the 2026-09-17 fix: this used to be a
+    magic-number threshold on the raw layerHeightMm value that only
+    classified "High" correctly because the DB's "High" PrecisionOption was
+    itself wrong (0.12mm instead of the real 0.15mm) -- fixing the seed
+    data alone would have silently flipped "High" to classify as "normal"
+    tier. These pin the real precision labels to their real tiers
+    independent of whatever mm value happens to be seeded."""
+
+    def test_high_precision_classifies_as_high_at_the_correct_015mm_value(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        # The exact case that broke under the old threshold: correcting
+        # "High" to the real 0.15mm value must NOT reclassify it as "normal".
+        result = _resolve_quality_type({"label": "High", "layerHeightMm": 0.15, "multiplier": 1.0, "id": "x"})
+        self.assertEqual(result, "high")
+
+    def test_draft_and_standard_classify_correctly(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        self.assertEqual(
+            _resolve_quality_type({"label": "Draft", "layerHeightMm": 0.3, "multiplier": 1.0, "id": "x"}),
+            "draft",
+        )
+        self.assertEqual(
+            _resolve_quality_type({"label": "Standard", "layerHeightMm": 0.2, "multiplier": 1.0, "id": "x"}),
+            "standard",
+        )
+
+    def test_no_resolved_precision_falls_back_to_normal(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        self.assertEqual(_resolve_quality_type(None), "normal")
 
 
 if __name__ == "__main__":

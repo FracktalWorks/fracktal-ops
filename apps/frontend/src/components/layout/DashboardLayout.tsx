@@ -28,9 +28,8 @@ export function DashboardLayout() {
   const sections = visibleNavSections(navSections);
 
   const handleLogout = () => {
-    const loginPath = role === 'admin' ? '/admin/login' : '/internal/login';
     logout();
-    navigate(loginPath);
+    navigate('/staff/login');
   };
 
   const renderSidebarContent = () => (

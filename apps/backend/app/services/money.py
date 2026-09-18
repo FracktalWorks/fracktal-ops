@@ -17,6 +17,39 @@ from typing import Optional
 # constant on the frontend side (apps/frontend/src/lib/money.ts).
 DEFAULT_GST_RATE = 0.18
 
+# Shipping constants + formula -- moved here 2026-09-18 from
+# pricing_engine.py so customer.py's real checkout (place_order) and
+# InternalQuoteBuilder.tsx's per-part quote lines can share the exact
+# same calculation pricing_engine.py's own per-part preview already used,
+# instead of each hardcoding an unrelated flat ₹150 (found live: three
+# disconnected shipping numbers across the codebase, only this one ever
+# actually calibrated). ₹80/kg with a ₹40 floor and a 20% packaging-weight
+# buffer -- pricing_engine.py still owns the EngineSetting admin-override
+# lookup for these three (shipping_weight_buffer/shipping_rate_per_kg/
+# shipping_minimum), it just passes the resolved values in here instead
+# of computing the formula itself, so a future caller with no engine
+# config (tests, scripts) still gets a sane default.
+SHIPPING_WEIGHT_BUFFER: float = 1.20   # 20% packaging overhead
+SHIPPING_RATE_PER_KG:   float = 80.0   # ₹/kg
+SHIPPING_MINIMUM:       float = 40.0   # ₹ minimum per shipment
+
+
+def compute_shipping_price(
+    total_weight_grams: float,
+    *,
+    weight_buffer: float = SHIPPING_WEIGHT_BUFFER,
+    rate_per_kg: float = SHIPPING_RATE_PER_KG,
+    minimum: float = SHIPPING_MINIMUM,
+) -> float:
+    """Real, weight-based shipping cost for a shipment of the given total
+    filament weight (grams, already multiplied by quantity/summed across
+    every part going in the same box) -- not a flat per-order guess.
+    Negative weight is treated as zero rather than raising, matching how
+    every other cost term in this codebase tolerates a data-quality gap
+    (missing/zero geometry) instead of hard-failing a quote."""
+    gross_weight_kg = (max(total_weight_grams, 0.0) * weight_buffer) / 1000.0
+    return max(gross_weight_kg * rate_per_kg, minimum)
+
 
 def to_paise(rupees: Optional[float]) -> Optional[int]:
     """Convert INR amount in Rupees to integer minor units (Paise). Rounding half up to nearest integer."""

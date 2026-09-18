@@ -456,7 +456,17 @@ export function InlinePartCard({
       // Real slicer key, not the display name — same fix as the slice call
       // below; apps/dfm's material_thresholds.py normalizes the same way
       // and expects "cf-nylon", not "Carbon Fiber".
-      const report = await analyzeDfm({ file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name });
+      // appliedOrientation (issue #176): previously this call always scored
+      // the as-uploaded pose even after the customer applied a rotation —
+      // the real slice re-ran (handleCalculate, below) but the DFM score/
+      // markers on this card kept describing the ORIGINAL pose. Passing it
+      // through here, and re-running this call whenever it changes (see
+      // the effect below), keeps what's on screen matching what was
+      // actually scored.
+      const report = await analyzeDfm({
+        file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
+        rotationXDeg: appliedOrientation?.[0], rotationYDeg: appliedOrientation?.[1], rotationZDeg: appliedOrientation?.[2],
+      });
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
         const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;
@@ -490,6 +500,24 @@ export function InlinePartCard({
       runFullDfmReport();
     }
   }, [rawFile, dfmV2Requested, dfmV2Loading, dfmV2Report, dfmV2Error]);
+
+  // Re-score the DFM report when orientation is applied/reverted (issue
+  // #176) — mirrors the material-change re-check effect further down.
+  // Only fires once an initial report already exists (dfmV2Requested),
+  // and skips firing on the very first orientation set — that first
+  // report fetch above already reads appliedOrientation directly, so
+  // re-running here too would just be a redundant duplicate of the same
+  // request racing it.
+  const prevAppliedOrientationRef = useRef(appliedOrientation);
+  useEffect(() => {
+    const changed = prevAppliedOrientationRef.current !== appliedOrientation
+      && JSON.stringify(prevAppliedOrientationRef.current) !== JSON.stringify(appliedOrientation);
+    prevAppliedOrientationRef.current = appliedOrientation;
+    if (changed && dfmV2Requested && !dfmV2Loading) {
+      runFullDfmReport();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedOrientation]);
 
   // ── Application selection local state ─────────────────────────
   const deriveStep = (): SelectionStep => {
@@ -851,15 +879,6 @@ export function InlinePartCard({
     setSlicerResult(null);
 
     try {
-      const selectedPrecisionOpt = precisionOptions?.find(o => o.id === precisionOptionId);
-      const resolvedLayerHeight = selectedPrecisionOpt
-        ? selectedPrecisionOpt.layerHeight
-        : (precisionId === '1' ? 0.3 : precisionId === '3' ? 0.1 : 0.2);
-
-      const resolvedQualityType = selectedPrecisionOpt
-        ? (selectedPrecisionOpt.layerHeight < 0.15 ? 'high' : selectedPrecisionOpt.layerHeight > 0.25 ? 'draft' : 'normal')
-        : (precisionId === '1' ? 'draft' : precisionId === '3' ? 'high' : 'normal');
-
       if (!fileToAnalyze) {
         throw new Error('No file available to slice.');
       }
@@ -896,17 +915,32 @@ export function InlinePartCard({
           // regardless of what was actually picked (issue #132).
           color,
         },
-        dfmMeasurements: localDfm ? {
+        dfmMeasurements: dfmV2Report ? {
+          overhang: dfmV2Report.overhang?.overhang_percentage ?? 0,
+          thin_wall: dfmV2Report.wall_thickness?.thin_wall_percentage ?? 0,
+          manifold: dfmV2Report.mesh_integrity?.is_manifold ?? true,
+          support_burn: 0,
+          oversize: dfmV2Report.build_volume ? !dfmV2Report.build_volume.fits : false,
+          trapped_volume: dfmV2Report.cavity?.total_trapped_volume_mm3 ?? 0,
+          score: dfmV2Report.score,
+        } : (localDfm ? {
           overhang: localDfm.overhang?.overhang_percentage ?? 0,
           thin_wall: localDfm.thin_wall?.thin_wall_percentage ?? 0,
           manifold: localDfm.manifold?.is_manifold ?? true,
           support_burn: 0,
           oversize: false,
-        } : undefined,
+        } : undefined),
       });
 
-      const slicerStats = pricing.slicer ?? {};
-      const geometryStats = pricing.geometry ?? {};
+      // pricing.slicer/.geometry are honestly typed as untyped dicts (the
+      // backend's PriceResponse model declares them as bare `Optional[dict]`
+      // — see api.ts's calculatePrice) — this cast asserts the same shape
+      // this code already implicitly assumed before that typing existed,
+      // now explicit instead of hidden behind an `any`. Not newly verified
+      // here; narrowing the backend model itself is the real fix, tracked
+      // as a follow-up alongside charges/fitReport/resolvedMachine.
+      const slicerStats = (pricing.slicer ?? {}) as SlicerAnalysisResult['slicer'];
+      const geometryStats = (pricing.geometry ?? {}) as SlicerAnalysisResult['geometry'];
       setSlicerResult({ slicer: slicerStats, geometry: geometryStats });
       // Persist to the store so config changes elsewhere can reflect the
       // real slice that actually produced this price.
@@ -1984,7 +2018,7 @@ export function InlinePartCard({
                   // clears it) -- neither should drop the other, they gate
                   // different concerns.
                   const isItemHelpRequested = Boolean(propIsHelpRequested || isHelpRequested);
-                  const isConfirmDisabled = isConfirmLoading || !calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult' || isItemHelpRequested;
+                  const isConfirmDisabled = isConfirmLoading || !calcResult || calcResult.dfmVerdict === 'block' || calcResult.dfmVerdict === 'consult';
                   return (
                     <button
                       id={`btn-confirm-${id}`}
@@ -2000,13 +2034,11 @@ export function InlinePartCard({
                       // early, advisory feedback; it no longer gates Confirm.
                       disabled={isConfirmDisabled}
                       title={
-                        isItemHelpRequested
-                          ? 'Support request raised — awaiting internal team review before confirming'
-                          : calcResult?.dfmVerdict === 'block'
-                            ? 'DFM auto-quote blocked — please check warnings or use Get Help'
-                            : calcResult?.dfmVerdict === 'consult'
-                              ? 'DFM requires manual review — use Get Help'
-                              : undefined
+                        calcResult?.dfmVerdict === 'block'
+                          ? 'DFM auto-quote blocked — please check warnings or use Get Help'
+                          : calcResult?.dfmVerdict === 'consult'
+                            ? 'DFM requires manual review — use Get Help'
+                            : undefined
                       }
                       className={cn(
                         'flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-all border-r border-border',

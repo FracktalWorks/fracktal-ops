@@ -109,12 +109,7 @@ async def get_projects(customerEmail: Optional[str] = None):
 # POST  /  — Create a new project
 # ──────────────────────────────────────────────
 
-def _needs_help_override(items: List[ProjectItemCreate], threshold: float) -> bool:
-    """True if any item's DFM score is below the lead threshold."""
-    return any(
-        item.dfmScore is not None and item.dfmScore < threshold
-        for item in items
-    )
+
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -125,7 +120,7 @@ async def create_project(
     """Save a new project snapshot (called when user clicks Calculate)."""
     try:
         dfm_threshold = await _dfm_lead_threshold()
-        project_status = "needs_help" if _needs_help_override(body.items, dfm_threshold) else body.status
+        project_status = body.status
         # Never linked to the logged-in customer's account at all -- this
         # route took no current_user dependency, only trusted the
         # client-supplied customerEmail string. Confirmed live 2026-09-02:
@@ -186,13 +181,6 @@ async def update_project(project_id: str, body: ProjectUpdate):
         # transaction makes the replace atomic so concurrent PATCHes serialize
         # instead of interleaving.
         if items_to_create is not None:
-            dfm_threshold = await _dfm_lead_threshold()
-            if any(
-                item.get("dfmScore") is not None and item["dfmScore"] < dfm_threshold
-                for item in items_to_create
-            ):
-                update_data["status"] = "needs_help"
-
             # max_wait raised from Prisma's 2s default -- the frontend now
             # serializes overlapping PATCHes to the same project client-side
             # (projectStore.ts's _inFlightPatches), but two different tabs/

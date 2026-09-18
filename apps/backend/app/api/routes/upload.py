@@ -19,6 +19,10 @@ from app.services.storage_service import storage_service
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
+# Global lock to serialize synchronous supabase-py storage uploads
+# because its underlying httpx.Client is NOT thread-safe for concurrent usage.
+UPLOAD_STORAGE_LOCK = asyncio.Lock()
+
 ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal, matching Supabase's real bucket file_size_limit=50000000 exactly) — must match every other cap: dfm.py, apps/slicer-service, apps/dfm, and every frontend client-side cap. Was 100MB until 2026-08-12; that number was never actually deliverable — the Supabase storage bucket itself has always capped uploads well below it, so anything between 50-100MB passed every app-layer check and then 413'd invisibly at the one layer that actually enforced a limit.
 MAX_FILES_PER_UPLOAD = 50
@@ -113,7 +117,10 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     # transfer of up to a 50MB upload, stalling every other in-flight
     # request on this backend for that duration. run_in_threadpool moves
     # the blocking call to Starlette's worker thread pool instead.
-    success, err_msg = await run_in_threadpool(storage_service.store_file, unique_filename, content, content_type)
+    # We use an asyncio.Lock here because supabase-py shares a single httpx.Client
+    # which is NOT thread-safe for concurrent synchronous requests.
+    async with UPLOAD_STORAGE_LOCK:
+        success, err_msg = await run_in_threadpool(storage_service.store_file, unique_filename, content, content_type)
     if not success:
         status_code = status.HTTP_413_PAYLOAD_TOO_LARGE if (err_msg and ("413" in err_msg or "Payload too large" in err_msg or "maximum allowed size" in err_msg)) else status.HTTP_500_INTERNAL_SERVER_ERROR
         raise HTTPException(

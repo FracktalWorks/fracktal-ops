@@ -107,7 +107,7 @@ export function useMachinesQuery() {
         family: m.family || 'fdm',
         processId: m.processId,
         isAvailable: m.isAvailable ?? true,
-        // Previously missing from this mapper (found migrating AdminMachines.tsx
+        // Previously missing from this mapper (found migrating InternalMachines.tsx
         // off adminStore.ts, which does map these) — without them, an edit
         // modal prefilled from this hook's data would silently blank out an
         // existing machine's slicer/thermal config on every save.
@@ -190,10 +190,22 @@ export function usePrecisionOptionsQuery() {
   });
 }
 
-// ── Machine Materials Overrides Hook (Admin Only) ─────────────────────────
+// ── Machine Materials Overrides Hook (Staff Only) ─────────────────────────
+// Fixed 2026-09-12 (found while verifying internal access before a page
+// rename): this was `enabled: isAdmin && isStaffRoute` -- admin-only --
+// while the route guard (App.tsx's ProtectedRoute on /dashboard/
+// machine-materials), the nav config (navigation.ts's 'Overrides' item),
+// and the backend (require_role(["internal","admin"]) on this endpoint)
+// all already agreed internal should have full access. useMachinesQuery's
+// own comment above even says "Staff-only, like useMachineMaterialsQuery
+// below" -- the two hooks' comments contradicted each other, a real sign
+// this was a copy/refactor slip, not a deliberate restriction. Net effect
+// before this fix: an internal user could navigate to the page and see it
+// render, but the query never fired for them, so the table silently
+// showed empty forever -- no error, no loading state, just wrong data.
 export function useMachineMaterialsQuery() {
   const user = useStaffAuthStore((state) => state.user);
-  const isAdmin = user?.role === 'admin';
+  const isStaff = user?.role === 'admin' || user?.role === 'internal';
   const isStaffRoute = /^\/(dashboard|internal|admin)(\/|$)/.test(window.location.pathname);
 
   return useQuery({
@@ -203,7 +215,7 @@ export function useMachineMaterialsQuery() {
       if (!data || !Array.isArray(data.machineMaterials)) return [];
       return data.machineMaterials as MachineMaterial[];
     },
-    enabled: isAdmin && isStaffRoute,
+    enabled: isStaff && isStaffRoute,
     staleTime: DEFAULT_STALE_TIME,
     retry: retryUnlessForbidden,
   });

@@ -1,9 +1,10 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useAllReferenceData } from '@/hooks/useReferenceData';
 import { useProjectStore } from '@/store/projectStore';
+import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
 import {
@@ -105,12 +106,15 @@ export default function CustomerHomePage() {
     addProject,
     updateProject,
     removeProject,
+    markProjectOrdered,
     syncToBackend,
     activeSessionProjectId,
     setActiveSessionProject,
     fetchProjectFromBackend,
     patchBackend,
   } = useProjectStore();
+
+  const projectOptions = useMemo(() => buildProjectDropdownOptions(projects), [projects]);
 
   const activeProj = activeSessionProjectId ? projects.find((p) => p.id === activeSessionProjectId) : null;
   const projectStatus = activeProj?.status;
@@ -153,15 +157,19 @@ export default function CustomerHomePage() {
   // ── Set default target project ID when prompt opens ──────────
   useEffect(() => {
     if (isUploadPromptOpen) {
-      if (currentJob) {
-        setTargetProjectId(currentJob.id);
-      } else if (activeSessionProjectId) {
-        setTargetProjectId(activeSessionProjectId);
-      } else if (projects.length > 0) {
-        setTargetProjectId(projects[0].id);
+      if (projectOptions.length === 0) {
+        setSelectedPromptOption('new');
+        setTargetProjectId('');
+      } else {
+        const matchingOpt =
+          projectOptions.find((opt) => opt.id === targetProjectId) ||
+          projectOptions.find((opt) => opt.id === currentJob?.id) ||
+          projectOptions.find((opt) => opt.id === activeSessionProjectId) ||
+          projectOptions[0];
+        setTargetProjectId(matchingOpt ? matchingOpt.id : '');
       }
     }
-  }, [isUploadPromptOpen, activeSessionProjectId, projects, currentJob]);
+  }, [isUploadPromptOpen, projectOptions, activeSessionProjectId, currentJob?.id]);
 
   // ── Scroll to selected item if query param matches ───────────
   useEffect(() => {
@@ -525,7 +533,7 @@ export default function CustomerHomePage() {
 
     setIsRenamePromptOpen(false);
     
-    if (projects.length === 0) {
+    if (projectOptions.length === 0) {
       setPendingRenameFiles([]);
       setRenameValues({});
       processFiles(renamedFiles, { type: 'auto' });
@@ -869,6 +877,16 @@ export default function CustomerHomePage() {
 
       const confirmedOrder = await res.json();
 
+      // Mark the ordered project status as 'ordered' immediately
+      const targetProj = useProjectStore.getState().projects.find((p) =>
+        (activeProjId && p.id === activeProjId) ||
+        (currentJob?.id && p.id === currentJob.id) ||
+        (projectName && p.name === projectName)
+      );
+      if (targetProj) {
+        markProjectOrdered(targetProj.id);
+      }
+
       toast({
         title: targetItemId ? 'Order Confirmed' : 'Project Order Confirmed',
         description: `Order ${confirmedOrder.orderNumber} has been confirmed. View it in "My Quotes".`,
@@ -893,15 +911,10 @@ export default function CustomerHomePage() {
     }
   };
 
-  // "Get Quote for Entire Project" -- before confirming everything at once,
-  // checks whether any part is held back (already flagged via Get Help, or
-  // failing DFM outright) and routes those separately from the "ready"
-  // ones instead of silently including them in one order or silently
-  // refusing the whole batch. Merged from #173/#174 on top of the
-  // already-tested handleConfirmOrder (below) rather than a separate
-  // duplicate order-submission function -- both now go through the same,
-  // single confirm path (createNewOrder handling, DFM re-check, upload
-  // finalization, etc.), just with a pre-filtered item list when split.
+  // "Get Quote for Entire Project" -- confirms the whole project in one
+  // shot through the same, already-tested handleConfirmOrder path used
+  // everywhere else (createNewOrder handling, DFM re-check, upload
+  // finalization, etc.).
   const handlePlaceProjectOrder = async () => {
     if (!currentJob || currentJob.items.length === 0) return;
     await handleConfirmOrder();
@@ -918,99 +931,66 @@ export default function CustomerHomePage() {
       const { useCustomerAuthStore } = await import('@/store/authStore');
       const authedUser = useCustomerAuthStore.getState().user;
 
-      let projectId = useProjectStore.getState().activeSessionProjectId;
-      const projectExists = useProjectStore.getState().projects.some((p) => p.id === projectId);
+      const store = useCustomerJobStore.getState();
+      const job = store.currentJob;
+      const itemToHelp = job?.items.find((i) => i.id === itemId || i.file.id === itemId);
 
-      if (!projectId || !projectExists) {
-        // Ensure pending background uploads are finished before saving!
-        const store = useCustomerJobStore.getState();
-        const pendingUploads = (currentJob?.items || []).filter((i) => i.file.url?.startsWith('blob:'));
-        if (pendingUploads.length > 0) {
-          for (const i of pendingUploads) {
-            if (i.file.rawFile) {
-              try {
-                const res = await uploadFiles([i.file.rawFile]);
-                const persistentUrl = res.files?.[0]?.url;
-                if (persistentUrl) {
-                  store.updateFileInJob(i.file.id, { url: persistentUrl });
-                  store.updateItemConfig(i.file.id, { fileUrl: persistentUrl } as any);
-                }
-              } catch (e) {
-                console.warn('Failed to finalize upload on Get Help:', e);
-              }
-            }
+      if (!itemToHelp) return;
+
+      // Ensure pending background uploads are finished for this item!
+      if (itemToHelp.file.url?.startsWith('blob:') && itemToHelp.file.rawFile) {
+        try {
+          const res = await uploadFiles([itemToHelp.file.rawFile]);
+          const persistentUrl = res.files?.[0]?.url;
+          if (persistentUrl) {
+            store.updateFileInJob(itemToHelp.file.id, { url: persistentUrl });
+            store.updateItemConfig(itemToHelp.file.id, { fileUrl: persistentUrl } as any);
+            itemToHelp.file.url = persistentUrl;
+            itemToHelp.config.fileUrl = persistentUrl;
           }
-        }
-
-        // Re-fetch jobItems to get the updated URLs
-        const updatedJobItems = useCustomerJobStore.getState().currentJob?.items || [];
-        let projectTotalPrice = 0;
-        const projectItems = updatedJobItems.map((i) => {
-          const mat = materials.find((m) => m.id === i.config.materialId);
-          const processKey = i.config.selectedProcessKey;
-          const processLabel = processKey ? (PROCESS_LABELS[processKey as ProcessKey] ?? processKey) : undefined;
-
-          if (i.pricing?.totalPrice) projectTotalPrice += i.pricing.totalPrice;
-
-          return {
-            id: i.id,
-            fileName: i.file.name.replace(/\.[^/.]+$/, ''),
-            materialName: mat?.name ?? 'PLA',
-            processName: 'FDM',
-            applicationCategory: i.config.applicationCategoryId ?? undefined,
-            subApplication: i.config.subApplicationId ?? undefined,
-            color: i.config.color,
-            infillPercent: i.config.infillPercent,
-            quantity: i.config.quantity,
-            unitPrice: i.pricing?.unitPrice,
-            totalPrice: i.pricing?.totalPrice,
-            fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
-            dfm: i.file.dfm,
-            helpRequested: Boolean((i.config as any)?.helpRequested) || i.id === itemId || i.file.id === itemId,
-          };
-        });
-
-        projectId = addProject({
-          status: 'needs_help',
-          items: projectItems,
-          totalPrice: projectTotalPrice,
-          customerEmail: authedUser?.email || undefined,
-          notes: description || undefined,
-        });
-        setActiveSessionProject(projectId);
-      } else {
-        const proj = projects.find((p) => p.id === projectId);
-        const updatedItems = (proj?.items || []).map((pi) => {
-          if (
-            pi.id === itemId ||
-            pi.fileId === itemId ||
-            pi.fileName === currentJob?.items.find((i) => i.id === itemId || i.file.id === itemId)?.file.name.replace(/\.[^/.]+$/, '')
-          ) {
-            return { ...pi, helpRequested: true };
-          }
-          return pi;
-        });
-        updateProject(projectId, {
-          status: 'needs_help',
-          items: updatedItems,
-          ...(!proj?.customerEmail && authedUser?.email ? { customerEmail: authedUser.email } : {}),
-          ...(description ? { notes: description } : {}),
-        });
-        if (proj?.backendId) {
-          await patchBackend(projectId, {
-            status: 'needs_help',
-            items: updatedItems,
-            ...(description ? { notes: description } : {}),
-          });
-        } else {
-          await syncToBackend(projectId);
+        } catch (e) {
+          console.warn('Failed to finalize upload on Get Help:', e);
         }
       }
 
+      const mat = materials.find((m) => m.id === itemToHelp.config.materialId);
+      
+      const projectItem = {
+        id: itemToHelp.id,
+        fileName: itemToHelp.file.name.replace(/\.[^/.]+$/, ''),
+        materialName: mat?.name ?? 'PLA',
+        processName: 'FDM',
+        applicationCategory: itemToHelp.config.applicationCategoryId ?? undefined,
+        subApplication: itemToHelp.config.subApplicationId ?? undefined,
+        color: itemToHelp.config.color,
+        infillPercent: itemToHelp.config.infillPercent,
+        quantity: itemToHelp.config.quantity,
+        unitPrice: itemToHelp.pricing?.unitPrice,
+        totalPrice: itemToHelp.pricing?.totalPrice,
+        fileUrl: itemToHelp.config.fileUrl || (itemToHelp.file.url?.startsWith('http') ? itemToHelp.file.url : undefined),
+        dfm: itemToHelp.file.dfm,
+        helpRequested: true,
+      };
+
+      const helpProjectId = addProject({
+        name: `${job?.name || 'Project'} - Support Request`,
+        status: 'needs_help',
+        items: [projectItem],
+        totalPrice: projectItem.totalPrice || 0,
+        customerEmail: authedUser?.email || undefined,
+        notes: description || undefined,
+      });
+
+      await syncToBackend(helpProjectId);
+
       toast({
         title: 'Help Request Submitted',
-        description: 'Your request has been submitted to the internal support team. We will get back to you shortly.',
+        description: 'Your request for this part has been submitted to our support team.',
       });
+
+      // Remove the part from the current configuration session
+      handleRemoveFile(itemToHelp.file.id);
+
     } catch (err) {
       console.error('Failed to submit help request:', err);
       toast({
@@ -1051,6 +1031,8 @@ export default function CustomerHomePage() {
 
   // ── Load active project items into job store on mount ────────
   useEffect(() => {
+    let isSubscribed = true;
+
     const loadProjectData = async () => {
       if (!activeSessionProjectId) return;
 
@@ -1084,6 +1066,8 @@ export default function CustomerHomePage() {
 
       // Helper to reconstruct items and update job store
       const applyProjectToJobStore = async (projData: any) => {
+        if (!isSubscribed) return;
+
         const currentJob = useCustomerJobStore.getState().currentJob;
         const existingItems = currentJob?.id === activeSessionProjectId ? currentJob.items : [];
 
@@ -1193,6 +1177,8 @@ export default function CustomerHomePage() {
           };
         }));
 
+        if (!isSubscribed) return;
+
         // Set the state in job store
         const dedupedItems = dedupeById(reconstructedItems);
         useCustomerJobStore.getState().setCurrentJob({
@@ -1234,7 +1220,7 @@ export default function CustomerHomePage() {
 
       // 1. If we have the project locally in memory, load it instantly!
       if (localProj) {
-        applyProjectToJobStore(localProj);
+        await applyProjectToJobStore(localProj);
       } else {
         // Show blocking loader only if we don't have local data
         setIsLoadingProject(true);
@@ -1248,6 +1234,8 @@ export default function CustomerHomePage() {
           activeProj = await fetchProjectFromBackend(fetchId);
         }
 
+        if (!isSubscribed) return;
+
         if (activeProj) {
           if (activeProj.status === 'ordered') {
             setActiveSessionProject(null);
@@ -1259,11 +1247,17 @@ export default function CustomerHomePage() {
       } catch (err) {
         console.error('Error fetching project details from backend:', err);
       } finally {
-        setIsLoadingProject(false);
+        if (isSubscribed) {
+          setIsLoadingProject(false);
+        }
       }
     };
 
     loadProjectData();
+
+    return () => {
+      isSubscribed = false;
+    };
   }, [activeSessionProjectId, materials, configsLoaded]);
 
   // ── Sync job items with projectStore automatically ───────────
@@ -1278,6 +1272,12 @@ export default function CustomerHomePage() {
     // including them in the dep array — doing so caused an infinite loop:
     // updateProject → Zustand setState → re-render → new fn reference → effect fires again.
     const { addProject: addProj, updateProject: updateProj, setActiveSessionProject: setActiveProj, activeSessionProjectId: sessionProjectId, projects } = useProjectStore.getState();
+    
+    if (sessionProjectId && currentJob.id !== sessionProjectId) {
+      // Prevent cross-contamination during project switching race conditions
+      return;
+    }
+
     const projectExists = projects.some((p) => p.id === sessionProjectId);
 
     if (jobItems.length === 0) {
@@ -1785,9 +1785,11 @@ export default function CustomerHomePage() {
             {/* Option 1: Existing Project */}
             <button
               type="button"
+              disabled={projectOptions.length === 0}
               onClick={() => setSelectedPromptOption('existing')}
               className={cn(
                 'flex flex-col text-left p-4 rounded-xl border transition-all duration-300 relative group overflow-hidden bg-secondary/60',
+                projectOptions.length === 0 && 'opacity-50 cursor-not-allowed',
                 selectedPromptOption === 'existing'
                   ? 'border-primary bg-primary/10 shadow-glow'
                   : 'border-border hover:border-primary/40 hover:bg-secondary'
@@ -1840,20 +1842,22 @@ export default function CustomerHomePage() {
                 Select Project
               </label>
               <select
+                aria-label="Select Project"
                 value={targetProjectId}
                 onChange={(e) => setTargetProjectId(e.target.value)}
                 className="w-full px-3.5 py-2.5 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent cursor-pointer font-medium"
               >
-                {currentJob && !projects.some((p) => p.id === currentJob.id) && (
-                  <option key={currentJob.id} value={currentJob.id}>
-                    {currentJob.name || 'Current Project'} ({currentJob.items?.length || 0} {currentJob.items?.length === 1 ? 'part' : 'parts'})
+                {projectOptions.length === 0 ? (
+                  <option value="" disabled>
+                    No available projects
                   </option>
+                ) : (
+                  projectOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.displayText}
+                    </option>
+                  ))
                 )}
-                {projects.map((proj) => (
-                  <option key={proj.id} value={proj.id}>
-                    {proj.name} ({proj.items?.length || 0} {proj.items?.length === 1 ? 'part' : 'parts'})
-                  </option>
-                ))}
               </select>
             </div>
           )}

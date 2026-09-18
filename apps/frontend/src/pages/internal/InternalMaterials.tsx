@@ -270,7 +270,7 @@ function MaterialsTable({ materials, onEdit, onDelete, emptyLabel }: MaterialsTa
 // ─────────────────────────────────────────────────────────────
 // Main Page
 // ─────────────────────────────────────────────────────────────
-export default function AdminMaterials() {
+export default function InternalMaterials() {
   // "Fracktal Materials" tab is real, DB-backed reference data — migrated
   // to useReferenceData.ts's react-query hook (was adminStore.ts's own
   // fetch). "Generic Materials" has no backend route at all (adminStore.ts's
