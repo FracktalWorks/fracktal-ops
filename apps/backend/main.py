@@ -52,7 +52,16 @@ from app.api.routes import customer
 from app.api.routes import quotes
 from app.api.routes import auth
 from app.api.routes import pricing
-from app.api.routes import engine_config
+# engine_config.py was split 2026-09-12 (752-line "God router" flagged in
+# the API surface audit) into 4 files by real resource, all still mounted
+# at /api/internal/engine below — plus machine_materials.py, which moved
+# to its own /api/internal/machine-materials prefix since it was never
+# actually an "engine" concern, just filed there for convenience.
+from app.api.routes import engine_settings
+from app.api.routes import engine_pricing_rules
+from app.api.routes import engine_parameter_sets
+from app.api.routes import engine_ops
+from app.api.routes import machine_materials
 from app.api.routes import app_settings
 from app.api.routes import dfm
 from app.api.routes import slicer
@@ -93,12 +102,21 @@ app.add_middleware(
 # correlation id, including ones CORS itself short-circuits.
 app.add_middleware(RequestIDMiddleware)
 
+# CRUD prefixes were "/api/admin/*" until 2026-09-12 -- renamed to
+# "/api/internal/*" because the role gate on every one of them (checked
+# directly in each route file) has only ever been require_role(["internal",
+# "admin"]) -- internal already had full access, so naming them "admin"
+# was never accurate, just historical. app_settings is the one genuine
+# exception (require_role(["admin"]) only) -- it still moves to the same
+# "/api/internal/*" URL namespace since there is only one staff portal now,
+# but its own route-level dependency (unchanged) is what actually keeps it
+# admin-only, not the URL.
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
-app.include_router(materials.router,  prefix="/api/admin/materials",   tags=["materials"])
-app.include_router(processes.router,  prefix="/api/admin/processes",   tags=["processes"])
-app.include_router(machines.router,   prefix="/api/admin/machines",    tags=["machines"])
-app.include_router(infill.router,           prefix="/api/admin/infill",   tags=["infill"])
-app.include_router(precision.router,        prefix="/api/admin/precision", tags=["precision"])
+app.include_router(materials.router,  prefix="/api/internal/materials",   tags=["materials"])
+app.include_router(processes.router,  prefix="/api/internal/processes",   tags=["processes"])
+app.include_router(machines.router,   prefix="/api/internal/machines",    tags=["machines"])
+app.include_router(infill.router,           prefix="/api/internal/infill",   tags=["infill"])
+app.include_router(precision.router,        prefix="/api/internal/precision", tags=["precision"])
 app.include_router(materials_public_router, prefix="/api/materials",       tags=["materials-public"])
 app.include_router(infill_public_router,    prefix="/api/infill",          tags=["infill-public"])
 app.include_router(precision_public_router, prefix="/api/precision",       tags=["precision-public"])
@@ -107,8 +125,12 @@ app.include_router(customer.router,         prefix="/api/customers",       tags=
 app.include_router(quotes.router,           prefix="/api/quotes",          tags=["quotes"])
 app.include_router(auth.router,             prefix="/api/auth",            tags=["auth"])
 app.include_router(pricing.router,          prefix="/api/pricing",         tags=["pricing"])
-app.include_router(engine_config.router,    prefix="/api/admin/engine",    tags=["engine-config"])
-app.include_router(app_settings.router,     prefix="/api/admin/app-settings", tags=["app-settings"])
+app.include_router(engine_settings.router,       prefix="/api/internal/engine",    tags=["engine-settings"])
+app.include_router(engine_pricing_rules.router,  prefix="/api/internal/engine",    tags=["engine-pricing-rules"])
+app.include_router(engine_parameter_sets.router, prefix="/api/internal/engine",    tags=["engine-parameter-sets"])
+app.include_router(engine_ops.router,            prefix="/api/internal/engine",    tags=["engine-ops"])
+app.include_router(machine_materials.router,     prefix="/api/internal/machine-materials", tags=["machine-materials"])
+app.include_router(app_settings.router,     prefix="/api/internal/app-settings", tags=["app-settings"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
 app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
 app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])

@@ -16,10 +16,10 @@ import { CustomerLayout } from "@/components/layout/CustomerLayout";
 
 // Auth
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+import { RootRoute } from "@/components/auth/RootRoute";
 
 // Customer pages (public flow — kept eager; these are the pages the
 // bundle-size fix below is protecting the first-load size of)
-import CustomerHomePage from "@/pages/customer/CustomerHomePage";
 import CheckoutPage from "@/pages/customer/CheckoutPage";
 import OrderPage from "@/pages/customer/OrderPage";
 import OrdersListPage from "@/pages/customer/OrdersListPage";
@@ -48,12 +48,16 @@ const InternalOrderDetail = lazy(() => import("@/pages/internal/InternalOrderDet
 const InternalProjectsList = lazy(() => import("@/pages/internal/InternalProjectsList"));
 const InternalProjectDetail = lazy(() => import("@/pages/internal/InternalProjectDetail"));
 
-// Admin pages
-const AdminMaterials = lazy(() => import("@/pages/admin/AdminMaterials"));
-const AdminMachines = lazy(() => import("@/pages/admin/AdminMachines"));
-const AdminInfill = lazy(() => import("@/pages/admin/AdminInfill"));
-const AdminEngine = lazy(() => import("@/pages/admin/AdminEngine"));
-const AdminMachineMaterials = lazy(() => import("@/pages/admin/AdminMachineMaterials"));
+// Internal+Admin shared config pages (renamed from Admin* 2026-09-12 — all
+// five are require_role(["internal","admin"]), never admin-exclusive; see
+// CLAUDE.md's "Admin/Internal API consolidation" entry)
+const InternalMaterials = lazy(() => import("@/pages/internal/InternalMaterials"));
+const InternalMachines = lazy(() => import("@/pages/internal/InternalMachines"));
+const InternalInfill = lazy(() => import("@/pages/internal/InternalInfill"));
+const InternalEngine = lazy(() => import("@/pages/internal/InternalEngine"));
+const InternalMachineMaterials = lazy(() => import("@/pages/internal/InternalMachineMaterials"));
+// Genuinely admin-only page — require_role(["admin"]) only, kept under
+// pages/admin/ since that name is accurate here, unlike the five above.
 const AdminSettings = lazy(() => import("@/pages/admin/AdminSettings"));
 
 // Standalone public tools (no auth, no portal layout)
@@ -63,10 +67,8 @@ import DfmCheckPage from "@/pages/DfmCheckPage";
 import NotFound from "@/pages/NotFound";
 import LoginPage from "@/pages/auth/LoginPage";
 import RegisterPage from "@/pages/auth/RegisterPage";
-import InternalRegister from "@/pages/internal/InternalRegister";
-import InternalLoginPage from "@/pages/internal/InternalLoginPage";
-import AdminLoginPage from "@/pages/admin/AdminLoginPage";
-import AdminRegisterPage from "@/pages/admin/AdminRegisterPage";
+import StaffLoginPage from "@/pages/auth/StaffLoginPage";
+import StaffRegisterPage from "@/pages/auth/StaffRegisterPage";
 
 /** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
 function ParamRedirect({ to }: { to: string }) {
@@ -82,7 +84,7 @@ const router = createBrowserRouter(
     {
       element: <CustomerLayout />,
       children: [
-        { path: "/", element: <CustomerHomePage /> },
+        { path: "/", element: <RootRoute /> },
         { path: "/checkout", element: <CheckoutPage /> },
         { path: "/orders", element: <OrdersListPage /> },
         { path: "/order/:id", element: <OrderPage /> },
@@ -95,11 +97,19 @@ const router = createBrowserRouter(
     },
     // Standalone public tools (no auth, no portal layout)
     { path: "/dfm-check", element: <DfmCheckPage /> },
-    // Staff auth pages (no layout, standalone — not part of the merged shell)
-    { path: "/internal/login", element: <InternalLoginPage /> },
-    { path: "/internal/register", element: <InternalRegister /> },
-    { path: "/admin/login", element: <AdminLoginPage /> },
-    { path: "/admin/register", element: <AdminRegisterPage /> },
+    // Staff auth pages (no layout, standalone — not part of the merged shell).
+    // One login page, one register page for BOTH internal and admin —
+    // there is nothing about the form itself that differs by role; role is
+    // either returned by the server (login) or chosen explicitly on the
+    // form (register). See StaffLoginPage.tsx/StaffRegisterPage.tsx.
+    { path: "/staff/login", element: <StaffLoginPage /> },
+    { path: "/staff/register", element: <StaffRegisterPage /> },
+    // Old separate internal/admin auth URLs — kept as redirects, not
+    // duplicate pages, for anyone with one bookmarked.
+    { path: "/internal/login", element: <Navigate to="/staff/login" replace /> },
+    { path: "/admin/login", element: <Navigate to="/staff/login" replace /> },
+    { path: "/internal/register", element: <Navigate to="/staff/register" replace /> },
+    { path: "/admin/register", element: <Navigate to="/staff/register" replace /> },
     // Merged Internal + Admin dashboard (protected: internal + admin;
     // admin-only children carry their own nested guard)
     {
@@ -124,7 +134,7 @@ const router = createBrowserRouter(
           path: "materials",
           element: (
             <ProtectedRoute allowedRoles={["internal", "admin"]}>
-              <AdminMaterials />
+              <InternalMaterials />
             </ProtectedRoute>
           ),
         },
@@ -136,7 +146,7 @@ const router = createBrowserRouter(
           path: "machines",
           element: (
             <ProtectedRoute allowedRoles={["internal", "admin"]}>
-              <AdminMachines />
+              <InternalMachines />
             </ProtectedRoute>
           ),
         },
@@ -144,7 +154,7 @@ const router = createBrowserRouter(
           path: "infill",
           element: (
             <ProtectedRoute allowedRoles={["internal", "admin"]}>
-              <AdminInfill />
+              <InternalInfill />
             </ProtectedRoute>
           ),
         },
@@ -152,7 +162,7 @@ const router = createBrowserRouter(
           path: "engine",
           element: (
             <ProtectedRoute allowedRoles={["internal", "admin"]}>
-              <AdminEngine />
+              <InternalEngine />
             </ProtectedRoute>
           ),
         },
@@ -160,7 +170,7 @@ const router = createBrowserRouter(
           path: "machine-materials",
           element: (
             <ProtectedRoute allowedRoles={["internal", "admin"]}>
-              <AdminMachineMaterials />
+              <InternalMachineMaterials />
             </ProtectedRoute>
           ),
         },

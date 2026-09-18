@@ -41,6 +41,12 @@ __pycache__/
 .venv/
 venv/
 
+# Generated OpenAPI schema dump (apps/backend/export_openapi.py) -- a
+# staging artifact consumed by `npm run generate:api-types` in
+# apps/frontend, not something to diff/review directly. The generated
+# TypeScript types it produces (src/types/api-schema.d.ts) ARE committed.
+apps/backend/openapi.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -1,16 +1,17 @@
 """
 Bootstrap the first admin account.
 
-/api/auth/admin/register and /api/auth/internal/register both correctly
-require an EXISTING admin's JWT (CRIT-7, fixed 2026-08-06) — but that
-leaves no way to create the very first admin account through the API on a
-database that has none. Found live 2026-08-08: the shared dev DB (reset
-2026-08-07) has zero admin users, so nobody could log into the admin or
-internal console at all.
+/api/auth/staff/register (formerly two separate endpoints,
+/api/auth/admin/register and /api/auth/internal/register, consolidated
+2026-09-12) correctly requires an EXISTING admin's JWT (CRIT-7, fixed
+2026-08-06) — but that leaves no way to create the very first admin
+account through the API on a database that has none. Found live
+2026-08-08: the shared dev DB (reset 2026-08-07) has zero admin users, so
+nobody could log into the admin or internal console at all.
 
 Refuses to run if any admin already exists — this is a one-time bootstrap
 for an empty table, not a general-purpose "add another admin" tool (use
-the authenticated /admin/register endpoint for that, once one admin
+the authenticated /auth/staff/register endpoint for that, once one admin
 exists).
 
 Usage:
@@ -46,7 +47,7 @@ async def main():
     existing_admin_count = await db.user.count(where={"role": "admin"})
     if existing_admin_count > 0:
         print(f"Refusing to run: {existing_admin_count} admin account(s) already exist.")
-        print("Use the authenticated POST /api/auth/admin/register endpoint to add more.")
+        print("Use the authenticated POST /api/auth/staff/register endpoint to add more.")
         await db.disconnect()
         sys.exit(1)
 

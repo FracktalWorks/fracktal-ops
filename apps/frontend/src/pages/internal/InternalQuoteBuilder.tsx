@@ -60,8 +60,8 @@ export default function InternalQuoteBuilder() {
 
   // Reads migrated to useReferenceData.ts's react-query hooks (was
   // adminStore.ts's own independent fetch/localStorage-persisted store) —
-  // same pattern already applied to AdminMachines/AdminMachineMaterials/
-  // AdminMaterials/AdminInfill/AdminEngine. This component has no
+  // same pattern already applied to InternalMachines/InternalMachineMaterials/
+  // InternalMaterials/InternalInfill/InternalEngine. This component has no
   // machine/process/material/precision mutations of its own, so unlike
   // those pages there's no invalidate*() to wire up here.
   const { data: machines = [] } = useMachinesQuery();

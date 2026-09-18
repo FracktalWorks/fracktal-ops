@@ -11,7 +11,7 @@ Requires: backend :8001, slicer :8002, dfm :8006 (frontend not needed —
 this covers the API layer; see docs/SMOKE-TEST.md for the browser pass).
 
 Admin-gated checks (config, internal projects list, quotes, order status
-update) need a real admin credential — POST /auth/admin/register itself
+update) need a real admin credential — POST /auth/staff/register itself
 requires an existing admin token, so this script cannot mint its own.
 Set SMOKE_ADMIN_EMAIL/SMOKE_ADMIN_PASSWORD to an account made via
 `uv run python seed_admin.py` to run them; otherwise they're skipped,
@@ -102,7 +102,7 @@ def main() -> int:
     # ── 1. security guards (unauthenticated) ────────────────────────────
     r = httpx.get(f"{BACKEND}/projects/", timeout=15)
     check("guard: unauth projects list is 401", r.status_code == 401, f"got {r.status_code}")
-    r = httpx.get(f"{BACKEND}/admin/engine/settings", timeout=15)
+    r = httpx.get(f"{BACKEND}/internal/engine/settings", timeout=15)
     check("guard: unauth engine settings is 401", r.status_code == 401, f"got {r.status_code}")
 
     # ── 2. upload → slicer + dfm + audit row ─────────────────────────────
@@ -175,7 +175,7 @@ def main() -> int:
     baseline_unit = p.get("unit_price", 0)
 
     # ── 6. admin config drives the price (no restart) ────────────────────
-    # NOTE: POST /auth/admin/register is intentionally gated behind an
+    # NOTE: POST /auth/staff/register is intentionally gated behind an
     # existing admin's bearer token (auth.py's require_role(["admin"])
     # dependency has no bootstrap exception) -- there is no open
     # self-registration this script can use to mint its own admin from
@@ -185,10 +185,13 @@ def main() -> int:
     # not failed -- this is the intended security model, not a bug.
     # Found live 2026-08-19 running this against a real deploy, where every
     # check below had silently cascaded to FAIL off a 401 on this step.
+    # /auth/admin/login was removed 2026-09-12 (merged into the universal
+    # /auth/login, which already returns the account's real role) -- see
+    # auth.py's own comment at that spot.
     admin_email = os.environ.get("SMOKE_ADMIN_EMAIL")
     admin_password = os.environ.get("SMOKE_ADMIN_PASSWORD")
     if admin_email and admin_password:
-        lr = httpx.post(f"{BACKEND}/auth/admin/login",
+        lr = httpx.post(f"{BACKEND}/auth/login",
                          json={"email": admin_email, "password": admin_password}, timeout=30)
         token = lr.json().get("access_token") if lr.status_code == 200 else None
         check("auth: admin login (SMOKE_ADMIN_EMAIL)", bool(token), f"got {lr.status_code}")
@@ -197,11 +200,11 @@ def main() -> int:
     H = {"Authorization": f"Bearer {token}"} if token else {}
 
     if token:
-        httpx.patch(f"{BACKEND}/admin/engine/settings/default_margin_percent",
+        httpx.patch(f"{BACKEND}/internal/engine/settings/default_margin_percent",
                     json={"value": 60}, headers=H, timeout=30)
         r = httpx.post(f"{BACKEND}/pricing/calculate", json=calc_req, timeout=30)
         changed_unit = r.json().get("unit_price", 0)
-        httpx.patch(f"{BACKEND}/admin/engine/settings/default_margin_percent",
+        httpx.patch(f"{BACKEND}/internal/engine/settings/default_margin_percent",
                     json={"value": 25}, headers=H, timeout=30)
         r = httpx.post(f"{BACKEND}/pricing/calculate", json=calc_req, timeout=30)
         restored_unit = r.json().get("unit_price", 0)

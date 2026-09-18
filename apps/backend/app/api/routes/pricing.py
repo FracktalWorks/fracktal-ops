@@ -135,6 +135,21 @@ class PriceResponse(BaseModel):
     # break_down.* is unaffected since that shape is untouched.
     processBreakdown: Optional[dict] = None
     dfmVerdict: Optional[str] = None
+    # Missing from this model despite the endpoint always setting
+    # price_data["dfmScore"] below (twice) — the exact same
+    # declared-dict-vs-model-field gap the resolvedMachine comment above
+    # already hit once. Pydantic's default extra="ignore" silently dropped
+    # it from every real response with no error anywhere, so
+    # `pricing.dfmScore` on the frontend (customerJobStore.ts,
+    # CustomerHomePage.tsx's handlePriceCalculated, GetHelpModal.tsx) has
+    # always been undefined. Found 2026-09-12 while wiring an OpenAPI-
+    # generated frontend type for this response — comparing the declared
+    # schema against every field the frontend already expected surfaced
+    # this immediately. The real order-confirmation DFM gate
+    # (CustomerHomePage.tsx's failingDfmItems) reads dfmVerdict, not this
+    # field, so it was never actually bypassed — this only fixes a blank
+    # score in GetHelpModal's display.
+    dfmScore: Optional[int] = None
     charges: Optional[list] = None
     fitReport: Optional[list] = None
     # The real slice's own geometry + slicer stats — added so /calculate is

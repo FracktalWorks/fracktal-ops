@@ -932,8 +932,15 @@ export function InlinePartCard({
         } : undefined),
       });
 
-      const slicerStats = pricing.slicer ?? {};
-      const geometryStats = pricing.geometry ?? {};
+      // pricing.slicer/.geometry are honestly typed as untyped dicts (the
+      // backend's PriceResponse model declares them as bare `Optional[dict]`
+      // — see api.ts's calculatePrice) — this cast asserts the same shape
+      // this code already implicitly assumed before that typing existed,
+      // now explicit instead of hidden behind an `any`. Not newly verified
+      // here; narrowing the backend model itself is the real fix, tracked
+      // as a follow-up alongside charges/fitReport/resolvedMachine.
+      const slicerStats = (pricing.slicer ?? {}) as SlicerAnalysisResult['slicer'];
+      const geometryStats = (pricing.geometry ?? {}) as SlicerAnalysisResult['geometry'];
       setSlicerResult({ slicer: slicerStats, geometry: geometryStats });
       // Persist to the store so config changes elsewhere can reflect the
       // real slice that actually produced this price.

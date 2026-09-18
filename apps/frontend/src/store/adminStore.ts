@@ -154,7 +154,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Materials
       addMaterial: async (material) => {
         try {
-          await adminApi.post('/admin/materials/', {
+          await adminApi.post('/internal/materials/', {
             name: material.name,
             colors: material.colors,
             density: material.density,
@@ -175,7 +175,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateMaterial: async (id, updates) => {
         try {
-          await adminApi.patch(`/admin/materials/${id}`, {
+          await adminApi.patch(`/internal/materials/${id}`, {
             name: updates.name,
             colors: updates.colors,
             density: updates.density,
@@ -199,7 +199,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteMaterial: async (id) => {
         try {
-          await adminApi.delete(`/admin/materials/${id}`);
+          await adminApi.delete(`/internal/materials/${id}`);
         } catch (err) {
           console.error("Failed to delete material in backend:", err);
         }
@@ -226,7 +226,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Infill
       addInfillOption: async (option) => {
         try {
-          const res = await adminApi.post('/admin/infill/', {
+          const res = await adminApi.post('/internal/infill/', {
             label: option.name,
             percent: option.percent,
             description: option.description,
@@ -249,7 +249,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateInfillOption: async (id, updates) => {
         try {
-          await adminApi.patch(`/admin/infill/${id}`, {
+          await adminApi.patch(`/internal/infill/${id}`, {
             label: updates.name,
             percent: updates.percent,
             description: updates.description,
@@ -266,7 +266,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteInfillOption: async (id) => {
         try {
-          await adminApi.delete(`/admin/infill/${id}`);
+          await adminApi.delete(`/internal/infill/${id}`);
         } catch (err) {
           console.error("Failed to delete infill option in backend:", err);
         }
@@ -279,7 +279,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Precision
       addPrecisionOption: async (option) => {
         try {
-          const res = await adminApi.post('/admin/precision/', {
+          const res = await adminApi.post('/internal/precision/', {
             name: option.name,
             sizeInMm: option.layerHeight,
             description: option.description,
@@ -302,7 +302,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updatePrecisionOption: async (id, updates) => {
         try {
-          await adminApi.patch(`/admin/precision/${id}`, {
+          await adminApi.patch(`/internal/precision/${id}`, {
             name: updates.name,
             sizeInMm: updates.layerHeight,
             description: updates.description,
@@ -319,7 +319,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deletePrecisionOption: async (id) => {
         try {
-          await adminApi.delete(`/admin/precision/${id}`);
+          await adminApi.delete(`/internal/precision/${id}`);
         } catch (err) {
           console.error("Failed to delete precision option in backend:", err);
         }
@@ -332,7 +332,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Machines
       addMachine: async (machine) => {
         try {
-          await adminApi.post('/admin/machines/', {
+          await adminApi.post('/internal/machines/', {
             name: machine.name,
             model: machine.model,
             buildVolumeX: machine.buildVolume[0],
@@ -361,7 +361,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateMachine: async (id, updates) => {
         try {
-          await adminApi.patch(`/admin/machines/${id}`, {
+          await adminApi.patch(`/internal/machines/${id}`, {
             name: updates.name,
             model: updates.model,
             buildVolumeX: updates.buildVolume?.[0],
@@ -389,7 +389,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteMachine: async (id) => {
         try {
-          await adminApi.delete(`/admin/machines/${id}`);
+          await adminApi.delete(`/internal/machines/${id}`);
         } catch (err) {
           console.error("Failed to delete machine in backend:", err);
         }
@@ -405,7 +405,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         // than a client-guessed one, or a freshly-added process would be
         // un-editable/un-deletable (404) until the next full page refresh.
         try {
-          const res = await adminApi.post('/admin/processes/', {
+          const res = await adminApi.post('/internal/processes/', {
             name: process.name,
             description: process.description,
             family: process.family,
@@ -431,7 +431,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateProcess: async (id, updates) => {
         try {
-          await adminApi.patch(`/admin/processes/${id}`, {
+          await adminApi.patch(`/internal/processes/${id}`, {
             name: updates.name,
             description: updates.description,
             family: updates.family,
@@ -450,7 +450,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteProcess: async (id) => {
         try {
-          await adminApi.delete(`/admin/processes/${id}`);
+          await adminApi.delete(`/internal/processes/${id}`);
         } catch (err) {
           console.error("Failed to delete process in backend:", err);
         }
@@ -463,7 +463,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Machine Materials
       addMachineMaterial: async (mapping) => {
         try {
-          const res = await adminApi.post(`${API_BASE_URL}/admin/engine/machine-materials/`, {
+          const res = await adminApi.post(`${API_BASE_URL}/internal/machine-materials/`, {
             machineId: mapping.machineId,
             materialId: mapping.materialId,
             costPerHourOverride: mapping.costPerHourOverride,
@@ -478,7 +478,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateMachineMaterial: async (id, updates) => {
         try {
-          await adminApi.patch(`${API_BASE_URL}/admin/engine/machine-materials/${id}`, {
+          await adminApi.patch(`${API_BASE_URL}/internal/machine-materials/${id}`, {
             costPerHourOverride: updates.costPerHourOverride,
             isActive: updates.isActive,
           });
@@ -495,7 +495,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteMachineMaterial: async (id) => {
         try {
-          await adminApi.delete(`${API_BASE_URL}/admin/engine/machine-materials/${id}`);
+          await adminApi.delete(`${API_BASE_URL}/internal/machine-materials/${id}`);
           set((state) => ({
             machineMaterials: state.machineMaterials.filter((m) => m.id !== id),
           }));
@@ -518,7 +518,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         configsFetchPromise = (async () => {
         // 1. Fetch Materials
         try {
-          const res = await adminApi.get(`${API_BASE_URL}/admin/materials/`);
+          const res = await adminApi.get(`${API_BASE_URL}/internal/materials/`);
           if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
             const mapped = res.data.materials.map((m: any) => ({
               id: m.id,
@@ -547,7 +547,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
         // 2. Fetch Machines
         try {
-          const res = await adminApi.get(`${API_BASE_URL}/admin/machines/`);
+          const res = await adminApi.get(`${API_BASE_URL}/internal/machines/`);
           if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
             const mapped = res.data.machines.map((m: any) => ({
               id: m.id,
@@ -572,7 +572,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
 
         // 3. Fetch Processes
         try {
-          const res = await adminApi.get(`${API_BASE_URL}/admin/processes/`);
+          const res = await adminApi.get(`${API_BASE_URL}/internal/processes/`);
           if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
             const mapped = res.data.processes.map((pr: any) => ({
               id: pr.id,
@@ -588,19 +588,24 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           console.error("Failed to fetch processes from backend:", err);
         }
 
-        // Fetch Machine Materials — engine_config.py's entire router is
-        // gated to role==="admin" (real internal pricing economics), and
-        // this state is only ever read by the admin-only
-        // AdminMachineMaterials.tsx page. But fetchConfigurations() itself
-        // runs unconditionally for every visitor (App.tsx's root mount
-        // effect), including anonymous customers — who would 401 on this
-        // exact call every single page load. Skip it entirely for anyone
-        // who isn't a logged-in admin instead of sending a doomed request.
-        // Found live 2026-08-10 (console noise, not a security gap — the
-        // backend was already correctly rejecting it).
+        // Fetch Machine Materials — corrected 2026-09-12: engine_config.py's
+        // router is require_role(["internal","admin"]), not admin-only (an
+        // incorrect claim this comment made until now, propagated from the
+        // same wrong belief that made useMachineMaterialsQuery admin-only
+        // until today's fix — see that hook's own comment). This particular
+        // fetch populates useAdminStore's own `machineMaterials` field,
+        // which nothing in the UI actually reads anymore (InternalMachine
+        // Materials.tsx displays useMachineMaterialsQuery's data instead) —
+        // effectively dead state, left as-is rather than removed in this
+        // pass. Still worth guarding to a real staff check (not just
+        // 'admin') so fetchConfigurations() — which runs unconditionally
+        // for every visitor including anonymous customers — doesn't send a
+        // doomed request for a customer, though internal users unnecessarily
+        // skip it too as written. Found live 2026-08-10 (console noise, not
+        // a security gap — the backend was already correctly rejecting it).
         if (useStaffAuthStore.getState().user?.role === 'admin') {
           try {
-            const res = await adminApi.get(`${API_BASE_URL}/admin/engine/machine-materials/`);
+            const res = await adminApi.get(`${API_BASE_URL}/internal/machine-materials/`);
             if (res.data && Array.isArray(res.data.machineMaterials)) {
               set({ machineMaterials: res.data.machineMaterials });
             }

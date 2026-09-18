@@ -38,8 +38,6 @@ export interface PricingBreakdown {
     severity: number;
     threshold?: number;
   }>;
-  /** Sum of all additional charges */
-  totalCharges?: number;
   /** Which real machine this price is actually based on (auto-selected by
    *  build-volume fit + material temperature compatibility, or an
    *  explicit pick from the internal quote builder). Staff-only, same as
@@ -49,6 +47,17 @@ export interface PricingBreakdown {
     name: string;
     buildVolumeMm: [number, number, number];
   } | null;
+  /** This request's own real slice (single-slice architecture, 2026-08-08).
+   *  Genuinely untyped on the backend (PriceResponse.geometry/.slicer are
+   *  declared as a bare `Optional[dict]` in pricing.py, not reusing that
+   *  same file's own GeometryInput/SlicerInput models) — `unknown` here is
+   *  the honest type, not a placeholder for one not yet written. Narrowing
+   *  this to SlicerAnalysisResult's shape would be a real fix, but needs
+   *  verifying field-for-field first (e.g. geometryHash) since a mismatch
+   *  would silently drop response fields once the backend actually adopts
+   *  a typed model — tracked as a follow-up, not done speculatively here. */
+  geometry?: Record<string, unknown> | null;
+  slicer?: Record<string, unknown> | null;
 }
 
 /** Shape returned by the slicer-service /analyze endpoint */

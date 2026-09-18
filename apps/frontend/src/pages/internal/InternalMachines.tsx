@@ -22,7 +22,7 @@ const SLICER_PRINTER_IDS = [
   'snowflake',
 ];
 
-export default function AdminMachines() {
+export default function InternalMachines() {
   // Reads migrated to useReferenceData.ts's react-query hooks (was
   // adminStore.ts's own independent fetch); mutations stay on adminStore.ts
   // (the real POST/PATCH/DELETE calls), followed by invalidateMachines() so

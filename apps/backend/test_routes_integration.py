@@ -132,13 +132,13 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_admin_create_material_requires_auth(self):
         """Protected admin route must reject unauthenticated requests with 401."""
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.post("/api/admin/materials/", json={"name": "Test"})
+            res = await client.post("/api/internal/materials/", json={"name": "Test"})
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_create_machine_requires_auth(self):
         """Protected admin route must reject unauthenticated requests with 401."""
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.post("/api/admin/machines/", json={"name": "Test Machine"})
+            res = await client.post("/api/internal/machines/", json={"name": "Test Machine"})
             self.assertEqual(res.status_code, 401)
 
     async def test_anonymous_orders_all_without_ids_returns_empty_orders_dict(self):
@@ -158,7 +158,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_slice_cache_metrics_requires_admin_auth(self):
         """Protected admin route must reject unauthenticated requests with 401."""
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/engine/slice-cache/metrics")
+            res = await client.get("/api/internal/engine/slice-cache/metrics")
             self.assertEqual(res.status_code, 401)
 
     async def test_slice_cache_metrics_returns_correct_aggregation(self):
@@ -181,13 +181,13 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             ]
             mock_entries[0].configJson = {"infillPercent": "20"}
             
-            with patch("app.api.routes.engine_config.db") as mock_db:
+            with patch("app.api.routes.engine_ops.db") as mock_db:
                 mock_db.slicecache.count = AsyncMock(return_value=1)
                 mock_db.query_raw = AsyncMock(return_value=[{"total_hits": 5}])
                 mock_db.slicecache.find_many = AsyncMock(return_value=mock_entries)
                 
                 async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-                    res = await client.get("/api/admin/engine/slice-cache/metrics")
+                    res = await client.get("/api/internal/engine/slice-cache/metrics")
                     self.assertEqual(res.status_code, 200)
                     data = res.json()
                     
@@ -210,27 +210,27 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_material_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/materials/")
+            res = await client.get("/api/internal/materials/")
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_machine_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/machines/")
+            res = await client.get("/api/internal/machines/")
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_process_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/processes/")
+            res = await client.get("/api/internal/processes/")
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_infill_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/infill/")
+            res = await client.get("/api/internal/infill/")
             self.assertEqual(res.status_code, 401)
 
     async def test_admin_precision_list_requires_auth(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
-            res = await client.get("/api/admin/precision/")
+            res = await client.get("/api/internal/precision/")
             self.assertEqual(res.status_code, 401)
 
     async def test_public_materials_endpoint_redacts_cost_fields_for_anonymous(self):
@@ -299,7 +299,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         (the global catch-all) instead of the resolved family. This
         assertion on the persisted `processFamily` would have failed
         (found None instead of sla) before the fix."""
-        from app.api.routes.engine_config import create_dfm_rule, DfmRuleCreate
+        from app.api.routes.engine_pricing_rules import create_dfm_rule, DfmRuleCreate
         from prisma.enums import ProcessFamily
 
         fake_process = MagicMock(family=ProcessFamily.sla)
@@ -310,7 +310,13 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             created_calls.append(data)
             return MagicMock(**data)
 
-        with patch("app.api.routes.engine_config.db") as mock_db:
+        # Two patches, not one: create_dfm_rule's own `db` (engine_pricing_
+        # rules.py) and resolve_process_family's `db` (engine_shared.py,
+        # split out 2026-09-12) are two separate module-level references to
+        # the same underlying object -- patching only one leaves the other
+        # module still holding the real (disconnected-in-tests) client.
+        with patch("app.api.routes.engine_pricing_rules.db") as mock_db, \
+             patch("app.api.routes.engine_shared.db", mock_db):
             mock_db.process.find_unique = AsyncMock(return_value=fake_process)
             mock_db.material.find_unique = AsyncMock(return_value=None)
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
@@ -335,9 +341,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         returned every rule for every process regardless of the query
         param. This assertion on the find_many call's `where` kwarg would
         have failed (found None) before the fix."""
-        from app.api.routes.engine_config import list_dfm_rules
+        from app.api.routes.engine_pricing_rules import list_dfm_rules
 
-        with patch("app.api.routes.engine_config.db") as mock_db:
+        with patch("app.api.routes.engine_pricing_rules.db") as mock_db:
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
             await list_dfm_rules(processId="proc-sla-1")
 

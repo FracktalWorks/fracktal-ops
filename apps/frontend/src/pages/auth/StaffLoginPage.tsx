@@ -1,13 +1,24 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useStaffAuthStore } from '@/store/authStore';
-import { loginAdminUser, extractErrorMessage } from '@/lib/api';
+import { loginStaffUser, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
-import { Mail, Lock, ArrowRight, Loader2, Shield, Eye, EyeOff } from 'lucide-react';
+import { Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 
-export default function AdminLoginPage() {
+/**
+ * Single staff login page — replaces the former InternalLoginPage.tsx and
+ * AdminLoginPage.tsx (removed 2026-09-12). Those were two near-identical
+ * pages hitting two near-identical backend endpoints; both the endpoints
+ * and the "which login page do I redirect an unauthenticated visitor to"
+ * logic (ProtectedRoute.tsx) had already needed a bugfix once purely
+ * because there were two of them. There is nothing about being internal
+ * vs. admin that changes what a login form looks like or does — the role
+ * comes back from the server and decides what the account can see once
+ * inside /dashboard, same as it always has.
+ */
+export default function StaffLoginPage() {
   const navigate = useNavigate();
   const setCredentials = useStaffAuthStore((state) => state.setCredentials);
 
@@ -21,14 +32,27 @@ export default function AdminLoginPage() {
     setIsLoading(true);
 
     try {
-      const data = await loginAdminUser({ email, password });
+      const data = await loginStaffUser({ email, password });
+
+      // The backend's /auth/login is universal — it returns whatever role
+      // the account really has, with no restriction. This is the one place
+      // that decides "does this account belong on the staff portal at all."
+      if (data.user.role !== 'internal' && data.user.role !== 'admin') {
+        toast({
+          title: 'Login Failed',
+          description: 'This account does not have staff access.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
       setCredentials(data.access_token, data.user);
-      
+
       toast({
         title: 'Login Successful',
         description: `Welcome back, ${data.user.name}!`,
       });
-      
+
       navigate('/dashboard');
     } catch (err: any) {
       toast({
@@ -57,7 +81,7 @@ export default function AdminLoginPage() {
             Team Login
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            Admin access — full configuration &amp; pricing engine controls
+            Staff access — Sales, BD, order processing &amp; admin controls
           </p>
         </div>
 
@@ -71,13 +95,13 @@ export default function AdminLoginPage() {
                   <Mail className="h-5 w-5" />
                 </div>
                 <input
-                  id="admin-login-email"
+                  id="staff-login-email"
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-4 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"
-                  placeholder="admin@fracktal.in"
+                  placeholder="you@fracktal.in"
                 />
               </div>
             </div>
@@ -89,7 +113,7 @@ export default function AdminLoginPage() {
                   <Lock className="h-5 w-5" />
                 </div>
                 <input
-                  id="admin-login-password"
+                  id="staff-login-password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   value={password}
@@ -109,7 +133,7 @@ export default function AdminLoginPage() {
             </div>
 
             <Button
-              id="admin-login-submit"
+              id="staff-login-submit"
               type="submit"
               disabled={isLoading}
               className="w-full rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground py-6 flex items-center justify-center gap-2 transition-all shadow-lg hover:shadow-primary/25"
@@ -121,15 +145,11 @@ export default function AdminLoginPage() {
 
           <div className="mt-6 text-center space-y-2">
             <p className="text-sm text-muted-foreground">
-              Need an admin account? Ask an existing admin to create one for you.
+              Don't have an account? Ask an existing admin to create one for you.
             </p>
             <p className="text-xs text-muted-foreground/60">
-              <Link to="/internal/login" className="hover:text-muted-foreground transition-colors">
-                ← Staff Login
-              </Link>
-              {' · '}
               <Link to="/login" className="hover:text-muted-foreground transition-colors">
-                Customer Portal
+                ← Back to Customer Login
               </Link>
             </p>
           </div>
