@@ -5,13 +5,11 @@ import hashlib
 import logging
 import asyncio
 from typing import List, Optional, Tuple
-import httpx
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
 from starlette.concurrency import run_in_threadpool
 from app.api.core.supabase import supabase
 from app.api.core.db import db
 from app.services.dfm_engine import analyze_with_dfm_engine
-from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 
 from app.services.storage_service import storage_service
@@ -33,47 +31,13 @@ DFM_OVERHANG_THRESHOLD_DEG = 45.0
 DFM_THIN_WALL_LIMIT_MM = 2.0
 
 
-async def analyze_slicer(filename: str, content: bytes, content_type: str) -> Tuple[Optional[dict], Optional[str]]:
-    slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
-    analyze_url = f"{slicer_url}/analyze"
-    # Circuit breaker: shared with pricing.py/slicer.py's own slicer-service
-    # calls -- after repeated consecutive failures, every caller fails fast
-    # instead of each independently waiting out the full 300s timeout on a
-    # service that's already known to be down.
-    try:
-        SLICER_SERVICE_BREAKER.before_call()
-    except CircuitOpenError as e:
-        logger.error(f"Slicer call for {filename} skipped — {e}")
-        return None, str(e)
-    try:
-        async with httpx.AsyncClient() as client:
-            files_data = {"file": (filename, content, content_type)}
-            data = {
-                # julia_250, not the bare "fdmprinter": the generic Cura root
-                # definition lacks values the vendored quality profiles need
-                # (fails with a roofing_layer_count error). julia_basic (the
-                # previous default here) never had a real Fracktory-5
-                # counterpart — julia_250 is its real replacement, added
-                # 2026-08-08 alongside the rest of the real machine catalog.
-                "printerId": os.environ.get("SLICER_DEFAULT_PRINTER_ID", "julia_250"),
-                "infillPercent": "20",
-                "layerHeight": "0.2"
-            }
-            # We might need a longer timeout since slicing can take some time
-            response = await client.post(
-                analyze_url, files=files_data, data=data, timeout=300.0,
-                headers=outbound_request_id_header(),
-            )
-            if response.status_code == 200:
-                SLICER_SERVICE_BREAKER.record_success()
-                return response.json(), None
-            else:
-                if response.status_code >= 500:
-                    SLICER_SERVICE_BREAKER.record_failure()
-                return None, f"Slicer service returned {response.status_code}: {response.text}"
-    except Exception as e:
-        SLICER_SERVICE_BREAKER.record_failure()
-        return None, f"Slicer service unreachable: {str(e)}"
+# NOTE: analyze_slicer() was removed 2026-09-10 (single-slice architecture).
+# The upload endpoint no longer calls the slicer-service. Geometry extraction
+# happens once, at /pricing/calculate time, with the customer's real config.
+# The old function called slicer-service with hardcoded defaults (julia_250,
+# PLA, 20% infill, 0.2mm) — producing geometry that was immediately stale the
+# moment the customer selected a different material, and added a full CuraEngine
+# slice per file regardless of whether the customer ever clicked Calculate.
 
 
 async def analyze_dfm(filename: str, content: bytes, content_type: str, ext: str) -> Tuple[Optional[dict], Optional[str]]:
@@ -135,24 +99,19 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     # None through to code that assumes a real filename string.
     filename = file.filename or unique_filename
 
-    # Run slicer and DFM analysis concurrently — they're independent calls to
-    # separate services, no reason to make one wait on the other.
-    (analysis_result, analysis_error), (dfm_result, dfm_error) = await asyncio.gather(
-        analyze_slicer(filename, content, content_type),
-        analyze_dfm(filename, content, content_type, ext),
-    )
+    # Run DFM analysis — slicer call removed (single-slice architecture 2026-09-10).
+    # Geometry is populated by /pricing/calculate on the first customer Calculate action.
+    dfm_result, dfm_error = await analyze_dfm(filename, content, content_type, ext)
 
-    if analysis_error:
-        logger.error(f"Failed to analyze {file.filename}: {analysis_error}")
     if dfm_error:
         logger.error(f"DFM analysis failed for {file.filename}: {dfm_error}")
 
     # Best-effort audit-trail row — never blocks the upload response if it fails.
+    # Geometry fields are intentionally null at upload time; they are populated
+    # by /pricing/calculate on the first Calculate action.
     uploaded_file_id = None
     geometry_hash = hashlib.sha256(content).hexdigest()
     try:
-        geometry = (analysis_result or {}).get("geometry") if analysis_result else None
-        bbox = (geometry or {}).get("boundingBox") or []
         import typing
         record = await db.uploadedfile.create(
             data=typing.cast(typing.Any, {
@@ -161,14 +120,15 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
                 "fileSizeBytes": len(content),
                 "fileType": ext,
                 "geometryHash": geometry_hash,
-                "volumeMm3": geometry.get("volumeMm3") if geometry else None,
-                "surfaceAreaMm2": geometry.get("surfaceAreaMm2") if geometry else None,
-                "boundingBoxX": bbox[0] if len(bbox) > 0 else None,
-                "boundingBoxY": bbox[1] if len(bbox) > 1 else None,
-                "boundingBoxZ": bbox[2] if len(bbox) > 2 else None,
-                "triangleCount": geometry.get("triangleCount") if geometry else None,
-                "isManifold": geometry.get("isManifold") if geometry else None,
-                "analysisStatus": "ready" if geometry else ("error" if analysis_error else "pending"),
+                # Geometry fields left null — populated at /pricing/calculate time.
+                "volumeMm3": None,
+                "surfaceAreaMm2": None,
+                "boundingBoxX": None,
+                "boundingBoxY": None,
+                "boundingBoxZ": None,
+                "triangleCount": None,
+                "isManifold": None,
+                "analysisStatus": "pending",
             })
         )
         uploaded_file_id = record.id
@@ -182,14 +142,12 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
         "size": len(content),
         "uploadedFileId": uploaded_file_id,
         "geometryHash": geometry_hash,
-        "analysis": analysis_result,
-        "analysisError": analysis_error,
         "dfm": dfm_result,
         "dfmError": dfm_error,
     }
 
 
-@router.post("/upload")
+@router.put("/upload")
 async def upload_files(request: Request, files: List[UploadFile] = File(...)):
     if len(files) > MAX_FILES_PER_UPLOAD:
         raise HTTPException(

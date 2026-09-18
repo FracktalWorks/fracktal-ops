@@ -16,7 +16,9 @@ import unittest
 
 from app.services.pricing_engine import (
     calculate_price,
+    compute_startup_cost,
     DEFAULT_MARGIN_PERCENT,
+    DEFAULT_STARTUP_COST_BASE,
     MINIMUM_UNIT_PRICE,
     PRECISION_FACTORS,
 )
@@ -547,6 +549,110 @@ class TestQualityTypeResolution(unittest.TestCase):
     def test_no_resolved_precision_falls_back_to_normal(self):
         from app.api.routes.pricing import _resolve_quality_type
         self.assertEqual(_resolve_quality_type(None), "normal")
+
+
+class TestComputeStartupCostDirect(unittest.TestCase):
+    """
+    compute_startup_cost() -- the Phase A helper extracted (PR #178) so
+    pricing.py can compute the startup-cost portion of post_processing_cost
+    before the slicer call runs, since it needs no geometry. Formula:
+    (startup_cost_base x precision_mul) / quantity.
+    """
+
+    def _payload(self, **overrides):
+        payload = {
+            "config": {"precisionId": "standard", "quantity": 1},
+            "resolvedMaterial": None,
+            "resolvedPrecision": None,
+            "resolvedConfig": {"settings": {}},
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_default_base_and_standard_precision(self):
+        result = compute_startup_cost(self._payload())
+        self.assertEqual(result["startup_cost"], DEFAULT_STARTUP_COST_BASE * 1.0)
+        self.assertEqual(result["precision_mul"], 1.0)
+        self.assertEqual(result["quantity"], 1)
+
+    def test_quantity_amortizes_the_cost(self):
+        result = compute_startup_cost(self._payload(config={"precisionId": "standard", "quantity": 4}))
+        self.assertEqual(result["startup_cost"], (DEFAULT_STARTUP_COST_BASE * 1.0) / 4)
+        self.assertEqual(result["quantity"], 4)
+
+    def test_quantity_floored_at_one(self):
+        result = compute_startup_cost(self._payload(config={"precisionId": "standard", "quantity": 0}))
+        self.assertEqual(result["quantity"], 1)
+
+    def test_resolved_precision_multiplier_takes_precedence_over_config_id(self):
+        result = compute_startup_cost(self._payload(
+            resolvedPrecision={"label": "High", "multiplier": 2.5, "id": "x"},
+        ))
+        self.assertEqual(result["precision_mul"], 2.5)
+        self.assertEqual(result["startup_cost"], DEFAULT_STARTUP_COST_BASE * 2.5)
+
+    def test_material_startup_cost_base_override(self):
+        result = compute_startup_cost(self._payload(
+            resolvedMaterial={"startupCostBase": 250.0},
+        ))
+        self.assertEqual(result["startup_cost"], 250.0 * 1.0)
+
+    def test_engine_setting_overrides_code_default_when_no_material_override(self):
+        result = compute_startup_cost(self._payload(
+            resolvedConfig={"settings": {"startup_cost_base": 300.0}},
+        ))
+        self.assertEqual(result["startup_cost"], 300.0 * 1.0)
+
+    def test_material_override_wins_over_engine_setting(self):
+        result = compute_startup_cost(self._payload(
+            resolvedMaterial={"startupCostBase": 250.0},
+            resolvedConfig={"settings": {"startup_cost_base": 300.0}},
+        ))
+        self.assertEqual(result["startup_cost"], 250.0)
+
+
+class TestCalculatePricePhaseAConsistency(unittest.TestCase):
+    """
+    calculate_price() accepts a pre-computed payload["phaseA"] (from
+    compute_startup_cost(), run by the route before the slicer call) and
+    must reuse it verbatim instead of recomputing -- but falls back to
+    computing it inline when phaseA is absent (tests/scripts/older callers).
+    The real risk in this refactor is the two paths silently drifting
+    apart; these tests pin that they always agree for the same inputs.
+    """
+
+    def test_with_and_without_phase_a_produce_identical_startup_cost(self):
+        base_payload = make_payload(
+            config={"precisionId": "high", "quantity": 3},
+            resolvedPrecision={"label": "High", "multiplier": 1.5, "id": "x"},
+        )
+
+        without_phase_a = calculate_price(dict(base_payload))
+
+        phase_a = compute_startup_cost({
+            "config": base_payload["config"],
+            "resolvedMaterial": base_payload.get("resolvedMaterial"),
+            "resolvedPrecision": base_payload.get("resolvedPrecision"),
+            "resolvedConfig": {"settings": {}},
+        })
+        with_phase_a = calculate_price({**base_payload, "phaseA": phase_a})
+
+        self.assertEqual(
+            without_phase_a["break_down"]["post_processing_cost"],
+            with_phase_a["break_down"]["post_processing_cost"],
+        )
+        self.assertEqual(without_phase_a["total_price"], with_phase_a["total_price"])
+
+    def test_phase_a_quantity_is_actually_used_not_recomputed_from_config(self):
+        # Deliberately mismatched config quantity vs phaseA quantity -- proves
+        # calculate_price() trusts phaseA's quantity/precision_mul rather than
+        # silently re-deriving its own when phaseA is present.
+        payload = make_payload(config={"precisionId": "standard", "quantity": 99})
+        phase_a = {"startup_cost": 10.0, "precision_mul": 1.0, "quantity": 2}
+
+        result = calculate_price({**payload, "phaseA": phase_a})
+        # quantity=2 (from phaseA) means unit_price is total/2, not total/99.
+        self.assertAlmostEqual(result["total_price"] / result["unit_price"], 2, places=6)
 
 
 if __name__ == "__main__":

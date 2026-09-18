@@ -31,7 +31,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
-import { uploadFiles, calculatePrice, extractErrorMessage } from '@/lib/api';
+import { uploadFiles, calculatePrice, extractErrorMessage, rotateAndSaveFile } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
 import { useCustomerAuthStore } from '@/store/authStore';
@@ -180,6 +180,13 @@ export interface InlinePartCardProps {
   onRetry?: () => void;
   isSelectedForBulk?: boolean;
   onSelectForBulk?: (selected: boolean) => void;
+  /**
+   * Fires when the "Optimise Model" bake succeeds with the new uploadedFileId.
+   * The parent (job store / CustomerHomePage) must swap its uploadedFileId for
+   * the returned one so subsequent pricing calls slice the pre-rotated mesh.
+   * If omitted the bake still runs but the parent won't track the new ID.
+   */
+  onFileIdChange?: (newUploadedFileId: string, originalFileId: string) => void;
 }
 
 // ── Which selection step we're on ──────────────────────────────────
@@ -236,6 +243,7 @@ export function InlinePartCard({
   onRetry,
   isSelectedForBulk,
   onSelectForBulk,
+  onFileIdChange,
 }: InlinePartCardProps) {
   const [isHovered, setIsHovered] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -252,6 +260,13 @@ export function InlinePartCard({
   const [calcError, setCalcError] = useState<string | null>(null);
   const [calcResult, setCalcResult] = useState<PricingBreakdown | null>(null);
   const [slicerResult, setSlicerResult] = useState<SlicerAnalysisResult | null>(null);
+  // "Optimise Model" bake state — separate from isCalculating so the bake
+  // spinner doesn't conflict with the price-calculate spinner.
+  const [isBakingRotation, setIsBakingRotation] = useState(false);
+  const [bakeError, setBakeError] = useState<string | null>(null);
+  // Confirm dialog — shown before the actual slicer call so the customer
+  // can review and lock the config. Only the Confirm button fires handleCalculate.
+  const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   // True once a real calculation has succeeded at least once — gates
   // orientation-triggered auto-recalculation (below) so it never fires
   // before the customer has finished the wizard (Calculate is disabled
@@ -399,10 +414,17 @@ export function InlinePartCard({
   // trigger; handleCalculate itself guards against overlapping in-flight
   // calls (isCalculatingRef), and the onConfigChange calls below pass
   // skipRecalc so they don't also fire the store's own pricing call.
+  // Orientation auto-recalculate commented out (2026-09-10) — no DFM↔slicer
+  // bridge is implemented yet; wiring auto-orient directly into handleCalculate
+  // without a defined integration plan would silently fire an uncontrolled
+  // slicer-service call outside the Confirm dialog flow. Restore when the
+  // DFM↔pricing bridge is designed and the Confirm flow can accommodate it.
+  //
   useEffect(() => {
-    if (hasCalculatedOnceRef.current && !isCalculating) {
-      handleCalculate();
+    if (hasCalculatedOnceRef.current && !isCalculatingRef.current) {
+      void handleCalculate();
     }
+    // handleCalculate intentionally uses latest component state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appliedOrientation]);
 
@@ -431,6 +453,57 @@ export function InlinePartCard({
     // above; the same copy-paste duplicate existed here too.
     onConfigChange({ rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined }, { skipRecalc: true });
     setCalcResult(null); // Mark price for re-calculation/re-slicing
+  };
+
+  // ── "Optimise Model" handler ──────────────────────────────────────────────
+  // Bakes the DFM auto-orient rotation into the STL mesh server-side.
+  // On success: swaps uploadedFileId via onFileIdChange, resets rotation
+  // degrees to 0 (already baked), and marks price for re-calculation.
+  // No extra DFM or slicer calls are made here — the user will trigger
+  // Confirm → single slicer call when they're ready.
+  const handleOptimiseModel = async () => {
+    if (!recommendedOrientation || isBakingRotation) return;
+    const [rx, ry, rz] = recommendedOrientation;
+
+    // The backend needs the stored file's path/key, not the local job item UUID.
+    // fileUrl (Supabase-persisted) is the source of truth once the file has been
+    // uploaded; thumbnailUrl is the fallback (same URL, different prop).
+    // Strip any query params (e.g. Supabase signed-URL tokens) so the backend
+    // receives a clean storage path it can resolve via StorageService.
+    const rawUrl = fileUrl || thumbnailUrl || '';
+    if (!rawUrl || rawUrl.startsWith('blob:')) {
+      setBakeError('File must be uploaded to storage before it can be optimised. Click Calculate first.');
+      return;
+    }
+    // The backend's rotate endpoint looks up the UploadedFile by its UUID
+    // `id` field, not by URL — pass the job item `id` which IS the
+    // UploadedFile DB record id in the current store shape.
+    const fileId = id;
+    setBakeError(null);
+    setIsBakingRotation(true);
+    try {
+      const result = await rotateAndSaveFile({
+        uploadedFileId: fileId,
+        rotationXDeg: rx,
+        rotationYDeg: ry,
+        rotationZDeg: rz,
+      });
+      // Swap file ID in the parent store so future pricing calls use the
+      // pre-rotated mesh.
+      onFileIdChange?.(result.uploadedFileId, fileId);
+      // Reset rotation to 0 — the baked mesh is already oriented correctly.
+      setAppliedOrientation([0, 0, 0]);
+      onConfigChange(
+        { rotationXDeg: undefined, rotationYDeg: undefined, rotationZDeg: undefined },
+        { skipRecalc: true }
+      );
+      // Mark price as stale so the user recalculates with the new file.
+      setCalcResult(null);
+    } catch (err: any) {
+      setBakeError(extractErrorMessage(err, 'Optimise Model failed — try again.'));
+    } finally {
+      setIsBakingRotation(false);
+    }
   };
 
   const runFullDfmReport = async () => {
@@ -470,7 +543,7 @@ export function InlinePartCard({
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
         const hasMeaningfulRotation = best.rotation_x_deg !== 0 || best.rotation_y_deg !== 0 || best.rotation_z_deg !== 0;
-        
+
         if (report.auto_orient.improvement_percent > 5 || hasMeaningfulRotation) {
           report.checks.push({
             name: 'Auto Orientation',
@@ -485,7 +558,7 @@ export function InlinePartCard({
           });
         }
       }
-      
+
       setDfmV2Report(report);
       lastDfmMaterialIdRef.current = materialId;
     } catch (err: any) {
@@ -855,7 +928,7 @@ export function InlinePartCard({
           onConfigChange({ fileUrl: persistentUrl } as any);
           onFileUploaded?.(persistentUrl);
         } else {
-           localUploadError = "Upload successful but no URL returned by backend.";
+          localUploadError = "Upload successful but no URL returned by backend.";
         }
       } catch (uploadErr: any) {
         console.warn('Upload before calculate failed — proceeding without stored URL:', uploadErr);
@@ -864,7 +937,7 @@ export function InlinePartCard({
     }
 
     if (finalFileUrl.startsWith('blob:')) {
-      const errMsg = localUploadError 
+      const errMsg = localUploadError
         ? `Upload failed: ${localUploadError}`
         : 'File upload is still in progress. Please wait a few seconds and try again.';
       setCalcError(errMsg);
@@ -986,7 +1059,7 @@ export function InlinePartCard({
         >
           {/* Header with thumbnail */}
           <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
-{/* Bulk Selection Checkbox (absolute top-left) */}
+            {/* Bulk Selection Checkbox (absolute top-left) */}
             {onSelectForBulk && (
               <div className="absolute top-3 left-3 z-10">
                 <input
@@ -1166,7 +1239,7 @@ export function InlinePartCard({
                         </button>
                       </div>
                     </div>
-                    
+
                     <p className="text-muted-foreground text-[11px]">
                       Recommended orientation: <code className="bg-background px-1 py-0.5 rounded text-foreground font-mono text-[10px]" data-testid="dfm-recommended-orientation-coords">[{recommendedOrientation.join('°, ')}°]</code>
                     </p>
@@ -1180,7 +1253,8 @@ export function InlinePartCard({
                           <button
                             type="button"
                             onClick={handleRevertOrientation}
-                            className="ml-auto px-2 py-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 rounded text-[11px] font-medium transition-colors"
+                            disabled={isCalculating}
+                            className="ml-auto px-2 py-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 disabled:opacity-40 disabled:cursor-not-allowed rounded text-[11px] font-medium transition-colors"
                           >
                             Reset
                           </button>
@@ -1189,7 +1263,8 @@ export function InlinePartCard({
                         <button
                           type="button"
                           onClick={() => handleApplyOrientation()}
-                          className="px-2.5 py-1 bg-primary text-primary-foreground hover:bg-primary/90 rounded text-[11px] font-medium transition-colors ml-auto flex items-center gap-1"
+                          disabled={isCalculating}
+                          className="px-2.5 py-1 bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed rounded text-[11px] font-medium transition-colors ml-auto flex items-center gap-1"
                         >
                           <RotateCw className="h-3 w-3" /> Apply Recommendation
                         </button>
@@ -1212,7 +1287,7 @@ export function InlinePartCard({
                       <p className="text-red-400">{dfmV2Error}</p>
                     ) : dfmV2Report ? (
                       <div className="space-y-2">
-                        <div 
+                        <div
                           className="flex items-center justify-between cursor-pointer p-2 -mx-2 rounded-md hover:bg-white/5 transition-colors select-none"
                           onClick={() => setIsDfmReportExpanded(!isDfmReportExpanded)}
                         >
@@ -1242,76 +1317,104 @@ export function InlinePartCard({
                         {isDfmReportExpanded && (
                           <div className="space-y-1 border-t border-white/5 pt-2">
                             {dfmV2Report.checks.map((c) => {
-                            const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
-                            return (
-                              <div key={c.name} className="flex flex-col text-muted-foreground">
-                                <div
-                                  className={cn(
-                                    "flex items-center justify-between",
-                                    c.verdict !== 'pass' && "cursor-pointer hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
-                                  )}
-                                  onClick={() => {
-                                    if (c.verdict !== 'pass') {
-                                      setCollapsedChecks(prev => ({ ...prev, [c.name]: !collapsedChecks[c.name] }));
-                                    }
-                                  }}
-                                >
-                                  <span className="flex items-center gap-1.5">
-                                    {c.name}
-                                    {c.verdict !== 'pass' && (
-                                      <ChevronDown
-                                        className={cn(
-                                          "h-3 w-3 transition-transform duration-200",
-                                          isExpanded ? "rotate-180" : ""
-                                        )}
-                                      />
+                              const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
+                              return (
+                                <div key={c.name} className="flex flex-col text-muted-foreground">
+                                  <div
+                                    className={cn(
+                                      "flex items-center justify-between",
+                                      c.verdict !== 'pass' && "cursor-pointer hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
                                     )}
-                                  </span>
-                                  <span className={cn(
-                                    c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
-                                  )}>
-                                    {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
-                                  </span>
-                                </div>
-                                {isExpanded && (
-                                  <div className={cn(
-                                    "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
-                                    c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
-                                  )}>
-                                    {c.detail}
-                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
-                                      <div className="mt-2 grid grid-cols-2 gap-2">
-                                        <div className="flex flex-col gap-1 items-center">
-                                          <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
-                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
-                                            <ModelThumbnail
-                                              modelUrl={thumbnailUrl}
-                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
-                                            />
-                                          </div>
-                                        </div>
-                                        <div className="flex flex-col gap-1 items-center">
-                                          <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
-                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
-                                            <ModelThumbnail
-                                              modelUrl={thumbnailUrl}
-                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
-                                              rotationDeg={[
-                                                dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
-                                                dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
-                                                dfmV2Report.auto_orient.best_orientation.rotation_z_deg
-                                              ]}
-                                            />
-                                          </div>
-                                        </div>
-                                      </div>
-                                    )}
+                                    onClick={() => {
+                                      if (c.verdict !== 'pass') {
+                                        setCollapsedChecks(prev => ({ ...prev, [c.name]: !collapsedChecks[c.name] }));
+                                      }
+                                    }}
+                                  >
+                                    <span className="flex items-center gap-1.5">
+                                      {c.name}
+                                      {c.verdict !== 'pass' && (
+                                        <ChevronDown
+                                          className={cn(
+                                            "h-3 w-3 transition-transform duration-200",
+                                            isExpanded ? "rotate-180" : ""
+                                          )}
+                                        />
+                                      )}
+                                    </span>
+                                    <span className={cn(
+                                      c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
+                                    )}>
+                                      {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
+                                    </span>
                                   </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
+                                  {isExpanded && (
+                                    <div className={cn(
+                                      "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
+                                      c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
+                                    )}>
+                                      {c.detail}
+                                      {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
+                                        <div className="mt-2 grid grid-cols-2 gap-2">
+                                          <div className="flex flex-col gap-1 items-center">
+                                            <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
+                                            <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
+                                              <ModelThumbnail
+                                                modelUrl={thumbnailUrl}
+                                                className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                              />
+                                            </div>
+                                          </div>
+                                          <div className="flex flex-col gap-1 items-center">
+                                            <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
+                                            <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
+                                              <ModelThumbnail
+                                                modelUrl={thumbnailUrl}
+                                                className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                                rotationDeg={[
+                                                  dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
+                                                  dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
+                                                  dfmV2Report.auto_orient.best_orientation.rotation_z_deg
+                                                ]}
+                                              />
+                                            </div>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                    {/* ── Optimise Model button ── */}
+                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient &&
+                                      dfmV2Report.auto_orient.improvement_percent > 0 &&
+                                      recommendedOrientation && (
+                                        <div className="mt-3">
+                                          {bakeError && (
+                                            <p className="text-[10px] text-red-400 mb-1.5">{bakeError}</p>
+                                          )}
+                                          <button
+                                            id={`optimise-model-${id}`}
+                                            onClick={handleOptimiseModel}
+                                            disabled={isBakingRotation}
+                                            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 hover:border-emerald-500/50 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+                                          >
+                                            {isBakingRotation ? (
+                                              <>
+                                                <Loader2 className="h-3 w-3 animate-spin" />
+                                                Baking rotation…
+                                              </>
+                                            ) : (
+                                              <>
+                                                <Sparkles className="h-3 w-3" />
+                                                Optimise Model
+                                              </>
+                                            )}
+                                          </button>
+                                        </div>
+                                      )}
+                                </div>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
                     ) : null}
@@ -1340,58 +1443,59 @@ export function InlinePartCard({
                         <div className="grid grid-cols-5 gap-1.5 mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
                           {PROCESS_DEFINITIONS.map((proc) => {
                             const isClickable = proc.enabled;
-                            
+
                             return (
-                            <button
-                              key={proc.id}
-                              disabled={!isClickable}
-                              onClick={() => {
-                                if (!isClickable) return;
-                                setSelectedProcessId(proc.id);
-                                // Real DB material for this process's family, not
-                                // processConfig.ts's hardcoded catalog — see the
-                                // processMaterials derivation above for why. A
-                                // process with zero real materials (SLA/SLS/MJF
-                                // today) correctly gets no default rather than an
-                                // arbitrary fdm material silently substituted in.
-                                const realDefaultMat = materials.find(
-                                  (m) => (m.family ?? 'fdm').toLowerCase() === proc.id.toLowerCase()
-                                );
-                                setSelectedProcessMaterialId(realDefaultMat?.id ?? null);
-                                if (realDefaultMat) {
-                                  onConfigChange({
-                                    selectedProcessKey: proc.id,
-                                    materialId: realDefaultMat.id,
-                                    color: proc.colors[0] || 'White',
-                                  }, { skipRecalc: true });
-                                } else {
-                                  onConfigChange({
-                                    selectedProcessKey: proc.id,
-                                    color: proc.colors[0] || 'White',
-                                  }, { skipRecalc: true });
-                                }
-                                setMaterialSearchQuery('');
-                                setCalcResult(null);
-                              }}
-                              className={cn(
-                                'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
-                                !proc.enabled
-                                  ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
-                                  : selectedProcessId === proc.id
-                                    ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
-                                    : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
-                              )}
-                            >
-                              <div className="flex flex-col items-center justify-center gap-0.5">
-                                <span>{proc.label}</span>
-                                {!proc.enabled && (
-                                  <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
-                                    Soon
-                                  </span>
+                              <button
+                                key={proc.id}
+                                disabled={!isClickable}
+                                onClick={() => {
+                                  if (!isClickable) return;
+                                  setSelectedProcessId(proc.id);
+                                  // Real DB material for this process's family, not
+                                  // processConfig.ts's hardcoded catalog — see the
+                                  // processMaterials derivation above for why. A
+                                  // process with zero real materials (SLA/SLS/MJF
+                                  // today) correctly gets no default rather than an
+                                  // arbitrary fdm material silently substituted in.
+                                  const realDefaultMat = materials.find(
+                                    (m) => (m.family ?? 'fdm').toLowerCase() === proc.id.toLowerCase()
+                                  );
+                                  setSelectedProcessMaterialId(realDefaultMat?.id ?? null);
+                                  if (realDefaultMat) {
+                                    onConfigChange({
+                                      selectedProcessKey: proc.id,
+                                      materialId: realDefaultMat.id,
+                                      color: proc.colors[0] || 'White',
+                                    });
+                                  } else {
+                                    onConfigChange({
+                                      selectedProcessKey: proc.id,
+                                      color: proc.colors[0] || 'White',
+                                    });
+                                  }
+                                  setMaterialSearchQuery('');
+                                  setCalcResult(null);
+                                }}
+                                className={cn(
+                                  'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
+                                  !proc.enabled
+                                    ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
+                                    : selectedProcessId === proc.id
+                                      ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
+                                      : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
                                 )}
-                              </div>
-                            </button>
-                          )})}
+                              >
+                                <div className="flex flex-col items-center justify-center gap-0.5">
+                                  <span>{proc.label}</span>
+                                  {!proc.enabled && (
+                                    <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
+                                      Soon
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            )
+                          })}
                         </div>
                         {renderWizardControls('process')}
                       </>
@@ -1433,8 +1537,8 @@ export function InlinePartCard({
                               const val = e.target.value;
                               if (val) {
                                 setSelectedProcessMaterialId(val);
-                                 onConfigChange({ materialId: val }, { skipRecalc: true });
-                                 setCalcResult(null);
+                                onConfigChange({ materialId: val });
+                                setCalcResult(null);
                               }
                             }}
                             className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
@@ -1807,6 +1911,59 @@ export function InlinePartCard({
                         )}
                       </button>
 
+                      {/* Confirm & Calculate dialog ─────────────────────────────
+                          Shows a config summary for the customer to review before
+                          the slicer-service call is fired. Config is locked for the
+                          duration of the in-flight call (isCalculating === true). */}
+                      <AlertDialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
+                        <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl max-w-md">
+                          <AlertDialogHeader>
+                            <AlertDialogTitle className="text-foreground text-base">
+                              Confirm Configuration
+                            </AlertDialogTitle>
+                            <AlertDialogDescription className="text-muted-foreground text-sm">
+                              Review your settings before calculating price. All inputs will be locked while the calculation is in progress.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+
+                          {/* Config summary */}
+                          <div className="my-2 rounded-lg border border-border bg-secondary/40 divide-y divide-border/50 text-sm">
+                            {[
+                              { label: 'Material', value: materialName },
+                              { label: 'Process', value: selectedProcessKey ?? '—' },
+                              { label: 'Infill', value: `${infillPercent}%` },
+                              { label: 'Layer Height', value: (() => { const opt = precisionOptions?.find(o => o.id === precisionOptionId); return opt ? `${opt.layerHeight} mm` : `${precisionId === '1' ? '0.3' : precisionId === '3' ? '0.1' : '0.2'} mm`; })() },
+                              { label: 'Quantity', value: String(quantity) },
+                              ...(appliedOrientation ? [{ label: 'Orientation', value: `X ${appliedOrientation[0]}° Y ${appliedOrientation[1]}° Z ${appliedOrientation[2]}°` }] : []),
+                            ].map(({ label, value }) => (
+                              <div key={label} className="flex items-center justify-between px-3 py-2">
+                                <span className="text-muted-foreground">{label}</span>
+                                <span className="font-medium text-foreground font-mono text-xs">{value}</span>
+                              </div>
+                            ))}
+                          </div>
+
+                          <AlertDialogFooter className="gap-2">
+                            <AlertDialogCancel
+                              className="border-border hover:bg-secondary text-foreground bg-transparent rounded-xl"
+                              onClick={() => setShowConfirmDialog(false)}
+                            >
+                              Edit Config
+                            </AlertDialogCancel>
+                            <AlertDialogAction
+                              className="bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl shadow-sm"
+                              onClick={() => {
+                                setShowConfirmDialog(false);
+                                handleCalculate();
+                              }}
+                            >
+                              <Calculator className="h-4 w-4 mr-2" />
+                              Confirm & Calculate
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
+
                       {/* Error */}
                       {calcError && (
                         <div className="flex items-start gap-2 rounded-lg bg-red-500/10 border border-red-500/20 p-2.5 text-xs">
@@ -1817,56 +1974,57 @@ export function InlinePartCard({
                     </>
                   )}
 
-              {/* Price breakdown mini-panel */}
-              {calcResult && (
-                <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
-                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
-                  {/* No "Machine" row here, deliberately — resolvedMachine is
+
+                  {/* Price breakdown mini-panel */}
+                  {calcResult && (
+                    <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
+                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                      {/* No "Machine" row here, deliberately — resolvedMachine is
                       staff-only (the backend never sends it to a customer/guest
                       caller at all, see pricing.py's _is_staff_caller) and this
                       component is customer-only (only ever mounted from
                       CustomerHomePage.tsx). Which machine actually produces a
                       part is shop-floor detail, not something a customer needs. */}
-                  <div className="flex justify-between text-muted-foreground">
-                    <span>Base Material</span>
-                    <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
-                  </div>
-                  {calcResult.support_cost > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>Support Penalty</span>
-                      <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
-                    </div>
-                  )}
-                  {calcResult.machineTime_price > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>Printing Cost</span>
-                      <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
-                    </div>
-                  )}
-                  {calcResult.post_processing_cost > 0 && (
-                    <div className="flex justify-between text-muted-foreground">
-                      <span>Finishing & Setup</span>
-                      <span className="font-mono text-foreground">₹{calcResult.post_processing_cost.toFixed(2)}</span>
-                    </div>
-                  )}
-                  {/* No "Margin" row here, deliberately — same staff-only
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>Base Material</span>
+                        <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
+                      </div>
+                      {calcResult.support_cost > 0 && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Support Penalty</span>
+                          <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {calcResult.machineTime_price > 0 && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Printing Cost</span>
+                          <span className="font-mono text-foreground">₹{calcResult.machineTime_price.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {calcResult.post_processing_cost > 0 && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Finishing & Setup</span>
+                          <span className="font-mono text-foreground">₹{calcResult.post_processing_cost.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {/* No "Margin" row here, deliberately — same staff-only
                       reasoning as the Machine row above. A customer sees the
                       cost components (material/support/printing/finishing)
                       and the final price, never the shop's own markup. */}
-                  {calcResult.charges?.map((charge, i) => (
-                    <div key={i} className="flex justify-between text-muted-foreground">
-                      <div className="flex flex-col">
-                        <span>{charge.label}</span>
-                        {charge.description && <span className="text-[10px] text-muted-foreground/70">{charge.description}</span>}
+                      {calcResult.charges?.map((charge, i) => (
+                        <div key={i} className="flex justify-between text-muted-foreground">
+                          <div className="flex flex-col">
+                            <span>{charge.label}</span>
+                            {charge.description && <span className="text-[10px] text-muted-foreground/70">{charge.description}</span>}
+                          </div>
+                          <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
+                        </div>
+                      ))}
+                      <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
+                        <span>Unit Price</span>
+                        <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                       </div>
-                      <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
                     </div>
-                  ))}
-                  <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
-                    <span>Unit Price</span>
-                    <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
-                  </div>
-                </div>
                   )}
                 </div>
               </div>

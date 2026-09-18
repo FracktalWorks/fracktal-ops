@@ -39,6 +39,7 @@ if _sentry_dsn:
         integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
     )
 from app.api.routes import upload
+from app.api.routes import rotate
 from app.api.routes import materials
 from app.api.routes import processes
 from app.api.routes import machines
@@ -66,6 +67,7 @@ from app.api.routes import app_settings
 from app.api.routes import dfm
 from app.api.routes import slicer
 from app.api.routes import payments
+from app.api.routes import rotate
 
 logger = logging.getLogger("uvicorn")
 install_request_id_logging()
@@ -112,6 +114,7 @@ app.add_middleware(RequestIDMiddleware)
 # but its own route-level dependency (unchanged) is what actually keeps it
 # admin-only, not the URL.
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
+app.include_router(rotate.router,     prefix="/api/files",             tags=["files"])
 app.include_router(materials.router,  prefix="/api/internal/materials",   tags=["materials"])
 app.include_router(processes.router,  prefix="/api/internal/processes",   tags=["processes"])
 app.include_router(machines.router,   prefix="/api/internal/machines",    tags=["machines"])
