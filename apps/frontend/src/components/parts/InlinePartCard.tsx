@@ -420,12 +420,13 @@ export function InlinePartCard({
   // slicer-service call outside the Confirm dialog flow. Restore when the
   // DFM↔pricing bridge is designed and the Confirm flow can accommodate it.
   //
-  // useEffect(() => {
-  //   if (hasCalculatedOnceRef.current && !isCalculating) {
-  //     handleCalculate();
-  //   }
-  //   // eslint-disable-next-line react-hooks/exhaustive-deps
-  // }, [appliedOrientation]);
+  useEffect(() => {
+    if (hasCalculatedOnceRef.current && !isCalculatingRef.current) {
+      void handleCalculate();
+    }
+    // handleCalculate intentionally uses latest component state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedOrientation]);
 
   const handleApplyOrientation = (orient?: [number, number, number]) => {
     const target = orient ?? recommendedOrientation;
@@ -1880,7 +1881,7 @@ export function InlinePartCard({
                     <>
                       <button
                         id={`btn-calculate-${id}`}
-                        onClick={() => setShowConfirmDialog(true)}
+                        onClick={handleCalculateClick}
                         disabled={isCalculating || activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)}
                         className={cn(
                           'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
