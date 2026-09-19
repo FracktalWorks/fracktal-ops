@@ -13,6 +13,8 @@ from cura_command import (
 )
 from material_quality import (
     resolve_fracktal_material_quality,
+    is_literal_setting_value,
+    normalize_literal_setting_value,
 )
 from materials import load_material
 from extruders import ExtruderType
@@ -363,11 +365,19 @@ class TestCuraCommandGeneration(unittest.TestCase):
         `assertIn` on a token can't tell "-s key=value" (Global) apart from
         "-eN -s key=value" (extruder N) — this walks the arg list the way
         CuraEngine itself does (see _scope_map) and asserts every field this
-        rewrite classified as genuinely global (not settable_per_extruder in
-        the vendored fdmprinter.def.json) actually resolves to Global scope,
-        on a DUAL-EXTRUDER machine — the case that actually exposes the bug,
-        since on a single-extruder machine "the last extruder" and "global"
-        are indistinguishable by scope alone. infill_sparse_density/
+        rewrite classified as genuinely global actually resolves to Global
+        scope, on a DUAL-EXTRUDER machine — the case that actually exposes
+        the bug. Some of these fields have an explicit
+        settable_per_extruder=false in the vendored fdmprinter.def.json
+        (layer_height[_0]/material_bed_temperature/machine_acceleration/
+        machine_max_jerk_xy/support_structure/adhesion_type); others have
+        NO explicit key at all and are only inferred-global — see the
+        CONFIDENCE NOTE in cura_command.py's CRITICAL SCOPING RULE comment
+        for exactly which, and why that inference isn't fully verified.
+        A dual-extruder machine is used here (rather than a single-
+        extruder one) since on a single-extruder machine "the last
+        extruder" and "global" are indistinguishable by scope alone.
+        infill_sparse_density/
         infill_pattern/infill_line_distance are the fields this bug was
         originally found on (they were emitted after the per-extruder loop);
         the rest are new FC-1 machine-class fields that would have shipped
@@ -525,6 +535,99 @@ class TestCuraCommandGeneration(unittest.TestCase):
                 self.assertEqual(value, expected_value)
 
         self.assertNotIn("support_infill_rate", scopes)
+
+    def test_line_width_falls_back_to_resolved_nozzle_when_placeholder(self):
+        """Regression test for PR #228 review bug #1: julia_250's High/Ultra
+        seed JSON discloses "lineWidthMm" in its own placeholderFields list
+        (copied verbatim from Normal's 0.42mm, not re-derived for the real
+        nozzle those tiers select), but the first version of this rewrite
+        emitted it unconditionally anyway. High/Ultra both actually resolve
+        to a 0.25mm nozzle (see test_idex_printer_command_generation /
+        test_dual_printer_command_generation) -- 0.42mm through a 0.25mm
+        nozzle is 168% of nozzle diameter, physically implausible, and it
+        feeds straight into filament volume/mass/time. line_width (and its
+        wall/skin/infill children) must fall back to the actually-resolved
+        nozzle diameter instead of trusting the disclosed placeholder."""
+        for tier in ("high", "ultra"):
+            with self.subTest(tier=tier):
+                config = SlicerJobConfig(
+                    stl_path="/tmp/test.stl",
+                    gcode_path="/tmp/test.gcode",
+                    printer_id="Julia 250",
+                    material_key="PLA",
+                    quality_tier=tier,
+                )
+                cmd = build_cura_command(config)
+                self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
+                for key in (
+                    "line_width", "wall_line_width", "wall_line_width_0",
+                    "wall_line_width_x", "skin_line_width", "infill_line_width",
+                ):
+                    with self.subTest(tier=tier, key=key):
+                        value = self._find_setting_value(cmd.args, key)
+                        self.assertEqual(
+                            value, "0.25",
+                            f"{key} must follow the resolved 0.25mm nozzle, "
+                            f"not the disclosed-placeholder 0.42mm seed value",
+                        )
+                        self.assertNotEqual(value, "0.42")
+
+    def test_line_width_uses_seed_value_when_not_a_placeholder(self):
+        """Companion to the above: Normal tier's lineWidthMm (0.42mm) is
+        NOT in placeholderFields -- it's the Decision block's real,
+        formula-derived value for a 0.4mm nozzle -- so it must still be
+        used as-is, not overridden by the resolved-nozzle fallback."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250",
+            material_key="PLA",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        self.assertEqual(cmd.resolved_nozzle_mm, 0.4)
+        self.assertEqual(self._find_setting_value(cmd.args, "line_width"), "0.42")
+
+    def test_breakaway_literal_quality_overrides_still_reach_cli(self):
+        """Regression test for PR #228 review bug #2: fracktal_breakaway_175
+        carries real, literal (non-formula) quality-profile overrides
+        (brim_width=4, cool_fan_enabled=False) across every tier in the
+        vendored .inst.cfg tree, which WERE reaching CuraEngine on main
+        before this rewrite's first version blanket-removed the loop that
+        emitted them. cool_fan_enabled=False on a breakaway/support
+        material is plausibly load-bearing, not cosmetic -- it must still
+        reach the CLI, and as lowercase "false" (Cura/CuraEngine's own
+        boolean convention -- configparser returns the raw file's
+        Python-capitalized "False", which previously caused a real
+        CuraEngine crash for a different boolean setting when passed
+        through unnormalized)."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250",
+            material_key="fracktal_breakaway_175",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        self.assertEqual(self._find_setting_value(cmd.args, "brim_width"), "4")
+        self.assertEqual(self._find_setting_value(cmd.args, "cool_fan_enabled"), "false")
+        self.assertNotIn("cool_fan_enabled=False", cmd.args)
+
+    def test_bvoh_literal_quality_override_still_reaches_cli(self):
+        """Same regression as above, second real material:
+        fracktal_bvoh_175 carries a literal speed_print=30 override at
+        Normal/High (its 0.25mm-nozzle Ultra .inst.cfg is genuinely empty
+        in the vendored tree -- verified by reading the file directly, not
+        a bug) that must still reach the CLI."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250",
+            material_key="fracktal_bvoh_175",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        self.assertEqual(self._find_setting_value(cmd.args, "speed_print"), "30")
 
     def test_machine_definition_path_points_to_definition_subfolder(self):
         config = SlicerJobConfig(
@@ -684,6 +787,44 @@ class TestInfillPatternMultiplier(unittest.TestCase):
         cmd = build_cura_command(config)
         self.assertEqual(cmd.infill_line_distance, 4.0)
         self.assertIn("infill_pattern=grid", cmd.args)
+
+
+class TestLiteralSettingValueDetection(unittest.TestCase):
+    """Unit tests for the literal-vs-formula distinction added to fix PR
+    #228 review bug #2 -- these are the pure-function building blocks the
+    restored quality-profile loop in cura_command.py relies on."""
+
+    def test_numeric_and_boolean_literals_are_literal(self):
+        for raw in ("4", "0.2", "30", "-5", "True", "False"):
+            with self.subTest(raw=raw):
+                self.assertTrue(is_literal_setting_value(raw))
+
+    def test_bare_enum_word_is_literal(self):
+        # Real .inst.cfg values for enum-typed settings are written as
+        # bare unquoted words (e.g. adhesion_type=brim), not quoted strings.
+        self.assertTrue(is_literal_setting_value("grid"))
+        self.assertTrue(is_literal_setting_value("brim"))
+
+    def test_arithmetic_formula_is_not_literal(self):
+        self.assertFalse(is_literal_setting_value("speed_print * 0.75"))
+
+    def test_function_call_formula_is_not_literal(self):
+        self.assertFalse(is_literal_setting_value("min(round(speed_wall*0.75),80)"))
+
+    def test_conditional_formula_is_not_literal(self):
+        self.assertFalse(is_literal_setting_value("'zigzag' if density>80 else 'triangles'"))
+
+    def test_empty_string_is_not_literal(self):
+        self.assertFalse(is_literal_setting_value(""))
+
+    def test_normalize_lowercases_python_capitalized_booleans(self):
+        self.assertEqual(normalize_literal_setting_value("False"), "false")
+        self.assertEqual(normalize_literal_setting_value("True"), "true")
+
+    def test_normalize_leaves_non_boolean_literals_unchanged(self):
+        self.assertEqual(normalize_literal_setting_value("4"), "4")
+        self.assertEqual(normalize_literal_setting_value("30"), "30")
+        self.assertEqual(normalize_literal_setting_value("grid"), "grid")
 
 
 if __name__ == "__main__":

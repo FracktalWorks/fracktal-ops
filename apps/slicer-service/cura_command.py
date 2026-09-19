@@ -33,6 +33,8 @@ from nozzle_selector import (
 from material_quality import (
     ResolvedMaterialQuality,
     resolve_fracktal_material_quality,
+    is_literal_setting_value,
+    normalize_literal_setting_value,
 )
 from def_json_resolver import generate_flattened_file
 from machine_classes import load_machine_class, MachineClassSettings
@@ -59,6 +61,32 @@ _INFILL_PATTERN_MULTIPLIER = {
     "lightning": 1.6,
 }
 _DEFAULT_INFILL_PATTERN = "grid"
+
+# Every Cura setting the FC-1 machine-class record (+ the pre-existing
+# layer_height/roofing_layer_count/support_z_seam handling) already emits
+# explicitly, at a deliberately chosen scope. The restored vendored-quality-
+# profile loop below (PR #228 review, bug #2) skips any key in this set so
+# a literal .inst.cfg override can never silently collide with or
+# second-guess a value this rewrite already sets on purpose.
+_MACHINE_CLASS_GOVERNED_KEYS = frozenset({
+    "layer_height", "layer_height_0", "material_bed_temperature",
+    "roofing_layer_count",
+    "line_width", "wall_line_width", "wall_line_width_0", "wall_line_width_x",
+    "skin_line_width", "infill_line_width",
+    "wall_line_count", "top_layers", "bottom_layers",
+    "speed_wall_0", "speed_wall", "speed_wall_x", "speed_topbottom",
+    "speed_infill", "speed_layer_0",
+    "machine_acceleration", "machine_max_acceleration_x", "machine_max_acceleration_y",
+    "machine_max_jerk_xy", "adhesion_type",
+    "infill_sparse_density", "infill_pattern", "infill_line_distance",
+    "support_enable", "support_structure", "support_angle", "support_interface_enable",
+    "machine_nozzle_size", "material_print_temperature",
+    "speed_travel", "speed_travel_layer_0",
+    "cool_min_layer_time", "cool_min_speed",
+    "brim_line_count", "retraction_amount", "retraction_speed",
+    "speed_support", "speed_support_interface", "support_infill_rate",
+    "support_z_seam_away_from_model",
+})
 
 
 def calculate_infill_line_distance(
@@ -183,11 +211,19 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     # 4. Resolve Fracktal Material & Quality Profile
     #    (c.f. FC-1, 2026-09-19: mat_quality.global_settings/
     #    material_quality_settings -- the vendored .inst.cfg quality-tier
-    #    files -- are deliberately NOT consulted anymore for any of the
-    #    machine-class record's ~15 fields. They're only kept here for
-    #    print/bed temperature, which still comes from the material's own
-    #    .fdm_material XML profile exactly as before FC-1 -- that mechanism
-    #    is unrelated to the formula-evaluation bug this fixes.)
+    #    files -- are no longer consulted for any of the machine-class
+    #    record's ~15 fields (those are governed by _MACHINE_CLASS_GOVERNED_
+    #    KEYS below, unconditionally). Any OTHER literal, non-formula value
+    #    still present in this vendored tree -- e.g. fracktal_breakaway_175's
+    #    brim_width/cool_fan_enabled, fracktal_bvoh_175's speed_print -- is
+    #    still emitted; see the "Vendored Quality-Profile LITERAL Overrides"
+    #    block near the end of this function (PR #228 review, bug #2: a
+    #    first pass at this rewrite dropped those two materials' real
+    #    overrides entirely by removing the whole loop instead of just the
+    #    formula-valued/machine-class-duplicated parts of it). print/bed
+    #    temperature is unrelated to either of the above -- it still comes
+    #    from the material's own .fdm_material XML profile exactly as
+    #    before FC-1.)
     mat_quality = resolve_fracktal_material_quality(
         material_key=config.material_key,
         quality_tier=config.quality_tier,
@@ -218,6 +254,34 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         materialKey selection is wired to one, with no cura_command.py
         change needed then."""
         return round(value * speed_mult, 3)
+
+    # 4.6. Effective Line Width (regression fix, PR #228 review)
+    #      lineWidthMm is only a real, checked value for the tier it was
+    #      actually derived for (Normal, where the record's 0.42mm matches
+    #      a 0.4mm-nozzle machine). On High/Ultra, julia_250's own
+    #      high.json/ultra.json seed files disclose "lineWidthMm" in their
+    #      placeholderFields list -- it's copied verbatim from Normal, NOT
+    #      re-derived for whichever nozzle those tiers actually resolve to
+    #      (0.25mm, via nozzle_selector.py -- a completely separate
+    #      resolution path this record doesn't drive, see the "Machine-
+    #      Class Settings Record" comment below). Emitting the placeholder
+    #      0.42mm unconditionally against a real 0.25mm nozzle is a 168%-
+    #      of-nozzle-diameter line width -- physically implausible, and it
+    #      feeds directly into filament volume/mass/time. When lineWidthMm
+    #      is a disclosed placeholder for this tier, fall back to the
+    #      pre-FC-1 behavior instead of trusting the seed: line_width =
+    #      the nozzle size actually selected for this job.
+    line_width_is_placeholder = "lineWidthMm" in machine_class.placeholder_fields
+    effective_line_width_mm = (
+        resolved_nozzle if line_width_is_placeholder else machine_class.line_width_mm
+    )
+    if line_width_is_placeholder:
+        logger.info(
+            "machine_class %s/%s: lineWidthMm=%.3f is a disclosed placeholder "
+            "-- using resolved nozzle diameter %.3f instead",
+            machine_class.machine_class, machine_class.quality_tier,
+            machine_class.line_width_mm, resolved_nozzle,
+        )
 
     # 5. Effective Temperatures
     #    Deliberately still sourced from the material's .fdm_material XML
@@ -319,11 +383,48 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     # A bare "-s" attaches to whatever CLI scope was last opened (Global
     # Scene until the first -e<N>, that extruder's own scope after it) —
     # CuraEngine never resets back to Global on its own. Every setting
-    # below this point that is NOT settable_per_extruder=true in the
-    # vendored fdmprinter.def.json (verified directly against that file,
-    # not assumed) MUST be emitted here, before any -e flag, or it silently
-    # no-ops exactly like the layer_height bug this rule was first written
-    # for (2026-07-16).
+    # below this point is placed by its settable_per_extruder value in the
+    # vendored fdmprinter.def.json, or it silently no-ops exactly like the
+    # layer_height bug this rule was first written for (2026-07-16).
+    #
+    # CONFIDENCE NOTE (added after PR #228 review): this classification is
+    # SOLID where the vendored JSON has an explicit settable_per_extruder
+    # key — true (per-extruder: machine_nozzle_size, speed_travel,
+    # speed_travel_layer_0, speed_support[_interface], cool_min_layer_time,
+    # cool_min_speed, support_infill_rate, brim_line_count,
+    # retraction_amount/speed, material_print_temperature) or false
+    # (global: layer_height[_0], material_bed_temperature,
+    # machine_acceleration, machine_max_acceleration_x/y,
+    # machine_max_jerk_xy, support_structure, adhesion_type) — the false
+    # cases include the layer_height/material_bed_temperature pair this
+    # rule was already empirically confirmed against in production.
+    # For the REMAINING fields below (line_width and its wall/skin/infill
+    # children, wall_line_count, top_layers/bottom_layers, speed_wall_0/
+    # _x/_wall/_topbottom/_infill/_layer_0, infill_pattern,
+    # infill_line_distance, support_angle, support_interface_enable), the
+    # vendored fdmprinter.def.json has NO settable_per_extruder key at all
+    # — global scope for these was INFERRED (absent key -> treat as
+    # false), not read off an explicit value. That inference is NOT
+    # confirmed by Cura's own source: `cura/CuraApplication.py` registers
+    # settable_per_extruder (and settable_per_mesh/settable_per_meshgroup/
+    # settable_globally) via `SettingDefinition.addSupportedProperty(...,
+    # default=True, read_only=True)` — i.e. the schema's own default when
+    # the key is OMITTED is arguably True, not False, which would argue
+    # AGAINST this inference at face value. Cura's real container-stack
+    # model likely still falls an unset extruder-level value back to a
+    # global-scoped one regardless of that capability flag (which is a
+    # different question from what it enables in the GUI), and Cura's
+    # container-stack fallback behavior is itself a different question
+    # again from what THIS repo's custom flattened-JSON, raw-`-s`-flag
+    # CLI harness (no Arcus, no real per-mesh assignment) actually does at
+    # the C++ SettingsBase level for a key present only in the global
+    # scope — none of which could be verified against the real
+    # CuraEngine C++ source or binary from this sandbox (no bin/CuraEngine
+    # available; see FC-1's own verification notes). Global scope for
+    # these fields is a reasoned, not proven, choice — the settings echo
+    # FC-1's own acceptance criterion (d) calls for (parsing CuraEngine's
+    # `-p` dump / G-code header to confirm a value actually took effect)
+    # is the real way to close this out, and hasn't been done yet.
     cmd += [
         "-s", f"layer_height={resolved_layer_h}",
         "-s", f"layer_height_0={resolved_initial_layer_h}",
@@ -340,12 +441,12 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     # each child's own default_value (0.4mm) is what headless CuraEngine
     # would otherwise use: its "value": "line_width" formula never evaluates.
     cmd += [
-        "-s", f"line_width={machine_class.line_width_mm}",
-        "-s", f"wall_line_width={machine_class.line_width_mm}",
-        "-s", f"wall_line_width_0={machine_class.line_width_mm}",
-        "-s", f"wall_line_width_x={machine_class.line_width_mm}",
-        "-s", f"skin_line_width={machine_class.line_width_mm}",
-        "-s", f"infill_line_width={machine_class.line_width_mm}",
+        "-s", f"line_width={effective_line_width_mm}",
+        "-s", f"wall_line_width={effective_line_width_mm}",
+        "-s", f"wall_line_width_0={effective_line_width_mm}",
+        "-s", f"wall_line_width_x={effective_line_width_mm}",
+        "-s", f"skin_line_width={effective_line_width_mm}",
+        "-s", f"infill_line_width={effective_line_width_mm}",
         # wallCount -> wall_line_count
         "-s", f"wall_line_count={machine_class.wall_count}",
         # topLayers/bottomLayers -> top_layers/bottom_layers
@@ -478,6 +579,50 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
             # the matching global override in the Support Settings block
             # above for single-extruder machines).
             cmd += [pos_flag, "-s", "support_z_seam_away_from_model=true"]
+
+    # --- Vendored Quality-Profile LITERAL Overrides (PR #228 review, bug #2) ---
+    # FC-1 stopped consulting this vendored .inst.cfg tree for the ~15
+    # machine-class fields because it's near-empty for most materials
+    # (only ever carried layer_height, already excluded above) and any
+    # formula-valued entry in it would be exactly the never-evaluates-
+    # headless problem FC-1 exists to route around. But two real,
+    # DB-seeded materials -- fracktal_breakaway_175 (brim_width=4,
+    # cool_fan_enabled=False) and fracktal_bvoh_175 (speed_print=30) --
+    # carry genuinely LITERAL (non-formula) overrides across every quality
+    # tier that WERE being emitted and taking effect on main before this
+    # rewrite blanket-removed the loop that emitted them. cool_fan_enabled
+    # on a breakaway/support material is plausibly load-bearing, not
+    # cosmetic. Restored here, filtered through is_literal_setting_value()
+    # so a genuine formula (none found in this vendored tree today, per
+    # that function's own docstring) is skipped with a warning instead of
+    # emitted broken, normalized through normalize_literal_setting_value()
+    # so a Python-capitalized boolean ("False") doesn't reproduce the exact
+    # CuraEngine crash the support_enable code above already had to fix
+    # once, and excluded from anything _MACHINE_CLASS_GOVERNED_KEYS already
+    # sets on purpose.
+    for k, v in mat_quality.global_settings.items():
+        if k in _MACHINE_CLASS_GOVERNED_KEYS:
+            continue
+        if not is_literal_setting_value(str(v)):
+            logger.warning(
+                "Skipping non-literal (formula?) global quality-profile "
+                "setting %s=%s -- headless CuraEngine can't evaluate it "
+                "and it's unsafe to emit as-is", k, v,
+            )
+            continue
+        cmd += ["-s", f"{k}={normalize_literal_setting_value(str(v))}"]
+
+    for k, v in mat_quality.material_quality_settings.items():
+        if k in _MACHINE_CLASS_GOVERNED_KEYS:
+            continue
+        if not is_literal_setting_value(str(v)):
+            logger.warning(
+                "Skipping non-literal (formula?) material quality-profile "
+                "setting %s=%s -- headless CuraEngine can't evaluate it "
+                "and it's unsafe to emit as-is", k, v,
+            )
+            continue
+        cmd += ["-s", f"{k}={normalize_literal_setting_value(str(v))}"]
 
     # --- Material Extra Overrides ---
     # NOTE (found while rewiring the above, not fixed here — out of FC-1's

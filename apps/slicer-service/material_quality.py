@@ -6,6 +6,7 @@ global quality profiles, and material-specific quality profiles per nozzle diame
 Strictly excludes generic materials.
 """
 
+import ast
 import os
 import re
 import configparser
@@ -16,6 +17,75 @@ from typing import Optional, Dict, Any
 
 from nozzle_selector import QUALITY_TO_LAYER_HEIGHT
 logger = logging.getLogger("uvicorn")
+
+
+def is_literal_setting_value(raw: str) -> bool:
+    """
+    True if `raw` (a string from an .inst.cfg [values] entry) is a bare
+    literal CuraEngine can consume directly as a -s override -- an int,
+    float, bool, or a simple bare word/enum token (e.g. "grid") -- rather
+    than a Python expression (e.g. "speed_print * 0.75",
+    "min(round(x, 0), 100)") that only Cura's GUI evaluates, the same class
+    of formula-valued setting FC-1 (2026-09-19) found headless CuraEngine
+    never resolves in the vendored .def.json profile chain.
+
+    Cura's own .inst.cfg "instance container" format is structurally
+    different from .def.json "definition" files -- instance containers are
+    meant to hold already-resolved overrides, not the two-field
+    default_value/value formula scheme .def.json uses -- so in practice
+    every value found across this vendored quality tree
+    (resources/quality/base_fracktal_printer/**/*.inst.cfg, checked
+    2026-09-19 while fixing a bug where two real materials' literal
+    overrides were dropped) is a bare literal, none are formulas. This
+    check exists as a defensive guard for that assumption, not because a
+    formula has actually been found in an .inst.cfg here.
+
+    Known limitation: a bare single identifier with no operators (e.g.
+    "grid", "brim") is treated as literal -- an enum-typed setting's raw
+    string value looks syntactically identical to a formula that's just a
+    bare reference to another setting's name (mirroring how a .def.json
+    setting's own "value" field can be as simple as "line_width"). This
+    check cannot tell those two apart from syntax alone; it hasn't mattered
+    for any value actually found in this vendored tree (which are all
+    plain numbers/booleans), but a future .inst.cfg entry using a bare
+    setting-name reference as a formula would be misclassified as safe.
+    """
+    text = raw.strip()
+    if text == "":
+        return False
+    try:
+        node = ast.parse(text, mode="eval").body
+    except (SyntaxError, ValueError):
+        return False
+    # A bare literal parses as a Constant (numbers, strings, True/False/
+    # None) or Name (a bare word/enum token -- see the limitation above),
+    # optionally wrapped in a UnaryOp for a signed number (e.g. "-5").
+    # Anything else -- BinOp (a * b), Call (math.ceil(...) or
+    # min(...)/round(...)), BoolOp, Compare, IfExp (a Python ternary) -- is
+    # a formula expression, not a literal.
+    if isinstance(node, ast.UnaryOp):
+        node = node.operand
+    return isinstance(node, (ast.Constant, ast.Name))
+
+
+def normalize_literal_setting_value(raw: str) -> str:
+    """
+    Returns the CLI-ready string form of a literal .inst.cfg value.
+    CuraEngine's boolean settings require lowercase "true"/"false" (Cura's
+    own JSON/CLI convention) -- Python's str(bool) spelling ("True"/
+    "False") reproduced a real CuraEngine crash live before (2026-08-08,
+    "malloc(): unsorted double linked list corrupted" -- see the
+    support_enable handling in cura_command.py). configparser returns an
+    .inst.cfg's raw Python-capitalized "True"/"False" verbatim (e.g.
+    Breakaway's `cool_fan_enabled = False`), so it must be normalized here
+    before being emitted, not passed through as-is. Non-boolean literals
+    are returned completely unchanged (as their original string) to avoid
+    reformatting a number CuraEngine already parses fine.
+    """
+    text = raw.strip()
+    if text in ("True", "False"):
+        return text.lower()
+    return raw
 
 # Quality profile base directory is usually apps/slicer-service/resources/quality/base_fracktal_printer
 QUALITY_ROOT_DIR = os.environ.get(
