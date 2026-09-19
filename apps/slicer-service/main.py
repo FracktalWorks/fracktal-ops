@@ -9,7 +9,13 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
 from slicer import slice_object
-from geometry import load_mesh, analyze_geometry_from_mesh, parse_print_statistics
+from geometry import (
+    load_mesh,
+    analyze_geometry_from_mesh,
+    parse_print_statistics,
+    check_slicing_feasibility,
+    MeshTooComplexError,
+)
 from materials import load_material
 from profiles import resolve_printer_profile
 
@@ -39,7 +45,7 @@ _TEMP_FILE_SWEEP_PATTERNS = [
     "temp_printer_*.def.json",
     "temp_extruder_*.def.json",
 ]
-# Well past the 180s slice timeout — only matters as extra insurance
+# Well past the 60s slice timeout — only matters as extra insurance
 # against a fast hot-reload racing a still-finishing prior process on a
 # shared temp dir; this service runs as a single instance today, so no
 # other concurrently-running copy of it should ever be sharing this
@@ -179,6 +185,18 @@ async def analyze_file(
         mesh = load_mesh(temp_path)
         geometry_data = analyze_geometry_from_mesh(mesh)
 
+        # Pre-gate (FC-2 / issue #219, mesh-complexity half of #203): reject
+        # a mesh that would hit CuraEngine's pathological non-watertight
+        # contour-stitch phase (measured 50-83s in docs/FDM-COSTING-RESEARCH.md
+        # §3.1) or exceed the hard triangle ceiling, BEFORE ever invoking the
+        # CuraEngine subprocess — a fast, clear 4xx instead of a 50+ second
+        # stitch that can stall this shared --concurrency=2 container for a
+        # sibling customer's unrelated request.
+        try:
+            check_slicing_feasibility(geometry_data)
+        except MeshTooComplexError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
         config = {
             "printerId": resolved_profile.definition_filename.replace(".def.json", ""),
             "printerProfile": resolved_profile,
@@ -199,7 +217,7 @@ async def analyze_file(
         # Slice the object (returns gcode path + raw logs). Offloaded to a
         # worker thread — slice_object() is a genuinely blocking, synchronous
         # subprocess.run() call against CuraEngine that can legitimately take
-        # up to the full 180s timeout. Running it inline on this single
+        # up to the full 60s timeout. Running it inline on this single
         # uvicorn worker's event loop previously blocked EVERY request,
         # including /health, for that whole duration — indistinguishable
         # from a hang to the hosting platform's own health check, which

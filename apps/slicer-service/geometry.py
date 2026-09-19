@@ -58,6 +58,95 @@ def analyze_geometry(stl_path: str) -> dict:
     return analyze_geometry_from_mesh(mesh)
 
 
+# --- Pre-slice mesh-complexity gate (FC-2 / issue #219, and the mesh- --------
+# --- complexity half of issue #203) ------------------------------------------
+#
+# docs/FDM-COSTING-RESEARCH.md §3.1 (measured): CuraEngine's stitch() phase
+# (closes gaps up to 10mm, O(n^3) in open-polyline count — src/slicer.cpp)
+# only runs meaningfully on a NON-watertight mesh, and burns real time doing
+# it — a 43,368-triangle dirty mesh measured 49.6s without supports / 82.7s
+# with, vs. a median of 1.5s across the whole research corpus. A watertight
+# mesh doesn't hit this path at all regardless of size (a watertight 327k-
+# triangle sphere sliced in 5.9s). So triangle count alone doesn't predict
+# the pathological case — non-watertightness does, and only above a
+# nontrivial size (a small non-watertight mesh stitches in the same
+# split-second as anything else). Both thresholds below are named constants
+# specifically so someone tuning them later doesn't have to go spelunking
+# in this function's body — see docs/TEAM-TASKS.md's FC-2 row / GitHub
+# issue #219 for the research this is based on.
+
+# Above this many triangles, a NON-watertight mesh is rejected outright
+# rather than risking CuraEngine's O(n^3) stitch phase. Set well below the
+# 43,368-triangle dirty mesh that measured 50-83s in the research corpus —
+# a non-watertight mesh gets no benefit of the doubt once it's in the
+# "this could genuinely stitch slowly" range, since a legitimate use case
+# has no reason to upload a large non-watertight mesh anyway (a real part
+# should be watertight; a large *and* leaky STL is generally either a
+# corrupted export or something that needs mesh repair first).
+NON_WATERTIGHT_TRIANGLE_LIMIT = 20_000
+
+# Hard ceiling regardless of watertightness. docs/FDM-COSTING-RESEARCH.md /
+# docs/SCALING-AND-COMPLEXITY-ANALYSIS.md's own worst-case analysis: a
+# legitimate sub-50MB STL can plausibly reach ~1,000,000 triangles. This is
+# set a few times above that measured legitimate ceiling so genuinely
+# complex (but valid) parts aren't rejected, while still bounding worst-case
+# CuraEngine memory/CPU time on the shared --concurrency=2 container (issue
+# #203's OOM concern) for the pathological tail beyond what any real part
+# should need.
+MAX_TRIANGLE_COUNT = 3_000_000
+
+
+class MeshTooComplexError(ValueError):
+    """
+    Raised by check_slicing_feasibility() when a mesh should be rejected
+    BEFORE CuraEngine is ever invoked — either because it's non-watertight
+    and large enough to risk the O(n^3) contour-stitch phase, or because it
+    exceeds the hard triangle ceiling outright. Subclasses ValueError so it
+    composes with any caller that already treats ValueError as "bad input,
+    return a 4xx" (e.g. main.py's existing except-ValueError handling),
+    while still being catchable specifically where a caller wants a
+    distinct status code or message shape.
+    """
+
+
+def check_slicing_feasibility(geometry: dict) -> None:
+    """
+    Pre-gate checked BEFORE the CuraEngine subprocess is ever invoked.
+    Takes the same dict analyze_geometry()/analyze_geometry_from_mesh()
+    already return (`triangleCount`, `isManifold` — see that function's
+    docstring: `isManifold` here is watertight-only) — no second mesh load,
+    no extra trimesh work.
+
+    Raises MeshTooComplexError with a clear, actionable message when the
+    mesh is expected to hit CuraEngine's pathological non-watertight
+    contour-stitching path, or simply exceeds the hard triangle ceiling.
+    Callers should catch this and return a 4xx (see main.py), not let it
+    propagate as a generic 500 — this is an expected, well-understood
+    rejection case, not a service bug.
+    """
+    triangle_count = geometry.get("triangleCount", 0)
+    is_watertight = geometry.get("isManifold", False)
+
+    if triangle_count > MAX_TRIANGLE_COUNT:
+        raise MeshTooComplexError(
+            f"This mesh has {triangle_count:,} triangles, above the "
+            f"{MAX_TRIANGLE_COUNT:,}-triangle limit this service can slice — "
+            "please simplify/decimate the mesh, or contact support if this "
+            "is a legitimate part that needs to be quoted."
+        )
+
+    if not is_watertight and triangle_count > NON_WATERTIGHT_TRIANGLE_LIMIT:
+        raise MeshTooComplexError(
+            f"This mesh is not watertight (has holes or gaps in its surface) "
+            f"and has {triangle_count:,} triangles, above the "
+            f"{NON_WATERTIGHT_TRIANGLE_LIMIT:,}-triangle limit for non-watertight "
+            "meshes — a mesh this size with gaps in it can take 50+ seconds "
+            "to slice or fail outright. Please repair the mesh (close the "
+            "holes/gaps in your CAD tool or a mesh-repair tool) and "
+            "re-upload, or contact support."
+        )
+
+
 def parse_print_statistics(
     log_output: str,
     gcode_path: str,
