@@ -7,6 +7,7 @@ Strictly excludes generic materials.
 """
 
 import ast
+import json
 import os
 import re
 import configparser
@@ -86,6 +87,75 @@ def normalize_literal_setting_value(raw: str) -> str:
     if text in ("True", "False"):
         return text.lower()
     return raw
+
+
+def _get_fdmprinter_def_path() -> str:
+    """Locates the vendored fdmprinter.def.json, mirroring extruders.py's
+    dev-vs-container resources-dir fallback."""
+    local = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "resources", "process", "FDM", "fdmprinter.def.json",
+    )
+    if os.path.isfile(local):
+        return local
+    container = "/app/resources/process/FDM/fdmprinter.def.json"
+    if os.path.isfile(container):
+        return container
+    return local
+
+
+@lru_cache(maxsize=1)
+def _load_fdmprinter_settings_index() -> Dict[str, dict]:
+    """Parses fdmprinter.def.json once into a flat {setting_key: setting_dict}
+    index across its whole nested settings/category/children tree, so a
+    setting's own real properties (settable_per_extruder, settable_per_mesh,
+    etc.) can be looked up by name without re-walking the tree per call.
+    Cached: the vendored file doesn't change at runtime (same tradeoff
+    resolve_fracktal_material_quality's own lru_cache already makes)."""
+    index: Dict[str, dict] = {}
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if isinstance(value, dict) and (
+                    "default_value" in value or "value" in value or "type" in value
+                ):
+                    index[key] = value
+                if isinstance(value, dict):
+                    walk(value)
+
+    try:
+        with open(_get_fdmprinter_def_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        walk(data.get("settings", data))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        logger.warning("Could not load fdmprinter.def.json for settable_per_extruder lookups")
+    return index
+
+
+def is_setting_per_extruder(setting_key: str) -> Optional[bool]:
+    """
+    Returns the vendored fdmprinter.def.json's own settable_per_extruder
+    value for a Cura setting key:
+      - True  -- the key has an explicit `"settable_per_extruder": true`
+      - False -- the key has an explicit `"settable_per_extruder": false`
+      - None  -- the key isn't a recognized setting, OR it is one but
+                 carries NO settable_per_extruder entry at all
+
+    A None here is an "inferred, not proven" case -- see the CONFIDENCE
+    NOTE in cura_command.py's CRITICAL SCOPING RULE comment for why an
+    absent key can't be safely read as False at face value (Cura's own
+    `cura/CuraApplication.py` registers this property with `default=True`
+    via `SettingDefinition.addSupportedProperty`). Callers should apply
+    the SAME "treat as global, but note the caveat" policy this codebase
+    already uses elsewhere for that bucket, not silently coerce None to
+    either True or False.
+    """
+    setting = _load_fdmprinter_settings_index().get(setting_key)
+    if setting is None or "settable_per_extruder" not in setting:
+        return None
+    return bool(setting["settable_per_extruder"])
+
 
 # Quality profile base directory is usually apps/slicer-service/resources/quality/base_fracktal_printer
 QUALITY_ROOT_DIR = os.environ.get(

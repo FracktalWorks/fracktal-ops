@@ -35,6 +35,7 @@ from material_quality import (
     resolve_fracktal_material_quality,
     is_literal_setting_value,
     normalize_literal_setting_value,
+    is_setting_per_extruder,
 )
 from def_json_resolver import generate_flattened_file
 from machine_classes import load_machine_class, MachineClassSettings
@@ -65,9 +66,18 @@ _DEFAULT_INFILL_PATTERN = "grid"
 # Every Cura setting the FC-1 machine-class record (+ the pre-existing
 # layer_height/roofing_layer_count/support_z_seam handling) already emits
 # explicitly, at a deliberately chosen scope. The restored vendored-quality-
-# profile loop below (PR #228 review, bug #2) skips any key in this set so
-# a literal .inst.cfg override can never silently collide with or
-# second-guess a value this rewrite already sets on purpose.
+# profile overrides (PR #228 review, bug #2 -- see the "4.7." comment in
+# build_cura_command) skip any key in this set so a literal .inst.cfg
+# override can never silently collide with or second-guess a value this
+# rewrite already sets on purpose.
+#
+# DRIFT WARNING: this is a hand-maintained list, not derived from the code
+# that actually emits these keys -- if you add or rename a -s key in any
+# of build_cura_command's "Machine-Class Settings Record (FC-1)" blocks
+# (search that phrase; there are GLOBAL and PER-EXTRUDER variants) or its
+# layer_height/roofing_layer_count/support_z_seam_away_from_model
+# handling, update this set to match, or a future vendored-material
+# literal override with the same key could silently go unfiltered.
 _MACHINE_CLASS_GOVERNED_KEYS = frozenset({
     "layer_height", "layer_height_0", "material_bed_temperature",
     "roofing_layer_count",
@@ -257,31 +267,88 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
 
     # 4.6. Effective Line Width (regression fix, PR #228 review)
     #      lineWidthMm is only a real, checked value for the tier it was
-    #      actually derived for (Normal, where the record's 0.42mm matches
-    #      a 0.4mm-nozzle machine). On High/Ultra, julia_250's own
-    #      high.json/ultra.json seed files disclose "lineWidthMm" in their
-    #      placeholderFields list -- it's copied verbatim from Normal, NOT
-    #      re-derived for whichever nozzle those tiers actually resolve to
-    #      (0.25mm, via nozzle_selector.py -- a completely separate
-    #      resolution path this record doesn't drive, see the "Machine-
-    #      Class Settings Record" comment below). Emitting the placeholder
-    #      0.42mm unconditionally against a real 0.25mm nozzle is a 168%-
-    #      of-nozzle-diameter line width -- physically implausible, and it
-    #      feeds directly into filament volume/mass/time. When lineWidthMm
-    #      is a disclosed placeholder for this tier, fall back to the
-    #      pre-FC-1 behavior instead of trusting the seed: line_width =
-    #      the nozzle size actually selected for this job.
+    #      actually derived for (Normal, where the record's 0.42mm is
+    #      round(0.4mm nozzle * 1.05, 2) -- the vendored profile's own
+    #      line_width formula, see FDM-COSTING-RESEARCH.md's Decision
+    #      block). On High/Ultra, julia_250's own high.json/ultra.json seed
+    #      files disclose "lineWidthMm" in their placeholderFields list --
+    #      it's copied verbatim from Normal, NOT re-derived for whichever
+    #      nozzle those tiers actually resolve to (0.25mm, via
+    #      nozzle_selector.py -- a completely separate resolution path this
+    #      record doesn't drive, see the "Machine-Class Settings Record"
+    #      comment below). Emitting the placeholder 0.42mm unconditionally
+    #      against a real 0.25mm nozzle is a 168%-of-nozzle-diameter line
+    #      width -- physically implausible, and it feeds directly into
+    #      filament volume/mass/time. When lineWidthMm is a disclosed
+    #      placeholder for this tier, fall back to the SAME formula that
+    #      produced Normal's own real value (nozzle * 1.05, rounded to
+    #      2dp) rather than either the placeholder or a bare 1:1 nozzle
+    #      match -- 0.26mm for the 0.25mm nozzle, not 0.25mm.
     line_width_is_placeholder = "lineWidthMm" in machine_class.placeholder_fields
     effective_line_width_mm = (
-        resolved_nozzle if line_width_is_placeholder else machine_class.line_width_mm
+        round(resolved_nozzle * 1.05, 2)
+        if line_width_is_placeholder
+        else machine_class.line_width_mm
     )
     if line_width_is_placeholder:
         logger.info(
             "machine_class %s/%s: lineWidthMm=%.3f is a disclosed placeholder "
-            "-- using resolved nozzle diameter %.3f instead",
+            "-- using nozzle*1.05=%.3f (nozzle diameter %.3f) instead",
             machine_class.machine_class, machine_class.quality_tier,
-            machine_class.line_width_mm, resolved_nozzle,
+            machine_class.line_width_mm, effective_line_width_mm, resolved_nozzle,
         )
+
+    # 4.7. Vendored Quality-Profile LITERAL Overrides (bug #2, PR #228 review
+    #      -- and the follow-up review that found this loop was scoped
+    #      wrong for a dual-extruder machine)
+    #      FC-1 stopped consulting this vendored .inst.cfg tree for the ~15
+    #      machine-class fields (near-empty for most materials, only ever
+    #      carried layer_height). But two real, DB-seeded materials --
+    #      fracktal_breakaway_175 (brim_width=4, cool_fan_enabled=False)
+    #      and fracktal_bvoh_175 (speed_print=30) -- carry genuinely
+    #      LITERAL (non-formula) overrides across every quality tier that
+    #      WERE reaching CuraEngine on main; a first pass at restoring them
+    #      emitted them as a single bare "-s" block positioned (like the
+    #      original, pre-FC-1 code) AFTER the per-extruder loop. That's
+    #      invisible on a single-extruder machine, but brim_width and
+    #      cool_fan_enabled are BOTH settable_per_extruder=true in the real
+    #      vendored fdmprinter.def.json -- confirmed live on a dual-
+    #      extruder machine (Twin Dragon 600) that a bare post-loop "-s"
+    #      only lands in the LAST extruder's scope, never reaching
+    #      extruder 0. Breakaway is the canonical dual-extruder use case
+    #      (a support material on one nozzle, a build material on the
+    #      other) -- exactly where cool_fan_enabled's load-bearing-ness
+    #      matters most, so this had to be fixed, not just noted.
+    #
+    #      Fix: split the filtered, literal-only overrides by their OWN
+    #      real settable_per_extruder value (via is_setting_per_extruder,
+    #      the same fdmprinter.def.json lookup the confidence-note comment
+    #      above is built on) -- True goes into the per-extruder loop
+    #      below (identical value on every extruder train, since there's
+    #      no per-extruder-specific override data for a material any more
+    #      than there is for a machine-class field); False or None
+    #      (no explicit key at all -- speed_print's case; an "inferred,
+    #      not proven" bucket, same caveat as the rest of that bucket in
+    #      the CRITICAL SCOPING RULE comment below) goes into the global
+    #      block below, before the first -e flag.
+    _quality_profile_overrides_global: Dict[str, str] = {}
+    _quality_profile_overrides_per_extruder: Dict[str, str] = {}
+    for _source_dict in (mat_quality.global_settings, mat_quality.material_quality_settings):
+        for k, v in _source_dict.items():
+            if k in _MACHINE_CLASS_GOVERNED_KEYS:
+                continue
+            if not is_literal_setting_value(str(v)):
+                logger.warning(
+                    "Skipping non-literal (formula?) quality-profile "
+                    "setting %s=%s -- headless CuraEngine can't evaluate "
+                    "it and it's unsafe to emit as-is", k, v,
+                )
+                continue
+            normalized = normalize_literal_setting_value(str(v))
+            if is_setting_per_extruder(k) is True:
+                _quality_profile_overrides_per_extruder[k] = normalized
+            else:
+                _quality_profile_overrides_global[k] = normalized
 
     # 5. Effective Temperatures
     #    Deliberately still sourced from the material's .fdm_material XML
@@ -476,6 +543,14 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         "-s", f"adhesion_type={machine_class.adhesion_type}",
     ]
 
+    # --- Vendored Quality-Profile LITERAL Overrides: GLOBAL fields ---
+    # See the "4.7." comment above for the full story. False or None
+    # (no explicit settable_per_extruder key at all -- speed_print's case)
+    # both land here, consistent with how the rest of the "inferred, not
+    # proven" bucket is already treated in this function.
+    for k, v in _quality_profile_overrides_global.items():
+        cmd += ["-s", f"{k}={v}"]
+
     # --- Infill Settings (H1 Pass-Through + FC-1 scoping fix) ---
     # Moved here from after the per-extruder loop (2026-09-19) — they were
     # previously emitted as bare "-s" calls AFTER every "-e<N>" flag, which
@@ -549,6 +624,17 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
             pos_flag, "-s", f"retraction_speed={machine_class.retraction_speed_mm_s}",
         ]
 
+        # --- Vendored Quality-Profile LITERAL Overrides: PER-EXTRUDER fields ---
+        # See the "4.7." comment above for the full story (bug #2's
+        # follow-up fix) — brim_width/cool_fan_enabled land here because
+        # they're settable_per_extruder=true in the real vendored
+        # fdmprinter.def.json; the same value is applied to every extruder
+        # train (no per-extruder-specific override data exists for a
+        # material's quality profile any more than for a machine-class
+        # field).
+        for k, v in _quality_profile_overrides_per_extruder.items():
+            cmd += [pos_flag, "-s", f"{k}={v}"]
+
         # --- Inject Hardware Variant Settings ---
         for k, v in extruder.variant_settings.items():
             if k not in ("layer_height_0", "machine_nozzle_size", "machine_nozzle_id"):
@@ -580,49 +666,12 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
             # above for single-extruder machines).
             cmd += [pos_flag, "-s", "support_z_seam_away_from_model=true"]
 
-    # --- Vendored Quality-Profile LITERAL Overrides (PR #228 review, bug #2) ---
-    # FC-1 stopped consulting this vendored .inst.cfg tree for the ~15
-    # machine-class fields because it's near-empty for most materials
-    # (only ever carried layer_height, already excluded above) and any
-    # formula-valued entry in it would be exactly the never-evaluates-
-    # headless problem FC-1 exists to route around. But two real,
-    # DB-seeded materials -- fracktal_breakaway_175 (brim_width=4,
-    # cool_fan_enabled=False) and fracktal_bvoh_175 (speed_print=30) --
-    # carry genuinely LITERAL (non-formula) overrides across every quality
-    # tier that WERE being emitted and taking effect on main before this
-    # rewrite blanket-removed the loop that emitted them. cool_fan_enabled
-    # on a breakaway/support material is plausibly load-bearing, not
-    # cosmetic. Restored here, filtered through is_literal_setting_value()
-    # so a genuine formula (none found in this vendored tree today, per
-    # that function's own docstring) is skipped with a warning instead of
-    # emitted broken, normalized through normalize_literal_setting_value()
-    # so a Python-capitalized boolean ("False") doesn't reproduce the exact
-    # CuraEngine crash the support_enable code above already had to fix
-    # once, and excluded from anything _MACHINE_CLASS_GOVERNED_KEYS already
-    # sets on purpose.
-    for k, v in mat_quality.global_settings.items():
-        if k in _MACHINE_CLASS_GOVERNED_KEYS:
-            continue
-        if not is_literal_setting_value(str(v)):
-            logger.warning(
-                "Skipping non-literal (formula?) global quality-profile "
-                "setting %s=%s -- headless CuraEngine can't evaluate it "
-                "and it's unsafe to emit as-is", k, v,
-            )
-            continue
-        cmd += ["-s", f"{k}={normalize_literal_setting_value(str(v))}"]
-
-    for k, v in mat_quality.material_quality_settings.items():
-        if k in _MACHINE_CLASS_GOVERNED_KEYS:
-            continue
-        if not is_literal_setting_value(str(v)):
-            logger.warning(
-                "Skipping non-literal (formula?) material quality-profile "
-                "setting %s=%s -- headless CuraEngine can't evaluate it "
-                "and it's unsafe to emit as-is", k, v,
-            )
-            continue
-        cmd += ["-s", f"{k}={normalize_literal_setting_value(str(v))}"]
+    # (Vendored Quality-Profile LITERAL Overrides: the GLOBAL half of this
+    # was already emitted above, before the first -e flag, and the
+    # PER-EXTRUDER half inside the loop just above — see the "4.7."
+    # comment near the top of this function for the full story. There is
+    # deliberately nothing left to emit here; a single post-loop bare "-s"
+    # block was exactly the bug the follow-up review found.)
 
     # --- Material Extra Overrides ---
     # NOTE (found while rewiring the above, not fixed here — out of FC-1's

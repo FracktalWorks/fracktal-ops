@@ -546,8 +546,11 @@ class TestCuraCommandGeneration(unittest.TestCase):
         test_dual_printer_command_generation) -- 0.42mm through a 0.25mm
         nozzle is 168% of nozzle diameter, physically implausible, and it
         feeds straight into filament volume/mass/time. line_width (and its
-        wall/skin/infill children) must fall back to the actually-resolved
-        nozzle diameter instead of trusting the disclosed placeholder."""
+        wall/skin/infill children) must fall back to nozzle*1.05 (round to
+        2dp) -- the SAME formula that actually produced Normal's own real
+        0.42mm from its 0.4mm nozzle (see FDM-COSTING-RESEARCH.md's
+        Decision block) -- giving 0.26mm for the 0.25mm nozzle, not the
+        disclosed-placeholder 0.42mm and not a bare 1:1 nozzle match either."""
         for tier in ("high", "ultra"):
             with self.subTest(tier=tier):
                 config = SlicerJobConfig(
@@ -566,9 +569,10 @@ class TestCuraCommandGeneration(unittest.TestCase):
                     with self.subTest(tier=tier, key=key):
                         value = self._find_setting_value(cmd.args, key)
                         self.assertEqual(
-                            value, "0.25",
-                            f"{key} must follow the resolved 0.25mm nozzle, "
-                            f"not the disclosed-placeholder 0.42mm seed value",
+                            value, "0.26",
+                            f"{key} must follow round(resolved nozzle * 1.05, 2), "
+                            f"not the disclosed-placeholder 0.42mm seed value "
+                            f"and not a bare 1:1 nozzle match",
                         )
                         self.assertNotEqual(value, "0.42")
 
@@ -628,6 +632,72 @@ class TestCuraCommandGeneration(unittest.TestCase):
         )
         cmd = build_cura_command(config)
         self.assertEqual(self._find_setting_value(cmd.args, "speed_print"), "30")
+
+    def test_breakaway_literal_overrides_reach_every_extruder_on_dual_machine(self):
+        """Regression test for the follow-up review's finding on bug #2's
+        fix: brim_width and cool_fan_enabled are BOTH
+        settable_per_extruder=true in the real vendored fdmprinter.def.json
+        (confirmed via is_setting_per_extruder), so a first pass that
+        restored them as a single bare post-loop "-s" only reached the
+        LAST extruder's scope on a dual-extruder machine, never extruder 0
+        -- invisible on every single-extruder test, including this file's
+        own test_breakaway_literal_quality_overrides_still_reach_cli.
+        Breakaway is the canonical dual-extruder use case (a support
+        material on one nozzle, a build material on the other), which is
+        exactly where cool_fan_enabled's load-bearing-ness matters most.
+        Uses _scope_map (not a plain assertIn) so "reaches the CLI
+        somewhere" can't hide "reaches the wrong extruder"."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Twin Dragon 600",
+            material_key="fracktal_breakaway_175",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        scopes = self._scope_map(cmd.args)
+
+        for key, expected_value in (("brim_width", "4"), ("cool_fan_enabled", "false")):
+            with self.subTest(key=key):
+                occurrences = scopes.get(key, [])
+                extruders_seen = {scope for scope, _ in occurrences if scope is not None}
+                self.assertEqual(
+                    extruders_seen, {0, 1},
+                    f"{key} must reach BOTH extruder 0 and extruder 1, not just "
+                    f"whichever one happened to be last in the arg list",
+                )
+                for scope, value in occurrences:
+                    if scope in (0, 1):
+                        self.assertEqual(value, expected_value)
+                # Must NOT also be sitting in Global scope -- it's genuinely
+                # settable_per_extruder=true, so a stray global copy would
+                # be redundant, not just harmless.
+                global_occurrences = [v for s, v in occurrences if s is None]
+                self.assertEqual(global_occurrences, [], f"{key} must not also be emitted at Global scope")
+
+    def test_bvoh_literal_override_stays_global_on_dual_machine(self):
+        """Companion to the above: speed_print has NO explicit
+        settable_per_extruder key in the vendored fdmprinter.def.json at
+        all (is_setting_per_extruder returns None) -- per this codebase's
+        own "inferred, not proven" policy for that bucket (see the
+        CONFIDENCE NOTE in the CRITICAL SCOPING RULE comment), it's treated
+        as global, consistently with every other field in that bucket, not
+        silently coerced to per-extruder just because it happens to be a
+        restored material override."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Twin Dragon 600",
+            material_key="fracktal_bvoh_175",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        scopes = self._scope_map(cmd.args)
+        occurrences = scopes.get("speed_print", [])
+        self.assertTrue(occurrences, "speed_print not emitted")
+        for scope, value in occurrences:
+            self.assertIsNone(scope, "speed_print must be Global scope, not per-extruder")
+            self.assertEqual(value, "30")
 
     def test_machine_definition_path_points_to_definition_subfolder(self):
         config = SlicerJobConfig(
