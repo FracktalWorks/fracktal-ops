@@ -47,6 +47,21 @@ and no frontend to develop or test.
 [`PRICING-ENGINE-SPEC.md`](../PRICING-ENGINE-SPEC.md) are your specs. §3 of the
 former is the algorithm; don't re-derive it.
 
+**⚠️ Amended 2026-09-17 by [`FDM-COSTING-RESEARCH.md`](../FDM-COSTING-RESEARCH.md)**
+— the §3 algorithm was prototyped and measured against 25 real CuraEngine
+slices (6.9 % time / 3.1 % material without supports). It works, with
+**eight amendments listed in that doc's §7.2** that override §3 where they
+conflict: real polygon offsets (not the `P − 2πδ` approximation), wall
+material from the offset-band *area*, Cura's `infill_line_distance`
+multipliers instead of `patternFactor`, Cura's exact minimum-layer-time
+semantics, no plane sampling (every layer), contour stitching before any
+polygon work, support via CuraEngine's layer recursion instead of ray
+casting, and stitching statistics in `confidence.warnings`. A working
+prototype to start from is in `../research/fdm-costing/`. **Also a
+prerequisite for all accuracy work: `TEAM-TASKS.md` FC-1** — the slicer
+currently ignores the Julia profile's formula-valued settings, so Tier 2
+numbers used as calibration labels today are wrong.
+
 **The tier policy, stated once:** for FDM, **CuraEngine is primary and the
 parametric estimator is the fallback.** Live preview uses the parametric tier
 because a slice is too slow to sit behind a slider, but the binding number is a
@@ -65,8 +80,13 @@ real slice whenever one is available.
 
 - [ ] **B1-2 · Layer profile** · 3 d
   Cross-sections via `trimesh.intersections.mesh_multiplane`; per-layer area,
-  perimeter, island and hole counts. Adaptive sampling with refinement where
-  section area jumps >40 %. `fast` and `exact` modes.
+  perimeter, island and hole counts. ~~Adaptive sampling with refinement where
+  section area jumps >40 %. `fast` and `exact` modes.~~ *(amended 2026-09-17:
+  every layer, no sampling — cheap once slicing is z-bucketed/vectorised, and
+  the skin/support recursions need every layer. **Stitch open contours**
+  (0.02 → 0.1 → 1 → 2 → 10 mm ladder, then force-close long leftovers) before
+  any polygon work: trimesh's `polygons_full` silently drops open loops and
+  returned 32 % of the bunny's volume. See `research/fdm-costing/robust_sections.py`.)*
   **AC:** 100k triangles profile in <500 ms in fast mode; area/perimeter within
   2 % of exact mode.
   Also here: **triangle-count ceiling with decimation for analysis** (G-3) — a
@@ -81,11 +101,21 @@ real slice whenever one is available.
   Acceleration de-rating (`v_peak = min(v, sqrt(a·s))`), travel and retraction,
   per-layer overhead, and the **minimum-layer-time cooling floor**. Skipping the
   first and last is why naive estimators run 40–60 % low on small detailed parts.
+  *(amended 2026-09-17: the floor is Cura's exact rule — slow all extrusion
+  uniformly until naive time reaches `t_min − travel`, never below
+  `cool_min_speed`, travel never slowed — then re-run the kinematic model at the
+  slowed speeds; a plain `max(t, t_min)` was 13 % low on a 10×10×150 column.
+  Corner slow-downs: junction speed `jerk/(2·sin(θ/2))`; zig-zag infill adds
+  two 45° junctions per line. Prototype in `research/fdm-costing/estimator.py`.)*
   Nothing else in this track is scheduled beside this. Do it alone, do it first.
 
 - [ ] **B1-5 · Support model** · 2 d
-  Ray-cast overhang projection with the **3 mm self-bridging exclusion** — the
-  same rule apps/dfm learned the hard way. Per-process angles and densities.
+  ~~Ray-cast overhang projection~~ *(amended 2026-09-17: use CuraEngine's own
+  per-layer recursion — overhang = layer − offset(layer below, tan(angle)·h),
+  joined top-down, minus xy-distance, plus interface layers. Ray casting
+  recovered only 40–100 % of Cura's support material and 25–60 % of its time
+  on the research corpus; keep it only as a cross-check.)* Keep the **3 mm
+  self-bridging exclusion**. Per-process angles and densities.
 
 - [ ] **B1-6 · Units & scale handling** · 2 d 🔒 **highest-value small ticket**
   `scale` is a required input. Implement the **implausible-bbox heuristic**: under

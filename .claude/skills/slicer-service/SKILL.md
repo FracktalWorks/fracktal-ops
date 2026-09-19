@@ -119,6 +119,20 @@ are pricing economics only, unrelated to slicing config.
 
 ## Known gaps (don't re-discover these — they're documented, not fixed)
 
+- **Formula-valued settings are never evaluated headless (found 2026-09-17,
+  `docs/FDM-COSTING-RESEARCH.md` §4).** CuraEngine only reads
+  `default_value`; `def_json_resolver.py` converts numeric-looking `value`
+  strings but leaves real formulas (`speed_wall`, `speed_wall_0`,
+  `speed_topbottom`, `top_layers`/`bottom_layers` via `top_bottom_thickness`,
+  `infill_pattern`, `support_structure`, `line_width`…) untouched, so the
+  engine silently uses stock `fdmprinter` defaults: outer wall 30 mm/s,
+  skin 30 mm/s, 8 top + 6 bottom layers, normal (not tree) supports. Likely
+  root cause of the 2026-08-04 1.3–3× print-time gap vs the Fracktory app.
+  Fix = `TEAM-TASKS.md` FC-1 (a formula evaluator). Until then, don't treat
+  a slice as "the Julia profile's number".
+- CuraEngine 5.x needs only `libArcus.so`, `libpolyclipping.so.22`,
+  `libssl.so.3`, `libcrypto.so.3` (9.4 MB) from the AppImage; the Dockerfile
+  copies ~1.3 GB. `TEAM-TASKS.md` FC-2.
 - `materialKey` missing from the real calculate-time slice call (above).
 - Real per-material, per-nozzle-size quality profiles are vendored
   (`profiles/quality/{dir}/{Material}/Model Nozzles/*.inst.cfg`) but never

@@ -90,6 +90,8 @@ WORK-PLAN.md             3 tracks, ownership map, collision rules, schedule
 **Specs** — read when a ticket sends you there
 ```
 ESTIMATION-ENGINE.md     the two-tier estimator; STEP, repair, splitting
+FDM-COSTING-RESEARCH.md  measured: Cura vs slicer-free estimators; why Cura stays; the
+                         formula-evaluation bug; work items FC-1…FC-8 in TEAM-TASKS.md
 PRICING-ENGINE-SPEC.md   cost models, config hierarchy, admin console
 UX-SPEC.md               wireframes and interaction rules, all three portals
 ```

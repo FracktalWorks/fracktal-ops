@@ -4,6 +4,14 @@
 **Service:** `apps/estimator` (new) · **Demotes:** `apps/slicer-service` to a pluggable backend
 **Companion docs:** [`PRICING-ENGINE-SPEC.md`](./PRICING-ENGINE-SPEC.md) · [`TARGET-ARCHITECTURE.md`](./TARGET-ARCHITECTURE.md)
 
+> **Validated and amended 2026-09-17.** The §3 layer-profile algorithm was
+> prototyped and measured against 25 real CuraEngine slices
+> ([`FDM-COSTING-RESEARCH.md`](./FDM-COSTING-RESEARCH.md)): 6.9 % time /
+> 3.1 % material error without supports. Eight amendments to §3 (offsets,
+> wall band, infill multipliers, min-layer-time rule, no sampling, stitching,
+> support recursion, warnings) are listed in that doc's §7.2 and override
+> this text where they conflict. Work items: `TEAM-TASKS.md` FC-1…FC-8.
+
 ---
 
 ## 1. Purpose and the accuracy strategy
