@@ -158,6 +158,20 @@ is what it points at.
   full Cloud Run migration below; the actual conclusion, server-
   authoritative compute stays server-side, is unaffected by which
   platform runs it.) Read before this question comes up again.
+- `docs/FDM-COSTING-RESEARCH.md` (2026-09-17) — researched and measured:
+  can CuraEngine be replaced by a cheaper first-principles cost function?
+  Answer: the engine is cheap (12 MB binary, ~$0.0001/slice), the 1.3 GB
+  AppImage packaging and the `--min-instances=1` warm instance are the
+  cost; bulk volume/bbox formulas are 23–50 % wrong on a 25-slice corpus
+  and can't be tuned into shape; a per-layer cross-section estimator
+  (prototype in `docs/research/fdm-costing/`) hits 6.9 % time / 3.1 %
+  material vs CuraEngine without supports and belongs as Tier 1 per
+  `ESTIMATION-ENGINE.md` (with listed amendments). **Also found: headless
+  CuraEngine never evaluates the Fracktal profiles' `"value"` formulas,
+  so every slice today runs on stock fdmprinter speeds/skin layers — the
+  likely root cause of the 2026-08-04 1.3–3× print-time discrepancy in
+  `PROGRESS.md`.** Read before touching slicing accuracy, estimator, or
+  slicer-service packaging work.
 - `docs/DFM-SEQUENCING-AND-PROCESS-PLAN.md` (2026-08-20) — when DFM
   should run in the customer flow (and a live Confirm-gate bug found in
   the process), plus the phased plan for making DFM checks process-aware

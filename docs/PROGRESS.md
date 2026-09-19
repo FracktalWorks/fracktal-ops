@@ -1,5 +1,72 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-17 — FDM costing research: measured CuraEngine against slicer-free estimators; found the slicer isn't running the Julia profile
+
+**Question from Pavan**: replace CuraEngine with a simpler, cheaper
+first-principles cost function (bounding box, height, aspect ratio, thin
+walls, porosity, volume…) that runs cheaper on the cloud at similar
+accuracy. **Answered with measurements, not opinion** —
+`docs/FDM-COSTING-RESEARCH.md`, scripts and numbers in
+`docs/research/fdm-costing/`, work items `TEAM-TASKS.md` FC-1…FC-8.
+
+**Method.** Downloaded the same Cura 5.9.0 AppImage the Dockerfile uses,
+ran the repo's own `cura_command.py` → CuraEngine pipeline (`julia_250`,
+PLA, normal/0.2 mm, 20 % grid) on an 18-part corpus (25 slices with and
+without supports: blocks, cubes, thin-walled cup/box/tube, tall column,
+plate, 25-peg plate, L-bracket, sphere, perforated block, the Stanford
+bunny and a cycloidal gear as dirty meshes, a 327k-triangle sphere), and
+scored three slicer-free estimators against Cura's own time/material:
+volume-only, bounding-box/surface-area shell + infill, and a per-layer
+cross-section prototype written for this (trimesh + shapely, no
+toolpaths). Four parallel research streams covered every headless
+open-source slicer, the build-time literature, commercial quoting
+mechanisms (Xometry patents, Shapeways, Hubs, Phasio…) and Cloud Run
+pricing.
+
+**Findings.**
+- **Cura is cheap; its packaging isn't.** 12 MB binary + 9.4 MB of libs
+  (`ldd`), median slice 1.5 s, 52–223 MB RSS, ~$0.0001/slice; the
+  container ships 1.3 GB of Cura GUI around it, and the
+  `--min-instances=1` warm instance (~$39/month) exceeds all slicing
+  compute at ≤10k slices/month. The cost tail is mesh *quality*: a
+  non-watertight 43k-triangle mesh took 50–83 s in Cura's cubic contour
+  stitching.
+- **Bulk formulas can't be made accurate.** Volume-only 50 % time MAPE
+  (max 81 %), the best shell+infill heuristic 23 % (max 59 %), 18 % even
+  after a fitted calibration — the sign flips with surface-to-volume
+  ratio. Matches the literature (20–35 % parametric; 13–24 % MAPE for ML
+  on global features). This is the Phasio "hallucination" mechanism.
+- **The per-layer cross-section estimator works**: 6.9 % time / 3.1 %
+  material MAPE vs Cura without supports (wall lengths match to the mm;
+  the 1.2 mm cup is −0.4 % on time), 16 % / 8 % with supports. Supports
+  and dirty meshes were the two failure modes found and fixed along the
+  way (contour stitching recovered the bunny from 32 % to 101 % of its
+  volume; Arachne-style wall-band volume fixed thin walls). Honest
+  caveat: the pure-Python prototype is *slower* than Cura (11 s mean),
+  so latency/independence, not compute cost, are the reasons to build it.
+- **Headless CuraEngine never evaluates the profiles' `"value"`
+  formulas.** `def_json_resolver.py` only converts numeric-looking
+  strings, so every slice runs on stock `fdmprinter` defaults — outer
+  wall 30 mm/s (profile: 34), skin 30 (48), **8 top + 6 bottom skin
+  layers (4 + 4)**, normal supports (tree). Skin + walls are 51 % of
+  extrusion length and their share grows on small parts — the exact
+  shape of the still-open 2026-08-04 "1.3–3× longer than the Fracktory
+  app, worse on small parts" finding. Fix is a formula evaluator (FC-1),
+  and it has to land before any calibration work.
+- **No other slicer helps.** PrusaSlicer/Orca/SuperSlicer share the same
+  Marlin-planner time model (Cura was the most accurate vs a stopwatch in
+  the one controlled study); WASM builds are 3× slower; Kiri:Moto's
+  estimate is unverifiable; the Python/Go/Rust slicers are toys.
+
+**Outcome.** `ESTIMATION-ENGINE.md`'s two-tier design is validated and
+carries a banner pointing at eight amendments to its §3 (research doc
+§7.2); `TRACK-B-ENGINES.md` B1-2/B1-4/B1-5 annotated; slicer-service
+skill's Known gaps updated; `TEAM-TASKS.md` gained the FC-1…FC-8 table
+(evaluator → slim image → two Pavan decisions → build Tier 1 → support
+recursion → calibration loop → optional firmware-level simulation) and
+Reeban's list got FC-1/FC-2 ahead of the quality-profile item. No
+production code changed.
+
 ## 2026-09-09 — PR #152 shipping-cost finding quantified live, payment hard-gate, admin-configurable email identities, Render fully deleted
 
 **PR #152 verified against a real merged-branch stack, not just unit
