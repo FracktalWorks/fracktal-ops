@@ -1,3 +1,57 @@
+# ── Stage 1: extract just the CuraEngine binary + its real dependencies ─────
+# docs/FDM-COSTING-RESEARCH.md §3.3 (`ldd` on the patched binary): CuraEngine
+# needs exactly four bundled shared objects from the ~1.3GB AppImage —
+# libArcus.so, libpolyclipping.so.22, libssl.so.3, libcrypto.so.3 (9.4MB
+# total) — plus system libgomp/libstdc++, which the final stage already gets
+# from apt/the base image. Everything else in the AppImage (Qt6, PyQt6,
+# Python 3.10, Charon, the whole desktop GUI) is dead weight in a headless
+# CLI-only image. This stage downloads/extracts/patches in a throwaway
+# layer so none of that 1.3GB ever reaches the final image — only
+# /out/bin/CuraEngine and /out/libs/<the 4 libs> get copied out of it below.
+FROM --platform=linux/amd64 ubuntu:24.04 AS cura-extractor
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y \
+    ca-certificates \
+    patchelf \
+    wget \
+    && rm -rf /var/lib/apt/lists/*
+
+# The exact 4 libraries CuraEngine's ELF needs, per the `ldd` measurement
+# above — kept as one list so the "copy" and "verify" steps below can't
+# silently drift apart from each other.
+ENV CURA_ENGINE_REQUIRED_LIBS="libArcus.so libpolyclipping.so.22 libssl.so.3 libcrypto.so.3"
+
+RUN mkdir -p /out/bin /out/libs && \
+    wget -q -O /tmp/UltiMaker-Cura.AppImage https://github.com/Ultimaker/Cura/releases/download/5.9.0/UltiMaker-Cura-5.9.0-linux-X64.AppImage && \
+    chmod +x /tmp/UltiMaker-Cura.AppImage && \
+    cd /tmp && \
+    /tmp/UltiMaker-Cura.AppImage --appimage-extract >/dev/null 2>&1 && \
+    cp /tmp/squashfs-root/CuraEngine /out/bin/CuraEngine && \
+    patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /out/bin/CuraEngine && \
+    for lib in $CURA_ENGINE_REQUIRED_LIBS; do \
+        found=$(find /tmp/squashfs-root -name "$lib" | head -n1); \
+        if [ -z "$found" ]; then \
+            echo "ERROR: required lib $lib not found anywhere in the extracted AppImage" >&2; \
+            exit 1; \
+        fi; \
+        cp -L "$found" "/out/libs/$lib"; \
+    done && \
+    rm -rf /tmp/UltiMaker-Cura.AppImage /tmp/squashfs-root
+
+# Build-time verification, not just a hope: fail the image build (loudly,
+# with the full ldd output) if the slimmed-down lib set leaves any symbol
+# unresolved — e.g. a future Cura release adding a 5th dependency — instead
+# of shipping a CuraEngine that only fails at request time in production.
+RUN LD_LIBRARY_PATH=/out/libs ldd /out/bin/CuraEngine; \
+    if LD_LIBRARY_PATH=/out/libs ldd /out/bin/CuraEngine | grep -qi "not found"; then \
+        echo "ERROR: CuraEngine has an unresolved shared library dependency against the slimmed lib set:" >&2; \
+        LD_LIBRARY_PATH=/out/libs ldd /out/bin/CuraEngine >&2; \
+        exit 1; \
+    fi
+
+# ── Stage 2: the actual service image ───────────────────────────────────────
 FROM --platform=linux/amd64 ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -5,33 +59,22 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Install uv directly from official image (matches apps/backend/Dockerfile pattern)
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-# System packages required for CuraEngine runtime & patch operations
+# System packages required for CuraEngine runtime only — patchelf/wget were
+# build-time-only tools (cura-extractor stage above) and never belonged in
+# the runtime image to begin with.
 RUN apt-get update && apt-get install -y \
     ca-certificates \
     libgomp1 \
-    patchelf \
-    wget \
     && rm -rf /var/lib/apt/lists/*
-
-
 
 WORKDIR /app
 
-# ── CuraEngine binary ────────────────────────────────────────────────────────
-# Download Ultimaker Cura 5.9 AppImage and extract the native CuraEngine binary + bundled libs
-RUN mkdir -p /app/bin/usr /app/bin/lib && \
-    wget -q -O /tmp/UltiMaker-Cura.AppImage https://github.com/Ultimaker/Cura/releases/download/5.9.0/UltiMaker-Cura-5.9.0-linux-X64.AppImage && \
-    chmod +x /tmp/UltiMaker-Cura.AppImage && \
-    cd /tmp && \
-    /tmp/UltiMaker-Cura.AppImage --appimage-extract >/dev/null 2>&1 && \
-    cp /tmp/squashfs-root/CuraEngine /app/bin/CuraEngine && \
-    (cp -a /tmp/squashfs-root/usr/lib* /app/bin/usr/ 2>/dev/null || true) && \
-    (cp -a /tmp/squashfs-root/lib* /app/bin/lib/ 2>/dev/null || true) && \
-    (cp -a /tmp/squashfs-root/*.so* /app/bin/ 2>/dev/null || true) && \
-    patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /app/bin/CuraEngine && \
-    rm -rf /tmp/UltiMaker-Cura.AppImage /tmp/squashfs-root
+# ── CuraEngine binary + minimal libs (from cura-extractor stage) ───────────
+COPY --from=cura-extractor /out/bin/CuraEngine /app/bin/CuraEngine
+COPY --from=cura-extractor /out/libs/ /app/bin/libs/
 
-ENV LD_LIBRARY_PATH="/app/bin:/app/bin/usr/lib:/app/bin/usr/lib/x86_64-linux-gnu:/app/bin/lib:/app/bin/lib/x86_64-linux-gnu"
+ENV LD_LIBRARY_PATH="/app/bin/libs"
+
 # ── Python dependencies ──────────────────────────────────────────────────────
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen

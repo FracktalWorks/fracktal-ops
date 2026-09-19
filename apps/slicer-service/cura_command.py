@@ -242,6 +242,27 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         config.cura_engine_bin,
         "slice",
         "-p",
+        # CuraEngine 5's own thread pool sizes itself to
+        # hardware_concurrency()-1 (src/Application.cpp) -- it has no
+        # OpenMP env var to respect, so without an explicit cap it happily
+        # spins up threads for however many cores the HOST reports, not
+        # this container's actual CPU allocation. Bounding it to 2
+        # (docs/FDM-COSTING-RESEARCH.md §3.3) keeps it from oversubscribing
+        # the 2 vCPU Cloud Run container it shares with the uvicorn/Python
+        # process. FC-2 / issue #219.
+        #
+        # NOTE: CuraEngine's own `--help` documents this as `-m<thread_count>`
+        # (a single attached token, "supports only a single digit") --
+        # NOT `-m` and the value as two separate argv entries. Passing them
+        # split (["-m", "2"]) is a real, confirmed crash: CuraEngine's own
+        # arg parser reads bare "-m" as the flag with an empty count, then
+        # tries to std::stoi() the wrong token downstream, raising an
+        # uncaught std::invalid_argument that terminates the whole process
+        # (verified live 2026-09-19 building this Dockerfile change --
+        # `/analyze` 500'd with "terminate called after throwing an
+        # instance of 'std::invalid_argument' what(): stoi" until this was
+        # fixed to a single "-m2" token).
+        "-m2",
     ]
 
     # --- Machine Definition (flattened, self-contained) ---

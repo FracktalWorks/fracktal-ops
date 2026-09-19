@@ -123,6 +123,32 @@ class TestCuraCommandGeneration(unittest.TestCase):
                 return tok.split("=", 1)[1]
         raise ValueError(f"Setting {key} not found in tokens")
 
+    def test_thread_pool_cap_is_single_token_not_split(self):
+        """
+        Regression pin for a real, live-verified crash (FC-2, 2026-09-19):
+        CuraEngine's CLI wants `-m<count>` as ONE attached token, not `-m`
+        and the count as two separate argv entries. Passing them split
+        ("-m", "2") parses as bare "-m" with an empty count, then crashes
+        with an uncaught std::invalid_argument ("stoi") when CuraEngine
+        tries to convert the wrong token -- confirmed live: `/analyze`
+        500'd with exactly that error until this was fixed to "-m2".
+        A future refactor could easily reintroduce the split form (it reads
+        naturally as ["-m", str(n)]) with nothing here to catch it -- this
+        test exists so that regression fails loudly in this suite instead
+        of in a live container.
+        """
+        config = SlicerJobConfig(
+            stl_path="/tmp/model.stl",
+            gcode_path="/tmp/output.gcode",
+            printer_id="Julia 200",
+            quality_tier="normal",
+            infill_percent=20.0,
+        )
+        tokens = build_cura_command(config).args
+
+        self.assertIn("-m2", tokens, "expected the single attached token '-m2'")
+        self.assertNotIn("-m", tokens, "bare '-m' as its own token crashes CuraEngine")
+
     def test_critical_scoping_order_layer_height_before_e0(self):
         """Global scene settings (layer_height, bed_temperature) MUST precede -e0."""
         config = SlicerJobConfig(

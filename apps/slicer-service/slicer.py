@@ -234,12 +234,26 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
         # the platform's own memory metrics stayed flat at ~71MB the whole
         # time (ruling out OOM) -- a hung subprocess, not a crash, explains
         # both the silence and the eventual forced restart.
+        #
+        # Dropped from 180s to 60s (FC-2 / issue #219,
+        # docs/FDM-COSTING-RESEARCH.md §3.1/§3.3): the measured pathological
+        # case is a non-watertight mesh stuck in CuraEngine's O(n^3)
+        # contour-stitch phase (49.6-82.7s on a 43k-triangle dirty mesh in
+        # the research corpus) -- 60s comfortably covers that and every
+        # legitimate slice observed (median 1.5s, worst legitimate case
+        # ~12s), while capping how long one pathological request can hold a
+        # shared --concurrency=2 container hostage from a sibling
+        # customer's unrelated request. geometry.py's check_slicing_feasibility()
+        # pre-gate (called from main.py before this function is ever
+        # reached) should catch most of these before they get here at all --
+        # this timeout is the backstop for whatever the pre-gate's
+        # threshold doesn't catch.
         try:
             result = subprocess.run(
                 generated.args,
                 capture_output=True,
                 text=True,
-                timeout=180,
+                timeout=60,
                 # POSIX-only address-space cap on the CuraEngine child (see
                 # _limit_child_memory's docstring) -- silently omitted on
                 # Windows dev machines where the `resource` module doesn't
@@ -251,7 +265,7 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
                 os.remove(gcode_path)
             raise HTTPException(
                 status_code=504,
-                detail=f"CuraEngine did not finish within 180s -- the model is likely too complex or the geometry has a "
+                detail=f"CuraEngine did not finish within 60s -- the model is likely too complex or the geometry has a "
                        f"problem (e.g. degenerate faces from format conversion). Command: {generated.command_line}"
             )
 

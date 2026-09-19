@@ -17,7 +17,14 @@ from unittest.mock import patch
 
 import trimesh
 
-from geometry import analyze_geometry, parse_print_statistics
+from geometry import (
+    analyze_geometry,
+    parse_print_statistics,
+    check_slicing_feasibility,
+    MeshTooComplexError,
+    NON_WATERTIGHT_TRIANGLE_LIMIT,
+    MAX_TRIANGLE_COUNT,
+)
 from materials import load_material, normalize_key
 from slicer import slice_object, _rotate_stl
 
@@ -648,6 +655,83 @@ class TestRotateStlMeshReuse(unittest.TestCase):
                 os.remove(rotated_path)
         finally:
             os.remove(tmp)
+
+
+class TestCheckSlicingFeasibility(unittest.TestCase):
+    """
+    FC-2 / issue #219 (and the mesh-complexity half of issue #203):
+    check_slicing_feasibility() is the pre-gate that must reject a
+    pathological mesh BEFORE main.py ever invokes the CuraEngine
+    subprocess. Pure function over the same dict analyze_geometry_from_mesh()
+    returns -- no mesh loading, no subprocess, needed here.
+    """
+
+    def test_normal_watertight_mesh_passes(self):
+        """A small, ordinary, watertight mesh -- the overwhelming common
+        case -- must not be rejected."""
+        geometry = {"triangleCount": 5_000, "isManifold": True}
+        check_slicing_feasibility(geometry)  # must not raise
+
+    def test_large_watertight_mesh_under_hard_ceiling_passes(self):
+        """Watertight meshes never hit CuraEngine's O(n^3) stitch phase
+        (per docs/FDM-COSTING-RESEARCH.md §3.1 -- a watertight 327k-triangle
+        sphere sliced in 5.9s), so a large-but-watertight mesh should only
+        be rejected by the hard ceiling, not the non-watertight threshold."""
+        geometry = {"triangleCount": 500_000, "isManifold": True}
+        check_slicing_feasibility(geometry)  # must not raise
+
+    def test_small_non_watertight_mesh_passes(self):
+        """A small non-watertight mesh stitches just as fast as anything
+        else in the research corpus -- only large + non-watertight is the
+        pathological combination."""
+        geometry = {"triangleCount": 1_000, "isManifold": False}
+        check_slicing_feasibility(geometry)  # must not raise
+
+    def test_non_watertight_mesh_exactly_at_threshold_passes(self):
+        """The check is a strict '>' -- a non-watertight mesh at exactly
+        the limit must still pass. Only NON_WATERTIGHT_TRIANGLE_LIMIT + 1
+        was previously covered, leaving the boundary itself unverified."""
+        geometry = {"triangleCount": NON_WATERTIGHT_TRIANGLE_LIMIT, "isManifold": False}
+        check_slicing_feasibility(geometry)  # must not raise
+
+    def test_watertight_mesh_exactly_at_hard_ceiling_passes(self):
+        """Same boundary check for the hard ceiling -- exactly at the
+        limit must pass; only MAX_TRIANGLE_COUNT + 1 was previously
+        covered."""
+        geometry = {"triangleCount": MAX_TRIANGLE_COUNT, "isManifold": True}
+        check_slicing_feasibility(geometry)  # must not raise
+
+    def test_non_watertight_mesh_over_threshold_is_rejected(self):
+        """Regression coverage for the exact pathological shape measured in
+        the research corpus: a large, non-watertight mesh must be rejected
+        with a clear, actionable message before CuraEngine ever runs."""
+        geometry = {
+            "triangleCount": NON_WATERTIGHT_TRIANGLE_LIMIT + 1,
+            "isManifold": False,
+        }
+        with self.assertRaises(MeshTooComplexError) as ctx:
+            check_slicing_feasibility(geometry)
+        detail = str(ctx.exception)
+        self.assertIn("not watertight", detail)
+        self.assertIn(f"{NON_WATERTIGHT_TRIANGLE_LIMIT:,}", detail)
+
+    def test_mesh_over_hard_triangle_ceiling_is_rejected_even_if_watertight(self):
+        """The hard ceiling applies regardless of watertightness -- a
+        legitimate but enormous mesh is still rejected."""
+        geometry = {
+            "triangleCount": MAX_TRIANGLE_COUNT + 1,
+            "isManifold": True,
+        }
+        with self.assertRaises(MeshTooComplexError) as ctx:
+            check_slicing_feasibility(geometry)
+        detail = str(ctx.exception)
+        self.assertIn(f"{MAX_TRIANGLE_COUNT:,}", detail)
+
+    def test_mesh_too_complex_error_is_a_value_error(self):
+        """Subclassing ValueError lets any existing 'except ValueError ->
+        400' caller handle this correctly even without importing the
+        specific exception type."""
+        self.assertTrue(issubclass(MeshTooComplexError, ValueError))
 
 
 if __name__ == "__main__":

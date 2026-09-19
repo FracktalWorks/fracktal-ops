@@ -184,6 +184,86 @@ class TestSliceOffloadedToThreadpool(unittest.TestCase):
         self.assertEqual(results.get("resp").status_code, 200)
 
 
+class TestMeshComplexityPreGate(unittest.TestCase):
+    """
+    FC-2 / issue #219 (and the mesh-complexity half of issue #203):
+    a pathological mesh must be rejected with a clear 4xx BEFORE
+    slice_object() (the real CuraEngine subprocess call) is ever invoked --
+    not merely handled if/when CuraEngine itself times out or crashes.
+
+    Patches main.analyze_geometry_from_mesh() to return a crafted geometry
+    dict (real trimesh geometry loading of test_box.stl still happens --
+    only the returned analysis is swapped) so this doesn't need an actual
+    multi-million-triangle STL file on disk to exercise the hard ceiling.
+    """
+
+    def setUp(self):
+        self.client = TestClient(main.app)
+
+    def _post_real_stl(self):
+        with open(TEST_STL_PATH, "rb") as fh:
+            stl_bytes = fh.read()
+        files = {"file": ("test_box.stl", stl_bytes, "application/octet-stream")}
+        return self.client.post("/analyze", files=files)
+
+    def test_mesh_under_threshold_and_watertight_is_not_rejected_by_pre_gate(self):
+        """Sanity check on the gate itself: an ordinary, small, watertight
+        mesh must sail through to slice_object() -- the pre-gate must only
+        ever reject genuinely pathological meshes, never a normal one."""
+        fake_geometry = {
+            "volumeMm3": 1000.0,
+            "surfaceAreaMm2": 600.0,
+            "boundingBox": [10.0, 10.0, 10.0],
+            "triangleCount": 5_000,
+            "isManifold": True,
+        }
+        with patch("main.analyze_geometry_from_mesh", return_value=fake_geometry), \
+             patch("main.slice_object", return_value=_fake_slice_result(_HEALTHY_LOG_OUTPUT)) as mock_slice:
+            resp = self._post_real_stl()
+        self.assertEqual(resp.status_code, 200)
+        mock_slice.assert_called_once()
+
+    def test_mesh_over_hard_triangle_ceiling_is_rejected_before_slicing(self):
+        """A mesh over the hard triangle ceiling (regardless of
+        watertightness) must be rejected with a clear 4xx, and
+        slice_object() -- the real CuraEngine subprocess call -- must never
+        be invoked."""
+        fake_geometry = {
+            "volumeMm3": 1000.0,
+            "surfaceAreaMm2": 600.0,
+            "boundingBox": [10.0, 10.0, 10.0],
+            "triangleCount": 5_000_000,  # well above MAX_TRIANGLE_COUNT
+            "isManifold": True,
+        }
+        with patch("main.analyze_geometry_from_mesh", return_value=fake_geometry), \
+             patch("main.slice_object") as mock_slice:
+            resp = self._post_real_stl()
+        self.assertEqual(resp.status_code, 422)
+        self.assertIn("triangles", resp.json()["detail"])
+        mock_slice.assert_not_called()
+
+    def test_large_non_watertight_mesh_is_rejected_before_slicing(self):
+        """A non-watertight mesh above the (lower) non-watertight threshold
+        must be rejected before ever reaching CuraEngine -- this is the
+        exact pathological shape measured in
+        docs/FDM-COSTING-RESEARCH.md §3.1 (a 43k-triangle dirty mesh taking
+        50-83s in CuraEngine's contour-stitch phase)."""
+        fake_geometry = {
+            "volumeMm3": 1000.0,
+            "surfaceAreaMm2": 600.0,
+            "boundingBox": [10.0, 10.0, 10.0],
+            "triangleCount": 43_368,
+            "isManifold": False,
+        }
+        with patch("main.analyze_geometry_from_mesh", return_value=fake_geometry), \
+             patch("main.slice_object") as mock_slice:
+            resp = self._post_real_stl()
+        self.assertEqual(resp.status_code, 422)
+        detail = resp.json()["detail"]
+        self.assertIn("not watertight", detail)
+        mock_slice.assert_not_called()
+
+
 class TestStartupTempFileCleanup(unittest.TestCase):
     """
     Every cleanup path in this service lives in try/finally, which never
