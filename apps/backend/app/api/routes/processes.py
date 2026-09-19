@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
 from prisma.enums import ProcessFamily
 
@@ -59,8 +60,8 @@ async def get_processes():
 # POST  /  — Create a new process
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def create_process(body: ProcessCreate):
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_process(body: ProcessCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Create a new process record."""
     try:
         process = await db.process.create(
@@ -73,6 +74,9 @@ async def create_process(body: ProcessCreate):
             }
         )
         reference_cache.invalidate("processes")
+        await write_audit(current_user.get("id"), "create", [
+            {"scope": "Process", "key": process.name, "oldValue": None, "newValue": body.model_dump()}
+        ])
         return {"message": "Process created successfully", "process": process}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -90,8 +94,8 @@ async def create_process(body: ProcessCreate):
 # PATCH  /{process_id}  — Update a process
 # ──────────────────────────────────────────────
 
-@router.patch("/{process_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
-async def update_process(process_id: str, body: ProcessUpdate):
+@router.patch("/{process_id}")
+async def update_process(process_id: str, body: ProcessUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Partially update an existing process."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
 
@@ -115,6 +119,10 @@ async def update_process(process_id: str, body: ProcessUpdate):
             data=typing.cast(typing.Any, update_data),
         )
         reference_cache.invalidate("processes")
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "Process", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+            for field, new_value in update_data.items()
+        ])
         return {"message": "Process updated successfully", "process": process}
     except HTTPException:
         raise
@@ -134,8 +142,8 @@ async def update_process(process_id: str, body: ProcessUpdate):
 # DELETE  /{process_id}  — Delete a process
 # ──────────────────────────────────────────────
 
-@router.delete("/{process_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def delete_process(process_id: str):
+@router.delete("/{process_id}", status_code=status.HTTP_200_OK)
+async def delete_process(process_id: str, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Delete a process by its UUID."""
     try:
         existing = await db.process.find_unique(where={"id": process_id})
@@ -147,6 +155,9 @@ async def delete_process(process_id: str):
 
         await db.process.delete(where={"id": process_id})
         reference_cache.invalidate("processes")
+        await write_audit(current_user.get("id"), "delete", [
+            {"scope": "Process", "key": existing.name, "oldValue": {"multiplier": existing.multiplier}, "newValue": None}
+        ])
         return {"message": f"Process '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
