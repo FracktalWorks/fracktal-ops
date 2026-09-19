@@ -10,7 +10,7 @@ import type { ProcessOption } from '@/types/internal';
 import { extractErrorMessage } from '@/lib/api';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
-const engineApi = axios.create({ baseURL: `${API_BASE_URL}/admin/engine` });
+const engineApi = axios.create({ baseURL: `${API_BASE_URL}/internal/engine` });
 engineApi.interceptors.request.use((config) => {
   const token = useStaffAuthStore.getState().token;
   if (token) config.headers.Authorization = `Bearer ${token}`;
@@ -184,7 +184,7 @@ const FDM_ONLY_SETTING_KEYS = new Set([
 
 type TopTab = 'global' | string; // 'global' or a real Process.id
 
-export default function AdminEngine() {
+export default function InternalEngine() {
   // materials is read-only here (DFM rule material dropdown) — pure win,
   // migrated to useReferenceData.ts. processes is both displayed AND
   // mutated (add/rename/delete/re-family) throughout this file, so its
@@ -1029,7 +1029,7 @@ export default function AdminEngine() {
                 {backtestLoading ? 'Running...' : 'Run Backtest'}
               </button>
             </div>
-            
+
             {backtestError && (
               <div className="p-3 bg-destructive/10 text-destructive text-sm rounded-md border border-destructive/20">
                 {backtestError}
@@ -1050,11 +1050,11 @@ export default function AdminEngine() {
                   <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Variance</h4>
                   <div className={cn(
                     "text-2xl font-mono font-medium",
-                    backtestResult.newPrice > backtestResult.oldPrice ? "text-green-500" : 
+                    backtestResult.newPrice > backtestResult.oldPrice ? "text-green-500" :
                     backtestResult.newPrice < backtestResult.oldPrice ? "text-red-500" : "text-muted-foreground"
                   )}>
                     {backtestResult.newPrice > backtestResult.oldPrice ? '+' : ''}
-                    {((backtestResult.newPrice - backtestResult.oldPrice) / (backtestResult.oldPrice || 1) * 100).toFixed(1)}% 
+                    {((backtestResult.newPrice - backtestResult.oldPrice) / (backtestResult.oldPrice || 1) * 100).toFixed(1)}%
                     <span className="text-sm opacity-70 ml-2">
                       (₹{Math.abs(backtestResult.newPrice - backtestResult.oldPrice).toFixed(2)})
                     </span>

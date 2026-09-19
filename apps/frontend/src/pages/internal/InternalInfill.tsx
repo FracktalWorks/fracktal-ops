@@ -173,7 +173,7 @@ function PrecisionModal({ mode, initial, onSave, onClose }: PrecisionModalProps)
 // ─────────────────────────────────────────────────────────────
 // Main Page
 // ─────────────────────────────────────────────────────────────
-export default function AdminInfill() {
+export default function InternalInfill() {
   // Reads migrated to useReferenceData.ts's react-query hooks (was
   // adminStore.ts's own fetch); mutations stay on adminStore.ts's real
   // network calls, followed by the matching invalidate*() so this page's

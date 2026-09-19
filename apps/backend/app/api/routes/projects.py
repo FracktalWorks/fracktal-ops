@@ -199,7 +199,7 @@ async def update_project(project_id: str, body: ProjectUpdate):
                 if update_data:
                     project = await transaction.project.update(
                         where={"id": project_id},
-                        data=update_data,
+                        data=typing.cast(typing.Any, update_data),
                         include={"items": True}
                     )
                 else:

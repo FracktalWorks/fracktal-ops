@@ -9,7 +9,13 @@ Computes a detailed price breakdown for a 3D printing job based on:
 """
 
 import math
-from app.services.money import to_paise
+from app.services.money import (
+    to_paise,
+    compute_shipping_price,
+    SHIPPING_WEIGHT_BUFFER,
+    SHIPPING_RATE_PER_KG,
+    SHIPPING_MINIMUM,
+)
 
 # ---------------------------------------------------------------------------
 # Precision (layer height) multipliers — applied to machine + startup cost
@@ -30,10 +36,10 @@ DEFAULT_PRINTER_COST_PER_HR: float = 100.0   # ₹/hour
 SUPPORT_COST_FACTOR:         float = 0.5     # support material is cheaper / wasted
 MINIMUM_UNIT_PRICE:          float = 150.0   # INR floor
 
-# Shipping constants
-SHIPPING_WEIGHT_BUFFER:      float = 1.20    # 20% packaging overhead
-SHIPPING_RATE_PER_KG:        float = 80.0    # ₹/kg
-SHIPPING_MINIMUM:            float = 40.0    # ₹ minimum per order
+# Shipping constants + compute_shipping_price() now live in money.py (see
+# its own comment) so customer.py's real checkout and the internal quote
+# builder can share them -- SHIPPING_WEIGHT_BUFFER/SHIPPING_RATE_PER_KG/
+# SHIPPING_MINIMUM are imported above, not redeclared here.
 
 POST_PROCESSING_COST_FACTOR: float = 1.0     # multiplier reserved for future scaling
 
@@ -42,6 +48,68 @@ def _get(material: dict, key: str, default: float) -> float:
     """Return material[key] if present and non-None, else default."""
     val = material.get(key)
     return float(val) if val is not None else default
+
+
+def compute_startup_cost(payload: dict) -> dict:
+    """
+    Phase A — validation-time startup cost.
+
+    Computes the portion of post_processing_cost that depends only on
+    already-resolved configuration (material, precision, quantity) and
+    requires NO slicer output or geometry.
+
+    Formula
+    -------
+    startup_cost = (startup_cost_base × precision_mul) / quantity
+
+    Parameters
+    ----------
+    payload : dict
+        Same structure as calculate_price()'s payload — only the keys
+        ``config``, ``resolvedMaterial``, ``resolvedPrecision``, and
+        ``resolvedConfig`` are read here.
+
+    Returns
+    -------
+    dict
+        {
+          "startup_cost":  float,  # amortised per-unit setup cost (₹)
+          "precision_mul": float,  # resolved precision multiplier
+          "quantity":      int,
+        }
+    """
+    config = payload.get("config") or {}
+    material = payload.get("resolvedMaterial") or {}
+    engine = (payload.get("resolvedConfig") or {}).get("settings", {})
+
+    def _setting(key: str, default: float) -> float:
+        val = engine.get(key)
+        return float(val) if val is not None else default
+
+    # Precision multiplier — same precedence chain as calculate_price().
+    precision_info = payload.get("resolvedPrecision") or {}
+    if precision_info and "multiplier" in precision_info:
+        precision_mul = float(precision_info["multiplier"])
+    else:
+        precision_id = config.get("precisionId", "standard")
+        precision_mul = _setting(
+            f"precision_factor_{precision_id}",
+            PRECISION_FACTORS.get(precision_id, 1.0),
+        )
+
+    quantity = max(int(config.get("quantity", 1)), 1)
+    startup_cost_base = _get(
+        material, "startupCostBase",
+        _setting("startup_cost_base", DEFAULT_STARTUP_COST_BASE),
+    )
+
+    startup_cost = (startup_cost_base * precision_mul) / quantity
+
+    return {
+        "startup_cost":  startup_cost,
+        "precision_mul": precision_mul,
+        "quantity":      quantity,
+    }
 
 
 def calculate_price(payload: dict) -> dict:
@@ -82,6 +150,8 @@ def calculate_price(payload: dict) -> dict:
     # since this always fell back to the code constant regardless of what
     # was stored. Same "engine setting overrides code default" pattern the
     # rest of this function already uses for material fields.
+    # Precision multiplier resolved below — but only when phaseA is absent
+    # (see the phase_a block after quantity is resolved).
     precision_info = payload.get("resolvedPrecision") or {}
     if precision_info and "multiplier" in precision_info:
         precision_mul = float(precision_info["multiplier"])
@@ -91,7 +161,16 @@ def calculate_price(payload: dict) -> dict:
             f"precision_factor_{precision_id}",
             PRECISION_FACTORS.get(precision_id, 1.0),
         )
-    quantity = max(int(config.get("quantity", 1)), 1)
+    # ── Phase A: re-use pre-computed startup cost when the route has already
+    #    run compute_startup_cost() before the slicer call (two-phase flow).
+    #    Falls back to computing it here for backward-compat (tests, scripts,
+    #    any caller that does not inject phaseA).
+    phase_a = payload.get("phaseA") or {}
+    if phase_a:
+        precision_mul = float(phase_a["precision_mul"])
+        quantity      = int(phase_a["quantity"])
+    else:
+        quantity = max(int(config.get("quantity", 1)), 1)
 
     # ── Pull per-material pricing variables (material override → engine
     #    setting → code default) ────────────────────────────────────────────
@@ -169,10 +248,23 @@ def calculate_price(payload: dict) -> dict:
         support_grams   = support_vol_mm3 * (density / 1000.0)
         support_cost    = support_grams * rate_per_gram * _setting("support_cost_factor", SUPPORT_COST_FACTOR)
 
-        # ── 4. Post-processing cost (setup + surface finishing) ─────────────
-        surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)
-        surface_area_cost = surface_area_mm2 * price_per_area
-        startup_cost      = (startup_cost_base * precision_mul) / quantity
+        # ── 4. Post-processing cost ────────────────────────────────────────
+        #
+        #   Phase A (startup amortisation) — may already be computed by the
+        #   route before the slicer ran; fall back to computing it here for
+        #   backward-compat (tests / scripts / one-shot callers).
+        #   Formula: (startup_cost_base × precision_mul) / quantity
+        #
+        #   Phase B (surface finishing) — requires slicer geometry output.
+        #   Formula: surfaceAreaMm2 × price_per_area
+        #
+        if phase_a:
+            startup_cost = float(phase_a["startup_cost"])
+        else:
+            startup_cost = (startup_cost_base * precision_mul) / quantity
+
+        surface_area_mm2  = geometry.get("surfaceAreaMm2", 0.0)   # Phase B
+        surface_area_cost = surface_area_mm2 * price_per_area       # Phase B
         post_processing_cost = (surface_area_cost + startup_cost) * POST_PROCESSING_COST_FACTOR
     # ── DFM Surcharges ─────────────────────────────────────────────────────
     dfm_charges = payload.get("dfmCharges", [])
@@ -237,8 +329,17 @@ def calculate_price(payload: dict) -> dict:
     total_price = unit_price * quantity
 
     # ── 5. Shipping price ──────────────────────────────────────────────────
-    gross_weight_kg  = (filament_grams * _setting("shipping_weight_buffer", SHIPPING_WEIGHT_BUFFER) * quantity) / 1000.0
-    shipping_price   = max(gross_weight_kg * _setting("shipping_rate_per_kg", SHIPPING_RATE_PER_KG), _setting("shipping_minimum", SHIPPING_MINIMUM))
+    # Formula lives in money.py (compute_shipping_price) so customer.py's
+    # real checkout can use the exact same one instead of an unrelated
+    # hardcoded flat rate -- this function still owns resolving the
+    # admin-configurable inputs (EngineSetting overrides, code default
+    # otherwise), it just no longer duplicates the arithmetic itself.
+    shipping_price = compute_shipping_price(
+        filament_grams * quantity,
+        weight_buffer=_setting("shipping_weight_buffer", SHIPPING_WEIGHT_BUFFER),
+        rate_per_kg=_setting("shipping_rate_per_kg", SHIPPING_RATE_PER_KG),
+        minimum=_setting("shipping_minimum", SHIPPING_MINIMUM),
+    )
 
     # ── Round all monetary values to 2 decimal places & compute paise ─────
     total_price_rnd = round(total_price, 2)

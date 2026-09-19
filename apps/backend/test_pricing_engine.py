@@ -16,7 +16,9 @@ import unittest
 
 from app.services.pricing_engine import (
     calculate_price,
+    compute_startup_cost,
     DEFAULT_MARGIN_PERCENT,
+    DEFAULT_STARTUP_COST_BASE,
     MINIMUM_UNIT_PRICE,
     PRECISION_FACTORS,
 )
@@ -167,6 +169,34 @@ class TestShipping(unittest.TestCase):
         light = calculate_price(make_payload(slicer={"filamentGrams": 10.0, "printTimeSeconds": 600.0, "supportVolumeMm3": 0.0}))
         heavy = calculate_price(make_payload(slicer={"filamentGrams": 5000.0, "printTimeSeconds": 600.0, "supportVolumeMm3": 0.0}))
         self.assertLess(light["shipping_price"], heavy["shipping_price"])
+
+
+class TestComputeShippingPriceDirect(unittest.TestCase):
+    """Regression tests for the 2026-09-18 shipping-cost fix: money.py's
+    compute_shipping_price() is now the one real formula shared by
+    pricing_engine.py's preview AND customer.py's real checkout, instead
+    of the checkout path hardcoding an unrelated flat ₹150. These pin the
+    real ₹80/kg, ₹40-floor behavior in isolation from calculate_price()'s
+    other terms."""
+
+    def test_floor_applies_to_a_light_part(self):
+        from app.services.money import compute_shipping_price
+        # 10g, well under the floor -- (10 * 1.2 / 1000) * 80 = 0.96, floored to 40.
+        self.assertEqual(compute_shipping_price(10.0), 40.0)
+
+    def test_real_formula_above_the_floor(self):
+        from app.services.money import compute_shipping_price
+        # 1000g * 1.2 buffer / 1000 = 1.2kg * ₹80/kg = ₹96.
+        self.assertEqual(compute_shipping_price(1000.0), 96.0)
+
+    def test_negative_weight_treated_as_zero_not_an_error(self):
+        from app.services.money import compute_shipping_price
+        self.assertEqual(compute_shipping_price(-500.0), 40.0)
+
+    def test_overrides_are_honored(self):
+        from app.services.money import compute_shipping_price
+        result = compute_shipping_price(1000.0, weight_buffer=1.0, rate_per_kg=100.0, minimum=10.0)
+        self.assertEqual(result, 100.0)
 
 
 class TestPrinterResolution(unittest.TestCase):
@@ -485,6 +515,144 @@ class TestProcessFamilyResolution(unittest.TestCase):
         from app.services.process_models import resolve_process_family
         self.assertIsNone(resolve_process_family("CNC Machining"))
         self.assertIsNone(resolve_process_family(None))
+
+
+class TestQualityTypeResolution(unittest.TestCase):
+    """_resolve_quality_type() lives in app/api/routes/pricing.py (not
+    pricing_engine.py), but it's pure and pricing-adjacent enough to belong
+    here. Regression test for the 2026-09-17 fix: this used to be a
+    magic-number threshold on the raw layerHeightMm value that only
+    classified "High" correctly because the DB's "High" PrecisionOption was
+    itself wrong (0.12mm instead of the real 0.15mm) -- fixing the seed
+    data alone would have silently flipped "High" to classify as "normal"
+    tier. These pin the real precision labels to their real tiers
+    independent of whatever mm value happens to be seeded."""
+
+    def test_high_precision_classifies_as_high_at_the_correct_015mm_value(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        # The exact case that broke under the old threshold: correcting
+        # "High" to the real 0.15mm value must NOT reclassify it as "normal".
+        result = _resolve_quality_type({"label": "High", "layerHeightMm": 0.15, "multiplier": 1.0, "id": "x"})
+        self.assertEqual(result, "high")
+
+    def test_draft_and_standard_classify_correctly(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        self.assertEqual(
+            _resolve_quality_type({"label": "Draft", "layerHeightMm": 0.3, "multiplier": 1.0, "id": "x"}),
+            "draft",
+        )
+        self.assertEqual(
+            _resolve_quality_type({"label": "Standard", "layerHeightMm": 0.2, "multiplier": 1.0, "id": "x"}),
+            "standard",
+        )
+
+    def test_no_resolved_precision_falls_back_to_normal(self):
+        from app.api.routes.pricing import _resolve_quality_type
+        self.assertEqual(_resolve_quality_type(None), "normal")
+
+
+class TestComputeStartupCostDirect(unittest.TestCase):
+    """
+    compute_startup_cost() -- the Phase A helper extracted (PR #178) so
+    pricing.py can compute the startup-cost portion of post_processing_cost
+    before the slicer call runs, since it needs no geometry. Formula:
+    (startup_cost_base x precision_mul) / quantity.
+    """
+
+    def _payload(self, **overrides):
+        payload = {
+            "config": {"precisionId": "standard", "quantity": 1},
+            "resolvedMaterial": None,
+            "resolvedPrecision": None,
+            "resolvedConfig": {"settings": {}},
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_default_base_and_standard_precision(self):
+        result = compute_startup_cost(self._payload())
+        self.assertEqual(result["startup_cost"], DEFAULT_STARTUP_COST_BASE * 1.0)
+        self.assertEqual(result["precision_mul"], 1.0)
+        self.assertEqual(result["quantity"], 1)
+
+    def test_quantity_amortizes_the_cost(self):
+        result = compute_startup_cost(self._payload(config={"precisionId": "standard", "quantity": 4}))
+        self.assertEqual(result["startup_cost"], (DEFAULT_STARTUP_COST_BASE * 1.0) / 4)
+        self.assertEqual(result["quantity"], 4)
+
+    def test_quantity_floored_at_one(self):
+        result = compute_startup_cost(self._payload(config={"precisionId": "standard", "quantity": 0}))
+        self.assertEqual(result["quantity"], 1)
+
+    def test_resolved_precision_multiplier_takes_precedence_over_config_id(self):
+        result = compute_startup_cost(self._payload(
+            resolvedPrecision={"label": "High", "multiplier": 2.5, "id": "x"},
+        ))
+        self.assertEqual(result["precision_mul"], 2.5)
+        self.assertEqual(result["startup_cost"], DEFAULT_STARTUP_COST_BASE * 2.5)
+
+    def test_material_startup_cost_base_override(self):
+        result = compute_startup_cost(self._payload(
+            resolvedMaterial={"startupCostBase": 250.0},
+        ))
+        self.assertEqual(result["startup_cost"], 250.0 * 1.0)
+
+    def test_engine_setting_overrides_code_default_when_no_material_override(self):
+        result = compute_startup_cost(self._payload(
+            resolvedConfig={"settings": {"startup_cost_base": 300.0}},
+        ))
+        self.assertEqual(result["startup_cost"], 300.0 * 1.0)
+
+    def test_material_override_wins_over_engine_setting(self):
+        result = compute_startup_cost(self._payload(
+            resolvedMaterial={"startupCostBase": 250.0},
+            resolvedConfig={"settings": {"startup_cost_base": 300.0}},
+        ))
+        self.assertEqual(result["startup_cost"], 250.0)
+
+
+class TestCalculatePricePhaseAConsistency(unittest.TestCase):
+    """
+    calculate_price() accepts a pre-computed payload["phaseA"] (from
+    compute_startup_cost(), run by the route before the slicer call) and
+    must reuse it verbatim instead of recomputing -- but falls back to
+    computing it inline when phaseA is absent (tests/scripts/older callers).
+    The real risk in this refactor is the two paths silently drifting
+    apart; these tests pin that they always agree for the same inputs.
+    """
+
+    def test_with_and_without_phase_a_produce_identical_startup_cost(self):
+        base_payload = make_payload(
+            config={"precisionId": "high", "quantity": 3},
+            resolvedPrecision={"label": "High", "multiplier": 1.5, "id": "x"},
+        )
+
+        without_phase_a = calculate_price(dict(base_payload))
+
+        phase_a = compute_startup_cost({
+            "config": base_payload["config"],
+            "resolvedMaterial": base_payload.get("resolvedMaterial"),
+            "resolvedPrecision": base_payload.get("resolvedPrecision"),
+            "resolvedConfig": {"settings": {}},
+        })
+        with_phase_a = calculate_price({**base_payload, "phaseA": phase_a})
+
+        self.assertEqual(
+            without_phase_a["break_down"]["post_processing_cost"],
+            with_phase_a["break_down"]["post_processing_cost"],
+        )
+        self.assertEqual(without_phase_a["total_price"], with_phase_a["total_price"])
+
+    def test_phase_a_quantity_is_actually_used_not_recomputed_from_config(self):
+        # Deliberately mismatched config quantity vs phaseA quantity -- proves
+        # calculate_price() trusts phaseA's quantity/precision_mul rather than
+        # silently re-deriving its own when phaseA is present.
+        payload = make_payload(config={"precisionId": "standard", "quantity": 99})
+        phase_a = {"startup_cost": 10.0, "precision_mul": 1.0, "quantity": 2}
+
+        result = calculate_price({**payload, "phaseA": phase_a})
+        # quantity=2 (from phaseA) means unit_price is total/2, not total/99.
+        self.assertAlmostEqual(result["total_price"] / result["unit_price"], 2, places=6)
 
 
 if __name__ == "__main__":

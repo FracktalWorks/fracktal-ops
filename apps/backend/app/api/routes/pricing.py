@@ -7,7 +7,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.api.core.supabase import supabase
-from app.services.pricing_engine import calculate_price
+from app.services.pricing_engine import calculate_price, compute_startup_cost
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
@@ -15,7 +15,7 @@ from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenErro
 from app.api.core.request_context import outbound_request_id_header
 from app.services.resolve import resolve_by_id_or_label
 from app.services import reference_cache
-from prisma.enums import ProcessFamily
+from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
 from typing import Any, Optional, cast
 from app.api.routes.auth import get_current_user_optional
@@ -135,6 +135,21 @@ class PriceResponse(BaseModel):
     # break_down.* is unaffected since that shape is untouched.
     processBreakdown: Optional[dict] = None
     dfmVerdict: Optional[str] = None
+    # Missing from this model despite the endpoint always setting
+    # price_data["dfmScore"] below (twice) — the exact same
+    # declared-dict-vs-model-field gap the resolvedMachine comment above
+    # already hit once. Pydantic's default extra="ignore" silently dropped
+    # it from every real response with no error anywhere, so
+    # `pricing.dfmScore` on the frontend (customerJobStore.ts,
+    # CustomerHomePage.tsx's handlePriceCalculated, GetHelpModal.tsx) has
+    # always been undefined. Found 2026-09-12 while wiring an OpenAPI-
+    # generated frontend type for this response — comparing the declared
+    # schema against every field the frontend already expected surfaced
+    # this immediately. The real order-confirmation DFM gate
+    # (CustomerHomePage.tsx's failingDfmItems) reads dfmVerdict, not this
+    # field, so it was never actually bypassed — this only fixes a blank
+    # score in GetHelpModal's display.
+    dfmScore: Optional[int] = None
     charges: Optional[list] = None
     fitReport: Optional[list] = None
     # The real slice's own geometry + slicer stats — added so /calculate is
@@ -169,6 +184,25 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     resolvedMachine are staff-only regardless of whether the caller happens
     to be logged in as an ordinary customer."""
     return bool(current_user) and current_user.get("role") in ("internal", "admin")
+
+
+def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
+    """The CuraEngine quality tier to send alongside layerHeight.
+
+    Was a magic-number threshold on the raw mm value (`< 0.15` -> "high",
+    `> 0.25` -> "low") until 2026-09-17 — it only classified "High"
+    correctly because the DB's "High" PrecisionOption was itself wrong
+    (0.12mm instead of the real 0.15mm Cura reference). Correcting that
+    seed value alone would have flipped this threshold's own
+    classification of "High" to "normal" (0.15 < 0.15 is false), silently
+    downgrading every High-precision quote's actual CuraEngine tier.
+    Passes the resolved precision's own real label through directly
+    instead — nozzle_selector.py's `_QUALITY_ALIAS` already maps
+    "draft"/"standard"/"high"/"ultra" (and "low"/"normal"/"fine"/"fast"/
+    "medium" as synonyms) to the right canonical tier, so there's no
+    numeric guessing left to get wrong. Falls back to "normal" only when
+    nothing resolved at all (no precisionId sent)."""
+    return resolved_precision["label"].lower() if resolved_precision else "normal"
 
 
 @router.post("/calculate", response_model=PriceResponse)
@@ -426,6 +460,24 @@ async def calculate_price_endpoint(
                     "layerHeightMm": ps_match.layerHeightMm,
                 }
 
+    # ── Phase A: Validation-time startup cost ──────────────────────────
+    # Runs before the slicer call because it depends only on already-resolved
+    # configuration — no geometry or slicer output needed.
+    # Formula: (startup_cost_base × precision_mul) / quantity
+    # Result is injected into the pricing payload so calculate_price() reuses
+    # it (Phase B) instead of recomputing the same value a second time.
+    phase_a_payload: dict = {
+        "config":           request.config.model_dump(),
+        "resolvedMaterial":  resolved_material,
+        "resolvedPrecision": resolved_precision,
+        "resolvedConfig":    await engine_config.get_config(),
+    }
+    startup_phase_a = compute_startup_cost(phase_a_payload)
+    logger.debug(
+        f"Phase A startup_cost={startup_phase_a['startup_cost']:.2f} ₹ "
+        f"(precision_mul={startup_phase_a['precision_mul']}, qty={startup_phase_a['quantity']})"
+    )
+
     # 2. Resolve custom DFM thresholds — computed before the two network
     # calls below since it depends only on already-resolved process/material
     # context (not on the slicer's response), so both calls can start with
@@ -488,21 +540,17 @@ async def calculate_price_endpoint(
         (resolved_material.get("slicerMaterialKey") if resolved_material else None)
         or (resolved_material["label"] if resolved_material else "PLA")
     )
+    if not resolved_material_key.startswith("fracktal_"):
+        resolved_material_key = f"fracktal_{resolved_material_key}"
     # qualityType was never sent alongside layerHeight — slicer-service's
     # main.py defaults it to "normal" (main.py:48), so every real quote
     # got its correct numeric layer height (0.3/0.2/0.12mm from the DB
     # PrecisionOption) but was internally validated/nozzle-selected as if
     # it were always a "normal"-tier job, regardless of whether the
-    # customer picked Draft or High. Same 3-bucket mapping the frontend
-    # already uses (InlinePartCard/InternalQuoteBuilder) for consistency —
-    # "low" is nozzle_selector.py's canonical tier name (its _QUALITY_ALIAS
-    # also accepts "draft" as a synonym, but this avoids the extra hop).
+    # customer picked Draft or High. See _resolve_quality_type()'s
+    # docstring above for the tier-classification landmine this replaced.
     resolved_layer_height = resolved_precision["layerHeightMm"] if resolved_precision else 0.2
-    resolved_quality_type = (
-        "high" if resolved_layer_height < 0.15
-        else "low" if resolved_layer_height > 0.25
-        else "normal"
-    )
+    resolved_quality_type = _resolve_quality_type(resolved_precision)
 
     async def _run_slicer() -> dict:
         # Circuit breaker: after repeated consecutive slicer-service
@@ -631,6 +679,35 @@ async def calculate_price_endpoint(
         "slicer": slicer_result.get("slicer", {}),
         "config": request.config.model_dump()
     }
+    
+    # Store the calculated geometry values back to the UploadedFile table.
+    # We update unconditionally to capture the latest rotation/configuration changes.
+    geometry_data = slicer_result.get("geometry", {})
+    if geometry_data:
+        bbox = geometry_data.get("boundingBox", [])
+        try:
+            # We also pass the base properties as requested (originalName, fileUrl, etc.)
+            await db.uploadedfile.update(
+                where={"id": uploaded_file.id},
+                data={
+                    "originalName": uploaded_file.originalName,
+                    "fileUrl": uploaded_file.fileUrl,
+                    "fileSizeBytes": uploaded_file.fileSizeBytes,
+                    "fileType": uploaded_file.fileType,
+                    "uploadedAt": uploaded_file.uploadedAt,
+                    "volumeMm3": geometry_data.get("volumeMm3"),
+                    "surfaceAreaMm2": geometry_data.get("surfaceAreaMm2"),
+                    "boundingBoxX": bbox[0] if len(bbox) > 0 else None,
+                    "boundingBoxY": bbox[1] if len(bbox) > 1 else None,
+                    "boundingBoxZ": bbox[2] if len(bbox) > 2 else None,
+                    "triangleCount": geometry_data.get("triangleCount"),
+                    "isManifold": geometry_data.get("isManifold"),
+                    "analysisStatus": AnalysisStatus.ready
+                }
+            )
+        except Exception as e:
+            logger.error(f"Failed to persist geometry to UploadedFile {uploaded_file.id}: {str(e)}")
+
     if resolved_material:
         payload["resolvedMaterial"] = resolved_material
     if resolved_machine:
@@ -642,6 +719,11 @@ async def calculate_price_endpoint(
     # DB-configured engine settings + process params (cached; falls back to
     # the engine's code defaults if config is empty/unavailable).
     payload["resolvedConfig"] = await engine_config.get_config()
+
+    # ── Phase A result injected here so calculate_price() reuses it ────────
+    # Phase B (surface_area_cost + dfm_surcharge_total) is computed inside
+    # calculate_price() after geometry is available from the slicer output.
+    payload["phaseA"] = startup_phase_a
 
     # DFM Rules integration
     dfm_charges = []

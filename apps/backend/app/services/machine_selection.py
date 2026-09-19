@@ -91,7 +91,21 @@ async def select_machine(
     if not candidates:
         return None
 
-    best = min(candidates, key=lambda m: m.costPerHour)
+    # Secondary sort key, added 2026-09-17: every seeded Machine shares an
+    # identical placeholder costPerHour (100/hr, see seed_catalog.py's own
+    # docstring) — for any normal-sized, standard-temperature part, EVERY
+    # machine in the family passes both checks above, so this used to be a
+    # pure tie broken only by db.machine.find_many()'s row order (in
+    # practice, always whichever machine was seeded first). Real cost
+    # differentiation needs real per-machine costPerHour data, which
+    # doesn't exist yet — until it does, prefer the smallest build volume
+    # among cost-tied candidates, so the choice is at least a deliberate
+    # "don't reserve the biggest machine for a part that doesn't need it"
+    # policy rather than an accident of insertion order.
+    best = min(
+        candidates,
+        key=lambda m: (m.costPerHour, m.buildVolumeX * m.buildVolumeY * m.buildVolumeZ),
+    )
     return {
         "id": best.id,
         "name": best.name,

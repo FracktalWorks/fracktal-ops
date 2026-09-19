@@ -12,7 +12,7 @@ logger = logging.getLogger("uvicorn")
 
 try:
     # POSIX only (not available on Windows) -- this service's deploy target
-    # is a Linux container, but local/dev machines here are Windows, so this
+    # is a Linux container, but local/dev machines here are Windows, so this4
     # import must not be load-bearing for the module to import at all.
     import resource
     _HAS_RESOURCE_MODULE = True
@@ -21,26 +21,11 @@ except ImportError:
 
 # Caps the CuraEngine child process's own address space so a pathological
 # mesh OOMs *itself* (a clean, catchable subprocess failure) instead of
-# taking down the whole container. Originally 350MB, sized against a
-# 512MB-limited host this service ran on before Cloud Run (2026-08-19
-# incident) -- never revisited after the move to Cloud Run's 4Gi
-# instances, where it became a real, confirmed-live bug rather than a
-# safety margin. Found 2026-09-09: a genuine customer part (moderately
-# complex geometry, 55% infill -- not a pathological/adversarial input)
-# hit this cap and crashed with "terminate called recursively" (exit 134,
-# SIGABRT) -- a C++ std::bad_alloc thrown while another exception was
-# already unwinding, the classic signature of a real allocation failure
-# under RLIMIT_AS pressure, not a genuine CuraEngine bug. Reproduced
-# directly: the exact failing command against the exact failure-shaped
-# geometry aborts identically under a 350MB cap and slices cleanly under
-# a realistic one. Raised to 3GB, leaving ~1GB of the container's 4Gi for
-# the Python/uvicorn parent (which loads the full mesh into memory
-# itself, uncapped -- see main.py's load_mesh, a separate known gap) plus
-# OS overhead. Still a real ceiling, not removed -- a plausibly
-# adversarial file should still crash cleanly here rather than exhaust
-# the whole container, it's just no longer sized for a platform this
-# service hasn't run on in weeks.
-_CURA_ENGINE_MEMORY_LIMIT_BYTES = 3 * 1024 * 1024 * 1024
+# taking down the whole container -- this service has genuinely OOM-crashed
+# in production on Render's 512MB tier (2026-08-19). 350MB leaves headroom4
+# for the Python/uvicorn process's own footprint within that same 512MB
+# ceiling; deliberately not the full 512MB.
+_CURA_ENGINE_MEMORY_LIMIT_BYTES = 2048 * 1024 * 1024
 
 
 def _limit_child_memory() -> None:

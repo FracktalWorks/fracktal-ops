@@ -19,4 +19,5 @@ dependencies = [
     "sentry-sdk>=2.64.0",
     "reportlab>=5.0.1",
     "pinelabs-python>=0.2.1",
+    "trimesh>=4.0.0",
 ]

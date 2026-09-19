@@ -134,16 +134,43 @@ are pricing economics only, unrelated to slicing config.
   `libssl.so.3`, `libcrypto.so.3` (9.4 MB) from the AppImage; the Dockerfile
   copies ~1.3 GB. `TEAM-TASKS.md` FC-2.
 - `materialKey` missing from the real calculate-time slice call (above).
-- Real per-material, per-nozzle-size quality profiles are vendored
-  (`profiles/quality/{dir}/{Material}/Model Nozzles/*.inst.cfg`) but never
-  read — only the generic global quality file applies, identically across
-  every material.
+- Real per-material, per-nozzle-size quality profiles are vendored under
+  `resources/quality/base_fracktal_printer/` (corrected path 2026-09-17 —
+  the `profiles/quality/` path this bullet previously named no longer
+  exists) as `.inst.cfg` files, matched dynamically by
+  `material_quality.py::resolve_fracktal_material_quality()` — but
+  **verified 2026-09-17 the vendored files themselves carry almost
+  nothing**: dumped the actual settings for PLA @ 0.4mm across all 4
+  tiers (low/normal/high/ultra) and each one contains *only*
+  `layer_height`, zero material-specific settings. Since `layer_height`
+  is explicitly excluded from re-application in `cura_command.py`
+  (already set from the caller's own value), **quality tiers today only
+  ever change the raw layer-height number** — no speed/wall/top-bottom
+  differentiation the way a real Cura quality preset implies. See
+  `docs/TEAM-TASKS.md`'s 2026-09-17 precision entry for the full
+  writeup, including a related pricing.py bug (a magic-number threshold
+  that infers the CuraEngine tier from the raw mm value, which breaks the
+  moment the currently-wrong `PrecisionOption` seed data — 0.12mm for
+  "High" instead of the real 0.15mm — gets corrected on its own).
 - A material XML's `<machine>` override block (machine-specific tuning) is
   parsed out of scope — never applied.
 - `twin_dragon_600`/`volterra_dual` have no dedicated quality profiles,
   borrowing another machine's speeds via a shim map.
 - No rate limiting/auth — acceptable only because this isn't a public
   surface; don't copy this posture if this service's exposure ever changes.
+- **Auto machine selection likely always resolves to the same machine for
+  ordinary parts** (found 2026-09-17, `apps/backend/app/services/
+  machine_selection.py`, not this service, but the effect is felt here
+  since it decides which printer profile actually slices) — all 3 seeded
+  `Machine` rows share an identical placeholder `costPerHour` (100.0/hr),
+  so the "pick cheapest fitting machine" tie-break is deterministic-but-
+  meaningless for any normal-sized, standard-temperature part (the large
+  majority of real uploads) — every one of them is a 3-way tie, always
+  resolved the same way. Genuinely different machines (Volterra for
+  >250°C materials, Twin Dragon for oversized parts) aren't tied and
+  should still select correctly, but that half wasn't independently
+  confirmed live. Full writeup: `docs/TEAM-TASKS.md`'s matching
+  2026-09-17 entry.
 
 ## Testing guidance
 

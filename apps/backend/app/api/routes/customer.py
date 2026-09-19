@@ -23,7 +23,7 @@ import uuid
 import typing
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
-from app.services.money import to_paise, DEFAULT_GST_RATE
+from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
@@ -116,6 +116,32 @@ PAYMENT_MAP = {
     "pay_later":     "pay_later",
     "card":          "card",
 }
+
+
+def _sum_existing_order_weight_grams(order_items) -> float:
+    """Total pre-print weight (grams) across an existing Order's items, via
+    each OrderItem's linked QuoteLineItem.filamentGrams -- OrderItem itself
+    has no pre-print weight field, only the post-print actualMaterialGrams.
+    A missing link or missing weight contributes 0, not an error: a
+    data-quality gap here should undercharge shipping, never block
+    checkout. Pure/plain-data so it's directly unit-testable without
+    mocking the DB client."""
+    return sum(
+        (oi.quoteLine.filamentGrams or 0.0) * oi.quantity
+        for oi in order_items
+        if oi.quoteLine
+    )
+
+
+def _sum_cart_weight_grams(cart_items, quote_lines) -> float:
+    """Same as _sum_existing_order_weight_grams, for the pre-creation cart
+    path -- cart_items carry the checkout-time quantity (ConfirmOrderItemPayload),
+    quote_lines the already-fetched QuoteLineItem rows for those ids."""
+    weights_by_id = {ql.id: (ql.filamentGrams or 0.0) for ql in quote_lines}
+    return sum(
+        weights_by_id.get(item.quoteLineId, 0.0) * item.quantity
+        for item in cart_items
+    )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -219,7 +245,13 @@ async def place_order(
         # ── 1. Check existing order ownership (CRIT-8) ────────────────────────
         existing_order = None
         if body.orderId:
-            existing_order = await db.order.find_unique(where={"id": body.orderId})
+            # items/quoteLine included for the real weight-based shipping
+            # calculation below (step 3) -- OrderItem itself has no
+            # pre-print weight field, only the linked QuoteLineItem does.
+            existing_order = await db.order.find_unique(
+                where={"id": body.orderId},
+                include={"items": {"include": {"quoteLine": True}}},
+            )
             if not existing_order:
                 raise HTTPException(status_code=404, detail="Order not found")
             if existing_order.userId:
@@ -264,7 +296,29 @@ async def place_order(
             raise HTTPException(status_code=500, detail="Failed to create or update customer")
 
         # ── 3. Map enums / shared delivery figures ──────────────────────────────
-        delivery_cost  = 150.0 if body.delivery.method == "courier" else 0.0
+        # Real, weight-based delivery cost (money.py's compute_shipping_price,
+        # the exact same formula pricing_engine.py already shows the customer
+        # per-part during configuration) instead of an unrelated flat ₹150 --
+        # three disconnected shipping numbers were found live across this
+        # codebase (here, quotes.py's QuoteLineItemCreate default, and
+        # InternalQuoteBuilder.tsx), only pricing_engine.py's was ever
+        # calibrated. Weight comes from whichever items are actually in
+        # THIS order -- correct whether that's 1 part or N, since each
+        # order still gets exactly one real shipment regardless of how many
+        # parts it contains.
+        if body.delivery.method == "courier":
+            if existing_order:
+                total_weight_grams = _sum_existing_order_weight_grams(existing_order.items)
+            elif body.cart:
+                cart_quote_lines = await db.quotelineitem.find_many(
+                    where={"id": {"in": [item.quoteLineId for item in body.cart]}}
+                )
+                total_weight_grams = _sum_cart_weight_grams(body.cart, cart_quote_lines)
+            else:
+                total_weight_grams = 0.0
+            delivery_cost = compute_shipping_price(total_weight_grams)
+        else:
+            delivery_cost = 0.0
         estimated_days = 7 if body.delivery.method == "courier" else 3
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")

@@ -14,7 +14,6 @@ const routeLabels: Record<string, string> = {
   "/projects": "My Projects",
   "/quotes": "My Quotes",
   "/orders": "My Orders",
-  "/support": "Support Requests",
   "/checkout": "Checkout",
   "/login": "Login",
   "/register": "Register",

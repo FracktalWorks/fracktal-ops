@@ -1,8 +1,10 @@
 """
 Regression test for the login rate limiter added to app/api/routes/auth.py
-2026-08-20 (Task 5) -- /login, /internal/login, and /admin/login had no
-rate limiting or lockout at all; a brute-forced staff/admin account
-directly controls pricing config.
+2026-08-20 (Task 5) -- /login had no rate limiting or lockout at all; a
+brute-forced staff/admin account directly controls pricing config.
+(/internal/login and /admin/login existed at the time and were separately
+verified rate-limited too, but were removed 2026-09-12 as duplicate
+handlers of this same /login -- see auth.py's own comment at that spot.)
 
 Verifies the actual HTTP behavior through the real FastAPI routes (only
 `db.user.find_unique` is mocked, always returning None so every attempt
@@ -48,36 +50,6 @@ class TestLoginRateLimit(unittest.IsolatedAsyncioTestCase):
         # limiter actually engages rather than being wired but permissive.
         self.assertEqual(statuses[:5], [401] * 5, f"unexpected status sequence: {statuses}")
         self.assertEqual(statuses[5], 429, f"6th attempt should be rate-limited, got sequence: {statuses}")
-
-    async def test_internal_login_is_also_rate_limited(self):
-        with patch("app.api.routes.auth.db") as mock_db:
-            mock_db.user.find_unique = AsyncMock(return_value=None)
-
-            statuses = []
-            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
-                for _ in range(6):
-                    res = await client.post(
-                        "/api/auth/internal/login",
-                        json={"email": self.email, "password": "wrong-password"},
-                    )
-                    statuses.append(res.status_code)
-
-        self.assertEqual(statuses[5], 429, f"unexpected status sequence: {statuses}")
-
-    async def test_admin_login_is_also_rate_limited(self):
-        with patch("app.api.routes.auth.db") as mock_db:
-            mock_db.user.find_unique = AsyncMock(return_value=None)
-
-            statuses = []
-            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
-                for _ in range(6):
-                    res = await client.post(
-                        "/api/auth/admin/login",
-                        json={"email": self.email, "password": "wrong-password"},
-                    )
-                    statuses.append(res.status_code)
-
-        self.assertEqual(statuses[5], 429, f"unexpected status sequence: {statuses}")
 
     async def test_different_email_gets_its_own_budget(self):
         """A second, unrelated email from the same test client must not be

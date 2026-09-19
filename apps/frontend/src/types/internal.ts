@@ -61,6 +61,11 @@ export interface InternalPricing {
     name: string;
     buildVolumeMm: [number, number, number];
   } | null;
+  /** This part's own real, weight-based shipping estimate from
+   *  calculatePrice() (money.py's compute_shipping_price on the backend) —
+   *  added 2026-09-18 so InternalQuoteBuilder.tsx can use the real
+   *  per-part number instead of a hardcoded flat rate. */
+  shippingPrice?: number;
 }
 
 // Slicer output — same shape as the customer portal's SlicerData (both are

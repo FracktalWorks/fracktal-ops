@@ -78,7 +78,7 @@ export function getCleanModelUrl(
 export const LocalFileCache = {
   dbName: 'fracktal_file_cache',
   storeName: 'files',
-  
+
   async init(): Promise<IDBDatabase> {
     if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
       throw new Error('IndexedDB is not supported or defined in this environment');
