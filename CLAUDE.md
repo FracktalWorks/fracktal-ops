@@ -170,8 +170,12 @@ is what it points at.
   CuraEngine never evaluates the Fracktal profiles' `"value"` formulas,
   so every slice today runs on stock fdmprinter speeds/skin layers — the
   likely root cause of the 2026-08-04 1.3–3× print-time discrepancy in
-  `PROGRESS.md`.** Read before touching slicing accuracy, estimator, or
-  slicer-service packaging work.
+  `PROGRESS.md`.** **Decided 2026-09-19 (Pavan)**: keep CuraEngine as
+  Tier 2, slim it, drop the warm instance, ship Tier 1, and drive *both*
+  tiers from one explicit generic machine-class settings record instead
+  of evaluating the profile formulas (`TEAM-TASKS.md` FC-1…FC-8). Read
+  before touching slicing accuracy, estimator, or slicer-service
+  packaging work.
 - `docs/DFM-SEQUENCING-AND-PROCESS-PLAN.md` (2026-08-20) — when DFM
   should run in the customer flow (and a live Confirm-gate bug found in
   the process), plus the phased plan for making DFM checks process-aware

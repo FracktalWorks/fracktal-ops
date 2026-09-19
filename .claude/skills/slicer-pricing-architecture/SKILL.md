@@ -41,6 +41,15 @@ that may resolve after CLI `-s` overrides, not before — untested) but
 **resolve B0.7 before vendoring new machine tiers**, not after — new tiers
 don't help if the setting they're supposed to change doesn't bind.
 
+**Update 2026-09-19 — B0.7 is explained and the plan changed.** Headless
+CuraEngine never evaluates the profiles' `"value"` formulas (`speed_wall`,
+`speed_topbottom`, `top_layers`… all fall to stock defaults), see
+`docs/FDM-COSTING-RESEARCH.md` §4. Decision: don't vendor/evaluate
+profile chains at all — each machine tier is an explicit machine-class
+settings record (`TEAM-TASKS.md` FC-1) passed as `-s` overrides and shared
+with the Tier 1 estimator. The three tiers in the table below become three
+such records.
+
 ## The one-sentence version
 
 Nothing in the pipeline is wired end-to-end today: `printerId` is never

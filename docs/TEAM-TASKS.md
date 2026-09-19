@@ -23,6 +23,10 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ## 🔴 NEW 2026-09-17 — FDM costing research: work ready to pick up
 
+**Decided 2026-09-19 (Pavan): this is the plan — build it.** FC-1 is the
+explicit machine-class settings record (not a formula evaluator), FC-3 and
+FC-4 are decided, FC-5…FC-7 are go.
+
 Source: [`docs/FDM-COSTING-RESEARCH.md`](./FDM-COSTING-RESEARCH.md)
 (measured, not opinion — 25 real CuraEngine slices vs. three slicer-free
 estimators, plus the slicer/literature/cost survey; scripts and numbers in
@@ -32,10 +36,10 @@ item after it.
 
 | # | Task | Owner (suggested) | Effort | Acceptance criteria |
 |---|---|---|---|---|
-| **FC-1** | **Formula evaluator in `apps/slicer-service/def_json_resolver.py`.** Headless CuraEngine never evaluates Cura's Python `"value"` formulas, so every slice today runs on stock `fdmprinter` defaults (outer wall 30 mm/s not 34, skin 30 not 48, **8 top + 6 bottom skin layers not 4 + 4**, `support_structure=normal` not tree). Evaluate the formula chain in Python (restricted `eval` over the merged settings with Cura's helpers `math/min/max/round/resolveOrValue/extruderValue(s)/defaultExtruderPosition`, iterate to a fixed point) and emit numeric `default_value`s. Research doc §4 has the table of intended-vs-actual values. | Reeban (owns slicer profiles, §B0.5/B0.6) | 1–2 d | (a) for `julia_250`/normal the flattened def carries `speed_wall_0=34`, `speed_topbottom=48`, `top_layers=4`, `bottom_layers=4`, `support_structure=tree`; (b) unit test asserting those from the real vendored defs; (c) re-run the 2026-08-04 three-file comparison against the Fracktory app (`PROGRESS.md`) and record the new ratio — expected to close most of the 1.3–3× gap; (d) re-baseline `docs/research/fdm-costing/results.csv` (its Cura numbers will change on purpose). |
+| **FC-1** | **Machine-class settings record — decided 2026-09-19 (Pavan), replaces the formula-evaluator idea.** Headless CuraEngine never evaluates Cura's Python `"value"` formulas, so every slice today runs on stock `fdmprinter` defaults (outer wall 30 mm/s not 34, skin 30 not 48, **8 top + 6 bottom skin layers not 4 + 4**, normal not tree supports). Instead of evaluating the profile chain, drive the engine from one explicit generic record per machine class × quality tier (+ material multiplier): the ~15 fields in the research doc's Decision block, emitted as `-s` overrides on top of stock defaults by `cura_command.py`, and handed unchanged to Tier 1 as the estimate contract's `machine`/`parameters` blocks. Seed file in `apps/slicer-service/resources/machine_classes/`; admin-editable JSON column on `Machine` later (Track A schema). | Reeban (owns slicer profiles) | 1–2 d | (a) seed JSON for `julia_250` Normal/High/Ultra with the Decision-block values, confirmed against one settings dump from the Fracktory app (diff the ~15 fields, record the diff in PROGRESS); (b) `cura_command.py` emits every field as `-s`, with a unit test asserting the exact args for one class/tier; (c) the flattened def is no longer consulted for any field in the record; (d) settings echo: parse the G-code header/`;TIME:` and the engine's `-p` dump to assert the values took effect (ties into `TRACK-B` B1-10); (e) re-run the 2026-08-04 three-file comparison vs the Fracktory app and record the new ratio; (f) re-baseline `docs/research/fdm-costing/results.csv`. |
 | **FC-2** | **Slim the slicer image + bound the cost tail.** Dockerfile copies the whole 1.3 GB extracted Cura GUI; `ldd` shows CuraEngine needs only `libArcus.so`, `libpolyclipping.so.22`, `libssl.so.3`, `libcrypto.so.3` (9.4 MB). Also: pass `-m 2` (CuraEngine 5 sizes its own thread pool to `hardware_concurrency()-1`, not OpenMP), drop the 180 s timeout to 60 s, and add a pre-gate (non-watertight / boundary-edge count from DFM, triangle cap) that returns a clear 4xx instead of a 50–83 s stitch (measured on a 43k-triangle dirty mesh). | Reeban or Naveen | 0.5–1 d | image runtime payload ≤ ~50 MB; byte-identical G-code on the research corpus before/after; a known-dirty mesh is rejected in <1 s with an actionable message. |
-| **FC-3** | **Decision — `--min-instances=1` on `slicer-service`.** It costs ~$38.88/month at 2 vCPU / 4 GiB, more than all slicing compute at ≤10k slices/month (research §3.2). Options: keep (latency), drop (cold start ~5–10 s of Python imports, not image pull), or replace with a Cloud Scheduler ping every ~10 min ($0). | Pavan | decision | recorded here + `GCP-CLOUD-RUN-DEPLOY.md` updated. |
-| **FC-4** | **Decision — ship Tier 1 (the slicer-free estimator).** The 2026-09-04 "ship-or-defer" row below now has data: the per-layer cross-section prototype is at 6.9 % time / 3.1 % material vs CuraEngine without supports, 16 % / 8 % with; bulk volume/bbox formulas are 23–50 % off and cannot be calibrated into shape. Reasons to ship are interactive latency and slicer independence, **not** compute cost (the pure-Python prototype is currently slower than Cura). | Pavan | decision | go / no-go on FC-5 – FC-7. |
+| **FC-3** | **`--min-instances=1` on `slicer-service` — decided 2026-09-19 (Pavan, with the recommended plan): drop it and replace with a Cloud Scheduler ping every ~10 min ($0).** It costs ~$38.88/month at 2 vCPU / 4 GiB, more than all slicing compute at ≤10k slices/month (research §3.2); the ~5–10 s cold start is Python import time, not image pull. Once Tier 1 (FC-5) answers the interactive path, the warm instance has no remaining purpose. | Naveen (Cloud Run) | 0.5 d | `--min-instances` unset; scheduler job hitting `/health` every 10 min; `GCP-CLOUD-RUN-DEPLOY.md` §4 updated; first-request latency after 15 min idle recorded. |
+| **FC-4** | **Ship Tier 1 — decided 2026-09-19 (Pavan): go.** Data: the per-layer cross-section prototype is at 6.9 % time / 3.1 % material vs CuraEngine without supports, 16 % / 8 % with; bulk volume/bbox formulas are 23–50 % off and cannot be calibrated into shape. Reasons to ship are interactive latency and slicer independence, **not** compute cost (the pure-Python prototype is currently slower than Cura). Unblocks FC-5 – FC-7. | — | decided | — |
 | **FC-5** | **Build Tier 1 from the prototype** (`docs/research/fdm-costing/estimator.py` + `robust_sections.py`) into `apps/estimator` per `ESTIMATION-ENGINE.md` with the **eight amendments in research §7.2** (exact polygon offsets, wall material from the band area, Cura's `infill_line_distance` multipliers, Cura's exact min-layer-time rule, contour stitching as a hard prerequisite, no plane sampling, support via Cura's layer recursion, stitching stats in `confidence.warnings`). Performance target needs vectorised z-bucketed slicing + `shapely.set_precision` + single-layer skin comparisons. | Track B (whoever takes `apps/estimator`; maps onto `TRACK-B-ENGINES.md` B1-2…B1-5) | 8–10 d | corpus regression in CI: ≤10 % time, ≤5 % material vs Tier 2 on every no-support part; ≤2 s at 300k triangles; 100 %-infill self-check within 2 % of mesh volume; stitched bunny within 5 % on material. |
 | **FC-6** | **Support model = CuraEngine's own layer recursion** (`support.cpp::computeBasicAndFullOverhang`: overhang = layer − offset(layer below, tan(angle)·h), joined top-down, minus xy-distance; interface layers; `support_infill_rate`). The ray-cast projection recovers only 40–100 % of Cura's support material and 25–60 % of its support time. | Track B | 2 d | support material within ±20 % on the 7 support slices in the corpus. |
 | **FC-7** | **Calibration loop.** Log every Tier 2 slice as a Tier 1 sample (same geometry hash + parameters); fit `a, b` per machine × material; the research corpus becomes `test_estimator_corpus.py`. Report residual scatter as `expectedErrorPercent`. Alert when Tier 1 vs Tier 2 disagree beyond the band — it is also a QA signal on the slicer (FC-1 is proof the slice can be the wrong one). | Track B | 2 d | the −5.5 % measured bias disappears after fit; the band is a monitored number in admin. |
@@ -658,8 +662,8 @@ duplicated in this section anymore.)*
 | Disconnected quote lines: is "every `/pricing/calculate` call creates a new `QuoteLineItem`" a bug worth fixing or acceptable as-is | 2026-09-03 |
 | CI branch-protection plan upgrade decision | 2026-09-03 |
 | Real pricing numbers (materials/machines/process params/datasheets) — blocks Reeban's material-coverage work and Reeban's process-param tuning | 2026-09-04 |
-| Ship-or-defer call on the Tier-1 estimator service — largest unstarted chunk of the codebase. **Data now exists (2026-09-17)**: see FC-4 in the FDM costing section at the top of this doc and `docs/FDM-COSTING-RESEARCH.md` §0 | 2026-09-04 → re-decide with the data |
-| `--min-instances=1` on `slicer-service` — keep, drop, or scheduler ping (FC-3 at the top of this doc; ~$39/month, more than all slicing compute at current traffic) | new 2026-09-17 |
+| ~~Ship-or-defer call on the Tier-1 estimator service~~ — **decided 2026-09-19: ship** (FC-4 at the top of this doc) | done |
+| ~~`--min-instances=1` on `slicer-service`~~ — **decided 2026-09-19: drop, replace with a scheduler ping** (FC-3) | done |
 | Material coverage: which of Fracktory-5's `abs+`/`cf-abs`/`cf-pc`/`cf-petg`/`peek`/`plapluss`/`ultem9085` to support, and whether `fracktal_aquatek-bvoh`/`fracktal_cpe` stay | 2026-09-04 |
 | "CPE" material has zero real physics data — source it or retire the row | 2026-09-04 |
 | Send-to-production email handoff — who receives it, what details, email vs. shared drive/queue | 2026-09-04 |
@@ -693,12 +697,13 @@ real 42-BVH-builds-to-1, 3.56s-to-1.63s improvement — full detail in
 `PROGRESS.md`). What's left is mostly blocked on real-world data you
 have to source, not more code:
 
-- [ ] **FC-1 — formula evaluator in `def_json_resolver.py`** (see the
-  FDM costing section at the top of this doc). Do this *before* the
-  quality-profile item below: the vendored profiles' speeds/skin/support
-  formulas are currently never evaluated headless, so the 2026-08-04
+- [ ] **FC-1 — machine-class settings record** (see the FDM costing
+  section at the top of this doc; decided 2026-09-19). Do this *before*
+  the quality-profile item below: the vendored profiles' speeds/skin/
+  support formulas are never evaluated headless, so the 2026-08-04
   1.3–3× print-time gap vs the Fracktory app is most likely this, not
-  the profiles themselves.
+  the profiles themselves — and the decision is to bypass the profile
+  chain with one explicit record, not to fix the evaluator.
 - [ ] **FC-2 — slim the slicer image, `-m 2`, 60 s timeout, dirty-mesh
   pre-gate** (same section).
 - [ ] Real per-variant quality profiles for `julia_250`/`volterra_300_alf`

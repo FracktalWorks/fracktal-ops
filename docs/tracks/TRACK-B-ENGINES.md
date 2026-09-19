@@ -60,7 +60,14 @@ casting, and stitching statistics in `confidence.warnings`. A working
 prototype to start from is in `../research/fdm-costing/`. **Also a
 prerequisite for all accuracy work: `TEAM-TASKS.md` FC-1** — the slicer
 currently ignores the Julia profile's formula-valued settings, so Tier 2
-numbers used as calibration labels today are wrong.
+numbers used as calibration labels today are wrong. **Decided 2026-09-19:**
+FC-1 is an explicit machine-class settings record, not a formula evaluator
+— the `machine`/`parameters` blocks of `contracts/estimate.md` become the
+single source for both tiers, and B1-9/B1-10 pass them to CuraEngine as
+`-s` overrides on stock `fdmprinter` defaults. Four fields need adding to
+the contract's `machine` block (`minSpeedMmS`, `brimLineCount`,
+`retractionMm`/`retractionSpeedMmS`, `speeds.firstLayer`) — raise with the
+three track owners before B1-1.
 
 **The tier policy, stated once:** for FDM, **CuraEngine is primary and the
 parametric estimator is the fallback.** Live preview uses the parametric tier

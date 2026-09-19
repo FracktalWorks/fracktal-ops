@@ -1,6 +1,6 @@
 # FDM costing without a full slice — research and measured results
 
-**Date:** 2026-09-17 · **Status:** research, no production code changed
+**Date:** 2026-09-17 · **Status:** research → **decided 2026-09-19, see the Decision block below**; no production code changed
 **Question asked:** can we replace CuraEngine on Cloud Run with a simpler,
 cheaper system of similar accuracy — ideally a first-principles cost function
 from bounding box, height, aspect ratio, thin walls, porosity/infill, volume and
@@ -12,6 +12,63 @@ existing two-tier design this validates and amends),
 [`GCP-CLOUD-RUN-COST-ANALYSIS.md`](./GCP-CLOUD-RUN-COST-ANALYSIS.md)
 **Reproduce:** [`research/fdm-costing/`](./research/fdm-costing/) — corpus
 generator, slicer runner, prototype estimator, results CSV.
+
+> ## ✅ Decision — 2026-09-19 (Pavan): finalized
+>
+> **Keep CuraEngine as the binding FDM number, slim its packaging, and add
+> the per-layer cross-section estimator as Tier 1** (§7). One change to the
+> plan as first written: **do not evaluate the vendored printer-profile
+> formulas. Drive both tiers from one explicit, generic *machine-class
+> settings* record** (≈15 numbers per machine class × quality tier, plus a
+> per-material multiplier) fed to CuraEngine as `-s` overrides on top of its
+> stock `fdmprinter` defaults, and to the estimator as the `machine` /
+> `parameters` blocks the estimate contract already defines. Rationale: the
+> price depends on about ten settings (§7.1); the other ~600 are inside the
+> calibration band; an explicit record is admin-visible, testable, identical
+> for both tiers, and makes the formula-evaluation bug (§4) moot instead of
+> fixing it. Accuracy expectation: within 5–10 % of a full actual-profile
+> slice once the numbers are seeded from a one-time Fracktory dump and
+> calibrated per machine class (§7.2 `a, b`). **Work items:
+> `TEAM-TASKS.md` FC-1…FC-8, with FC-1 rewritten to this decision.**
+>
+> ### The machine-class settings record (what FC-1 builds)
+>
+> Per **machine class** (Julia 250 / Volterra 300 ALF / Twin Dragon 600 …),
+> per **quality tier** (Normal / High / Ultra → layer height), with a
+> per-**material class** multiplier. Seed values below are the Julia 250
+> Normal / 0.4 mm values the vendored profile formulas *intend* (derived by
+> hand from `base_fracktal_printer.def.json` + `julia_250.def.json`) — **to
+> be confirmed against one settings dump from the Fracktory desktop app
+> before use**, then calibrated.
+>
+> | Field | Cura setting(s) it drives | Julia 250 · Normal seed | Stock default CuraEngine used until now |
+> |---|---|---|---|
+> | `nozzleDiameterMm` / `lineWidthMm` | `machine_nozzle_size`, `line_width` (+ wall/skin/infill widths) | 0.4 / 0.42 | 0.4 / 0.4 |
+> | `layerHeightMm`, `initialLayerHeightMm` | `layer_height`, `layer_height_0` | 0.2 / 0.3 | (same, already sent) |
+> | `wallCount` | `wall_line_count` | 2 | 2 |
+> | `topLayers`, `bottomLayers` | `top_layers`, `bottom_layers` | **4 / 4** (0.8 mm) | **8 / 6** |
+> | `speeds.wall` (outer) | `speed_wall_0` | **34** | 30 |
+> | `speeds.innerWall` | `speed_wall_x`, `speed_wall` | **45** | 60 / 30 |
+> | `speeds.skin` | `speed_topbottom` | **48** | 30 |
+> | `speeds.infill` | `speed_infill` | 60 | 60 |
+> | `speeds.travel` | `speed_travel` | 120 | 120 |
+> | `speeds.firstLayer` | `speed_layer_0`, `speed_travel_layer_0` | 24 / 80 | 30 / 60 |
+> | `speeds.support` | `speed_support` (+ interface ×0.7) | 48 | 60 |
+> | `accelerationMmS2`, `jerkMmS` | `machine_acceleration`, `machine_max_jerk_xy` (+ per-axis max) | 1000 / 20 | 1000 / 20 |
+> | `minLayerTimeS`, `minSpeedMmS` | `cool_min_layer_time`, `cool_min_speed` | 6 / 7 | 6 / 10 |
+> | `infillPattern` | `infill_pattern` (+ `infill_line_distance` computed as today) | triangles (zigzag >80 %) | grid |
+> | `supportType`, `supportAngleDeg`, `supportDensityPercent`, `supportInterface` | `support_structure`, `support_angle`, `support_infill_rate`, `support_interface_enable` | **tree** / 50 / — / on | normal / 50 / 15 / on |
+> | `adhesionType`, `brimLineCount` | `adhesion_type`, `brim_line_count` | brim / 6 | brim / 6 |
+> | `retractionMm`, `retractionSpeedMmS` | `retraction_amount`, `retraction_speed` | 1.2 / 60 | 6.5 / 60 |
+> | material class: `speedMultiplier`, `maxFlowMm3S`, `printTempC`, `bedTempC`, `densityGCm3` | `speed_*` scaling, flow cap, temps (from the `.fdm_material` XML as today) | PLA 1.0 / 12 / 190 / 60 / 1.24 | — |
+>
+> Everything not in this table stays at CuraEngine's stock default on
+> purpose. The record lives as a versioned seed file in
+> `apps/slicer-service/resources/machine_classes/` (so the slicer works
+> with no DB) and, later, as an admin-editable JSON column on `Machine`
+> (Track A owns the schema). `minSpeedMmS`, `brimLineCount`, `retraction*`
+> and `speeds.firstLayer` are additions to the contract's `machine` block
+> and need the three track owners' sign-off per `contracts/estimate.md`.
 
 ---
 
@@ -59,9 +116,10 @@ generator, slicer runner, prototype estimator, results CSV.
    profile's tree supports). This is the most likely root cause of the
    still-open finding in `PROGRESS.md` (2026-08-04) that our slices run
    1.3–3× longer than the Fracktory desktop app, worse on small parts. The
-   fix is a formula evaluator in `def_json_resolver.py` (§4). **Any
-   accuracy work — estimator or slicer — is pointless until the binding
-   number is computed with the right settings.**
+   fix (decided 2026-09-19) is to stop depending on the profile chain and
+   drive the engine from an explicit machine-class settings record (§4,
+   Decision block above). **Any accuracy work — estimator or slicer — is
+   pointless until the binding number is computed with the right settings.**
 
 5. **No other open-source slicer is meaningfully cheaper or more accurate.**
    PrusaSlicer, OrcaSlicer, SuperSlicer and CuraEngine all use the same
@@ -73,8 +131,8 @@ generator, slicer runner, prototype estimator, results CSV.
 **Recommended architecture** (§7): one contract, two engines, calibrated
 against each other. Tier 1 = per-layer cross-section estimator (this
 research's algorithm, hardened) for instant feedback, all non-FDM processes,
-and fallback. Tier 2 = slim CuraEngine, formulas evaluated, as the binding
-FDM number. Customer inputs stay at five: material, quality tier, infill,
+and fallback. Tier 2 = slim CuraEngine driven by the explicit machine-class
+settings, as the binding FDM number. Customer inputs stay at five: material, quality tier, infill,
 supports, quantity; everything else resolves from admin machine profiles.
 
 ---
@@ -86,7 +144,7 @@ The request bundles three separable problems. They have different answers.
 | Problem | What it costs today | Best lever |
 |---|---|---|
 | **Compute cost** of a slice on Cloud Run | ~$0.0001 per slice; free tier covers ~11k eight-second slices/month; warm instance $39/month | slim image, drop or downsize `--min-instances`, cap triangle count |
-| **Accuracy** of the number we bill on | unknown vs. shop floor; 1.3–3× vs. Fracktory app (§4) | evaluate profile formulas; then calibrate against actuals |
+| **Accuracy** of the number we bill on | unknown vs. shop floor; 1.3–3× vs. Fracktory app (§4) | explicit machine-class settings (Decision block); then calibrate against actuals |
 | **Dependency** on one vendored binary | outage = no FDM quotes; slow slices block the UI | Tier 1 estimator behind the same contract (`ESTIMATION-ENGINE.md` §1.0) |
 
 A "simpler system of similar performance" is therefore not one thing. The
@@ -250,17 +308,24 @@ smaller … not yet root-caused". It is also why the H1 fix (2026-08-03) had
 to compute `infill_line_distance` in Python — the same non-evaluation
 mechanism, seen from the other side.
 
-**Fix (small, contained, high value).** Give `def_json_resolver.py` a
-formula evaluator: a restricted `eval` over the merged setting namespace
-with Cura's helper functions (`math`, `min`, `max`, `round`,
-`resolveOrValue`, `extruderValue`, `extruderValues`, `defaultExtruderPosition`,
-`anyExtruderWithMaterial`), iterated to a fixed point in dependency order,
-emitting numeric `default_value`s. This is what the Cura frontend's
-`SettingFunction` does; the expressions are plain Python. Verify with the
-same method H1 used: dump the resolved settings (`-p`) from our engine and
-from the Fracktory app for one config and diff. Estimated 1–2 days
-including tests. **Do this before any calibration work**, because every
-calibration sample collected today is against the wrong settings.
+**Fix — decided 2026-09-19: explicit settings, not a formula evaluator.**
+Two options were on the table. (a) Give `def_json_resolver.py` a restricted
+evaluator for Cura's Python `value` expressions (what the Cura frontend's
+`SettingFunction` does) so the vendored profile chain resolves as the GUI
+would. (b) Stop depending on the profile chain: keep CuraEngine on its stock
+`fdmprinter` defaults and pass an explicit, generic **machine-class settings
+record** (the ~15 fields that move the price, Decision block at the top) as
+`-s` overrides — the same record the estimator reads. **(b) was chosen**:
+it is smaller, admin-visible and testable, gives both tiers one source of
+truth, tolerates profile drift between the vendored files and the
+Fracktory app, and the fields it leaves at stock defaults are inside the
+calibration band. The cost is a one-time dump of the intended values from
+the Fracktory app to seed it (the table in the Decision block is the
+formula-derived starting point), and per-material nuance reduced to a speed
+multiplier + max flow rate. Verify the same way H1 did: dump the resolved
+settings from our engine (`-p`) and from the Fracktory app for one config
+and diff the ~15 fields. **Do this before any calibration work**, because
+every calibration sample collected today is against the wrong settings.
 
 ---
 
@@ -519,7 +584,7 @@ lead-time bands.
 
 | # | Work | Effort | Why first |
 |---|---|---|---|
-| 1 | **Formula evaluator in `def_json_resolver.py`** (§4), verified by settings-dump diff against the Fracktory app on one config | 1–2 d | Every slice is currently priced on stock Cura defaults, not the Julia profile. Likely closes the 1.3–3× finding from 2026-08-04. |
+| 1 | **Machine-class settings record** (Decision block): seed file + loader in `slicer-service`, every field emitted as `-s`, the same record handed to Tier 1; seed values confirmed once against a Fracktory settings dump | 1–2 d | Every slice is currently priced on stock Cura defaults, not the Julia profile. Likely closes the 1.3–3× finding from 2026-08-04. Replaces the formula-evaluator idea in §4. |
 | 2 | **Slim the slicer image**: copy only the four `ldd`-listed libraries; `-m 2`; 60 s timeout; watertightness/triangle pre-gate | 0.5 d | ~1.3 GB → ~22 MB runtime payload; bounds the cost tail (§3.1). |
 | 3 | **Decide on `--min-instances`** with the numbers in §3.2 in hand | 0 d | $39/month is the whole slicing bill. |
 | 4 | **Build Tier 1 from `research/fdm-costing/estimator.py`** per §7.2, with vectorised slicing and the CuraEngine support recursion; target ≤2 s at 300k triangles | ~8–10 d of the `ESTIMATION-ENGINE.md` E1–E7 plan (that plan's 21-day critical path stands; this research de-risks E2–E5) | Instant re-pricing in the UI; slicer outage tolerance; non-FDM processes. |

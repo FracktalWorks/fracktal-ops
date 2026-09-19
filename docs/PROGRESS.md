@@ -1,5 +1,35 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-19 — FDM costing plan finalized (Pavan): keep Cura as Tier 2, explicit machine-class settings for both tiers, ship Tier 1
+
+Follow-up to the 2026-09-17 research. Pavan asked for the most
+cost-effective reliable path and whether the engine could be driven by
+*generic* settings rather than the actual printer profiles; answered yes
+and finalized on it. Recorded in `docs/FDM-COSTING-RESEARCH.md`'s new
+Decision block, `TEAM-TASKS.md` FC-1…FC-4 (rewritten/marked decided),
+`TRACK-B-ENGINES.md`, `ESTIMATION-ENGINE.md`'s banner, both slicer
+skills, and `CLAUDE.md`.
+
+**The decision.** CuraEngine stays as the binding FDM number; slim its
+image (FC-2); drop the $39/month warm instance for a scheduler ping
+(FC-3); ship the per-layer cross-section estimator as Tier 1 (FC-4 →
+FC-5…FC-7). And instead of building a formula evaluator for the vendored
+profile chain, **both tiers are driven by one explicit machine-class
+settings record** — the ~15 fields that move the price (line width, walls,
+top/bottom layers, per-feature speeds, accel/jerk, min layer time,
+infill pattern, support type/angle/density, adhesion, retraction, plus a
+per-material speed multiplier / max flow) — passed to CuraEngine as `-s`
+overrides on stock `fdmprinter` defaults and to the estimator as the
+contract's `machine`/`parameters` blocks. Why: the price depends on about
+ten settings and the rest sit inside the calibration band; an explicit
+record is admin-visible, testable, identical for both tiers, tolerates
+drift between the vendored files and the Fracktory app, and makes the
+formula-evaluation bug moot. Cost: a one-time dump of the intended values
+from the Fracktory app to seed it (formula-derived seeds for Julia 250 are
+in the Decision block), and per-material nuance reduced to a multiplier.
+Expected accuracy: within 5–10 % of a full actual-profile slice once
+seeded and calibrated. Nothing in production code changed.
+
 ## 2026-09-17 — FDM costing research: measured CuraEngine against slicer-free estimators; found the slicer isn't running the Julia profile
 
 **Question from Pavan**: replace CuraEngine with a simpler, cheaper
