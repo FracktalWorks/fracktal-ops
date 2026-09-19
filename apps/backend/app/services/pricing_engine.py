@@ -17,6 +17,8 @@ from app.services.money import (
     SHIPPING_MINIMUM,
 )
 
+PRICING_ENGINE_VERSION = "1.0.0"
+
 # ---------------------------------------------------------------------------
 # Precision (layer height) multipliers — applied to machine + startup cost
 # ---------------------------------------------------------------------------
@@ -379,4 +381,51 @@ def calculate_price(payload: dict) -> dict:
         "dfmVerdict":      payload.get("dfmVerdict"),
         "fitReport":       payload.get("fitReport"),
         "charges":         payload.get("dfmCharges"),
+    }
+
+
+def build_engine_snapshot(payload: dict, result: dict) -> dict:
+    """
+    Build a complete, immutable snapshot of the inputs, resolved pricing
+    configuration, and calculated output used to generate a quote.
+    
+    This ensures that historical quotes can be reconstructed even if the
+    underlying Material, Machine, Process, Precision, or Infill rows change.
+    """
+    def _clean(obj):
+        if obj is None:
+            return None
+        if hasattr(obj, "model_dump"):
+            return obj.model_dump(mode="json")
+        if hasattr(obj, "dict"):
+            return obj.dict()
+        if isinstance(obj, dict):
+            return {k: _clean(v) for k, v in obj.items() if k not in ["createdAt", "updatedAt"]}
+        if isinstance(obj, list):
+            return [_clean(v) for v in obj]
+        import datetime
+        from decimal import Decimal
+        import uuid
+        if isinstance(obj, (datetime.datetime, datetime.date)):
+            return obj.isoformat()
+        if isinstance(obj, Decimal):
+            return float(obj)
+        if isinstance(obj, uuid.UUID):
+            return str(obj)
+        return obj
+
+    return {
+        "engineVersion": PRICING_ENGINE_VERSION,
+        "inputs": _clean(payload.get("config", {})),
+        "resolved": {
+            "material": _clean(payload.get("resolvedMaterial", {})),
+            "process": _clean(payload.get("resolvedProcess", {})),
+            "machine": _clean(payload.get("resolvedMachine", {})),
+            "precision": _clean(payload.get("resolvedPrecision", {})),
+            "infill": _clean(payload.get("resolvedInfill", {})),
+            "settings": _clean(payload.get("resolvedConfig", {}).get("settings", {})),
+        },
+        "slicer": _clean(payload.get("slicer", {})),
+        "geometry": _clean(payload.get("geometry", {})),
+        "result": _clean(result),
     }
