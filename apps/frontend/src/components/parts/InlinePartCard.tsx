@@ -74,7 +74,7 @@ export interface InlinePartCardProps {
   thumbnailUrl?: string;
   fileUrl?: string;
   rawFile?: File;
-  status: 'analyzing' | 'ready' | 'error';
+  status: 'analyzing' | 'ready' | 'error' | 'needs_recalculation';
   boundingBox?: [number, number, number];
   volumeMm3?: number;
   isManifold?: boolean;
@@ -681,7 +681,7 @@ export function InlinePartCard({
   const animatedTotal = useAnimatedNumber(displayTotal, { durationMs: 500, decimals: 2 });
   const animatedUnit = useAnimatedNumber(displayUnit, { durationMs: 500, decimals: 2 });
 
-  const isReady = status === 'ready';
+  const isReady = status === 'ready' || status === 'needs_recalculation';
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
@@ -1877,6 +1877,15 @@ export function InlinePartCard({
                     </div>
                   ) : (
                     <>
+                      {status === 'needs_recalculation' && (
+                        <div className="mb-3 w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-amber-500/10 border border-amber-500/20 text-xs">
+                          <AlertTriangle className="h-4 w-4 text-amber-400" />
+                          <p className="text-amber-400 text-center leading-relaxed">
+                            This part's geometry data is missing. <br />
+                            Please click Recalculate to restore it, or re-upload the file.
+                          </p>
+                        </div>
+                      )}
                       <button
                         id={`btn-calculate-${id}`}
                         onClick={handleCalculateClick}

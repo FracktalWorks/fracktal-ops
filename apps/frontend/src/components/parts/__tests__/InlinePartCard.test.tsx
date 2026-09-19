@@ -506,6 +506,18 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
       expect(screen.getByRole('button', { name: /help requested/i })).toBeDisabled();
     });
   });
+
+  it('renders needs_recalculation warning banner and recalculate button when geometry is missing', () => {
+    useCustomerAuthStore.getState().setCredentials('mock-token', { id: 'user-1', name: 'Tester', email: 'test@example.com' });
+    const props = baseProps({ status: 'needs_recalculation', rawFile: undefined, thumbnailUrl: 'http://example.com/file.stl' });
+    render(<InlinePartCard {...props} />);
+
+    expect(screen.getByText(/geometry data is missing/i)).toBeInTheDocument();
+    
+    // The calculate button should still be present (might say "Complete Configuration" initially)
+    const calcBtn = screen.getByRole('button', { name: /complete configuration|calculate/i });
+    expect(calcBtn).toBeInTheDocument();
+  });
 });
 
 describe('InlinePartCard — cleanup', () => {
