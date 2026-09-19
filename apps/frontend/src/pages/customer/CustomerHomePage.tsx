@@ -217,7 +217,7 @@ export default function CustomerHomePage() {
             triangleCount: tri,
             isManifold: item.isManifold ?? true,
             geometryHash: '',
-            analysisStatus: hasUsableGeometry ? 'ready' : 'needs_recalculation',
+            analysisStatus: (hasUsableGeometry ? 'ready' : 'needs_recalculation') as AnalyzedFile['analysisStatus'],
             slicer: item.slicer,
             dfm: item.dfm,
           },

@@ -288,14 +288,13 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
       makeMockJobItem('item-2', 'ql-2', 'Part 2.stl')
     ];
     // Mark one as needs_recalculation
-    items[1].file.analysisStatus = 'needs_recalculation';
+    items[1].file.analysisStatus = 'needs_recalculation' as any;
 
     useCustomerJobStore.getState().setCurrentJob({
       id: 'job-1',
-      name: 'Test Project',
+      status: 'configuring',
       items: items as any,
-      totalPrice: 1000,
-    });
+    } as any);
 
     render(<CustomerHomePage />);
 
