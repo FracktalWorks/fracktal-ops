@@ -1,0 +1,60 @@
+{
+  "_comment": "FC-1 seed, Ultra tier. Same situation as high.json: layerHeightMm/initialLayerHeightMm are real for this tier (nozzle_selector.py resolves Ultra -> 0.10mm layer height on a 0.25mm nozzle with a 0.20mm initial layer -- matches test_cura_command.py's existing Ultra-tier expectations). Every other field is copied verbatim from normal.json as an assumed-same-as-Normal placeholder -- see placeholderFields -- pending a real Fracktory settings dump at Ultra.",
+  "machineClass": "julia_250",
+  "qualityTier": "ultra",
+  "sourceVerifiedAt": null,
+  "nozzleDiameterMm": 0.4,
+  "lineWidthMm": 0.42,
+  "layerHeightMm": 0.1,
+  "initialLayerHeightMm": 0.2,
+  "wallCount": 2,
+  "topLayers": 4,
+  "bottomLayers": 4,
+  "speeds": {
+    "wallOuterMmS": 34,
+    "wallInnerMmS": 45,
+    "skinMmS": 48,
+    "infillMmS": 60,
+    "travelMmS": 120,
+    "firstLayerPrintMmS": 24,
+    "firstLayerTravelMmS": 80,
+    "supportMmS": 48
+  },
+  "accelerationMmS2": 1000,
+  "jerkMmS": 20,
+  "minLayerTimeS": 6,
+  "minSpeedMmS": 7,
+  "infillPattern": "triangles",
+  "infillZigzagAboveDensityPercent": 80,
+  "supportType": "tree",
+  "supportAngleDeg": 50,
+  "supportDensityPercent": null,
+  "supportInterface": true,
+  "adhesionType": "brim",
+  "brimLineCount": 6,
+  "retractionMm": 1.2,
+  "retractionSpeedMmS": 60,
+  "calibration": {
+    "a": 1.0,
+    "b": 0.0
+  },
+  "materialClasses": {
+    "default": {
+      "speedMultiplier": 1.0,
+      "maxFlowMm3S": 12,
+      "printTempC": 190,
+      "bedTempC": 60,
+      "densityGCm3": 1.24
+    }
+  },
+  "placeholderFields": [
+    "nozzleDiameterMm", "lineWidthMm", "wallCount", "topLayers", "bottomLayers",
+    "speeds.wallOuterMmS", "speeds.wallInnerMmS", "speeds.skinMmS", "speeds.infillMmS",
+    "speeds.travelMmS", "speeds.firstLayerPrintMmS", "speeds.firstLayerTravelMmS", "speeds.supportMmS",
+    "accelerationMmS2", "jerkMmS", "minLayerTimeS", "minSpeedMmS",
+    "infillPattern", "infillZigzagAboveDensityPercent",
+    "supportType", "supportAngleDeg", "supportDensityPercent", "supportInterface",
+    "adhesionType", "brimLineCount", "retractionMm", "retractionSpeedMmS",
+    "materialClasses"
+  ]
+}

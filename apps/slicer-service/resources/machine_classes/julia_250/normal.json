@@ -1,0 +1,52 @@
+{
+  "_comment": "FC-1 seed (docs/FDM-COSTING-RESEARCH.md Decision block, decided 2026-09-19). Julia 250 / Normal / 0.4mm nozzle values are the Fracktal profile's FORMULA-DERIVED intent, worked out by hand against base_fracktal_printer.def.json + julia_250.def.json — i.e. what headless CuraEngine SHOULD have been running all along if its value formulas were evaluated. NOT yet confirmed against a real Fracktory desktop-app settings dump (FC-1 acceptance criterion (a)) -- sourceVerifiedAt must stay null until a human does that diff and records it in PROGRESS.md.",
+  "machineClass": "julia_250",
+  "qualityTier": "normal",
+  "sourceVerifiedAt": null,
+  "nozzleDiameterMm": 0.4,
+  "lineWidthMm": 0.42,
+  "layerHeightMm": 0.2,
+  "initialLayerHeightMm": 0.3,
+  "wallCount": 2,
+  "topLayers": 4,
+  "bottomLayers": 4,
+  "speeds": {
+    "_comment": "wallOuter->speed_wall_0, wallInner->speed_wall_x & speed_wall, skin->speed_topbottom, firstLayerPrint->speed_layer_0, firstLayerTravel->speed_travel_layer_0. supportInterfaceMmS is NOT a stored field -- cura_command.py derives it as support * 0.7 per the Decision block's '+ interface x0.7' note, single source of truth.",
+    "wallOuterMmS": 34,
+    "wallInnerMmS": 45,
+    "skinMmS": 48,
+    "infillMmS": 60,
+    "travelMmS": 120,
+    "firstLayerPrintMmS": 24,
+    "firstLayerTravelMmS": 80,
+    "supportMmS": 48
+  },
+  "accelerationMmS2": 1000,
+  "jerkMmS": 20,
+  "minLayerTimeS": 6,
+  "minSpeedMmS": 7,
+  "infillPattern": "triangles",
+  "infillZigzagAboveDensityPercent": 80,
+  "supportType": "tree",
+  "supportAngleDeg": 50,
+  "supportDensityPercent": null,
+  "supportInterface": true,
+  "adhesionType": "brim",
+  "brimLineCount": 6,
+  "retractionMm": 1.2,
+  "retractionSpeedMmS": 60,
+  "calibration": {
+    "a": 1.0,
+    "b": 0.0
+  },
+  "materialClasses": {
+    "default": {
+      "speedMultiplier": 1.0,
+      "maxFlowMm3S": 12,
+      "printTempC": 190,
+      "bedTempC": 60,
+      "densityGCm3": 1.24
+    }
+  },
+  "placeholderFields": []
+}
