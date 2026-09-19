@@ -912,6 +912,7 @@ async def calculate_price_endpoint(
             **request.config.model_dump(),
             **({"fileName": uploaded_file.originalName} if not file_id.startswith("http") and uploaded_file.originalName else {}),
         }),
+        "engineSnapshotJson": Json(price_data),
         "dfmVerdict": dfm_verdict,
         "dfmScore": dfm_score,
         "expiresAt": datetime.utcnow() + timedelta(days=30),

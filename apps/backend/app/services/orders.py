@@ -153,7 +153,14 @@ async def create_order_from_quote_lines(
                     )
 
         quantity = quote.quantity or 1
-        line_total = quote.calculatedPrice * quantity
+        
+        # Derive the exact value from the pricing-engine output that produced the quote,
+        # to prevent rounding drift from multiplying an already-rounded unit price.
+        if quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson, dict) and "total_price" in quote.engineSnapshotJson:
+            line_total = float(quote.engineSnapshotJson["total_price"])
+        else:
+            line_total = quote.calculatedPrice * quantity
+            
         subtotal += line_total
         validated.append((quote, quantity, line_total))
 

@@ -60,7 +60,7 @@ class TestCreateOrderFromQuoteLinesRaceFix(unittest.IsolatedAsyncioTestCase):
         project_id = str(uuid.uuid4())
 
         quote = MagicMock(
-            id=quote_id, expiresAt=None, dfmScore=None, quantity=1,
+            id=quote_id, expiresAt=None, dfmScore=90, quantity=1,
             calculatedPrice=100.0, calculatedPricePaise=10000,
             geometryHash=None, configJson={}, color=None,
             material=None, process=None,
@@ -118,6 +118,58 @@ class TestCreateOrderFromQuoteLinesRaceFix(unittest.IsolatedAsyncioTestCase):
         # (single quote, price 100.0 x qty 1) -- not touched by whatever
         # the "existing" stale value said.
         self.assertEqual(first_call.kwargs["data"]["subtotal"]["increment"], 100.0)
+
+    async def test_order_creation_prevents_rounding_drift(self):
+        """
+        Verify that orders.py does NOT recompute line totals from a rounded unit price,
+        which causes drift. It must use the exact total price passed in engineSnapshotJson.
+        Counterexample: unit = 1387.0848, qty = 508.
+        Rounded unit * qty = 1387.08 * 508 = 704636.64
+        Exact total = 704639.08
+        """
+        from app.services.orders import create_order_from_quote_lines
+        import uuid
+
+        quote_id = str(uuid.uuid4())
+        quote = MagicMock(
+            id=quote_id, expiresAt=None, dfmScore=90, quantity=508,
+            # This is the rounded unit price (1387.08)
+            calculatedPrice=1387.08,
+            engineSnapshotJson={
+                "unit_price": 1387.08,
+                "total_price": 704639.08
+            },
+            geometryHash=None, configJson={}, color=None,
+            material=None, process=None,
+        )
+
+        with patch("app.services.orders.db") as mock_db:
+            mock_db.quotelineitem.find_unique = AsyncMock(return_value=quote)
+            mock_db.orderitem.find_first = AsyncMock(return_value=None)
+            mock_db.order.find_first = AsyncMock(return_value=None)
+            
+            # Since order doesn't exist, it creates a new one
+            new_order = MagicMock(id="new-order-id", subtotal=0.0)
+            mock_db.order.create = AsyncMock(return_value=new_order)
+            
+            # The function updates the newly created order
+            mock_db.order.update = AsyncMock()
+            mock_db.orderitem.create = AsyncMock()
+            mock_db.quotelineitem.update = AsyncMock()
+
+            # Mock get_config for default settings
+            from app.services.config import get_config
+            fake_config = {"settings": {}, "dfmRules": {}, "processParams": {}, "charges": []}
+            with patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
+                await create_order_from_quote_lines([quote_id])
+
+            # Check that order.update was called with the exact total for the item
+            mock_db.order.update.assert_called_once()
+            call_kwargs = mock_db.order.update.call_args.kwargs["data"]
+            created_item = call_kwargs["items"]["create"][0]
+            self.assertEqual(created_item["totalPrice"], 704639.08)
+            self.assertEqual(created_item["totalPricePaise"], 70463908)
+
 
 
 if __name__ == "__main__":
