@@ -128,8 +128,11 @@ are pricing economics only, unrelated to slicing config.
   engine silently uses stock `fdmprinter` defaults: outer wall 30 mm/s,
   skin 30 mm/s, 8 top + 6 bottom layers, normal (not tree) supports. Likely
   root cause of the 2026-08-04 1.3–3× print-time gap vs the Fracktory app.
-  Fix = `TEAM-TASKS.md` FC-1 (a formula evaluator). Until then, don't treat
-  a slice as "the Julia profile's number".
+  Fix = `TEAM-TASKS.md` FC-1 — **decided 2026-09-19: not a formula
+  evaluator** but an explicit machine-class settings record (~15 fields,
+  seed in `resources/machine_classes/`) passed as `-s` overrides on stock
+  defaults and shared with the Tier 1 estimator. Until it lands, don't
+  treat a slice as "the Julia profile's number".
 - CuraEngine 5.x needs only `libArcus.so`, `libpolyclipping.so.22`,
   `libssl.so.3`, `libcrypto.so.3` (9.4 MB) from the AppImage; the Dockerfile
   copies ~1.3 GB. `TEAM-TASKS.md` FC-2.

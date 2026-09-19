@@ -10,7 +10,11 @@
 > 3.1 % material error without supports. Eight amendments to §3 (offsets,
 > wall band, infill multipliers, min-layer-time rule, no sampling, stitching,
 > support recursion, warnings) are listed in that doc's §7.2 and override
-> this text where they conflict. Work items: `TEAM-TASKS.md` FC-1…FC-8.
+> this text where they conflict. **Decided 2026-09-19: build it.** The
+> `machine`/`parameters` blocks of the §2 contract are now the single
+> source of settings for *both* tiers — Tier 2 receives them as CuraEngine
+> `-s` overrides on stock defaults (no profile-formula evaluation). Work
+> items: `TEAM-TASKS.md` FC-1…FC-8.
 
 ---
 
