@@ -687,6 +687,20 @@ class TestCheckSlicingFeasibility(unittest.TestCase):
         geometry = {"triangleCount": 1_000, "isManifold": False}
         check_slicing_feasibility(geometry)  # must not raise
 
+    def test_non_watertight_mesh_exactly_at_threshold_passes(self):
+        """The check is a strict '>' -- a non-watertight mesh at exactly
+        the limit must still pass. Only NON_WATERTIGHT_TRIANGLE_LIMIT + 1
+        was previously covered, leaving the boundary itself unverified."""
+        geometry = {"triangleCount": NON_WATERTIGHT_TRIANGLE_LIMIT, "isManifold": False}
+        check_slicing_feasibility(geometry)  # must not raise
+
+    def test_watertight_mesh_exactly_at_hard_ceiling_passes(self):
+        """Same boundary check for the hard ceiling -- exactly at the
+        limit must pass; only MAX_TRIANGLE_COUNT + 1 was previously
+        covered."""
+        geometry = {"triangleCount": MAX_TRIANGLE_COUNT, "isManifold": True}
+        check_slicing_feasibility(geometry)  # must not raise
+
     def test_non_watertight_mesh_over_threshold_is_rejected(self):
         """Regression coverage for the exact pathological shape measured in
         the research corpus: a large, non-watertight mesh must be rejected
