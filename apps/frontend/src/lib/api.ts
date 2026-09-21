@@ -41,7 +41,15 @@ const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
 // DFM analysis (analyzeDFM below) goes through apps/backend's /dfm route
 // rather than a direct client — see analyzeDFM's docstring for why.
 
-const apiClient = axios.create({ baseURL: BACKEND_BASE_URL });
+// 25s client-side timeout for backend requests (e.g. /pricing/calculate).
+// Well under the backend's ~300s ceiling, failing fast on network outages
+// or hung slicer workers while allowing ample time for geometry/slice computation.
+export const DEFAULT_API_TIMEOUT_MS = 25000;
+
+export const apiClient = axios.create({
+  baseURL: BACKEND_BASE_URL,
+  timeout: DEFAULT_API_TIMEOUT_MS,
+});
 const slicerClient = axios.create({ baseURL: SLICER_BASE_URL });
 const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
@@ -64,6 +72,16 @@ apiClient.interceptors.request.use((config) => {
 // app. Every catch block that reads err.response?.data?.detail should go
 // through this instead of using the raw value directly.
 export function extractErrorMessage(err: any, fallback = 'Something went wrong.'): string {
+  const msgStr = typeof err?.message === 'string' ? err.message.toLowerCase() : '';
+  if (
+    err?.code === 'ECONNABORTED' ||
+    err?.code === 'ETIMEDOUT' ||
+    err?.name === 'TimeoutError' ||
+    msgStr.includes('timeout') ||
+    msgStr.includes('timed out')
+  ) {
+    return 'Request timed out, please retry';
+  }
   const detail = err?.response?.data?.detail;
   if (typeof detail === 'string' && detail.trim()) return detail;
   if (Array.isArray(detail)) {
@@ -175,6 +193,7 @@ export const uploadFiles = async (
 
   const response = await apiClient.put<UploadResponse>('/files/upload', formData, {
     onUploadProgress,
+    timeout: 0,
   });
 
   return response.data;

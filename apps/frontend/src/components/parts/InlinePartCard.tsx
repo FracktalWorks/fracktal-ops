@@ -31,6 +31,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
+import axios from 'axios';
 import { uploadFiles, calculatePrice, extractErrorMessage, rotateAndSaveFile } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
@@ -1023,7 +1024,18 @@ export function InlinePartCard({
       hasCalculatedOnceRef.current = true;
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId, pricing.dfmVerdict, pricing.dfmScore);
     } catch (err: unknown) {
-      const msg = extractErrorMessage(err, 'Calculation failed. Are the backend (8001) and slicer service (8002) running?');
+      const isTimeout =
+        (err as any)?.code === 'ECONNABORTED' ||
+        (err as any)?.code === 'ETIMEDOUT' ||
+        (err as any)?.name === 'TimeoutError' ||
+        axios.isCancel(err) ||
+        (typeof (err as any)?.message === 'string' &&
+          ((err as any).message.toLowerCase().includes('timeout') ||
+           (err as any).message.toLowerCase().includes('timed out')));
+
+      const msg = isTimeout
+        ? 'Request timed out, please retry'
+        : extractErrorMessage(err, 'Calculation failed. Are the backend (8001) and slicer service (8002) running?');
       setCalcError(msg);
     } finally {
       setIsCalculating(false);
