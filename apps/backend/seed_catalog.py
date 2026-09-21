@@ -58,10 +58,10 @@ PLACEHOLDER_COST_PER_HOUR = 100.0  # matches seed_config.py's default_printer_co
 # Real data, Fracktory-5.9 (resources/definitions/, resources/variants/fracktalworks/),
 # verified live via `gh api repos/FracktalWorks/Fracktory-5/contents/...` on 2026-08-07.
 MACHINES = [
-    # name, model, buildVolume(x,y,z), nozzleSizeMm, slicerPrinterId, qualityDirName, heatedChamber, maxNozzleTempC
-    ("Julia 250", "julia_250", (250.0, 250.0, 300.0), 0.4, "julia_250", "base_fracktal_printer", False, None),
-    ("Volterra 300 ALF", "volterra_300_alf", (300.0, 300.0, 400.0), 0.4, "volterra_300_alf", "base_fracktal_printer", True, 450.0),
-    ("Twin Dragon 600", "twin_dragon_600", (700.0, 600.0, 400.0), 0.4, "twin_dragon_600", "base_fracktal_printer", False, None),
+    # name, model, buildVolume(x,y,z), nozzleSizeMm, slicerPrinterId, qualityDirName, heatedChamber, maxNozzleTempC, costPerHour
+    ("Julia 250", "julia_250", (250.0, 250.0, 300.0), 0.4, "julia_250", "base_fracktal_printer", False, None, 100.0),
+    ("Volterra 300 ALF", "volterra_300_alf", (300.0, 300.0, 400.0), 0.4, "volterra_300_alf", "base_fracktal_printer", True, 450.0, 180.0),
+    ("Twin Dragon 600", "twin_dragon_600", (700.0, 600.0, 400.0), 0.4, "twin_dragon_600", "base_fracktal_printer", False, None, 250.0),
 ]
 
 # Real physics + cost, parsed from apps/slicer-service's current vendored
@@ -159,13 +159,13 @@ async def main() -> None:
         fdm_process = await db.process.create(data={"name": "FDM", "family": "fdm", "isActive": True})
         inserted += 1
 
-    for name, model, (bx, by, bz), nozzle, slicer_id, quality_dir, heated, max_temp in MACHINES:
+    for name, model, (bx, by, bz), nozzle, slicer_id, quality_dir, heated, max_temp, cost_per_hour in MACHINES:
         existing = await db.machine.find_first(where={"name": name})
         if existing is None:
             await db.machine.create(data={
                 "name": name, "model": model,
                 "buildVolumeX": bx, "buildVolumeY": by, "buildVolumeZ": bz,
-                "nozzleSizeMm": nozzle, "costPerHour": PLACEHOLDER_COST_PER_HOUR,
+                "nozzleSizeMm": nozzle, "costPerHour": cost_per_hour,
                 "isAvailable": True, "family": "fdm", "processId": fdm_process.id,
                 "slicerPrinterId": slicer_id, "qualityDirName": quality_dir,
                 "heatedChamber": heated, "maxNozzleTempC": max_temp,
