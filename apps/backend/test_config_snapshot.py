@@ -89,9 +89,44 @@ class TestUrlHandling(unittest.TestCase):
         self.assertEqual(cs.extract_host("postgres://u:p@localhost/x"), "localhost")
         self.assertEqual(cs.extract_host("postgresql://u:p@[::1]:5433/x"), "::1")
 
-    def test_password_containing_at_sign(self):
+    def test_percent_encoded_at_sign_in_password_is_fine(self):
         self.assertEqual(cs.extract_host("postgresql://u:p%40ss@10.0.0.5/x"), "10.0.0.5")
-        self.assertEqual(cs.extract_host("postgresql://u:p@ss@10.0.0.5/x"), "10.0.0.5")
+
+    def test_unescaped_at_sign_in_password_is_refused_not_guessed(self):
+        # urllib takes the text after the LAST '@' as host, libpq splits on the FIRST:
+        # the tool must not pick one interpretation, it must refuse.
+        for url in ("postgresql://u:p@ss@10.0.0.5/x", "postgresql://u:p@localhost@evil.example/x"):
+            with self.assertRaises(cs.Refusal) as cm:
+                cs.extract_host(url)
+            self.assertIn("Percent-encode", str(cm.exception))
+            with self.assertRaises(cs.Refusal):
+                cs.split_prisma_url(url)
+
+    def test_hostaddr_is_refused_however_it_is_spelled(self):
+        for url in (
+            "postgresql://u:p@totally-bogus-host.invalid:1/db?hostaddr=127.0.0.1&port=5433",
+            "postgresql://u:p@localhost/db?HOSTADDR=10.1.2.3",
+            "postgresql://u:p@localhost/db?%68ostaddr=10.1.2.3",       # percent-encoded key
+            "postgresql://u:p@localhost/db?schema=public&hostaddr=",
+        ):
+            with self.subTest(url=url), self.assertRaises(cs.Refusal) as cm:
+                cs.extract_host(url)
+            self.assertIn("hostaddr", str(cm.exception).lower())
+
+    def test_service_param_and_multiple_hosts_are_refused(self):
+        for url in ("postgresql://u:p@localhost/db?service=prod",
+                    "postgresql://u:p@a.example,b.example/db",
+                    "postgresql://u:p@localhost/db?host=a.example,b.example"):
+            with self.subTest(url=url), self.assertRaises(cs.Refusal):
+                cs.extract_host(url)
+
+    def test_libpq_endpoint_env_vars_are_refused(self):
+        cs.check_libpq_env({})
+        cs.check_libpq_env({"PGSSLMODE": "require", "PGUSER": "x"})  # not endpoint vars
+        for var in ("PGHOSTADDR", "PGHOST", "PGPORT", "PGSERVICE", "PGSERVICEFILE"):
+            with self.subTest(var=var), self.assertRaises(cs.Refusal) as cm:
+                cs.check_libpq_env({var: "10.0.0.1"})
+            self.assertIn(var, str(cm.exception))
 
     def test_cloud_sql_socket_url_uses_host_query_param(self):
         url = "postgresql://u:p@/app?host=/cloudsql/proj:asia-south1:inst"
@@ -134,6 +169,59 @@ class TestUrlHandling(unittest.TestCase):
         out = cs.redact(msg, url)
         self.assertNotIn("s3cr3tpw", out)
         self.assertNotIn("user:", out)
+
+
+class _Info:
+    def __init__(self, host, hostaddr=""):
+        self.host, self.hostaddr = host, hostaddr
+
+
+class TestVerifyConnectionHost(unittest.TestCase):
+    """The post-connect check: what we are LIVE connected to must match the confirmed host."""
+
+    def test_matching_host_and_address_pass(self):
+        cs.verify_connection_host(_Info("db.example.com", "34.1.2.3"), "DB.example.com")
+        cs.verify_connection_host(_Info("127.0.0.1", "127.0.0.1"), "127.0.0.1")
+        cs.verify_connection_host(_Info("localhost", "::1"), "localhost")
+        cs.verify_connection_host(_Info("/cloudsql/p:r:i", ""), "/cloudsql/p:r:i")
+        cs.verify_connection_host(_Info("::1", "::1"), "::1")
+
+    def test_different_host_is_refused(self):
+        with self.assertRaisesRegex(cs.Refusal, "aborted before touching"):
+            cs.verify_connection_host(_Info("other.example.com", "1.2.3.4"), "db.example.com")
+
+    def test_ip_literal_must_match_the_live_address(self):
+        with self.assertRaisesRegex(cs.Refusal, "connected to address"):
+            cs.verify_connection_host(_Info("10.0.0.5", "34.9.9.9"), "10.0.0.5")
+
+    def test_localhost_resolving_off_box_is_refused(self):
+        with self.assertRaisesRegex(cs.Refusal, "non-loopback"):
+            cs.verify_connection_host(_Info("localhost", "34.9.9.9"), "localhost")
+
+    def test_unknown_address_does_not_block_a_matching_hostname(self):
+        cs.verify_connection_host(_Info("db.example.com", ""), "db.example.com")
+
+
+class TestErrorRedaction(unittest.TestCase):
+    def test_describe_db_error_carries_identifiers_only(self):
+        class _Diag:
+            sqlstate = "23502"
+            table_name = "users"
+            column_name = "name"
+            constraint_name = None
+            message_primary = 'null value in column "name" of relation "users" violates not-null constraint'
+            message_detail = "Failing row contains (uuid, X, a@b.c, $2b$12$SECRETHASH)"
+
+        class NotNullViolation(Exception):
+            sqlstate = "23502"
+            diag = _Diag()
+
+        text = cs.describe_db_error(NotNullViolation("Failing row contains ($2b$12$SECRETHASH)"))
+        self.assertIn("23502", text)
+        self.assertIn("table users", text)
+        self.assertIn("column name", text)
+        for leak in ("SECRETHASH", "$2b$", "Failing row", "a@b.c", "violates"):
+            self.assertNotIn(leak, text)
 
 
 class TestDiffColumns(unittest.TestCase):
@@ -232,6 +320,34 @@ class TestWriteSnapshotFile(unittest.TestCase):
             self.assertEqual(json.loads(Path(path).read_text(encoding="utf-8"))["tool"], "config_snapshot")
 
     @unittest.skipIf(os.name == "nt", "POSIX permission bits are not meaningful on Windows")
+    def test_force_replaces_the_file_so_an_old_loose_mode_is_not_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.snapshot.json")
+            Path(path).write_text("old", encoding="utf-8")
+            os.chmod(path, 0o644)
+            cs.write_snapshot_file(path, _good_snapshot(), force=True)  # O_TRUNC alone would keep 0644
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_force_removes_the_old_file_before_writing(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.snapshot.json")
+            Path(path).write_text("old", encoding="utf-8")
+            with patch.object(cs.os, "unlink", wraps=os.unlink) as unlink:
+                cs.write_snapshot_file(path, _good_snapshot(), force=True)
+            unlink.assert_called_once_with(path)
+
+    def test_check_out_path_fails_early(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.snapshot.json")
+            cs.check_out_path(path)  # nothing there yet: fine
+            Path(path).write_text("x", encoding="utf-8")
+            with self.assertRaises(cs.Refusal):
+                cs.check_out_path(path)
+            cs.check_out_path(path, force=True)
+            with self.assertRaisesRegex(cs.Refusal, "does not exist"):
+                cs.check_out_path(os.path.join(d, "nope", "x.snapshot.json"))
+
+    @unittest.skipIf(os.name == "nt", "POSIX permission bits are not meaningful on Windows")
     def test_file_is_owner_only(self):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "x.snapshot.json")
@@ -259,12 +375,75 @@ class TestImportRefusalGates(unittest.TestCase):
         cs.write_snapshot_file(self.path, _good_snapshot())
         p = patch.object(cs, "_connect", side_effect=AssertionError("connected before the gate passed"))
         p.start(); self.addCleanup(p.stop)
+        # a developer machine may have PG* set; the tool (correctly) refuses those
+        env = {k: v for k, v in os.environ.items() if k not in cs._LIBPQ_ENDPOINT_ENV}
+        e = patch.dict(os.environ, env, clear=True)
+        e.start(); self.addCleanup(e.stop)
 
-    def test_missing_confirm_host_refuses_and_names_the_host(self):
+    def _snapshot_from(self, source_host):
+        snap = _good_snapshot(); snap["source_host"] = source_host
+        path = os.path.join(self._tmp.name, "from-" + source_host.replace("/", "_") + ".snapshot.json")
+        cs.write_snapshot_file(path, snap, force=True)
+        return path
+
+    def test_missing_confirm_host_refuses_and_does_not_hand_over_the_host(self):
         rc, _, err = _run("import", "--target-url", self.URL, "--in", self.path)
         self.assertEqual(rc, 2)
         self.assertIn("--confirm-host is required", err)
-        self.assertIn("target.example.com", err)
+        self.assertNotIn("target.example.com", err)  # the operator must read it off their own URL
+
+    def test_wrong_confirm_host_refuses_without_revealing_the_required_value(self):
+        rc, out, err = _run("import", "--target-url", self.URL, "--in", self.path, "--confirm-host", "other.example.com")
+        self.assertEqual(rc, 2)
+        self.assertIn("does not match", err)
+        self.assertNotIn("target.example.com", out + err)
+
+    def test_hostaddr_url_is_refused_before_any_connection(self):
+        url = "postgresql://u:pw@totally-bogus-host.invalid:1/db?hostaddr=127.0.0.1&port=5433"
+        rc, _, err = _run("import", "--target-url", url, "--in", self.path, "--confirm-host", "totally-bogus-host.invalid")
+        self.assertEqual(rc, 2)
+        self.assertIn("hostaddr", err)
+
+    def test_pghostaddr_env_is_refused_before_any_connection(self):
+        with patch.dict(os.environ, {"PGHOSTADDR": "127.0.0.1"}):
+            rc, _, err = _run("import", "--target-url", self.URL, "--in", self.path, "--confirm-host", "target.example.com")
+        self.assertEqual(rc, 2)
+        self.assertIn("PGHOSTADDR", err)
+
+    def test_export_also_refuses_hostaddr_and_env(self):
+        out = os.path.join(self._tmp.name, "o.snapshot.json")
+        rc, _, err = _run("export", "--source-url", "postgresql://u:p@h.example/db?hostaddr=1.2.3.4", "--out", out)
+        self.assertEqual(rc, 2)
+        with patch.dict(os.environ, {"PGHOST": "elsewhere"}):
+            rc, _, err = _run("export", "--source-url", self.URL, "--out", out)
+        self.assertEqual(rc, 2)
+        self.assertIn("PGHOST", err)
+
+    def test_target_host_equal_to_snapshot_source_host_is_refused(self):
+        path = self._snapshot_from("target.example.com")
+        rc, _, err = _run("import", "--target-url", self.URL, "--in", path, "--confirm-host", "target.example.com")
+        self.assertEqual(rc, 2)
+        self.assertIn("same as the snapshot's source host", err)
+
+    def test_allow_same_host_is_loopback_only(self):
+        path = self._snapshot_from("target.example.com")
+        rc, _, err = _run("import", "--target-url", self.URL, "--in", path, "--confirm-host", "target.example.com",
+                          "--allow-same-host")
+        self.assertEqual(rc, 2)  # a real host stays refused even with the flag
+        local = self._snapshot_from("127.0.0.1")
+        rc, _, err = _run("import", "--target-url", "postgresql://u:pw@127.0.0.1:5433/db", "--in", local,
+                          "--confirm-host", "127.0.0.1", "--allow-same-host")
+        self.assertEqual(rc, 1)  # passed the gate; the (exploding) connect is what stopped it
+        self.assertIn("connected before the gate passed", err)
+
+    def test_export_with_existing_out_fails_before_connecting(self):
+        out = os.path.join(self._tmp.name, "exists.snapshot.json")
+        Path(out).write_text("x", encoding="utf-8")
+        with patch.object(cs, "open_export_connection", side_effect=AssertionError("connected")) as oec:
+            rc, _, err = _run("export", "--source-url", self.URL, "--out", out)
+        self.assertEqual(rc, 2)
+        self.assertIn("already exists", err)
+        oec.assert_not_called()
 
     def test_wrong_confirm_host_refuses(self):
         rc, _, err = _run("import", "--target-url", self.URL, "--in", self.path, "--confirm-host", "other.example.com")
@@ -331,6 +510,75 @@ class TestSqlBuilders(unittest.TestCase):
         for pattern in (r"DELETE\s+FROM", r"\bTRUNCATE\b", r"\bDROP\s+(TABLE|SCHEMA|DATABASE|COLUMN)",
                         r"\bUPDATE\s+[\"{]", r"\bALTER\s+TABLE"):
             self.assertIsNone(re.search(pattern, code, re.I), f"module contains {pattern}")
+
+
+def _find_bash():
+    import shutil
+    exe = shutil.which("bash")
+    if exe and os.name == "nt" and "system32" in exe.lower():
+        return None  # the WSL launcher, not Git Bash: it cannot run repo-relative scripts here
+    return exe
+
+
+_BASH = _find_bash()
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@unittest.skipUnless(_BASH and (_REPO_ROOT / "scripts" / "dev-db.sh").exists(), "bash / scripts/dev-db.sh not available")
+class TestDevDbUrlAllowList(unittest.TestCase):
+    """scripts/dev-db.sh `check-url` runs only its require_local_url guard."""
+
+    def _check(self, url):
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if k != "LOCAL_DATABASE_URL"}
+        env["LOCAL_DATABASE_URL"] = url
+        r = subprocess.run([_BASH, "scripts/dev-db.sh", "check-url"], cwd=_REPO_ROOT, env=env,
+                           capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_allowed_shapes(self):
+        for url in (
+            "postgresql://fracktal:fracktal_dev@localhost:5433/fracktal_dev",
+            "postgres://u:p@127.0.0.1/db",
+            "postgresql://u:p@[::1]:5433/db",
+            "postgresql://u:p%40x@localhost:5433/db?schema=public&sslmode=disable",
+            "postgresql://localhost/db",
+            "postgresql://localhost:5433",
+        ):
+            with self.subTest(url=url):
+                rc, out = self._check(url)
+                self.assertEqual(rc, 0, out)
+
+    def test_percent_encoded_host_key_is_refused(self):
+        rc, out = self._check("postgresql://u:p@localhost:5433/db?%68ost=evil.example")
+        self.assertEqual(rc, 1)
+        self.assertIn("not allowed", out)
+
+    def test_everything_off_the_allow_list_is_refused(self):
+        for url in (
+            "postgresql://u:p@db.abc.supabase.co:5432/postgres",
+            "postgresql://u:p@localhost/db?host=/cloudsql/p:r:i",
+            "postgresql://u:p@localhost/db?schema=x&hostaddr=10.1.1.1",
+            "postgresql://u:p@localhost/db?%68ostaddr=10.1.1.1",
+            "postgresql://u:p@localhost/db?sslmode=disable&%73ervice=x",
+            "postgresql://u:p@localhost/db?schema=public&&sslmode=disable",
+            "postgresql://u:p@localhost/db?pgbouncer=true",
+            "postgresql://u:p@/db",
+            "postgresql:///db",
+            "postgresql://localhost@evil.example/db",
+            "postgresql://u:p@localhost:5433@evil.example/db",
+            "postgresql://u:p@localhost.evil.example/db",
+            "postgresql://u:p@localhostx/db",
+            "postgresql://u:p@10.0.0.5/db",
+            "postgresql://u:p@localhost:5433/db#frag",
+            "mysql://u:p@localhost/db",
+            "postgresql://u:p@LOCALHOST/db",
+            "postgresql://u:p@localhost/db?schema=public sslmode=x",
+        ):
+            with self.subTest(url=url):
+                rc, out = self._check(url)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("refusing", out)
 
 
 if __name__ == "__main__":

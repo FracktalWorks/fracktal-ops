@@ -55,6 +55,7 @@ TOOL_VERSION = "1.0.0"
 FORMAT_VERSION = 1
 
 STAFF_ROLES = ("internal", "admin")
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class SnapshotError(Exception):
@@ -142,10 +143,47 @@ _PRISMA_ONLY_PARAMS = {
 }
 
 
+# Query keys that would make libpq connect somewhere other than the host name
+# the operator confirms: `hostaddr` bypasses DNS/host entirely; `service` pulls
+# host/hostaddr from a pg_service.conf the operator cannot see in the URL.
+_FORBIDDEN_URL_KEYS = {"hostaddr", "service", "servicefile"}
+
+# libpq environment variables that silently redirect a connection (PGHOSTADDR
+# overrides where the socket goes even when the URL names a host; the others
+# fill in whatever the URL omits).
+_LIBPQ_ENDPOINT_ENV = ("PGHOST", "PGHOSTADDR", "PGPORT", "PGSERVICE", "PGSERVICEFILE")
+
+
+def check_libpq_env(environ: Any = None) -> None:
+    """Refuse to run while a libpq endpoint variable is set: what the operator
+    reads in the URL must be what is connected to."""
+    env = os.environ if environ is None else environ
+    bad = [k for k in _LIBPQ_ENDPOINT_ENV if env.get(k)]
+    if bad:
+        raise Refusal(
+            "these libpq environment variables can redirect the connection away from the host in the URL: "
+            + ", ".join(bad)
+            + ". Unset them for this command."
+        )
+
+
 def _parse(url: str):
     p = urlparse(url)
     if p.scheme not in ("postgres", "postgresql"):
         raise SnapshotError("database URL must start with postgresql:// or postgres://")
+    if p.netloc.count("@") > 1:
+        # urllib takes the text after the LAST '@' as the host, libpq splits on
+        # the FIRST: the two would disagree about where we connect.
+        raise Refusal(
+            "the URL's user:password part contains an unescaped '@'. Percent-encode it in the password "
+            "(@ -> %40, also : -> %3A, / -> %2F, ? -> %3F, # -> %23) and retry."
+        )
+    for k, _v in parse_qsl(p.query, keep_blank_values=True):
+        if k.strip().lower() in _FORBIDDEN_URL_KEYS:
+            raise Refusal(
+                f"the URL carries a '{k}' parameter, which makes libpq connect to a different address than "
+                "the host name you confirm. Remove it."
+            )
     return p
 
 
@@ -153,12 +191,53 @@ def extract_host(url: str) -> str:
     """The host a URL actually connects to. libpq lets a `host` query
     parameter override the authority part, which is how Cloud SQL socket URLs
     work (`postgresql://u:p@localhost/db?host=/cloudsql/proj:region:inst`), so
-    that wins. Empty string if it cannot be determined."""
+    that wins. Empty string if it cannot be determined. Refuses URLs that can
+    connect elsewhere (hostaddr/service, multiple hosts, ambiguous '@')."""
     p = _parse(url)
+    host = p.hostname or ""
     for k, v in parse_qsl(p.query, keep_blank_values=True):
         if k == "host" and v:
-            return v
-    return p.hostname or ""
+            host = v
+            break
+    if "," in host:
+        raise Refusal("multiple hosts in the URL (libpq would fail over between them); use exactly one host.")
+    return host
+
+
+def verify_connection_host(info: Any, expected_host: str) -> None:
+    """After connecting, check the LIVE connection is to the host that was
+    confirmed. `info` is a psycopg ConnectionInfo (or anything with .host and
+    .hostaddr). Raises Refusal on any inconsistency."""
+    import ipaddress
+
+    exp = expected_host.strip().lower().rstrip("/")
+    got = (getattr(info, "host", "") or "").strip().lower().rstrip("/")
+    if got != exp:
+        raise Refusal(
+            f"connected to host {got!r} but the confirmed host is {exp!r}; aborted before touching the database."
+        )
+    try:
+        addr = getattr(info, "hostaddr", "") or ""
+    except Exception:  # libpq < 12 cannot report it
+        addr = ""
+    if not addr:
+        return
+    try:
+        live = ipaddress.ip_address(addr.split("%")[0])
+    except ValueError:
+        return
+    try:
+        expected_ip = ipaddress.ip_address(exp.strip("[]"))
+    except ValueError:
+        expected_ip = None
+    if expected_ip is not None and live != expected_ip:
+        raise Refusal(
+            f"connected to address {addr} but the confirmed host is {exp!r}; aborted before touching the database."
+        )
+    if expected_ip is None and exp == "localhost" and not live.is_loopback:
+        raise Refusal(
+            f"'localhost' resolved to non-loopback address {addr}; aborted before touching the database."
+        )
 
 
 def split_prisma_url(url: str) -> tuple[str, str]:
@@ -173,6 +252,20 @@ def split_prisma_url(url: str) -> tuple[str, str]:
         elif k not in _PRISMA_ONLY_PARAMS:
             keep.append((k, v))
     return urlunparse(p._replace(query=urlencode(keep, quote_via=quote))), schema
+
+
+def describe_db_error(e: BaseException) -> str:
+    """A database error reduced to identifiers only: SQLSTATE, error class,
+    table, column, constraint. NEVER the primary message, DETAIL or row
+    contents -- Postgres puts the failing row (e.g. a password hash) and
+    offending values there."""
+    diag = getattr(e, "diag", None)
+    parts = [f"{type(e).__name__} (sqlstate {getattr(e, 'sqlstate', None) or getattr(diag, 'sqlstate', None) or '?'})"]
+    for label, attr in (("table", "table_name"), ("column", "column_name"), ("constraint", "constraint_name")):
+        v = getattr(diag, attr, None) if diag is not None else None
+        if v:
+            parts.append(f"{label} {v}")
+    return ", ".join(parts)
 
 
 def redact(text: str, *urls: str | None) -> str:
@@ -399,24 +492,34 @@ def read_applied_migrations(cur, schema: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _connect(url: str):
+def _connect(url: str, expected_host: str | None = None):
+    """Open a connection. When `expected_host` is given, the live connection is
+    verified against it BEFORE anything is executed (no transaction has begun
+    yet, so an abort here touches nothing)."""
     _sql()
     import psycopg
 
+    check_libpq_env()
     conninfo, schema = split_prisma_url(url)
     conn = psycopg.connect(conninfo, autocommit=False, connect_timeout=15)
+    try:
+        if expected_host is not None:
+            verify_connection_host(conn.info, expected_host)
+    except BaseException:
+        conn.close()
+        raise
     # Never auto-prepare: poolers in transaction mode (Supabase pgbouncer) break it.
     conn.prepare_threshold = None
     return conn, schema
 
 
-def open_export_connection(url: str):
+def open_export_connection(url: str, expected_host: str | None = None):
     """Connection whose every transaction is `BEGIN ISOLATION LEVEL REPEATABLE
     READ READ ONLY`: Postgres rejects any write, and every table is read from
     one consistent snapshot. Returns (connection, schema)."""
     import psycopg
 
-    conn, schema = _connect(url)
+    conn, schema = _connect(url, expected_host)
     conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
     conn.read_only = True
     return conn, schema
@@ -479,11 +582,27 @@ def export_snapshot(
     }
 
 
+def check_out_path(path: str, *, force: bool = False) -> None:
+    """Fail before connecting to anything if the output cannot be written."""
+    if os.path.lexists(path) and not force:
+        raise Refusal(f"{path} already exists (pass --force to overwrite)")
+    parent = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(parent):
+        raise Refusal(f"output directory {parent} does not exist")
+
+
 def write_snapshot_file(path: str, snapshot: dict, *, force: bool = False) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if force else os.O_EXCL)
+    if force:
+        # O_TRUNC would keep the OLD file's mode/ACL; remove it so the new file
+        # is created fresh with 0600.
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
     try:
         # 0600: a snapshot with --include-staff carries password hashes.
-        fd = os.open(path, flags, 0o600)
+        # (POSIX only -- os.open's mode is a no-op on Windows; see the runbook.)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         raise Refusal(f"{path} already exists (pass --force to overwrite)") from None
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
@@ -590,12 +709,10 @@ def import_snapshot(
                 if t["rows"]:
                     try:
                         cur.execute(build_import_query(schema, name, t["columns"], merge), (Jsonb(t["rows"]),))
-                    except psycopg.errors.IntegrityError as e:
-                        detail = getattr(e.diag, "message_detail", None) or str(e)
+                    except psycopg.Error as e:
                         raise SnapshotError(
-                            f'table "{name}": {e.diag.message_primary or "integrity error"}'
-                            + (f" -- {detail}" if detail else "")
-                            + "\n(nothing was written: the whole import was rolled back)"
+                            f'table "{name}": {describe_db_error(e)}'
+                            "\n(nothing was written: the whole import was rolled back)"
                         ) from None
                     inserted = cur.rowcount
                 cur.execute(sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(schema, name)))
@@ -630,8 +747,10 @@ def cmd_export(args: argparse.Namespace) -> int:
     url = args.source_url or os.environ.get("SNAPSHOT_SOURCE_URL")
     if not url:
         raise SnapshotError("--source-url (or SNAPSHOT_SOURCE_URL) is required")
+    check_libpq_env()
     host = extract_host(url)
-    conn, schema = open_export_connection(url)
+    check_out_path(args.out, force=args.force)  # fail before connecting to the source
+    conn, schema = open_export_connection(url, expected_host=host)
     try:
         snap = export_snapshot(conn, schema, source_host=host, include_staff=args.include_staff)
     finally:
@@ -643,6 +762,12 @@ def cmd_export(args: argparse.Namespace) -> int:
     print(f"  migrations recorded: {len(snap['migrations'])}")
     if args.include_staff:
         print("NOTE: this file contains staff password hashes. Keep it private and delete it after the import.")
+        if os.name == "nt":
+            print(
+                "WARNING (Windows): file permissions are NOT restricted to you by this tool. Keep the file in a "
+                "directory only you can read, and delete it after the import.",
+                file=sys.stderr,
+            )
     return 0
 
 
@@ -650,27 +775,39 @@ def cmd_import(args: argparse.Namespace) -> int:
     url = args.target_url or os.environ.get("SNAPSHOT_TARGET_URL")
     if not url:
         raise SnapshotError("--target-url (or SNAPSHOT_TARGET_URL) is required")
+    check_libpq_env()
     host = extract_host(url)
     if not host:
         raise Refusal("cannot determine the target host from the URL; refusing")
+    # Deliberately NOT echoing the host in these messages: the operator has to
+    # read it off their own target URL and type it, not copy it from us.
     if not args.confirm_host:
         raise Refusal(
-            f"--confirm-host is required. The target host is {host!r}; re-run with --confirm-host {host} "
-            "to confirm you really mean to write there."
+            "--confirm-host is required: type the host of the database you intend to write to, exactly as it "
+            "appears in the target URL."
         )
     if args.confirm_host.strip().lower() != host.lower():
         raise Refusal(
-            f"--confirm-host {args.confirm_host!r} does not match the target's actual host {host!r}. Nothing was done."
+            f"--confirm-host {args.confirm_host!r} does not match the host in the target URL. Nothing was done."
         )
     with open(args.infile, encoding="utf-8") as f:
         snapshot = json.load(f)
     validate_snapshot(snapshot)
+    source_host = str(snapshot.get("source_host") or "")
+    if source_host and source_host.lower() == host.lower():
+        if not (args.allow_same_host and host.lower() in _LOOPBACK_HOSTS):
+            raise Refusal(
+                "the target host is the same as the snapshot's source host: this looks like importing a "
+                "database into itself. (--allow-same-host exists only for loopback databases, e.g. two local "
+                "dev/test containers.)"
+            )
     print(
         f"snapshot from {snapshot.get('source_host')!r} taken {snapshot.get('exported_at')} "
         f"(tool {snapshot.get('tool_version')}, staff included: {snapshot.get('includes_staff')})"
     )
     print(f"target host: {host!r}{' [DRY RUN]' if args.dry_run else ''}{' [MERGE]' if args.merge else ''}")
-    conn, schema = _connect(url)
+    # Verifies the LIVE connection is to `host` before any statement runs.
+    conn, schema = _connect(url, expected_host=host)
     try:
         report = import_snapshot(conn, schema, snapshot, merge=args.merge, dry_run=args.dry_run)
     finally:
@@ -700,6 +837,8 @@ def build_parser() -> argparse.ArgumentParser:
     i.add_argument("--confirm-host", help="must equal the target URL's host (guards against wrong-database mistakes)")
     i.add_argument("--dry-run", action="store_true", help="do everything, report, then roll back")
     i.add_argument("--merge", action="store_true", help="allow non-empty target tables; skip rows whose id already exists")
+    i.add_argument("--allow-same-host", action="store_true",
+                   help="permit target host == snapshot source host, LOOPBACK hosts only (local/test databases)")
     i.set_defaults(func=cmd_import)
     return p
 
@@ -713,7 +852,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SnapshotError as e:
         print(f"{'refused' if isinstance(e, Refusal) else 'error'}: {redact(str(e), *urls)}", file=sys.stderr)
         return e.exit_code
-    except Exception as e:  # driver/connection errors: never echo credentials
+    except Exception as e:  # driver/connection errors: never echo credentials or row data
+        import importlib.util
+
+        if importlib.util.find_spec("psycopg") is not None:
+            import psycopg
+
+            if isinstance(e, psycopg.Error) and not isinstance(e, psycopg.OperationalError):
+                # e.g. a data/integrity error while reading: identifiers only.
+                print(f"error: {describe_db_error(e)}", file=sys.stderr)
+                return 1
         print(f"error: {type(e).__name__}: {redact(str(e), *urls)}", file=sys.stderr)
         return 1
 

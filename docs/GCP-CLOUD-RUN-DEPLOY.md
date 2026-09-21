@@ -465,10 +465,10 @@ history. The tool never reads a `.env` file and never prints a URL or password.
    ```
    The header records the source *host* only, per-table row counts, and the
    migration names applied on the source. The file holds staff password hashes
-   (`*.snapshot.json` is git-ignored) — keep it private and delete it after
+   (`*.snapshot.json` is git-ignored — keep that name; see the file-handling note below) — keep it private and delete it after
    the import.
 4. **Dry-run the import.** `--confirm-host` must equal the host in the target
-   URL, exactly as the tool prints it; a mismatch (or omitting it) refuses
+   URL, typed by you (the tool never prints the expected value back); a mismatch (or omitting it) refuses
    before any connection is made. `--dry-run` does everything, prints what it
    would insert per table, then rolls back:
    ```
@@ -501,3 +501,27 @@ the URL. Through the proxy that is a loopback address, which says nothing about
 `--confirm-host`, so a stale `localhost` URL can never satisfy the check. A
 `?host=/cloudsql/PROJECT:REGION:INSTANCE` URL uses the instance connection
 name as the host, which is a strong confirmation on its own.
+
+**Connection-string rules (enforced by the tool).**
+- *Percent-encode the password.* If it contains `@`, `:`, `/`, `?` or `#`, write
+  `%40`, `%3A`, `%2F`, `%3F`, `%23`. An unescaped second `@` is refused, because
+  URL parsers and libpq disagree about where the host starts.
+- *No `hostaddr=` or `service=` in the URL, and no `PGHOST`, `PGHOSTADDR`,
+  `PGPORT`, `PGSERVICE` or `PGSERVICEFILE` in the environment* (unset them for
+  the command). They make libpq connect to a different address than the host you
+  read in the URL and confirm; the tool refuses rather than guess. Only one host.
+- After connecting, and before any statement runs, the tool checks the live
+  connection is to the host you confirmed and aborts if not.
+- Importing into the host the snapshot came from is refused. `--allow-same-host`
+  lifts this for loopback databases only (two local dev/test databases).
+- Database errors during import print only the SQLSTATE, table, column and
+  constraint name; never the failing row or DETAIL text (which can hold password
+  hashes).
+
+**Snapshot file handling (password hashes).** On Linux/macOS the file is created
+mode 0600 (`--force` deletes the old file first, so an old loose mode is not
+kept). **On Windows the mode is a no-op**: the file inherits the folder's ACL.
+Write it into a directory only you can read (e.g. under your user profile, not a
+shared drive, repo checkout or Downloads), keep the `*.snapshot.json` name so
+`.gitignore` covers it, and delete it after the import. `export` fails before it
+connects to the source if `--out` already exists (unless `--force`).

@@ -46,22 +46,34 @@ url_host() {
   fi
 }
 
+# ALLOW-LIST of URL shapes (not a blocklist of bad ones): the URL must be
+#   postgres[ql]://[user[:pass]@](localhost|127.0.0.1|[::1])[:port][/db][?query]
+# with lowercase scheme/host, at most one '@' before the host, and a query made
+# ONLY of `schema=` / `sslmode=` (literal keys -- a percent-encoded `%68ost=`
+# or any host/hostaddr/service/... key is not on the list, so it is refused).
 require_local_url() {
-  # libpq/Prisma let a `host=`/`hostaddr=` query parameter override the authority
-  # host (e.g. postgresql://u:p@localhost/db?host=/cloudsql/...): never allow it.
-  case "$LOCAL_URL" in
-    *[\?\&]host=*|*[\?\&]hostaddr=*) die "refusing: the URL carries a host=/hostaddr= query parameter that overrides the host. dev-db only ever touches a local database." ;;
-  esac
-  local host; host="$(url_host "$LOCAL_URL")"
-  case "$host" in
-    localhost|127.0.0.1|::1) ;;
-    *) die "refusing: database host is '${host:-<empty>}', not localhost/127.0.0.1/::1. dev-db only ever touches a local database." ;;
-  esac
+  local url="$LOCAL_URL" query pair key
+  local re='^postgres(ql)?://([^/?#@[:space:]]+@)?(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/[^/?#[:space:]]*)?(\?([^#[:space:]]*))?$'
+  if ! [[ "$url" =~ $re ]]; then
+    die "refusing: the database URL is not of the form postgresql://[user:pass@]localhost|127.0.0.1|[::1][:port]/db[?schema=..&sslmode=..] (host '$(url_host "$url")'). dev-db only ever touches a local database."
+  fi
+  query="${BASH_REMATCH[7]:-}"
+  if [[ -n "$query" ]]; then
+    local IFS='&'; local -a pairs; read -ra pairs <<<"$query"
+    for pair in "${pairs[@]}"; do
+      key="${pair%%=*}"
+      case "$key" in
+        schema|sslmode) ;;
+        *) die "refusing: query parameter '${key}' is not allowed (only schema and sslmode). dev-db only ever touches a local database." ;;
+      esac
+    done
+  fi
 }
 
 # Everything that talks to the database gets ONLY these variables for the URL.
 db_env() {
   export DATABASE_URL="$LOCAL_URL" DIRECT_URL="$LOCAL_URL"
+  unset PGHOST PGHOSTADDR PGPORT PGSERVICE PGSERVICEFILE   # libpq endpoint overrides never apply here
   export PYTHONUTF8=1 PYTHONIOENCODING=utf-8   # seeders print non-ASCII; Windows cp1252 would crash
 }
 
@@ -145,6 +157,7 @@ case "${1:-}" in
   seed)    cmd_seed ;;
   status)  cmd_status ;;
   url)     echo "$LOCAL_URL" ;;
+  check-url) require_local_url; echo "ok: local URL accepted" ;;   # validation only (used by tests)
   reset)   shift; cmd_reset "${1:-}" ;;
   all)     cmd_up; cmd_migrate; cmd_seed ;;
   *)       sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; [[ -z "${1:-}" ]] || exit 2 ;;

@@ -123,6 +123,13 @@ class TestConfigSnapshotRoundTrip(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import psycopg
+        from unittest import mock
+
+        # The tool (correctly) refuses to run with libpq endpoint variables set.
+        clean = {k: v for k, v in os.environ.items() if k not in cs._LIBPQ_ENDPOINT_ENV}
+        env_patch = mock.patch.dict(os.environ, clean, clear=True)
+        env_patch.start()
+        cls.addClassCleanup(env_patch.stop)
 
         cls.psycopg = psycopg
         cls.tmp = tempfile.mkdtemp(prefix="cs-snap-")
@@ -231,8 +238,14 @@ class TestConfigSnapshotRoundTrip(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         return path
 
-    def _import(self, path, *extra, host="127.0.0.1"):
-        return _run_cli("import", "--target-url", self.tgt.url, "--in", path, "--confirm-host", host, *extra)
+    def _import(self, path, *extra, host="127.0.0.1", allow_same_host=True):
+        # Both throwaway containers are 127.0.0.1, which the same-host guard would (rightly) refuse.
+        more = ["--allow-same-host"] if allow_same_host else []
+        return _run_cli("import", "--target-url", self.tgt.url, "--in", path, "--confirm-host", host, *more, *extra)
+
+    def _assert_target_untouched(self):
+        for t in ALL_TABLES:
+            self.assertEqual(self._count(self.tgt, t), 0, f"{t} must be untouched")
 
     def _assert_tables_equal(self, tables=ALL_TABLES):
         for t in tables:
@@ -352,8 +365,116 @@ class TestConfigSnapshotRoundTrip(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("--confirm-host is required", err)
         self.assertNotIn(PG_PASSWORD, err)
+        self.assertNotIn("127.0.0.1", err)  # never hands the required value back
         for t in ALL_TABLES:
             self.assertEqual(self._count(self.tgt, t), 0)
+
+    def test_hostaddr_in_the_url_is_refused_even_though_it_would_have_connected(self):
+        path = self._export()
+        # bogus name + hostaddr pointing at the REAL throwaway target: pre-fix this passed the gate.
+        url = f"postgresql://fracktal:{PG_PASSWORD}@totally-bogus-host.invalid:1/snap?hostaddr=127.0.0.1&port={self.tgt.port}"
+        rc, out, err = _run_cli("import", "--target-url", url, "--in", path, "--confirm-host", "totally-bogus-host.invalid")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("hostaddr", err)
+        self.assertNotIn(PG_PASSWORD, out + err)
+        self._assert_target_untouched()
+
+    def test_pghostaddr_env_is_refused_even_though_it_would_have_connected(self):
+        from unittest import mock
+
+        path = self._export()
+        url = f"postgresql://fracktal:{PG_PASSWORD}@totally-bogus-host.invalid:{self.tgt.port}/snap"
+        with mock.patch.dict(os.environ, {"PGHOSTADDR": "127.0.0.1"}):
+            rc, out, err = _run_cli("import", "--target-url", url, "--in", path,
+                                    "--confirm-host", "totally-bogus-host.invalid")
+            self.assertEqual(rc, 2, out + err)
+            self.assertIn("PGHOSTADDR", err)
+            rc, out, err = _run_cli("export", "--source-url", self.src.url, "--out",
+                                    os.path.join(self.tmp, "envcheck.snapshot.json"), "--force")
+            self.assertEqual(rc, 2, out + err)
+        self._assert_target_untouched()
+
+    def test_target_host_equal_to_source_host_is_refused_unless_loopback_override(self):
+        path = self._export()
+        rc, _, err = self._import(path, allow_same_host=False)
+        self.assertEqual(rc, 2)
+        self.assertIn("same as the snapshot's source host", err)
+        self._assert_target_untouched()
+        rc, out, err = self._import(path)  # loopback + explicit flag: allowed (the normal test path)
+        self.assertEqual(rc, 0, out + err)
+
+    def test_post_connect_host_mismatch_aborts_before_any_write(self):
+        from unittest import mock
+
+        path = self._export()
+        # The gate is satisfied (parsed host == confirmed host == "127.0.0.1") but the URL actually
+        # connects to "localhost": the live-connection check must catch it before import runs.
+        url = self.tgt.url.replace("127.0.0.1", "localhost")
+        with mock.patch.object(cs, "extract_host", return_value="127.0.0.1"), \
+             mock.patch.object(cs, "import_snapshot", side_effect=AssertionError("import ran")) as imp:
+            rc, out, err = _run_cli("import", "--target-url", url, "--in", path,
+                                    "--confirm-host", "127.0.0.1", "--allow-same-host")
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("aborted before touching the database", err)
+        imp.assert_not_called()
+        self._assert_target_untouched()
+
+    def test_connect_verification_runs_before_the_first_statement(self):
+        # Direct check on the library seam: a mismatched expected host closes the connection unused.
+        url = self.tgt.url.replace("127.0.0.1", "localhost")
+        with self.assertRaises(cs.Refusal):
+            cs._connect(url, expected_host="127.0.0.1")
+        with self.psycopg.connect(self.tgt.url, autocommit=True) as c:
+            n = c.execute("SELECT count(*) FROM pg_stat_activity WHERE datname='snap' AND state='idle in transaction'").fetchone()[0]
+        self.assertEqual(n, 0)
+
+    def test_not_null_violation_on_users_leaks_neither_row_contents_nor_the_password_hash(self):
+        path = self._export()
+        snap = json.loads(Path(path).read_text(encoding="utf-8"))
+        secret = "$2b$12$SECRETHASH0123456789abcdefghijklmnopqrstuvwxyz012"
+        row = snap["tables"]["users"]["rows"][0]
+        row["name"] = None            # violates NOT NULL on users.name
+        row["passwordHash"] = secret
+        bad = os.path.join(self.tmp, "bad.snapshot.json")
+        Path(bad).write_text(json.dumps(snap), encoding="utf-8")
+
+        # Non-vacuous: without redaction, Postgres itself puts the hash in the error detail.
+        with self._connect(self.tgt) as c:
+            with self.assertRaises(self.psycopg.errors.NotNullViolation) as raw:
+                c.execute('INSERT INTO users (id,name,email,"passwordHash",role,"createdAt","updatedAt") '
+                          "VALUES (gen_random_uuid(), NULL, 'x@y.z', %s, 'internal', now(), now())", (secret,))
+        self.assertIn(secret, raw.exception.diag.message_detail or "")
+
+        rc, out, err = self._import(bad)
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("users", err)
+        self.assertIn("23502", err)
+        self.assertIn("column name", err)
+        for leak in ("SECRETHASH", "$2b$", "Failing row", "staff@cs.test", PG_PASSWORD):
+            self.assertNotIn(leak, out + err)
+        self._assert_target_untouched()
+
+    def test_unique_violation_error_carries_only_identifiers(self):
+        path = self._export()
+        with self._connect(self.tgt) as c:
+            c.execute('INSERT INTO users (id,name,email,role,"createdAt","updatedAt") '
+                      "VALUES (gen_random_uuid(),'clash','staff@cs.test','admin',%s,%s)", (TS, TS))
+        rc, out, err = self._import(path, "--merge")
+        self.assertEqual(rc, 1)
+        self.assertIn("users_email_key", err)
+        self.assertNotIn("staff@cs.test", out + err)   # the DETAIL line "Key (email)=(...) already exists" is gone
+        self.assertNotIn("already exists", out + err)
+
+    def test_export_out_exists_fails_before_connecting_to_the_source(self):
+        from unittest import mock
+
+        out_path = os.path.join(self.tmp, "already.snapshot.json")
+        Path(out_path).write_text("x", encoding="utf-8")
+        with mock.patch.object(cs, "open_export_connection", side_effect=AssertionError("connected")) as oec:
+            rc, _, err = _run_cli("export", "--source-url", self.src.url, "--out", out_path)
+        self.assertEqual(rc, 2)
+        self.assertIn("already exists", err)
+        oec.assert_not_called()
 
     def test_dry_run_reports_and_writes_nothing(self):
         path = self._export()
@@ -498,6 +619,12 @@ class TestGenericTypeFidelity(unittest.TestCase):
         import psycopg
 
         cls.psycopg = psycopg
+        from unittest import mock
+
+        clean = {k: v for k, v in os.environ.items() if k not in cs._LIBPQ_ENDPOINT_ENV}
+        env_patch = mock.patch.dict(os.environ, clean, clear=True)
+        env_patch.start()
+        cls.addClassCleanup(env_patch.stop)
         cls.tmp = tempfile.mkdtemp(prefix="cs-probe-")
         cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         cls.src, cls.tgt = PgContainer(), PgContainer()

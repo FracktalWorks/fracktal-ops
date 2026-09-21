@@ -269,7 +269,14 @@ Want real tuned config locally instead of seed data? Export it from the source
 DB and import into an *empty* local DB (`reset` → `up` → `migrate`, skip `seed`)
 with `apps/backend/scripts/config_snapshot.py` — see "Database cutover" in
 `docs/GCP-CLOUD-RUN-DEPLOY.md`. Snapshot files (`*.snapshot.json`) are
-git-ignored because they can hold password hashes.
+git-ignored because they can hold password hashes. Files are created mode 0600
+on Linux/macOS, but **on Windows that mode is a no-op**: write snapshots to a
+directory only you can read, keep the `*.snapshot.json` name, and delete the file
+after use. Percent-encode any `@`/`:`/`/`/`?`/`#` in a database password
+(`%40` ...); the tool refuses URLs with `hostaddr=`/`service=`, libpq endpoint
+env vars (`PGHOST`, `PGHOSTADDR`, `PGPORT`, ...) or an unescaped `@`, and
+refuses to import into the host the snapshot came from (`--allow-same-host`,
+loopback only, for two local databases).
 
 Tests for the snapshot tool: `uv run python -m unittest test_config_snapshot`
 (always-on, in CI) and, with Docker running,
