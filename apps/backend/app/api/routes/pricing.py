@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from enum import Enum
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
@@ -651,7 +652,15 @@ async def calculate_price_endpoint(
         _run_slicer(), _run_dfm(), _refresh_retention()
     )
 
-    if request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
+    server_dfm_has_data = bool(dfm_result and "printability_score" in dfm_result)
+
+    if server_dfm_has_data:
+        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0)
+    elif dfm_error:
+        # Server DFM attempted and failed or timed out: do NOT allow client-supplied
+        # measurements to bypass the failure (fail-open security protection).
+        dfm_score = None
+    elif request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
         dfm_score = request.dfmMeasurements.score
     else:
         dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
@@ -828,6 +837,14 @@ async def calculate_price_endpoint(
             "severity": "hard",
             "threshold": dfm_threshold,
         }]
+    elif dfm_score is None and dfm_verdict not in ("block", "consult"):
+        dfm_verdict = "consult"
+        dfm_violations = dfm_violations + [{
+            "check": "dfm_service",
+            "action": "consult",
+            "severity": "hard",
+            "message": "DFM analysis failed or timed out. Manual review required."
+        }]
 
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
@@ -919,6 +936,8 @@ async def calculate_price_endpoint(
     }
     if dfm_result:
         quote_data["dfmAnalysisJson"] = Json(dfm_result)
+    elif dfm_error:
+        quote_data["dfmAnalysisJson"] = Json({"status": "failed", "error": dfm_error})
 
     quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
     

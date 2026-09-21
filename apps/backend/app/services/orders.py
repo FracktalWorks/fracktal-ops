@@ -11,6 +11,7 @@ originally described.
 """
 
 import logging
+from enum import Enum
 import time
 import typing
 import uuid
@@ -66,6 +67,50 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
                 f"(order NOT affected; promote manually before the quote-file lifecycle expiry): {e}",
                 exc_info=True,
             )
+
+
+class DfmState(str, Enum):
+    NOT_ATTEMPTED = "not_attempted"
+    PASSED = "passed"
+    FAILED_OR_TIMED_OUT = "failed_or_timed_out"
+    BELOW_THRESHOLD = "below_threshold"
+
+
+def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
+    """
+    Classify a QuoteLineItem into one of four distinct DFM states:
+    1. NOT_ATTEMPTED: DFM was never run (e.g., manual staff quotes created via POST /api/quotes/).
+       Both dfmScore and dfmVerdict are None.
+    2. FAILED_OR_TIMED_OUT: DFM analysis was attempted, but failed or timed out.
+       dfmScore is None, but dfmVerdict is set (e.g., "consult", "block") or dfmAnalysisJson indicates an error/attempt.
+    3. BELOW_THRESHOLD: DFM was attempted and produced a score, but score < dfm_threshold (or dfmVerdict is "block").
+    4. PASSED: DFM was attempted and produced a score >= dfm_threshold (and dfmVerdict != "block").
+    """
+    score = getattr(quote, "dfmScore", None)
+    # Check if dfmScore is a concrete number
+    if isinstance(score, (int, float)):
+        if score < dfm_threshold:
+            return DfmState.BELOW_THRESHOLD
+        verdict = getattr(quote, "dfmVerdict", None)
+        if isinstance(verdict, str) and verdict.lower() == "block":
+            return DfmState.BELOW_THRESHOLD
+        return DfmState.PASSED
+
+    # dfmScore is None (or non-numeric):
+    verdict = getattr(quote, "dfmVerdict", None)
+    analysis = getattr(quote, "dfmAnalysisJson", None)
+
+    # Check if DFM was attempted and failed/timed out
+    has_failed_verdict = isinstance(verdict, str) and verdict.lower() in ("consult", "block", "failed", "fail")
+    has_failed_analysis = isinstance(analysis, dict) and (analysis.get("status") == "failed" or "error" in analysis)
+
+    if has_failed_verdict or has_failed_analysis:
+        return DfmState.FAILED_OR_TIMED_OUT
+
+    if isinstance(verdict, str) and verdict.lower() in ("pass", "warn", "surcharge"):
+        return DfmState.PASSED
+
+    return DfmState.NOT_ATTEMPTED
 
 
 async def create_order_from_quote_lines(
@@ -135,22 +180,44 @@ async def create_order_from_quote_lines(
         if already_consumed:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{quote_id}' has already been consumed.")
 
-        if quote.dfmScore is not None:
-            config = await get_config()
-            dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
-            if quote.dfmScore < dfm_threshold:
-                if allow_dfm_override:
-                    if not dfm_override_reason:
-                        raise HTTPException(status.HTTP_400_BAD_REQUEST, "An override reason is required to bypass DFM.")
-                    new_note = f"DFM Bypass: {dfm_override_reason}"
-                    current_notes = quote.internalNotes or ""
-                    new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
-                    await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
-                else:
+        config = await get_config()
+        dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
+        dfm_state = get_dfm_state(quote, dfm_threshold)
+
+        if dfm_state == DfmState.FAILED_OR_TIMED_OUT:
+            if allow_dfm_override:
+                if not dfm_override_reason:
                     raise HTTPException(
                         status.HTTP_400_BAD_REQUEST,
-                        f"Quote '{quote_id}' failed DFM (score {quote.dfmScore} < {dfm_threshold}).",
+                        "An override reason is required to bypass DFM.",
                     )
+                new_note = f"DFM Bypass (Service Unavailable): {dfm_override_reason}"
+                current_notes = quote.internalNotes or ""
+                new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
+                await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
+            else:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"Quote '{quote_id}' has no valid DFM score (analysis failed or timed out) and requires manual review.",
+                )
+        elif dfm_state == DfmState.BELOW_THRESHOLD:
+            if allow_dfm_override:
+                if not dfm_override_reason:
+                    raise HTTPException(
+                        status.HTTP_400_BAD_REQUEST,
+                        "An override reason is required to bypass DFM.",
+                    )
+                new_note = f"DFM Bypass: {dfm_override_reason}"
+                current_notes = quote.internalNotes or ""
+                new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
+                await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
+            else:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"Quote '{quote_id}' failed DFM (score {quote.dfmScore} < {dfm_threshold}).",
+                )
+        elif dfm_state in (DfmState.NOT_ATTEMPTED, DfmState.PASSED):
+            pass
 
         quantity = quote.quantity or 1
         line_total = quote.calculatedPrice * quantity
