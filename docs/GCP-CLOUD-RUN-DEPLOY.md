@@ -189,6 +189,13 @@ existing env vars — it redeploys the container image while preserving
 whatever env vars are already set on the live service. Use the
 `services update --set-env-vars` form above to actually change one.
 
+For a normal backend release don't run this by hand: the "Release (manual)"
+workflow (`.github/workflows/release.yml`, see `docs/CLOUDFLARE-PAGES-DEPLOY.md`)
+deploys the backend as a 0%-traffic revision, checks it, shifts traffic,
+and rolls back automatically if the post-shift checks fail — and deploys
+the matching frontend in the same run. It does not deploy `slicer-service`
+or `dfm`; those stay separate on purpose.
+
 ## 6. Verify — real results (2026-08-27)
 
 Re-run with actual HTTP requests against the live `*.run.app` URLs (not
