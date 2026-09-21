@@ -31,9 +31,21 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
         if db.is_connected():
             await db.disconnect()
 
-    async def get_latest_audit(self):
-        audits = await db.engineconfigaudit.find_many(order={"createdAt": "desc"}, take=1)
-        return audits[0] if audits else None
+    async def get_latest_audit(self, action: str, scope: str, key: str):
+        audits = await db.engineconfigaudit.find_many(
+            where={"userId": self.staff_user.id, "action": action},
+            order=[{"createdAt": "desc"}, {"id": "desc"}]
+        )
+        for audit in audits:
+            if not audit.changes:
+                continue
+            has_match = any(
+                change.get("scope") == scope and change.get("key") == key
+                for change in audit.changes
+            )
+            if has_match:
+                return audit
+        return None
 
     async def test_material_audit(self):
         async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
@@ -47,7 +59,7 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             mat_id = res.json()["material"]["id"]
             mat_name = res.json()["material"]["name"]
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("create", "Material", mat_name)
             self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "create")
             self.assertEqual(audit.userId, self.staff_user.id)
@@ -63,7 +75,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("update", "Material", f"{mat_name}.pricePerGram")
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "update")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Material")
@@ -75,7 +88,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             res = await ac.delete(f"/api/internal/materials/{mat_id}", headers=self.headers)
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("delete", "Material", mat_name)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "delete")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Material")
@@ -107,7 +121,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status_code, 201, res.text)
             machine_id = res.json()["machine"]["id"]
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("create", "Machine", name)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "create")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Machine")
@@ -118,7 +133,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("update", "Machine", f"{name}.costPerHour")
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "update")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Machine")
@@ -127,7 +143,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             res = await ac.delete(f"/api/internal/machines/{machine_id}", headers=self.headers)
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("delete", "Machine", name)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "delete")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Machine")
@@ -146,7 +163,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status_code, 201, res.text)
             proc_id = res.json()["process"]["id"]
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("create", "Process", name)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "create")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Process")
@@ -157,7 +175,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("update", "Process", f"{name}.multiplier")
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "update")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Process")
@@ -166,7 +185,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             res = await ac.delete(f"/api/internal/processes/{proc_id}", headers=self.headers)
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("delete", "Process", name)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "delete")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Process")
@@ -183,7 +203,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status_code, 201, res.text)
             prec_id = res.json()["precisionLevel"]["id"]
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("create", "Precision", name)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "create")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Precision")
@@ -194,7 +215,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("update", "Precision", f"{name}.layerHeightMm")
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "update")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Precision")
@@ -203,7 +225,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             res = await ac.delete(f"/api/internal/precision/{prec_id}", headers=self.headers)
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("delete", "Precision", name)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "delete")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Precision")
@@ -219,7 +242,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status_code, 201, res.text)
             infill_id = res.json()["infillOption"]["id"]
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("create", "Infill", label)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "create")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Infill")
@@ -230,7 +254,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             })
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("update", "Infill", f"{label}.percent")
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "update")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Infill")
@@ -239,7 +264,8 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
             res = await ac.delete(f"/api/internal/infill/{infill_id}", headers=self.headers)
             self.assertEqual(res.status_code, 200, res.text)
             
-            audit = await self.get_latest_audit()
+            audit = await self.get_latest_audit("delete", "Infill", label)
+            self.assertIsNotNone(audit)
             self.assertEqual(audit.action, "delete")
             changes = audit.changes
             self.assertEqual(changes[0]["scope"], "Infill")
