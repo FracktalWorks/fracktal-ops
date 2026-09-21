@@ -24,7 +24,9 @@ name: Release (manual)
 #      live on the custom domain.
 #
 # One-time setup (this workflow fails at the auth step until it is done):
-#   Repository secrets:
+#   1. bash scripts/ci/setup-gcp-deployer.sh   (creates the keyless GCP deploy identity)
+#   2. bash scripts/ci/set-release-secrets.sh  (sets the secrets below; prompts for the Cloudflare token)
+#   Repository secrets (what step 2 sets):
 #     GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<num>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
 #     GCP_DEPLOY_SERVICE_ACCOUNT      <name>@calm-segment-184114.iam.gserviceaccount.com
 #     PROD_DATABASE_URL               production Postgres pooler URL (same value the backend uses)
