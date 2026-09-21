@@ -1,0 +1,269 @@
+name: Release (manual)
+
+# Production release of backend + frontend TOGETHER. Trigger it by hand:
+#   Actions > "Release (manual)" > Run workflow > branch: main
+#
+# Why this exists: nothing deployed automatically. The Cloudflare Pages project
+# is a manual `wrangler` upload and the backend is a manual `gcloud run deploy`,
+# so production silently fell ~11 days behind main. Worse, the two halves must
+# move together (the upload route changed POST -> PUT, staff routes moved from
+# /api/admin to /api/internal): deploying only one side breaks the other.
+#
+# What it does, in order (each step blocks the next):
+#   1. Refuses to run from any branch but main.
+#   2. Runs the backend + frontend test workflows on that commit.
+#   3. Checks the production DB's migration state. Pending migrations STOP the
+#      release unless you ticked "apply_migrations" (then `prisma migrate
+#      deploy` runs - the non-destructive command; never `migrate dev`).
+#   4. Deploys the backend as a new Cloud Run revision with 0% traffic and runs
+#      scripts/release-check.sh against it.
+#   5. Shifts 100% traffic, re-checks production, and AUTOMATICALLY rolls the
+#      backend back to the previous revision if that re-check fails.
+#   6. Builds the frontend against the production service URLs, deploys it to
+#      Cloudflare Pages tagged with the git SHA, and verifies the new bundle is
+#      live on the custom domain.
+#
+# One-time setup (this workflow fails at the auth step until it is done):
+#   Repository secrets:
+#     GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<num>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+#     GCP_DEPLOY_SERVICE_ACCOUNT      <name>@calm-segment-184114.iam.gserviceaccount.com
+#     PROD_DATABASE_URL               production Postgres pooler URL (same value the backend uses)
+#     PROD_DIRECT_URL                 production Postgres DIRECT (non-pooler) URL - Prisma migrations need it
+#     CLOUDFLARE_API_TOKEN            token with "Cloudflare Pages: Edit"
+#     CLOUDFLARE_ACCOUNT_ID           Cloudflare account id
+#   The GCP service account typically needs: Cloud Run Admin, Cloud Build
+#   Editor, Artifact Registry Writer, Storage Admin (source upload bucket),
+#   Service Account User on the backend's runtime service account, and Service
+#   Usage Consumer. Adjust if the first run reports a specific permission error.
+#   Keyless auth (Workload Identity Federation) is used on purpose - no
+#   long-lived GCP key is stored in GitHub.
+#
+# Not covered here: slicer-service and dfm are deployed separately on purpose
+# (slicer-service holds pricing-physics changes that need their own rollout
+# decision).
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply_migrations:
+        description: >-
+          Apply pending Prisma migrations (migrate deploy) before deploying.
+          Leave OFF to only check: the release stops if any are pending.
+        type: boolean
+        default: false
+
+concurrency:
+  group: production-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # Workload Identity Federation (keyless GCP auth)
+
+env:
+  GCP_PROJECT: calm-segment-184114
+  # Cloud Run also serves every service at a deterministic
+  # https://<service>-<project number>.<region>.run.app URL. The live frontend
+  # bundle bakes THIS form, so the build uses it too (gcloud's status.url is a
+  # different, equally valid hostname and would change the baked URLs).
+  GCP_PROJECT_NUMBER: '317797157742'
+  GCP_REGION: asia-south1
+  PAGES_PROJECT: fracktal-frontend
+  FRONTEND_ORIGIN: https://fracktal-quotes.appliedadditive.com
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Releases run from main only
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow on main (got $GITHUB_REF)."
+            exit 1
+          fi
+
+  backend-tests:
+    needs: guard
+    uses: ./.github/workflows/backend-tests.yml
+
+  frontend-tests:
+    needs: guard
+    uses: ./.github/workflows/frontend-tests.yml
+
+  release:
+    needs: [backend-tests, frontend-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Short SHA
+        run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Record the backend revision currently serving (rollback target)
+        id: prev
+        run: |
+          svc=$(gcloud run services describe backend --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json)
+          prev=$(echo "$svc" | jq -r '[.status.traffic[] | select(.percent == 100)] | first | .revisionName // empty')
+          if [ -z "$prev" ]; then
+            prev=$(echo "$svc" | jq -r '.status.latestReadyRevisionName')
+          fi
+          echo "revision=$prev" >> "$GITHUB_OUTPUT"
+          echo "Currently serving: $prev"
+
+      # ---- database ------------------------------------------------------
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: latest
+
+      - name: Install backend dependencies and generate the Prisma client
+        working-directory: apps/backend
+        run: |
+          uv sync --frozen
+          uv run prisma generate
+
+      - name: Check production migration state
+        id: mig
+        working-directory: apps/backend
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.PROD_DIRECT_URL }}
+        run: |
+          set +e
+          out=$(uv run prisma migrate status 2>&1)
+          echo "$out"
+          if echo "$out" | grep -q "Database schema is up to date"; then
+            echo "clean=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "clean=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Stop - migrations are pending (or the DB state is unknown) and not approved
+        if: steps.mig.outputs.clean != 'true' && inputs.apply_migrations != true
+        run: |
+          echo "::error::Production DB is not confirmed up to date (see the status output above). Review it, then re-run with 'apply_migrations' ticked. Nothing has been deployed."
+          exit 1
+
+      - name: Apply pending migrations (prisma migrate deploy - never resets)
+        if: steps.mig.outputs.clean != 'true' && inputs.apply_migrations == true
+        working-directory: apps/backend
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.PROD_DIRECT_URL }}
+        run: |
+          uv run prisma migrate deploy
+          uv run prisma migrate status | tee /tmp/migrate-after.txt
+          grep -q "Database schema is up to date" /tmp/migrate-after.txt
+
+      # ---- backend -------------------------------------------------------
+      - name: Deploy backend as a new revision with 0% traffic
+        run: |
+          gcloud run deploy backend \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --source apps/backend \
+            --no-traffic --tag rc \
+            --revision-suffix "g${SHORT_SHA}-r${{ github.run_number }}" \
+            --update-labels "git-sha=${SHORT_SHA}" \
+            --quiet
+
+      - name: Locate the new revision's test URL
+        id: rc
+        run: |
+          url=$(gcloud run services describe backend --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json \
+            | jq -r '[.status.traffic[] | select(.tag == "rc")] | first | .url // empty')
+          test -n "$url" || { echo "::error::no traffic tag 'rc' found after deploy"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Contract checks against the new revision (no user traffic yet)
+        run: bash scripts/release-check.sh "${{ steps.rc.outputs.url }}" "$FRONTEND_ORIGIN"
+
+      - name: Shift 100% of backend traffic to the new revision
+        run: |
+          gcloud run services update-traffic backend \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" --to-latest --quiet
+
+      - name: Contract checks against production (auto-rollback on failure)
+        env:
+          PREV: ${{ steps.prev.outputs.revision }}
+        run: |
+          prod="https://backend-${GCP_PROJECT_NUMBER}.${GCP_REGION}.run.app"
+          if ! bash scripts/release-check.sh "$prod" "$FRONTEND_ORIGIN"; then
+            echo "::error::Production checks failed - rolling backend traffic back to $PREV"
+            gcloud run services update-traffic backend \
+              --project "$GCP_PROJECT" --region "$GCP_REGION" \
+              --to-revisions "$PREV=100" --quiet
+            exit 1
+          fi
+
+      - name: Remove the temporary test tag
+        run: |
+          gcloud run services update-traffic backend \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --remove-tags rc --quiet || true
+
+      # ---- frontend ------------------------------------------------------
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/frontend/package-lock.json
+
+      - name: Build the frontend against the production service URLs
+        working-directory: apps/frontend
+        env:
+          VITE_API_URL: https://backend-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app/api
+          VITE_BACKEND_URL: https://backend-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_SLICER_API: https://slicer-service-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_DFM_API: https://dfm-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Deploy the frontend to Cloudflare Pages
+        working-directory: apps/frontend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name "$PAGES_PROJECT" --branch main \
+            --commit-hash "$GITHUB_SHA" \
+            --commit-message "release ${SHORT_SHA} (run ${{ github.run_number }})"
+
+      - name: Verify the new bundle is live on the custom domain
+        working-directory: apps/frontend
+        run: |
+          expected=$(grep -o 'assets/index-[A-Za-z0-9_-]*\.js' dist/index.html | head -1)
+          test -n "$expected" || { echo "::error::could not read the entry bundle from dist/index.html"; exit 1; }
+          # Cloudflare's edge can lag the custom domain by a couple of minutes.
+          for _ in $(seq 1 24); do
+            live=$(curl -s -m 20 "$FRONTEND_ORIGIN/" | grep -o 'assets/index-[A-Za-z0-9_-]*\.js' | head -1)
+            if [ "$live" = "$expected" ]; then
+              echo "Live bundle matches: $expected"
+              exit 0
+            fi
+            echo "Waiting for the edge... live='$live' expected='$expected'"
+            sleep 10
+          done
+          echo "::error::$FRONTEND_ORIGIN is not serving $expected after 4 minutes"
+          exit 1
+
+      - name: Release summary
+        if: always()
+        run: |
+          {
+            echo "### Release ${SHORT_SHA} (run ${{ github.run_number }})"
+            echo
+            echo "- Backend was serving: \`${{ steps.prev.outputs.revision }}\`"
+            echo "- Roll the backend back: \`gcloud run services update-traffic backend --project ${GCP_PROJECT} --region ${GCP_REGION} --to-revisions ${{ steps.prev.outputs.revision }}=100\`"
+            echo "- Roll the frontend back: Cloudflare dashboard > Workers & Pages > ${PAGES_PROJECT} > Deployments > choose the previous deployment > Rollback"
+            echo "- Database migrations are additive and are left in place on rollback."
+          } >> "$GITHUB_STEP_SUMMARY"

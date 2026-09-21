@@ -1,6 +1,9 @@
 name: Backend tests
 
 on:
+  # workflow_call lets .github/workflows/release.yml gate a production release
+  # on this exact suite instead of duplicating it.
+  workflow_call:
   pull_request:
     paths:
       - 'apps/backend/**'
@@ -39,17 +42,15 @@ jobs:
       - name: Generate Prisma client
         run: uv run prisma generate
 
-      # These 5 suites are pure/local (no DB connection) — see CLAUDE.md's
-      # Services table. Any test that needs a real Postgres or
-      # slicer-service/DFM connection stays excluded from CI, same
-      # distinction the project already draws. JWT_SECRET_KEY IS required
-      # even for these: auth.py raises RuntimeError at import time if it's
-      # unset (a deliberate startup guard against a hardcoded/guessable
-      # secret), and test_routes_integration.py imports main.py, which
-      # imports auth.py — confirmed live this fails on a fresh checkout
-      # with no local .env (works locally only because a real .env
-      # happens to exist there, which CI never has). Value here is a
-      # throwaway CI-only string, not a real secret.
+      # Every suite here is pure/local (mocked DB, no network). Any test that
+      # needs a real Postgres or slicer-service/DFM connection stays excluded:
+      # test_customer_quotes.py, test_quote_status.py and test_quotes_list.py
+      # (each connects to a live DB in setUp and hangs without DATABASE_URL).
+      # JWT_SECRET_KEY IS required even for the pure ones: auth.py raises
+      # RuntimeError at import time if it's unset (a deliberate startup guard
+      # against a hardcoded/guessable secret), and most suites import main.py,
+      # which imports auth.py. Value here is a throwaway CI-only string, not a
+      # real secret.
       - name: Run test suites
         env:
           JWT_SECRET_KEY: ci-test-secret-not-for-production-use
@@ -63,3 +64,17 @@ jobs:
           test_payments.py
           test_rotate.py
           test_upload_route.py
+          test_auth_rate_limit.py
+          test_circuit_breaker.py
+          test_customer_checkout.py
+          test_invoice.py
+          test_login_rate_limit.py
+          test_machine_selection.py
+          test_money.py
+          test_orders_service.py
+          test_pricing_routes.py
+          test_request_context.py
+          test_resolve.py
+          test_safe_prisma_migrate.py
+          test_send_to_production.py
+          test_storage_service.py
