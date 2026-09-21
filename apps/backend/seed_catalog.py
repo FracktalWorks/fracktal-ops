@@ -51,6 +51,7 @@ import os
 import re
 
 from prisma import Prisma
+from prisma.enums import ProcessFamily
 
 PLACEHOLDER_RATE_PER_GRAM = 3.5   # matches seed_config.py's default_rate_per_gram
 PLACEHOLDER_COST_PER_HOUR = 100.0  # matches seed_config.py's default_printer_cost_per_hour
@@ -86,13 +87,17 @@ def _parse_vendored_materials() -> list[dict]:
         root = tree.getroot()
         metadata = root.find(f"{ns}metadata")
         name_el = metadata.find(f"{ns}name") if metadata is not None else None
-        material_name = name_el.find(f"{ns}material").text if name_el is not None and name_el.find(f"{ns}material") is not None else None
+        material_name_el = name_el.find(f"{ns}material") if name_el is not None else None
+        material_name = material_name_el.text if material_name_el is not None else None
         props = root.find(f"{ns}properties")
-        density = props.find(f"{ns}density").text if props is not None and props.find(f"{ns}density") is not None else None
+        density_el = props.find(f"{ns}density") if props is not None else None
+        density = density_el.text if density_el is not None else None
         weight_el = props.find(f"{ns}weight") if props is not None else None
         cost_el = props.find(f"{ns}cost") if props is not None else None
-        weight_g = float(weight_el.text) if weight_el is not None else None
-        cost = float(cost_el.text) if cost_el is not None else None
+        weight_text = weight_el.text if weight_el is not None else None
+        cost_text = cost_el.text if cost_el is not None else None
+        weight_g = float(weight_text) if weight_text is not None else None
+        cost = float(cost_text) if cost_text is not None else None
         # Real per-gram spool cost (₹, per this project's existing pricing
         # convention — see the module docstring's currency-assumption note).
         price_per_gram = round(cost / weight_g, 4) if (cost and weight_g) else None
@@ -156,7 +161,7 @@ async def main() -> None:
     # already live in ProcessParameter (seed_config.py), not a Process row.
     fdm_process = await db.process.find_first(where={"name": "FDM"})
     if fdm_process is None:
-        fdm_process = await db.process.create(data={"name": "FDM", "family": "fdm", "isActive": True})
+        fdm_process = await db.process.create(data={"name": "FDM", "family": ProcessFamily.fdm, "isActive": True})
         inserted += 1
 
     for name, model, (bx, by, bz), nozzle, slicer_id, quality_dir, heated, max_temp, cost_per_hour in MACHINES:
@@ -166,7 +171,7 @@ async def main() -> None:
                 "name": name, "model": model,
                 "buildVolumeX": bx, "buildVolumeY": by, "buildVolumeZ": bz,
                 "nozzleSizeMm": nozzle, "costPerHour": cost_per_hour,
-                "isAvailable": True, "family": "fdm", "processId": fdm_process.id,
+                "isAvailable": True, "family": ProcessFamily.fdm, "processId": fdm_process.id,
                 "slicerPrinterId": slicer_id, "qualityDirName": quality_dir,
                 "heatedChamber": heated, "maxNozzleTempC": max_temp,
             })
@@ -179,7 +184,7 @@ async def main() -> None:
                 "name": mat["name"],
                 "pricePerGram": mat["pricePerGram"] or PLACEHOLDER_RATE_PER_GRAM,
                 "colors": [], "isActive": True, "density": mat["density"],
-                "family": "fdm", "slicerMaterialKey": mat["slicerMaterialKey"],
+                "family": ProcessFamily.fdm, "slicerMaterialKey": mat["slicerMaterialKey"],
                 "printTemperatureC": mat["printTemperatureC"],
             })
             inserted += 1

@@ -24,6 +24,7 @@ import sys
 
 import bcrypt
 from prisma import Prisma
+from prisma.enums import UserRole
 
 
 async def main():
@@ -43,7 +44,7 @@ async def main():
     db = Prisma()
     await db.connect()
 
-    existing_admin_count = await db.user.count(where={"role": "admin"})
+    existing_admin_count = await db.user.count(where={"role": UserRole.admin})
     if existing_admin_count > 0:
         print(f"Refusing to run: {existing_admin_count} admin account(s) already exist.")
         print("Use the authenticated POST /api/auth/admin/register endpoint to add more.")
@@ -63,7 +64,7 @@ async def main():
             "name": name,
             "email": email,
             "passwordHash": password_hash,
-            "role": "admin",
+            "role": UserRole.admin,
         }
     )
     print(f"Created admin account: {user.email} (id={user.id})")
