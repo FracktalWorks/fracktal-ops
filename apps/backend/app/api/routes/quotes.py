@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise
+from app.services.storage_service import key_from_file_url
 import typing
 
 router = APIRouter()
@@ -530,8 +531,9 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
                 ]
 
         if item.folderPath:
-            fname = item.folderPath.split("/")[-1]
-            d["fileUrl"] = f"/api/files/{fname}"
+            # folderPath is the stored proxy URL; the key after /api/files/ can
+            # contain a slash (quote/<sha>.stl), so don't take the last segment.
+            d["fileUrl"] = f"/api/files/{key_from_file_url(item.folderPath)}"
 
         if file_name:
             d["fileName"] = file_name

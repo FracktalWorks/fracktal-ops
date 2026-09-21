@@ -357,3 +357,40 @@ existing $5 spend-guard cap to matter for sizing it once real traffic
 exists. Read that doc's §6 caveats before treating any number there as a
 forecast — the only real requests measured so far were trivially small
 test files, not representative customer STLs.
+
+## 10. Object storage on GCS (opt-in, added 2026-09-21)
+
+Customer STL files used to live only in Supabase Storage, whose quota was
+exceeded (uploads failed with 402) — measured: 674 objects / 3.5 GB but only
+56 distinct files by SHA-256. `apps/backend/app/services/storage_service.py`
+now has three providers behind one interface, chosen by `STORAGE_BACKEND`
+(`local` | `supabase` | `gcs`). **Unset = the old behavior** (Supabase if its
+creds are set, else local disk); GCS is never auto-selected.
+
+- **Keys are content-addressed**: `quote/<sha256hex><ext>` (ext lowercased).
+  Re-uploading identical bytes writes nothing, just refreshes the object's
+  `customTime`; `UploadedFile` still gets one row per upload, all sharing the
+  same `fileUrl` (`/api/files/quote/<sha>.stl`). Old flat `<uuid>.stl` keys
+  keep working and are never touched by the lifecycle rules.
+- **Retention** (GCS only; no-ops on the other providers): `touch` sets
+  `customTime = now` on every re-reference; `promote_to_order` server-side
+  copies `quote/<x>` → `order/<x>` when an order is created
+  (`services/orders.py`, best-effort — a failure is logged, never fails the
+  order). Reads of `quote/<x>` fall back to `order/<x>`.
+- **Lifecycle** (`scripts/gcs/lifecycle.json`, applied by
+  `scripts/gcs/apply-lifecycle.sh`): delete `quote/` when `daysSinceCustomTime`
+  ≥ 35 (quotes are valid 30 days), `order/` when ≥ 365. **Do not apply it
+  until promotion is deployed and verified** — the script's header has the
+  checklist and refuses to run without `PROMOTION_VERIFIED=yes`.
+
+Enabling on Cloud Run (bucket in `asia-south1`; nothing here is run
+automatically):
+
+```
+gcloud storage buckets create gs://<bucket> --location=asia-south1 \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets add-iam-policy-binding gs://<bucket> \
+  --member=serviceAccount:<backend runtime SA> --role=roles/storage.objectAdmin
+gcloud run services update backend --region=asia-south1 \
+  --set-env-vars=STORAGE_BACKEND=gcs,GCS_BUCKET=<bucket>
+```

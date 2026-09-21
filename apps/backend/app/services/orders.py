@@ -10,15 +10,58 @@ no Order was ever created or linked, unlike what docs/contracts/orders.md
 originally described.
 """
 
+import logging
 import time
 import typing
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
+from starlette.concurrency import run_in_threadpool
 
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
+from app.services.storage_service import storage_service, key_from_file_url
+
+logger = logging.getLogger("uvicorn")
+
+
+async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.Any, int, float]]) -> None:
+    """
+    Best-effort: copy each purchased item's stored file from quote/<x> to
+    order/<x> (StorageService.promote_to_order) so it outlives the 30-day
+    quote-file expiry. REQUIRED for GCS retention -- the bucket lifecycle
+    rule deletes quote/ objects, so a purchased file that is not promoted
+    would be lost -- but it must NEVER block or fail the order: the order is
+    already committed here, so every failure is logged (ERROR -> Sentry, with
+    the quote id and key needed to promote by hand) and swallowed.
+
+    File key resolution: QuoteLineItem.geometryHash -> UploadedFile.fileUrl ->
+    the key after /api/files/. Falls back to QuoteLineItem.folderPath (which
+    pricing.py sets to the same fileUrl) when no UploadedFile matches the hash.
+    No-op on local/supabase providers and for legacy flat keys.
+    """
+    for quote, _, _ in validated:
+        key = ""
+        try:
+            file_url = None
+            if quote.geometryHash:
+                uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+                if uploaded and uploaded.fileUrl:
+                    file_url = uploaded.fileUrl
+            if not file_url:
+                file_url = quote.folderPath
+            key = key_from_file_url(file_url) if isinstance(file_url, str) and file_url else ""
+            if not key:
+                logger.warning(f"No stored file to promote for quote {quote.id} (no UploadedFile/folderPath).")
+                continue
+            await run_in_threadpool(storage_service.promote_to_order, key)
+        except Exception as e:
+            logger.error(
+                f"Failed to promote file '{key}' for quote {quote.id} to order storage "
+                f"(order NOT affected; promote manually before the quote-file lifecycle expiry): {e}",
+                exc_info=True,
+            )
 
 
 async def create_order_from_quote_lines(
@@ -308,6 +351,10 @@ async def create_order_from_quote_lines(
             where={"id": quote.id},
             data=typing.cast(typing.Any, {"status": "accepted", "order": {"connect": {"id": order.id}}}),
         )
+
+    # After the order + items are committed, so a storage problem can only ever
+    # be logged, never roll back or fail a real order.
+    await _promote_quote_files(validated)
 
     return {
         "order": order_updated,

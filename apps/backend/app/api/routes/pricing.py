@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.api.core.db import db
-from app.api.core.supabase import supabase
+from app.services.storage_service import storage_service, key_from_file_url
 from app.services.pricing_engine import calculate_price, compute_startup_cost
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
@@ -231,25 +231,32 @@ async def calculate_price_endpoint(
     if not uploaded_file:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"File {file_id} not found.")
 
-    filename = uploaded_file.fileUrl.split("/")[-1]
-    if supabase:
-        try:
-            # supabase-py's storage client is synchronous (no native async
-            # client) -- calling it directly with no await/threadpool
-            # offload blocks the whole single-process event loop for the
-            # full network transfer of up to a 50MB file, on the single
-            # most latency-sensitive customer-facing endpoint. Offload to
-            # Starlette's threadpool instead.
-            res = await run_in_threadpool(supabase.storage.from_("models").download, filename)
-            content = res
-        except Exception as e:
-            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to download file: {e}")
-    else:
-        local_path = os.path.join("uploads", filename)
-        if not os.path.exists(local_path):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Local file not found.")
-        with open(local_path, "rb") as f:
-            content = f.read()
+    # Key = everything after /api/files/ (may contain a slash: quote/<sha>.stl).
+    filename = key_from_file_url(uploaded_file.fileUrl)
+    # StorageService is synchronous (network transfer of up to a 50MB file) --
+    # calling it directly with no await/threadpool offload blocks the whole
+    # single-process event loop on the single most latency-sensitive
+    # customer-facing endpoint. Offload to Starlette's threadpool instead.
+    # All providers (GCS / Supabase / local) go through this one path, so a
+    # provider swap needs no change here. quote/<x> falls back to order/<x>
+    # inside get_file_content, so a promoted file still prices after the
+    # quote copy has expired.
+    content, dl_err, dl_status = await run_in_threadpool(storage_service.get_file_content, filename)
+    if content is None:
+        if dl_status == 404:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found in storage.")
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to download file: {dl_err}")
+
+    # Creating a quote re-references the file: restart its retention clock
+    # (GCS customTime) so the file outlives the quote it backs. Without this,
+    # a file uploaded on day 0 and priced on day 20 would be lifecycle-deleted
+    # on day 35 while its quote is valid until day 50 -- and order creation
+    # could then find nothing to promote. No-op on local/supabase; best-effort
+    # (a failure here must not fail pricing).
+    try:
+        await run_in_threadpool(storage_service.touch, filename)
+    except Exception as e:
+        logger.warning(f"Could not refresh retention clock for {filename}: {e}")
 
     material_id = request.config.materialId
 

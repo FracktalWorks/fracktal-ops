@@ -1,0 +1,12 @@
+{
+  "rule": [
+    {
+      "action": { "type": "Delete" },
+      "condition": { "matchesPrefix": ["quote/"], "daysSinceCustomTime": 35 }
+    },
+    {
+      "action": { "type": "Delete" },
+      "condition": { "matchesPrefix": ["order/"], "daysSinceCustomTime": 365 }
+    }
+  ]
+}
