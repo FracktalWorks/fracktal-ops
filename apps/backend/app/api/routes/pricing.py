@@ -897,7 +897,16 @@ async def calculate_price_endpoint(
         "shellVolumeMm3": float((slicer_result.get("slicer") or {}).get("shellVolumeMm3", 0)),
         "geometryHash": uploaded_file.geometryHash,
         "slicerJson": Json(slicer_result.get("slicer") or {}),
-        "configJson": Json(request.config.model_dump()),
+        # fileName snapshots the name of the EXACT UploadedFile row this caller
+        # priced (looked up by id), so it is scoped to this quote line. Later
+        # displays must use it rather than a fileUrl/geometryHash lookup: with
+        # content-addressed dedupe those match other customers' rows too
+        # (services/file_names.py). Not snapshotted when the row was found by
+        # fileUrl (ambiguous which customer's row that is).
+        "configJson": Json({
+            **request.config.model_dump(),
+            **({"fileName": uploaded_file.originalName} if not file_id.startswith("http") and uploaded_file.originalName else {}),
+        }),
         "dfmVerdict": dfm_verdict,
         "dfmScore": dfm_score,
         "expiresAt": datetime.utcnow() + timedelta(days=30),

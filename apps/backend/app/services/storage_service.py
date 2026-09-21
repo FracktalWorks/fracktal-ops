@@ -11,7 +11,8 @@ Providers (selected by env ``STORAGE_BACKEND`` = local | supabase | gcs):
 ``STORAGE_BACKEND`` unset keeps exactly the pre-GCS behavior: Supabase when
 SUPABASE_URL + SUPABASE_KEY are configured, else local disk.
 
-Key layout (content-addressed, see ``store_deduped``):
+Key layout when STORAGE_BACKEND is gcs or local (content-addressed, see
+``store_deduped``; unset/supabase keep the legacy ``<uuid><ext>`` flat keys):
 
     quote/<sha256hex><ext>   uploaded for a quote; the bucket lifecycle rule
                              expires it ``daysSinceCustomTime > 35``
@@ -30,6 +31,7 @@ import logging
 import os
 import re
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -397,7 +399,17 @@ class StorageService:
         Race: two concurrent first-time uploads of the same bytes can both see
         "absent"; the GCS write uses if_generation_match=0 so the loser is a
         no-op, and local writes are atomic renames of identical bytes.
+
+        Content addressing applies ONLY when STORAGE_BACKEND is explicitly
+        ``gcs`` or ``local``. With it unset (the legacy production default) or
+        ``supabase``, this is exactly the pre-change flow: a fresh
+        ``<uuid><ext>`` flat key written with ``store_file`` -- no existence
+        check, no key-layout change, no extra request.
         """
+        if self._configured_backend() not in ("gcs", "local"):
+            legacy_key = f"{uuid.uuid4()}{ext}"
+            ok, err = self.store_file(legacy_key, content, content_type)
+            return (True, legacy_key, None) if ok else (False, None, err)
         try:
             key = content_key(content, ext)
         except ValueError as e:

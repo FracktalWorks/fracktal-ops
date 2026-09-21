@@ -212,6 +212,64 @@ class TestProviderSelection(_Base):
         self.assertIn("STORAGE_BACKEND", err)
 
 
+class TestLegacyPathIsUntouched(_Base):
+    """
+    Prod is on the legacy path (STORAGE_BACKEND unset, Supabase): the first
+    deploy of the GCS work must keep uuid-keyed flat uploads and add NO
+    existence-check request. Content addressing is gcs / explicit-local only.
+    """
+
+    UUID_KEY = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.stl$"
+
+    def _assert_legacy(self, svc, sb=None):
+        import re
+        ok1, key1, err1 = svc.store_deduped(b"same bytes", ".stl", "model/stl")
+        ok2, key2, err2 = svc.store_deduped(b"same bytes", ".stl", "model/stl")
+        self.assertTrue(ok1 and ok2, (err1, err2))
+        self.assertRegex(key1, self.UUID_KEY)
+        self.assertRegex(key2, self.UUID_KEY)
+        self.assertNotEqual(key1, key2, "legacy flow never dedupes: every upload gets its own key")
+        self.assertEqual(self.gcs.calls, [])
+
+    def test_unset_with_supabase_is_uuid_keyed_with_no_exists_request(self):
+        svc = StorageService(upload_dir=self.tmp, gcs_client=self.gcs)
+        sb = MagicMock()
+        with patch.object(ss, "settings", _settings("", "")), \
+             patch.object(svc, "_get_supabase_client", return_value=sb):
+            self._assert_legacy(svc)
+        bucket = sb.storage.from_.return_value
+        self.assertEqual(bucket.upload.call_count, 2)
+        bucket.exists.assert_not_called()
+        bucket.list.assert_not_called()
+        for call in bucket.upload.call_args_list:
+            self.assertRegex(call.kwargs["path"], self.UUID_KEY)
+            self.assertEqual(call.kwargs["file_options"], {"content-type": "model/stl", "upsert": "true"})
+
+    def test_unset_with_nothing_configured_is_uuid_keyed_on_disk(self):
+        svc = StorageService(upload_dir=self.tmp, gcs_client=self.gcs)
+        with patch.object(ss, "settings", _settings("", "")), \
+             patch.object(svc, "_get_supabase_client", return_value=None):
+            self._assert_legacy(svc)
+        self.assertFalse((Path(self.tmp) / "quote").exists())
+
+    def test_explicit_supabase_is_also_legacy_keyed(self):
+        svc = StorageService(upload_dir=self.tmp, backend="supabase", gcs_client=self.gcs)
+        sb = MagicMock()
+        with patch.object(svc, "_get_supabase_client", return_value=sb):
+            self._assert_legacy(svc)
+        sb.storage.from_.return_value.exists.assert_not_called()
+
+    def test_legacy_upload_failure_message_is_unchanged(self):
+        svc = StorageService(upload_dir=self.tmp, backend="")
+        sb = MagicMock()
+        sb.storage.from_.return_value.upload.side_effect = Exception("quota exceeded")
+        with patch.object(ss, "settings", _settings("", "")), \
+             patch.object(svc, "_get_supabase_client", return_value=sb):
+            ok, key, err = svc.store_deduped(b"x", ".stl", "model/stl")
+        self.assertEqual((ok, key), (False, None))
+        self.assertEqual(err, "Supabase storage upload failed: quota exceeded")
+
+
 class TestContentAddressing(_Base):
 
     def test_key_layout_and_extension_normalization(self):

@@ -496,6 +496,11 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["dfmVerdict"], "block")
         # Pricing reads the file via StorageService (not a provider client) and
         # restarts its retention clock -- quote creation re-references the file.
+        # The quote line snapshots the priced upload's own name (scoped to this
+        # quote; later displays must not look it up by shared fileUrl/hash).
+        created = mock_db.quotelineitem.create.call_args.kwargs["data"]
+        self.assertEqual(created["configJson"].data["fileName"], "part.stl")
+        self.assertEqual(created["configJson"].data["materialId"], "PLA")
         mock_storage.get_file_content.assert_called_once()
         mock_storage.touch.assert_called_once_with(mock_storage.get_file_content.call_args.args[0])
         self.assertEqual(body["unit_price"], 500.0)

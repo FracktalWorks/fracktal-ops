@@ -367,8 +367,10 @@ now has three providers behind one interface, chosen by `STORAGE_BACKEND`
 (`local` | `supabase` | `gcs`). **Unset = the old behavior** (Supabase if its
 creds are set, else local disk); GCS is never auto-selected.
 
-- **Keys are content-addressed**: `quote/<sha256hex><ext>` (ext lowercased).
-  Re-uploading identical bytes writes nothing, just refreshes the object's
+- **Keys are content-addressed only when `STORAGE_BACKEND` is `gcs` (or
+  explicitly `local`)**: `quote/<sha256hex><ext>` (ext lowercased). Unset or
+  `supabase` keeps the legacy `<uuid><ext>` flat keys with no dedupe and no
+  extra existence-check request. Re-uploading identical bytes writes nothing, just refreshes the object's
   `customTime`; `UploadedFile` still gets one row per upload, all sharing the
   same `fileUrl` (`/api/files/quote/<sha>.stl`). Old flat `<uuid>.stl` keys
   keep working and are never touched by the lifecycle rules.

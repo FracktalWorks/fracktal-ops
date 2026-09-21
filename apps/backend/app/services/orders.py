@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
 from app.services.storage_service import storage_service, key_from_file_url
+from app.services.file_names import resolve_file_names
 
 logger = logging.getLogger("uvicorn")
 
@@ -295,11 +296,13 @@ async def create_order_from_quote_lines(
         # AND customer.py's own checkout endpoint had the identical bug,
         # fixed the same day). Falls back to the hash only if no
         # UploadedFile match exists. Found live 2026-08-19.
+        # NOT find_first(geometryHash): with content-addressed dedupe the rows
+        # for one hash belong to different customers, and this name is
+        # persisted on the OrderItem -- see services/file_names.py.
         resolved_file_name = quote.geometryHash
-        if quote.geometryHash:
-            uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
-            if uploaded and uploaded.originalName:
-                resolved_file_name = uploaded.originalName
+        safe_name = (await resolve_file_names(db, [quote])).get(quote.id)
+        if safe_name:
+            resolved_file_name = safe_name
 
         order_items_data.append(
             {

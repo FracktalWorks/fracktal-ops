@@ -24,6 +24,7 @@ import typing
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
+from app.services.file_names import resolve_file_names
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
@@ -745,20 +746,19 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 "process": True,
             },
         )
-        # Batch resolve uploaded file names
-        filenames = [it.folderPath.split('/')[-1] for it in items if it.folderPath]
-        uf_map = {}
-        if filenames:
-            ufs = await db.uploadedfile.find_many()
-            uf_map = {uf.fileUrl.split('/')[-1]: uf.originalName for uf in ufs if uf.fileUrl}
+        # Display names: NEVER via a basename/geometryHash lookup over all
+        # UploadedFile rows -- with content-addressed dedupe, rows from
+        # different customers share one fileUrl and the last row would win,
+        # showing this customer another customer's original file name.
+        # resolve_file_names uses the name snapshotted on the quote line, or
+        # an unambiguous name for its own fileUrl, in one bounded query.
+        file_names = await resolve_file_names(db, items)
 
         quotes_out = []
         for item in items:
             d = _serialize_line_item(item, for_customer=True)
-            if item.folderPath:
-                fn = item.folderPath.split('/')[-1]
-                if fn in uf_map:
-                    d["fileName"] = uf_map[fn]
+            if file_names.get(item.id):
+                d["fileName"] = file_names[item.id]
             if getattr(item, "order", None) and getattr(item.order, "items", None):
                 matched = next((it for it in item.order.items if getattr(it, "quoteLineId", None) == item.id), None)
                 if not matched and item.order.items:

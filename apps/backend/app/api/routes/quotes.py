@@ -14,6 +14,7 @@ from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise
 from app.services.storage_service import key_from_file_url
+from app.services.file_names import resolve_file_names, snapshot_file_name
 import typing
 
 router = APIRouter()
@@ -466,7 +467,10 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
         d = _serialize_line_item(item, for_customer=is_customer)
 
         # Enrich line item with fileName, dimensions, volume, infill, precision, process
-        file_name = None
+        # Name safety: UploadedFile rows from different customers share one
+        # fileUrl once uploads are content-addressed, so a name is NEVER taken
+        # from "some UploadedFile with this url" -- see services/file_names.py.
+        file_name = snapshot_file_name(item)
         infill_label = d.get("infillLabel")
         precision_label = d.get("precisionLabel")
         process_name = d.get("process", {}).get("name") if isinstance(d.get("process"), dict) else None
@@ -480,7 +484,7 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             if not matched and item.order.items:
                 matched = item.order.items[0]
             if matched:
-                if matched.fileName:
+                if matched.fileName and not file_name:
                     file_name = matched.fileName
                 if not infill_label and matched.infillLabel:
                     infill_label = matched.infillLabel
@@ -495,9 +499,11 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             uf = await db.uploadedfile.find_first(
                 where={"fileUrl": {"endswith": fname}}
             )
+            if not file_name:
+                file_name = (await resolve_file_names(db, [item])).get(item.id)
             if uf:
-                if not file_name and uf.originalName:
-                    file_name = uf.originalName
+                # Geometry is a property of the bytes, identical across every
+                # row sharing this fileUrl -- only originalName is per-upload.
                 if uf.boundingBoxX and uf.boundingBoxY and uf.boundingBoxZ:
                     d["dimensions"] = {
                         "x": round(uf.boundingBoxX, 1),
