@@ -113,6 +113,12 @@ COPY material_quality.py cura_command.py slicer.py ./
 # Inheritance resolver: flattens .def.json chains for headless CuraEngine
 COPY def_json_resolver.py ./
 
+# FC-1: machine-class settings record loader (imported by cura_command.py).
+# Was missing from this COPY list on main after PR #228 -- the image built
+# fine but every /analyze died with ModuleNotFoundError at import time.
+# test_dockerfile_modules.py guards against this drifting again.
+COPY machine_classes.py ./
+
 # ── Runtime configuration ────────────────────────────────────────────────────
 # Tell cura_command.py where the CuraEngine binary lives
 ENV CURA_ENGINE_BIN="/app/bin/CuraEngine"

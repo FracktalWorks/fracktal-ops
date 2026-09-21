@@ -28,6 +28,31 @@ except ImportError:
 _CURA_ENGINE_MEMORY_LIMIT_BYTES = 2048 * 1024 * 1024
 
 
+# CuraEngine wall-clock budget (see slice_object's long timeout comment for
+# the 60 s rationale). Supports get a larger budget: the 2026-09-21 real-
+# binary check measured tree supports (FC-1's support_structure=tree) at ~3x
+# the wall time of normal supports on the same organic mesh -- 82k-triangle
+# watertight parts took 59-60 s locally (right at the old cap, and issue #232
+# documents >181 s for the same class of part on Cloud Run's slower vCPU),
+# versus 12.6 s for the identical mesh with no supports. Without this, making
+# support_enable actually reach the engine (it never did on main after FC-1)
+# turns every support-heavy organic quote into a 504. Bounded well under the
+# backend's 300 s httpx timeout (apps/backend/app/api/routes/slicer.py).
+# Both are env-tunable so ops can adjust without a code change.
+DEFAULT_SLICE_TIMEOUT_S = 60
+DEFAULT_SLICE_TIMEOUT_WITH_SUPPORT_S = 180
+
+
+def slice_timeout_seconds(support_enabled: bool) -> int:
+    name = "SLICE_TIMEOUT_SUPPORT_S" if support_enabled else "SLICE_TIMEOUT_S"
+    default = DEFAULT_SLICE_TIMEOUT_WITH_SUPPORT_S if support_enabled else DEFAULT_SLICE_TIMEOUT_S
+    try:
+        value = int(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 def _limit_child_memory() -> None:
     """preexec_fn target: runs in the forked child, before exec, POSIX-only."""
     try:
@@ -248,12 +273,13 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
         # reached) should catch most of these before they get here at all --
         # this timeout is the backstop for whatever the pre-gate's
         # threshold doesn't catch.
+        timeout_s = slice_timeout_seconds(support_enabled)
         try:
             result = subprocess.run(
                 generated.args,
                 capture_output=True,
                 text=True,
-                timeout=60,
+                timeout=timeout_s,
                 # POSIX-only address-space cap on the CuraEngine child (see
                 # _limit_child_memory's docstring) -- silently omitted on
                 # Windows dev machines where the `resource` module doesn't
@@ -265,7 +291,7 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
                 os.remove(gcode_path)
             raise HTTPException(
                 status_code=504,
-                detail=f"CuraEngine did not finish within 60s -- the model is likely too complex or the geometry has a "
+                detail=f"CuraEngine did not finish within {timeout_s}s -- the model is likely too complex or the geometry has a "
                        f"problem (e.g. degenerate faces from format conversion). Command: {generated.command_line}"
             )
 

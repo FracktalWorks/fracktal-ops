@@ -60,6 +60,16 @@ _INFILL_PATTERN_MULTIPLIER = {
     "cross": 1,
     "cross_3d": 1,
     "lightning": 1.6,
+    # fdmprinter's formula ends in `... else 1`, so every pattern not named
+    # above (lines, zigzag, concentric, gyroid) has multiplier 1. These were
+    # missing and fell back to grid's 2, which made FC-1's auto-selected
+    # zigzag (>80 % infill) print at HALF the requested density: 100 % infill
+    # came out ~50 % (found by the 2026-09-21 real-binary check -- the
+    # measured 100 % slice was only 1 % longer than the 50 % one).
+    "lines": 1,
+    "zigzag": 1,
+    "concentric": 1,
+    "gyroid": 1,
 }
 _DEFAULT_INFILL_PATTERN = "grid"
 
@@ -72,12 +82,12 @@ _DEFAULT_INFILL_PATTERN = "grid"
 # rewrite already sets on purpose.
 #
 # DRIFT WARNING: this is a hand-maintained list, not derived from the code
-# that actually emits these keys -- if you add or rename a -s key in any
-# of build_cura_command's "Machine-Class Settings Record (FC-1)" blocks
-# (search that phrase; there are GLOBAL and PER-EXTRUDER variants) or its
-# layer_height/roofing_layer_count/support_z_seam_away_from_model
-# handling, update this set to match, or a future vendored-material
-# literal override with the same key could silently go unfiltered.
+# that actually emits these keys -- if you add or rename a key in
+# build_cura_command's `global_pairs`/`class_pairs` lists (the scope split is
+# done by partition_by_scope) or its roofing_layer_count/
+# support_z_seam_away_from_model/min_wall_line_width handling, update this
+# set to match, or a future vendored-material literal override with the same
+# key could silently go unfiltered.
 _MACHINE_CLASS_GOVERNED_KEYS = frozenset({
     "layer_height", "layer_height_0", "material_bed_temperature",
     "roofing_layer_count",
@@ -96,7 +106,61 @@ _MACHINE_CLASS_GOVERNED_KEYS = frozenset({
     "brim_line_count", "retraction_amount", "retraction_speed",
     "speed_support", "speed_support_interface", "support_infill_rate",
     "support_z_seam_away_from_model",
+    # Derived children (real-binary check, 2026-09-21): the engine reads
+    # these, not their parents, and each keeps its stock default_value
+    # headless because its "value" formula never evaluates.
+    "initial_bottom_layers",
+    "retraction_retract_speed", "retraction_prime_speed",
+    "speed_print_layer_0", "skirt_brim_speed",
+    "speed_roofing", "speed_wall_0_roofing", "speed_wall_x_roofing",
+    "speed_support_infill", "speed_support_roof", "speed_support_bottom",
+    "roofing_line_width", "skirt_brim_line_width",
+    "support_line_width", "support_interface_line_width",
+    "support_roof_line_width", "support_bottom_line_width",
+    "min_wall_line_width", "support_roof_enable", "support_bottom_enable",
 })
+
+# The vendored profile's own cascade ratios (fdmprinter/base_fracktal_printer
+# `value` formulas) for the child settings this module now emits explicitly:
+#   retraction_prime_speed  = retraction_speed * 0.75
+#   speed_support_bottom    = speed_support * 0.9
+#   min_wall_line_width     = 0.8 * machine_nozzle_size
+_RETRACTION_PRIME_SPEED_RATIO = 0.75
+_SUPPORT_BOTTOM_SPEED_RATIO = 0.9
+_MIN_WALL_LINE_WIDTH_RATIO = 0.8
+
+
+# Settings the engine reads ONLY from the scene (global) scope. Verified on
+# the real binary (2026-09-21 probe, fc1-real-binary-check.csv): setting one
+# of these globally changes the slice; setting it in extruder scope does not.
+# Everything else is read through the extruder train (which the flattened
+# extruder definition pre-populates with stock defaults, shadowing a global
+# value), so it must be emitted per extruder.
+_GLOBAL_SCOPE_ONLY_KEYS = frozenset({
+    "layer_height", "layer_height_0", "material_bed_temperature",
+    "machine_acceleration", "machine_max_acceleration_x",
+    "machine_max_acceleration_y", "machine_max_jerk_xy",
+})
+
+
+def partition_by_scope(pairs):
+    """Splits (key, value) pairs into (global_pairs, per_extruder_pairs).
+
+    See the CRITICAL SCOPING RULE comment in build_cura_command for the
+    evidence. A key that is settable_per_extruder=false (but not proven
+    scene-only) is emitted in BOTH scopes: cheap, and covers whichever read
+    path the engine uses for it (adhesion_type works in both, support_enable
+    only in the extruder scope)."""
+    g, e = [], []
+    for k, v in pairs:
+        if k in _GLOBAL_SCOPE_ONLY_KEYS:
+            g.append((k, v))
+        elif is_setting_per_extruder(k) is False:
+            g.append((k, v))
+            e.append((k, v))
+        else:
+            e.append((k, v))
+    return g, e
 
 
 def calculate_infill_line_distance(
@@ -257,13 +321,9 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     material_mult = machine_class.material_class("default")
     speed_mult = material_mult.speed_multiplier
 
-    def _scaled_speed(value: float) -> float:
-        """Applies the material class's speedMultiplier to a machine-class
-        speed field. 1.0 (every seed today) is a no-op; this exists so a
-        future non-PLA material_class entry takes effect the moment
-        materialKey selection is wired to one, with no cura_command.py
-        change needed then."""
-        return round(value * speed_mult, 3)
+    # (the speed_print -> print-speed multiplier and _scaled_speed/_print_speed
+    #  helpers are defined below, after the vendored quality-profile literals
+    #  are collected in 4.7 -- one of those carries bvoh's speed_print.)
 
     # 4.6. Effective Line Width (regression fix, PR #228 review)
     #      lineWidthMm is only a real, checked value for the tier it was
@@ -349,6 +409,48 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
                 _quality_profile_overrides_per_extruder[k] = normalized
             else:
                 _quality_profile_overrides_global[k] = normalized
+
+    # 4.55. speed_print override -> print-speed multiplier
+    #      A literal `speed_print` (fracktal_bvoh_175's material XML carries
+    #      speed_print=30; a caller may pass one too) is a no-op headless on
+    #      its own: the engine reads the per-feature speeds, and speed_print
+    #      only ever fed them through formulas that never evaluate (real-
+    #      binary check 2026-09-21). The machine-class speeds ARE the
+    #      profile's cascade evaluated at speed_print = infill speed (60 for
+    #      Julia 250: wall 45 = 0.75x, outer 34 = 0.75x45, skin 48 = 0.8x,
+    #      first layer 24 = 0.4x), so a speed_print request P is applied as
+    #      the ratio P / (machine-class infill speed) on the PRINT speeds.
+    #      Travel is deliberately not scaled by it. Precedence: config field,
+    #      then explicit_overrides, then the material XML's value, then the
+    #      vendored quality profile's (bvoh).
+    _requested_speed_print = None
+    for _cand in (config.speed_print,
+                  config.explicit_overrides.get("speed_print"),
+                  config.material_overrides.get("speed_print"),
+                  _quality_profile_overrides_global.get("speed_print"),
+                  _quality_profile_overrides_per_extruder.get("speed_print")):
+        if _cand is not None:
+            try:
+                _requested_speed_print = float(_cand)
+            except (TypeError, ValueError):
+                _requested_speed_print = None
+            if _requested_speed_print is not None:
+                break
+    speed_print_scale = 1.0
+    if _requested_speed_print and _requested_speed_print > 0:
+        speed_print_scale = _requested_speed_print / machine_class.speeds.infill_mm_s
+
+    def _scaled_speed(value: float) -> float:
+        """Applies the material class's speedMultiplier to a machine-class
+        speed field. 1.0 (every seed today) is a no-op; this exists so a
+        future non-PLA material_class entry takes effect the moment
+        materialKey selection is wired to one, with no cura_command.py
+        change needed then. Used for TRAVEL speeds; print speeds go
+        through _print_speed below (which also applies speed_print)."""
+        return round(value * speed_mult, 3)
+
+    def _print_speed(value: float) -> float:
+        return round(value * speed_mult * speed_print_scale, 3)
 
     # 5. Effective Temperatures
     #    Deliberately still sourced from the material's .fdm_material XML
@@ -467,154 +569,171 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     # --- Machine Definition (flattened, self-contained) ---
     cmd += ["-j", flat_printer_path]
 
-    # --- CRITICAL SCOPING RULE: Global settings MUST precede any -e flags ---
+    # --- CRITICAL SCOPING RULE ---------------------------------------------
     # A bare "-s" attaches to whatever CLI scope was last opened (Global
-    # Scene until the first -e<N>, that extruder's own scope after it) —
-    # CuraEngine never resets back to Global on its own. Every setting
-    # below this point is placed by its settable_per_extruder value in the
-    # vendored fdmprinter.def.json, or it silently no-ops exactly like the
-    # layer_height bug this rule was first written for (2026-07-16).
+    # Scene until the first -e<N>, that extruder's own scope after it) --
+    # CuraEngine never resets back to Global on its own.
     #
-    # CONFIDENCE NOTE (added after PR #228 review): this classification is
-    # SOLID where the vendored JSON has an explicit settable_per_extruder
-    # key — true (per-extruder: machine_nozzle_size, speed_travel,
-    # speed_travel_layer_0, speed_support[_interface], cool_min_layer_time,
-    # cool_min_speed, support_infill_rate, brim_line_count,
-    # retraction_amount/speed, material_print_temperature) or false
-    # (global: layer_height[_0], material_bed_temperature,
-    # machine_acceleration, machine_max_acceleration_x/y,
-    # machine_max_jerk_xy, support_structure, adhesion_type) — the false
-    # cases include the layer_height/material_bed_temperature pair this
-    # rule was already empirically confirmed against in production.
-    # For the REMAINING fields below (line_width and its wall/skin/infill
-    # children, wall_line_count, top_layers/bottom_layers, speed_wall_0/
-    # _x/_wall/_topbottom/_infill/_layer_0, infill_pattern,
-    # infill_line_distance, support_angle, support_interface_enable), the
-    # vendored fdmprinter.def.json has NO settable_per_extruder key at all
-    # — global scope for these was INFERRED (absent key -> treat as
-    # false), not read off an explicit value. That inference is NOT
-    # confirmed by Cura's own source: `cura/CuraApplication.py` registers
-    # settable_per_extruder (and settable_per_mesh/settable_per_meshgroup/
-    # settable_globally) via `SettingDefinition.addSupportedProperty(...,
-    # default=True, read_only=True)` — i.e. the schema's own default when
-    # the key is OMITTED is arguably True, not False, which would argue
-    # AGAINST this inference at face value. Cura's real container-stack
-    # model likely still falls an unset extruder-level value back to a
-    # global-scoped one regardless of that capability flag (which is a
-    # different question from what it enables in the GUI), and Cura's
-    # container-stack fallback behavior is itself a different question
-    # again from what THIS repo's custom flattened-JSON, raw-`-s`-flag
-    # CLI harness (no Arcus, no real per-mesh assignment) actually does at
-    # the C++ SettingsBase level for a key present only in the global
-    # scope — none of which could be verified against the real
-    # CuraEngine C++ source or binary from this sandbox (no bin/CuraEngine
-    # available; see FC-1's own verification notes). Global scope for
-    # these fields is a reasoned, not proven, choice — the settings echo
-    # FC-1's own acceptance criterion (d) calls for (parsing CuraEngine's
-    # `-p` dump / G-code header to confirm a value actually took effect)
-    # is the real way to close this out, and hasn't been done yet.
-    cmd += [
-        "-s", f"layer_height={resolved_layer_h}",
-        "-s", f"layer_height_0={resolved_initial_layer_h}",
-        "-s", f"material_bed_temperature={effective_bed_temp}",
-        "-s", "roofing_layer_count=1",
+    # VERIFIED AGAINST THE REAL BINARY (2026-09-21, docs/research/fdm-costing/
+    # fc1-real-binary-check.csv), replacing the "inferred, not proven"
+    # reasoning FC-1 shipped with: the flattened extruder definition passed
+    # via "-eN -j" carries EVERY setting (~690) with its stock default_value,
+    # and CuraEngine resolves a mesh/extruder-level setting through the
+    # extruder train FIRST, then the global scope. So a global "-s" is
+    # silently shadowed by the extruder definition's stock value for every
+    # setting the engine reads that way -- FC-1's original global placement
+    # left outer-wall/inner-wall/skin/first-layer speeds, top/bottom layers,
+    # infill density/pattern/distance at stock values (infill % had NO effect
+    # on print time or material, and support_enable=true produced no support
+    # at all). The only settings that DO work globally are the few the engine
+    # reads from the scene scope directly -- layer_height[_0],
+    # material_bed_temperature, machine_acceleration/jerk: proven by probe
+    # (global changes the slice, extruder scope doesn't). NOTE
+    # `settable_per_extruder:false` in fdmprinter.def.json is NOT a reliable
+    # predictor: support_enable and adhesion_type carry it, yet support_enable
+    # is shadowed at global scope like everything else. Rule, applied by
+    # partition_by_scope():
+    #   _GLOBAL_SCOPE_ONLY_KEYS                  -> Global only
+    #   explicit settable_per_extruder == false  -> Global AND every extruder
+    #   everything else (true, or key absent)    -> EVERY extruder's scope
+    # An absent key is NOT treated as global (that inference was the bug).
+    global_pairs: List[tuple] = [
+        ("layer_height", resolved_layer_h),
+        ("layer_height_0", resolved_initial_layer_h),
+        ("material_bed_temperature", effective_bed_temp),
     ]
 
-    # --- Machine-Class Settings Record (FC-1) — GLOBAL fields ---
-    # nozzleDiameterMm / lineWidthMm: machine_nozzle_size stays per-extruder
-    # below (unchanged, settable_per_extruder=true) since nozzle selection
-    # is still nozzle_selector.py's job; line_width and its wall/skin/infill
-    # children are NOT settable_per_extruder, so they're global here — and
-    # must be set explicitly on every child, not just the parent, because
-    # each child's own default_value (0.4mm) is what headless CuraEngine
-    # would otherwise use: its "value": "line_width" formula never evaluates.
-    cmd += [
-        "-s", f"line_width={effective_line_width_mm}",
-        "-s", f"wall_line_width={effective_line_width_mm}",
-        "-s", f"wall_line_width_0={effective_line_width_mm}",
-        "-s", f"wall_line_width_x={effective_line_width_mm}",
-        "-s", f"skin_line_width={effective_line_width_mm}",
-        "-s", f"infill_line_width={effective_line_width_mm}",
-        # wallCount -> wall_line_count
-        "-s", f"wall_line_count={machine_class.wall_count}",
-        # topLayers/bottomLayers -> top_layers/bottom_layers
-        "-s", f"top_layers={machine_class.top_layers}",
-        "-s", f"bottom_layers={machine_class.bottom_layers}",
-        # speeds.wall (outer) -> speed_wall_0
-        "-s", f"speed_wall_0={_scaled_speed(machine_class.speeds.wall_outer_mm_s)}",
-        # speeds.innerWall -> speed_wall_x AND speed_wall (both, per the
-        # Decision block's own field table)
-        "-s", f"speed_wall={_scaled_speed(machine_class.speeds.wall_inner_mm_s)}",
-        "-s", f"speed_wall_x={_scaled_speed(machine_class.speeds.wall_inner_mm_s)}",
-        # speeds.skin -> speed_topbottom
-        "-s", f"speed_topbottom={_scaled_speed(machine_class.speeds.skin_mm_s)}",
-        # speeds.infill -> speed_infill
-        "-s", f"speed_infill={_scaled_speed(machine_class.speeds.infill_mm_s)}",
-        # speeds.firstLayer (print half) -> speed_layer_0. The travel half
-        # (speed_travel_layer_0) is settable_per_extruder=true — emitted in
-        # the per-extruder loop below, not here.
-        "-s", f"speed_layer_0={_scaled_speed(machine_class.speeds.first_layer_print_mm_s)}",
-        # accelerationMmS2/jerkMmS -> machine_acceleration/machine_max_jerk_xy
-        # (+ per-axis max, per the Decision block's own "(+ per-axis max)" note)
-        "-s", f"machine_acceleration={machine_class.acceleration_mm_s2}",
-        "-s", f"machine_max_acceleration_x={machine_class.acceleration_mm_s2}",
-        "-s", f"machine_max_acceleration_y={machine_class.acceleration_mm_s2}",
-        "-s", f"machine_max_jerk_xy={machine_class.jerk_mm_s}",
-        # adhesionType -> adhesion_type (brimLineCount is settable_per_extruder=true, per-extruder loop)
-        "-s", f"adhesion_type={machine_class.adhesion_type}",
+    lw = effective_line_width_mm
+    spd = machine_class.speeds
+    class_pairs: List[tuple] = [
+        # line_width and every child the engine reads (each child keeps its
+        # own stock 0.4 default headless, its `= line_width` formula never runs)
+        ("line_width", lw), ("wall_line_width", lw), ("wall_line_width_0", lw),
+        ("wall_line_width_x", lw), ("skin_line_width", lw), ("infill_line_width", lw),
+        ("roofing_line_width", lw), ("skirt_brim_line_width", lw),
+        # wallCount / topLayers / bottomLayers (+ initial_bottom_layers, which
+        # otherwise stays at stock 6 and keeps the first six layers solid)
+        ("wall_line_count", machine_class.wall_count),
+        ("top_layers", machine_class.top_layers),
+        ("bottom_layers", machine_class.bottom_layers),
+        ("initial_bottom_layers", machine_class.bottom_layers),
+        # speeds.wall (outer) / speeds.innerWall (speed_wall_x AND speed_wall) /
+        # speeds.skin / speeds.infill / speeds.firstLayer, plus the roofing
+        # variants the engine reads for the visible top surface
+        ("speed_wall_0", _print_speed(spd.wall_outer_mm_s)),
+        ("speed_wall", _print_speed(spd.wall_inner_mm_s)),
+        ("speed_wall_x", _print_speed(spd.wall_inner_mm_s)),
+        ("speed_topbottom", _print_speed(spd.skin_mm_s)),
+        ("speed_infill", _print_speed(spd.infill_mm_s)),
+        ("speed_layer_0", _print_speed(spd.first_layer_print_mm_s)),
+        ("speed_print_layer_0", _print_speed(spd.first_layer_print_mm_s)),
+        ("skirt_brim_speed", _print_speed(spd.first_layer_print_mm_s)),
+        ("speed_roofing", _print_speed(spd.wall_inner_mm_s)),
+        ("speed_wall_0_roofing", _print_speed(spd.wall_outer_mm_s)),
+        ("speed_wall_x_roofing", _print_speed(spd.wall_inner_mm_s)),
+        # speeds.travel / speeds.firstLayer (travel half)
+        ("speed_travel", _scaled_speed(spd.travel_mm_s)),
+        ("speed_travel_layer_0", _scaled_speed(spd.first_layer_travel_mm_s)),
+        # accelerationMmS2 / jerkMmS (+ per-axis max, per the Decision block)
+        ("machine_acceleration", machine_class.acceleration_mm_s2),
+        ("machine_max_acceleration_x", machine_class.acceleration_mm_s2),
+        ("machine_max_acceleration_y", machine_class.acceleration_mm_s2),
+        ("machine_max_jerk_xy", machine_class.jerk_mm_s),
+        # minLayerTimeS / minSpeedMmS
+        ("cool_min_layer_time", machine_class.min_layer_time_s),
+        ("cool_min_speed", machine_class.min_speed_mm_s),
+        # adhesionType / brimLineCount
+        ("adhesion_type", machine_class.adhesion_type),
+        ("brim_line_count", machine_class.brim_line_count),
+        # retractionMm / retractionSpeedMmS. The engine reads the retract/prime
+        # CHILDREN (stock 25 mm/s); retraction_speed itself is never read.
+        ("retraction_amount", machine_class.retraction_mm),
+        ("retraction_speed", machine_class.retraction_speed_mm_s),
+        ("retraction_retract_speed", machine_class.retraction_speed_mm_s),
+        ("retraction_prime_speed",
+         round(machine_class.retraction_speed_mm_s * _RETRACTION_PRIME_SPEED_RATIO, 3)),
+        # Infill (H1 pass-through): density, pattern and the Python-computed
+        # line distance -- were global after FC-1 and therefore ignored.
+        ("infill_sparse_density", config.infill_percent),
+        ("infill_pattern", effective_infill_pattern),
+        ("infill_line_distance", infill_distance),
     ]
 
-    # --- Vendored Quality-Profile LITERAL Overrides: GLOBAL fields ---
-    # See the "4.7." comment above for the full story. False or None
-    # (no explicit settable_per_extruder key at all -- speed_print's case)
-    # both land here, consistent with how the rest of the "inferred, not
-    # proven" bucket is already treated in this function.
-    for k, v in _quality_profile_overrides_global.items():
-        cmd += ["-s", f"{k}={v}"]
-
-    # --- Infill Settings (H1 Pass-Through + FC-1 scoping fix) ---
-    # Moved here from after the per-extruder loop (2026-09-19) — they were
-    # previously emitted as bare "-s" calls AFTER every "-e<N>" flag, which
-    # silently attached them to the LAST extruder's scope instead of
-    # Global — the exact anti-pattern the CRITICAL SCOPING RULE above
-    # already exists to prevent, just not yet applied to these three.
-    cmd += [
-        "-s", f"infill_sparse_density={config.infill_percent}",
-        "-s", f"infill_pattern={effective_infill_pattern}",
-        "-s", f"infill_line_distance={infill_distance}",
-    ]
-
-    # --- Support Settings: GLOBAL fields (FC-1) ---
-    # support_structure/support_angle are not settable_per_extruder either,
-    # so they belong here too — consolidated with support_enable (also
-    # settable_per_extruder=false) which was previously emitted post-loop
-    # with the same scoping bug as the infill settings above; folding it in
-    # here fixes that as a side effect, though support_enable itself isn't
-    # one of the FC-1 15 fields.
     if config.support_enabled:
         effective_support_angle = (
             config.support_angle
             if config.support_angle is not None
             else machine_class.support_angle_deg
         )
-        cmd += [
+        class_pairs += [
             # CuraEngine's boolean settings expect lowercase "true"/"false"
-            # (standard Cura JSON convention) — the Python-capitalized
-            # "True" here reproduced a real CuraEngine crash live
-            # (2026-08-08): "malloc(): unsorted double linked list
-            # corrupted" on a real STL (laptop-stand.stl) with supports
-            # enabled.
-            "-s", "support_enable=true",
-            # supportType -> support_structure ("tree" for Julia 250, vs
-            # CuraEngine's stock "normal")
-            "-s", f"support_structure={machine_class.support_type}",
-            "-s", f"support_angle={effective_support_angle}",
-            # supportInterface -> support_interface_enable
-            "-s", f"support_interface_enable={'true' if machine_class.support_interface else 'false'}",
-            # Global scope too, for single-extruder machines — see the
-            # matching per-extruder override below for why this needs both.
-            "-s", "support_z_seam_away_from_model=true",
+            # (a Python "True" reproduced a real CuraEngine crash live,
+            # 2026-08-08: "malloc(): unsorted double linked list corrupted").
+            ("support_enable", "true"),
+            # supportType -> support_structure ("tree" for Julia 250)
+            ("support_structure", machine_class.support_type),
+            ("support_angle", effective_support_angle),
+            ("support_interface_enable", "true" if machine_class.support_interface else "false"),
+            # The engine reads the roof/bottom CHILDREN of support_interface_enable
+            # (each stock False; their `= support_interface_enable` formula never
+            # evaluates headless) -- the parent alone changed nothing in the
+            # real-binary probe. Roof on adds ~5 % print time on a support-heavy part.
+            ("support_roof_enable", "true" if machine_class.support_interface else "false"),
+            ("support_bottom_enable", "true" if machine_class.support_interface else "false"),
+            # speeds.support (+ interface x0.7) and the children the engine
+            # actually reads (support infill / roof / bottom)
+            ("speed_support", _print_speed(spd.support_mm_s)),
+            ("speed_support_interface", _print_speed(spd.support_interface_mm_s)),
+            ("speed_support_infill", _print_speed(spd.support_mm_s)),
+            ("speed_support_roof", _print_speed(spd.support_interface_mm_s)),
+            ("speed_support_bottom", _print_speed(spd.support_mm_s * _SUPPORT_BOTTOM_SPEED_RATIO)),
+            ("support_line_width", lw), ("support_interface_line_width", lw),
+            ("support_roof_line_width", lw), ("support_bottom_line_width", lw),
         ]
+        # supportDensityPercent -> support_infill_rate. The Julia 250 seed
+        # leaves this "-" (no override): CuraEngine's stock default applies.
+        if machine_class.support_density_percent is not None:
+            class_pairs.append(("support_infill_rate", machine_class.support_density_percent))
+
+    # Vendored Quality-Profile LITERAL overrides (see "4.7."), already split
+    # by their own settable_per_extruder value above; re-partitioned here by
+    # the same single rule so there is one source of truth for scope.
+    quality_pairs: List[tuple] = (
+        list(_quality_profile_overrides_global.items())
+        + list(_quality_profile_overrides_per_extruder.items())
+    )
+
+    # Material `<cura:setting>` overrides + explicit caller overrides.
+    # Previously emitted as bare "-s" AFTER the per-extruder loop, i.e. in the
+    # LAST extruder's scope only (issue #227): on a dual-extruder printer they
+    # never reached extruder 0. Now partitioned like everything else and
+    # emitted in every extruder's scope, after the machine-class values so
+    # they still win (a later -s in the same scope overrides an earlier one).
+    override_pairs: List[tuple] = (
+        list(config.material_overrides.items()) + list(config.explicit_overrides.items())
+    )
+
+    g_cls, e_cls = partition_by_scope(class_pairs)
+    g_qual, e_qual = partition_by_scope(quality_pairs)
+    g_ovr, e_ovr = partition_by_scope(override_pairs)
+
+    # --- GLOBAL scope: everything BEFORE the first -e flag ---
+    for k, v in global_pairs + g_cls + g_qual + g_ovr:
+        cmd += ["-s", f"{k}={v}"]
+    if config.support_enabled:
+        # Global copy for single-extruder machines, see the per-extruder copy
+        # below (headless support-mesh resolution can't retrieve it from the
+        # flattened file alone -> heap corruption once support generation runs).
+        cmd += ["-s", "support_z_seam_away_from_model=true"]
+        # Tree supports (FC-1 support_structure=tree) abort the slice with
+        # "Trying to retrieve setting with no value given: min_wall_line_width"
+        # unless it is given explicitly -- same headless failure class as
+        # roofing_layer_count/support_z_seam_away_from_model. Found by the
+        # 2026-09-21 real-binary check (it was invisible before because
+        # support_enable itself never reached the engine). Formula in the
+        # vendored def: 0.8 * machine_nozzle_size.
+        cmd += ["-s", f"min_wall_line_width={round(_MIN_WALL_LINE_WIDTH_RATIO * resolved_nozzle, 3)}"]
+    cmd += ["-s", "roofing_layer_count=1"]
 
     # --- Extruder Trains Scope (flattened, self-contained) ---
     for idx, extruder in enumerate(setup.extruders):
@@ -626,34 +745,12 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
             pos_flag, "-s", "roofing_layer_count=1",
         ]
 
-        # --- Machine-Class Settings Record (FC-1) — PER-EXTRUDER fields ---
-        # Every field below is settable_per_extruder=true in the vendored
-        # fdmprinter.def.json (verified directly, not assumed) — line_width
-        # is deliberately NOT repeated here (moved to the global block
-        # above; it isn't settable_per_extruder).
-        cmd += [
-            # speeds.travel -> speed_travel; speeds.firstLayer (travel half) -> speed_travel_layer_0
-            pos_flag, "-s", f"speed_travel={_scaled_speed(machine_class.speeds.travel_mm_s)}",
-            pos_flag, "-s", f"speed_travel_layer_0={_scaled_speed(machine_class.speeds.first_layer_travel_mm_s)}",
-            # minLayerTimeS/minSpeedMmS -> cool_min_layer_time/cool_min_speed
-            pos_flag, "-s", f"cool_min_layer_time={machine_class.min_layer_time_s}",
-            pos_flag, "-s", f"cool_min_speed={machine_class.min_speed_mm_s}",
-            # brimLineCount -> brim_line_count
-            pos_flag, "-s", f"brim_line_count={machine_class.brim_line_count}",
-            # retractionMm/retractionSpeedMmS -> retraction_amount/retraction_speed
-            pos_flag, "-s", f"retraction_amount={machine_class.retraction_mm}",
-            pos_flag, "-s", f"retraction_speed={machine_class.retraction_speed_mm_s}",
-        ]
+        # Machine-class record + derived children + infill + support fields
+        for k, v in e_cls:
+            cmd += [pos_flag, "-s", f"{k}={v}"]
 
-        # --- Vendored Quality-Profile LITERAL Overrides: PER-EXTRUDER fields ---
-        # See the "4.7." comment above for the full story (bug #2's
-        # follow-up fix) — brim_width/cool_fan_enabled land here because
-        # they're settable_per_extruder=true in the real vendored
-        # fdmprinter.def.json; the same value is applied to every extruder
-        # train (no per-extruder-specific override data exists for a
-        # material's quality profile any more than for a machine-class
-        # field).
-        for k, v in _quality_profile_overrides_per_extruder.items():
+        # Vendored quality-profile literals (brim_width, cool_fan_enabled...)
+        for k, v in e_qual:
             cmd += [pos_flag, "-s", f"{k}={v}"]
 
         # --- Inject Hardware Variant Settings ---
@@ -662,53 +759,18 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
                 cmd += [pos_flag, "-s", f"{k}={v}"]
 
         if config.support_enabled:
-            # speeds.support (+ interface x0.7) -> speed_support / speed_support_interface
-            cmd += [
-                pos_flag, "-s", f"speed_support={_scaled_speed(machine_class.speeds.support_mm_s)}",
-                pos_flag, "-s", f"speed_support_interface={_scaled_speed(machine_class.speeds.support_interface_mm_s)}",
-            ]
-            # supportDensityPercent -> support_infill_rate. The Julia 250
-            # seed leaves this "-" (unspecified, see the Decision block's
-            # table) -- None here means "no override", so CuraEngine's own
-            # stock default (15%) applies, exactly as the seed intends.
-            if machine_class.support_density_percent is not None:
-                cmd += [pos_flag, "-s", f"support_infill_rate={machine_class.support_density_percent}"]
-
-            # settable_per_extruder — same failure shape as
-            # roofing_layer_count above: present with a real default_value
-            # in the source .def.json, but CuraEngine's headless support-
-            # mesh resolution can't retrieve it from the flattened file
-            # alone (crashes with heap corruption once support generation
-            # actually runs, not a clean error). An explicit -s override
-            # bypasses it entirely — confirmed live 2026-08-10 on all 3
-            # real machines including the dual-extruder Twin Dragon 600,
-            # which needed it scoped per-extruder, not just globally (see
-            # the matching global override in the Support Settings block
-            # above for single-extruder machines).
+            # settable_per_extruder -- same failure shape as roofing_layer_count
+            # above: CuraEngine's headless support-mesh resolution can't
+            # retrieve it from the flattened file alone (heap corruption once
+            # support generation runs). Confirmed live 2026-08-10 on all 3 real
+            # machines including the dual-extruder Twin Dragon 600.
             cmd += [pos_flag, "-s", "support_z_seam_away_from_model=true"]
+            cmd += [pos_flag, "-s",
+                    f"min_wall_line_width={round(_MIN_WALL_LINE_WIDTH_RATIO * extruder.nozzle_size_mm, 3)}"]
 
-    # (Vendored Quality-Profile LITERAL Overrides: the GLOBAL half of this
-    # was already emitted above, before the first -e flag, and the
-    # PER-EXTRUDER half inside the loop just above — see the "4.7."
-    # comment near the top of this function for the full story. There is
-    # deliberately nothing left to emit here; a single post-loop bare "-s"
-    # block was exactly the bug the follow-up review found.)
-
-    # --- Material Extra Overrides ---
-    # NOTE (found while rewiring the above, not fixed here — out of FC-1's
-    # scope): these are still emitted as bare "-s" after the per-extruder
-    # loop, so on a dual-extruder machine they land in the LAST extruder's
-    # scope, not Global, the same CLI-scoping failure mode fixed above for
-    # infill/support settings. Harmless on every single-extruder machine
-    # (the only extruder IS "the last one"), but worth a human decision on
-    # dual-extruder machines before it's relied on there.
-    for k, v in config.material_overrides.items():
-        cmd += ["-s", f"{k}={v}"]
-
-    # --- Explicit Caller Overrides ---
-    # Same scoping note as Material Extra Overrides above.
-    for k, v in config.explicit_overrides.items():
-        cmd += ["-s", f"{k}={v}"]
+        # Material + explicit overrides last, in THIS extruder's scope.
+        for k, v in e_ovr:
+            cmd += [pos_flag, "-s", f"{k}={v}"]
 
     # --- Input Model & Output G-code ---
     cmd += [

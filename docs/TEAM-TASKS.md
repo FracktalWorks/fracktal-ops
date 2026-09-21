@@ -704,6 +704,55 @@ have to source, not more code:
   1.3–3× print-time gap vs the Fracktory app is most likely this, not
   the profiles themselves — and the decision is to bypass the profile
   chain with one explicit record, not to fix the evaluator.
+  **Status 2026-09-21 — verified on the real CuraEngine binary (raw data:
+  `docs/research/fdm-costing/fc1-real-binary-check.csv`), and the merged
+  PR #228 was BROKEN in three ways, now fixed on branch
+  `worktree-agent-a02dd3024f2215065` (not yet merged):**
+  (1) the Docker image could not start slicing — `machine_classes.py` was
+  missing from the Dockerfile COPY list (`ModuleNotFoundError` on every
+  `/analyze`); (2) criterion (d) *failed*: 32 of 35 settings-echo checks
+  did not take effect — the ~19 "inferred-global" fields all have zero
+  effect at global scope, because the flattened extruder definition's stock
+  defaults shadow a global `-s` (outer wall stayed 30 mm/s, skin 30,
+  first layer 30, 6+8 skin layers not 4+4, infill grid not triangles,
+  **infill % changed nothing, and `support_enable=true` generated no
+  supports at all**); (3) once scoped correctly, tree supports abort with
+  `min_wall_line_width` unset, zigzag/lines/concentric/gyroid infill had the
+  wrong line-distance multiplier (100 % infill printed ~50 %), and the
+  engine-read child settings (`initial_bottom_layers`,
+  `retraction_retract/prime_speed`, `speed_print_layer_0`/`skirt_brim_speed`,
+  `speed_support_infill/roof/bottom`, `support_roof/bottom_enable`, line-width
+  children) still had stock values. Fix: scope rule + derived children +
+  `min_wall_line_width` + multiplier table in `cura_command.py`, a
+  Dockerfile guard test, a `speed_print`→print-speed multiplier, and a
+  support-aware slice timeout (60 s / 180 s with supports, env-tunable,
+  `slicer.py`). **Verified after the fix:** 35/35 echo checks PASS
+  (34/45/48/60 mm/s, first layer 24, retraction 1.2 mm @ 60/45, 4+4 skin
+  layers, triangles infill, tree supports 3995 vs 7290 mm³ normal); infill
+  10/20/50/100 % and normal/high/ultra respond monotonically; dual-extruder
+  `twin_dragon_600`/`volterra_dual`/`julia_pro_dual` slice cleanly.
+  **Still open:** (a) `sourceVerifiedAt` — the seed values are still the
+  formula-derived starting point, never diffed against a Fracktory app
+  settings dump (a human sign-off); (b) price impact vs pre-FC-1 (18
+  no-support parts, julia_250/normal/PLA/20 %): print time median −20 %
+  (−45…−2 %), material median −6.5 % (−33…+13 %); support-carrying parts
+  (4 that finish inside 60 s): time −12…−29 %, material 0…−31 %. FC-1 *as
+  merged* was the opposite direction, +19 % time / +32 % material median
+  (up to +49 / +65 %), because infill and skin were stuck at stock values —
+  founder decision on rollout (see the CSV; the `delta` rows); (c) tree supports cost ~3× the slice wall
+  time of normal supports (82k-triangle organic mesh: 59 s tree vs 20 s
+  normal, locally) — #232 not fully reproduced (Cloud Run is slower than
+  the test machine) but the 180 s support timeout is a guess to validate on
+  Cloud Run; (d) `support_angle` only affects `normal` supports (tree uses
+  `support_tree_angle`, not in the record), `brim_width` from the vendored
+  breakaway quality file is inert (the engine reads `brim_line_count`, which
+  the material XML pins to 6), the unset `material_flow` (profile intends
+  95 % for ≥0.3 mm nozzles) is outside the record, and bridge speeds stay at
+  stock; (e) issue #227's premise was *not* reproduced as a wrong G-code on
+  dual printers (the mesh inherits from the last extruder train, so an
+  override there still took effect) — overrides are now emitted per extruder
+  anyway; (f) `machine_acceleration`/jerk are proven global-scope only via
+  time-estimate change (no G-code M204 is emitted).
 - [ ] **FC-2 — slim the slicer image, `-m 2`, 60 s timeout, dirty-mesh
   pre-gate** (same section).
 - [ ] Real per-variant quality profiles for `julia_250`/`volterra_300_alf`

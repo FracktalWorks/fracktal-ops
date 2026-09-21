@@ -50,8 +50,27 @@ and both these settings are `settable_per_extruder:false` (genuinely
 global-only), so setting them late silently no-ops. This was a real,
 confirmed bug (2026-07-16): identical output across layer heights 0.1/0.2/
 0.3 before the fix. If print time ever stops responding to layer height
-again, check flag order first. `infill_sparse_density`'s CLI scope remains
-unresolved (every scope tested, no fix found) — known, not silently broken.
+again, check flag order first.
+
+**The other half of the rule (verified on the real binary 2026-09-21,
+`docs/research/fdm-costing/fc1-real-binary-check.csv`): almost everything
+else must be `-e<N> -s`, NOT global.** The flattened extruder definition
+(`-eN -j`) carries all ~690 settings with stock `default_value`s and the
+engine resolves mesh-level settings through the extruder train first, so a
+global `-s` is silently shadowed (speeds, top/bottom layers, infill density/
+pattern/distance, `support_enable`, `support_structure` — FC-1 as first
+merged shipped them global: infill % and supports had zero effect). Only
+`layer_height[_0]`, `material_bed_temperature`, `machine_acceleration/jerk`
+are scene-only (`cura_command._GLOBAL_SCOPE_ONLY_KEYS`).
+`settable_per_extruder:false` does NOT predict this (`support_enable` has it
+and is still shadowed). Also: the engine reads *child* settings whose
+`value` formulas never evaluate headless — set `speed_print_layer_0`/
+`skirt_brim_speed`, `initial_bottom_layers`, `retraction_retract/prime_speed`,
+`speed_support_infill/roof/bottom`, `speed_roofing`, `support_roof/bottom_
+enable`, line-width children, not just the parent. Tree supports also need
+an explicit `min_wall_line_width` or the slice aborts. Always prove a new
+setting with a G-code echo (feedrate/layer-count/support volume), not by
+reading the CLI.
 
 ## Mass/time/filament math
 
