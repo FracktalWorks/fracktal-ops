@@ -135,7 +135,12 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
 
     subtotal = 0.0
     for ql in active_quote_lines:
-        subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
+        line_total = None
+        if ql.engineSnapshotJson and isinstance(ql.engineSnapshotJson, dict) and "total_price" in ql.engineSnapshotJson:
+            line_total = float(ql.engineSnapshotJson["total_price"])
+        else:
+            line_total = (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
+        subtotal += line_total
 
     DEFAULT_GST_RATE = 0.18
     tax = round(subtotal * DEFAULT_GST_RATE, 2)
@@ -157,7 +162,12 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
 
     # Also update OrderItems if matching
     for ql in active_quote_lines:
-        line_total = round((ql.calculatedPrice or 0.0) * (ql.quantity or 1), 2)
+        line_total = None
+        if ql.engineSnapshotJson and isinstance(ql.engineSnapshotJson, dict) and "total_price" in ql.engineSnapshotJson:
+            line_total = float(ql.engineSnapshotJson["total_price"])
+        else:
+            line_total = (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
+        line_total = round(line_total, 2)
         matched_item = None
         for oi in order.items:
             if oi.quoteLineId == ql.id:

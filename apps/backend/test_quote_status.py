@@ -127,3 +127,44 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
             if accepted.order:
                 await db.orderitem.delete_many(where={"orderId": accepted.order.id})
                 await db.order.delete(where={"id": accepted.order.id})
+
+    async def test_quote_accept_preserves_engine_total_without_rounding_drift(self):
+        from prisma import Json
+        
+        exact_total = 704639.08
+        test_quote = await db.quotelineitem.create(data={
+            "id": str(uuid.uuid4()),
+            "customer": {"connect": {"id": self.customer.id}},
+            "status": "sent",
+            "quantity": 508,
+            "calculatedPrice": 1387.08,
+            "engineSnapshotJson": Json({"total_price": exact_total}),
+            "dfmScore": 90,
+            "createdAt": datetime.utcnow()
+        })
+        
+        try:
+            headers_owner = {"Authorization": f"Bearer {self.owner_token}"}
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                resp = await ac.patch(f"/api/quotes/{test_quote.id}/status", headers=headers_owner, json={"status": "accepted"})
+                self.assertIn(resp.status_code, (200, 201), msg=f"expected success but got {resp.status_code}, body={resp.text}")
+
+            accepted = await db.quotelineitem.find_unique(where={"id": test_quote.id}, include={"order": {"include": {"items": True}}})
+            self.assertIsNotNone(accepted.order)
+            
+            order_item = next((item for item in accepted.order.items if item.quoteLineId == test_quote.id), None)
+            self.assertIsNotNone(order_item)
+            self.assertEqual(order_item.totalPrice, exact_total)
+            
+            self.assertEqual(accepted.order.subtotal, exact_total)
+            
+            tax = round(exact_total * 0.18, 2)
+            expected_total_amount = round(exact_total + tax, 2)
+            self.assertEqual(accepted.order.totalAmount, expected_total_amount)
+        finally:
+            # cleanup
+            order_to_cleanup = await db.quotelineitem.find_unique(where={"id": test_quote.id}, include={"order": True})
+            if order_to_cleanup and order_to_cleanup.order:
+                await db.orderitem.delete_many(where={"orderId": order_to_cleanup.order.id})
+                await db.order.delete(where={"id": order_to_cleanup.order.id})
+            await db.quotelineitem.delete(where={"id": test_quote.id})
