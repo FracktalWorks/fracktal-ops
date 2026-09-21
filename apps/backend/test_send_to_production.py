@@ -72,6 +72,33 @@ class TestSendToProduction(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call_kwargs["attachments"][0][0], "invoice-FW-TEST1.pdf")
         self.assertIn("Payment status: PAID", call_kwargs["body"])
 
+    async def test_email_links_the_priced_file_not_a_legacy_row_with_the_same_hash(self):
+        """The file URL in the production email comes from the quote's own
+        folderPath. find_first(geometryHash) can return a dead legacy <uuid>.stl
+        row that shares the hash after the storage cutover."""
+        good_url = "https://api.example.com/api/files/quote/" + "ab" * 32 + ".stl"
+        legacy = MagicMock(fileUrl="https://api.example.com/api/files/8a5c-legacy.stl")
+        quote = MagicMock(folderPath=good_url, geometryHash="ab" * 32)
+        order = make_order(status="paid", items=[make_order_item(quote_line_id="q1")])
+
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.api.routes.app_settings.get_app_setting", new=AsyncMock(return_value="ops@fracktal.in")), \
+             patch("app.services.invoice.generate_invoice_pdf", return_value=b"%PDF-fake"), \
+             patch("app.services.email.send_email_async", new=AsyncMock(return_value=True)) as mock_send:
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.update = AsyncMock(return_value=order)
+            mock_db.quotelineitem.find_unique = AsyncMock(return_value=quote)
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=legacy)
+
+            await send_order_to_production(
+                order_id="order-1",
+                current_user={"id": "u1", "role": "internal", "name": "Staff"},
+            )
+
+        body = mock_send.call_args.kwargs["body"]
+        self.assertIn(good_url, body)
+        self.assertNotIn("8a5c-legacy.stl", body)
+
     async def test_unpaid_gateway_order_is_hard_blocked(self):
         """Card/UPI orders must be genuinely 'paid' (set only by the payment
         webhook) before production can be handed the job -- no override."""

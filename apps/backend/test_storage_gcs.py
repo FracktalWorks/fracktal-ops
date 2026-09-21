@@ -270,6 +270,183 @@ class TestLegacyPathIsUntouched(_Base):
         self.assertEqual(err, "Supabase storage upload failed: quota exceeded")
 
 
+class FakeStorageApiError(Exception):
+    """Shape of storage3's StorageApiError (`.status`), without importing it."""
+
+    def __init__(self, msg, status):
+        super().__init__(f"{{'statusCode': {status}, 'message': {msg}}}")
+        self.status = status
+
+
+def _supabase_with(objects=None, error=None):
+    """A Supabase client mock whose bucket serves `objects` on download()."""
+    sb = MagicMock()
+    bucket = sb.storage.from_.return_value
+
+    def download(path):
+        if error is not None:
+            raise error
+        if path in (objects or {}):
+            return objects[path]
+        raise FakeStorageApiError("Object not found", 404)
+
+    bucket.download.side_effect = download
+    return sb, bucket
+
+
+def _supabase_methods_called(bucket):
+    return {c[0] for c in bucket.method_calls}
+
+
+class TestLegacyKeysUnderGcs(_Base):
+    """
+    Enabling gcs must not orphan files uploaded before the cutover: they still
+    live in Supabase under flat <uuid>.stl keys. Reads fall back to a READ-ONLY
+    Supabase download; without Supabase configured it is a clean 404.
+    """
+
+    LEGACY = "6f1c0d1e-2b3a-4c5d-8e9f-0a1b2c3d4e5f.stl"
+
+    def test_legacy_key_is_read_from_supabase_when_configured(self):
+        svc = self.gcs_service()
+        sb, bucket = _supabase_with({self.LEGACY: b"old file"})
+        with patch.object(svc, "_get_supabase_client", return_value=sb):
+            content, err, code = svc.get_file_content(self.LEGACY)
+        self.assertEqual((content, err, code), (b"old file", None, 200))
+        bucket.download.assert_called_once_with(self.LEGACY)
+
+    def test_legacy_key_without_supabase_configured_is_a_clean_404(self):
+        svc = self.gcs_service()
+        with patch.object(svc, "_get_supabase_client", return_value=None):
+            content, err, code = svc.get_file_content(self.LEGACY)
+        self.assertEqual((content, code), (None, 404))
+        self.assertEqual(err, "File not found in storage.")
+
+    def test_supabase_is_never_written_or_deleted_by_any_gcs_operation(self):
+        svc = self.gcs_service()
+        sb, bucket = _supabase_with({self.LEGACY: b"old file"})
+        with patch.object(svc, "_get_supabase_client", return_value=sb):
+            svc.get_file_content(self.LEGACY)                     # read (allowed)
+            svc.get_file_content("quote/" + "0" * 64 + ".stl")   # miss
+            svc.store_file("k.stl", b"x", "model/stl")
+            _, key, _ = svc.store_deduped(b"new bytes", ".stl", "model/stl")
+            svc.store_deduped(b"new bytes", ".stl", "model/stl")
+            svc.touch(key)
+            svc.promote_to_order(key)
+            svc.promote_to_order(self.LEGACY)
+            svc.touch(self.LEGACY)
+        self.assertEqual(_supabase_methods_called(bucket), {"download"})
+        self.assertNotIn("k.stl", [c.kwargs.get("path") for c in bucket.method_calls])
+
+    def test_prefixed_and_bare_content_keys_never_consult_supabase(self):
+        svc = self.gcs_service()
+        sb, bucket = _supabase_with({})
+        with patch.object(svc, "_get_supabase_client", return_value=sb):
+            self.assertEqual(svc.get_file_content("quote/" + "0" * 64 + ".stl")[2], 404)
+            self.assertEqual(svc.get_file_content("0" * 64 + ".stl")[2], 404)
+        bucket.download.assert_not_called()
+
+    def test_gcs_hit_wins_and_supabase_is_not_touched(self):
+        svc = self.gcs_service()
+        self.gcs.objects[self.LEGACY] = {"data": b"migrated", "content_type": "x", "custom_time": None}
+        sb, bucket = _supabase_with({self.LEGACY: b"stale"})
+        with patch.object(svc, "_get_supabase_client", return_value=sb):
+            self.assertEqual(svc.get_file_content(self.LEGACY)[0], b"migrated")
+        bucket.download.assert_not_called()
+
+    def test_supabase_outage_on_a_legacy_key_is_500_not_404(self):
+        svc = self.gcs_service()
+        sb, _ = _supabase_with(error=FakeStorageApiError("upstream unavailable", 503))
+        with patch.object(svc, "_get_supabase_client", return_value=sb):
+            content, err, code = svc.get_file_content(self.LEGACY)
+        self.assertEqual((content, code), (None, 500))
+        self.assertIn("upstream unavailable", err)
+
+    def test_promoting_a_legacy_key_warns_instead_of_silently_returning(self):
+        svc = self.gcs_service()
+        with patch.object(ss, "logger") as log:
+            self.assertEqual(svc.promote_to_order(self.LEGACY), self.LEGACY)
+        log.warning.assert_called_once()
+        self.assertIn(self.LEGACY, log.warning.call_args.args[0])
+
+
+class TestLegacyPathReadStatusSemantics(_Base):
+    """
+    STORAGE_BACKEND unset + Supabase (production today): a real not-found is a
+    404, but any OTHER Supabase failure (5xx, connection reset, auth) must stay
+    a 500 carrying the provider's message -- as pricing/rotate returned before
+    this branch -- not be swallowed into a fake 404 "file not found".
+    """
+
+    def _svc(self):
+        return StorageService(upload_dir=self.tmp, backend="")
+
+    def _read(self, sb, key="legacy.stl"):
+        svc = self._svc()
+        with patch.object(ss, "settings", _settings("", "")), \
+             patch.object(svc, "_get_supabase_client", return_value=sb):
+            return svc.get_file_content(key)
+
+    def test_real_not_found_is_404(self):
+        for status in (404, 400):
+            sb, _ = _supabase_with({})
+            content, err, code = self._read(sb)
+            self.assertEqual((content, code), (None, 404), status)
+
+    def test_provider_5xx_is_500_with_the_provider_message(self):
+        sb, _ = _supabase_with(error=FakeStorageApiError("Internal server error", 500))
+        content, err, code = self._read(sb)
+        self.assertEqual((content, code), (None, 500))
+        self.assertIn("Internal server error", err)
+
+    def test_connection_error_is_500_with_the_provider_message(self):
+        sb, _ = _supabase_with(error=ConnectionError("connection reset by peer"))
+        content, err, code = self._read(sb)
+        self.assertEqual((content, code), (None, 500))
+        self.assertEqual(err, "connection reset by peer")  # callers prefix "Failed to download file: "
+
+    def test_local_disk_fallback_still_serves_when_supabase_errors(self):
+        (Path(self.tmp) / "legacy.stl").write_bytes(b"on disk")
+        sb, _ = _supabase_with(error=ConnectionError("down"))
+        self.assertEqual(self._read(sb)[0], b"on disk")
+
+
+class TestTouchFallsBackToOrderCopy(_Base):
+
+    def test_touch_quote_key_restarts_the_order_copy_when_only_it_remains(self):
+        svc = self.gcs_service()
+        self.gcs.objects["order/abc.stl"] = {"data": b"x", "content_type": "x", "custom_time": OLD}
+        self.assertTrue(svc.touch("quote/abc.stl"))
+        self.assertEqual(self.gcs.objects["order/abc.stl"]["custom_time"], NOW)
+
+    def test_touch_prefers_the_quote_copy_when_both_exist(self):
+        svc = self.gcs_service()
+        for k in ("quote/abc.stl", "order/abc.stl"):
+            self.gcs.objects[k] = {"data": b"x", "content_type": "x", "custom_time": OLD}
+        svc.touch("quote/abc.stl")
+        self.assertEqual(self.gcs.objects["quote/abc.stl"]["custom_time"], NOW)
+        self.assertEqual(self.gcs.objects["order/abc.stl"]["custom_time"], OLD)
+
+    def test_touch_of_a_legacy_key_makes_no_gcs_request(self):
+        self.assertTrue(self.gcs_service().touch("6f1c0d1e-legacy.stl"))
+        self.assertEqual(self.gcs.calls, [])
+
+
+class TestGcsExistsFailure(_Base):
+
+    def test_exists_error_fails_the_upload_cleanly_with_no_partial_state(self):
+        svc = self.gcs_service()
+        with patch.object(FakeBlob, "exists", side_effect=FakeForbidden("storage.objects.get denied")), \
+             patch.object(ss, "logger") as log:
+            ok, key, err = svc.store_deduped(b"payload", ".stl", "model/stl")
+        self.assertEqual((ok, key), (False, None))
+        self.assertIn("GCS storage upload failed", err)
+        self.assertIn("storage.objects.get denied", err)
+        self.assertEqual(self.gcs.objects, {})
+        self.assertEqual(self.gcs.ops("upload"), [])
+        log.error.assert_called_once()
+
+
 class TestContentAddressing(_Base):
 
     def test_key_layout_and_extension_normalization(self):

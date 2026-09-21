@@ -13,7 +13,8 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise
-from app.services.storage_service import key_from_file_url
+from starlette.concurrency import run_in_threadpool
+from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
 import typing
 
@@ -613,7 +614,17 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 include={"customer": True, "material": True}
             )
             created.append(_serialize_line_item(new_item))
-            
+
+            # A staff-built quote re-references its file: restart the GCS
+            # retention clock (customTime) so the file outlives the 35-day
+            # lifecycle rule while the quote is live. Best-effort -- never
+            # fails the request; no-op on local/supabase.
+            if item.folderPath:
+                try:
+                    await run_in_threadpool(storage_service.touch, key_from_file_url(item.folderPath))
+                except Exception as touch_err:
+                    logger.warning(f"Could not refresh retention clock for staff quote file {item.folderPath}: {touch_err}")
+
         # Sync order totals if any quote items were associated with an order
         order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
         for oid in order_ids:

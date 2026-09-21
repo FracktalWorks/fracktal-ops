@@ -2,8 +2,8 @@
 # ============================================================================
 # DO NOT RUN until file promotion is DEPLOYED AND VERIFIED in production.
 #
-# The lifecycle rule below DELETES every `quote/` object 35 days after its
-# customTime. A purchased file survives only because
+# The lifecycle rule below DELETES every `quote/` object once it is at least
+# 35 days past its customTime. A purchased file survives only because
 # apps/backend/app/services/orders.py::create_order_from_quote_lines copies it
 # to `order/` (StorageService.promote_to_order) at order creation. If this
 # script is applied before that code is live (STORAGE_BACKEND=gcs, and an order
@@ -27,21 +27,26 @@
 # Nothing runs when this file is sourced/imported: all work is in main(),
 # invoked only when the script is executed directly.
 # ============================================================================
-set -euo pipefail
-
-# Git-Bash on Windows rewrites "/quote/..." style args; harmless elsewhere.
-export MSYS_NO_PATHCONV=1
-
-PROJECT="${GCP_PROJECT:-calm-segment-184114}"   # same project as scripts/ci/setup-gcp-deployer.sh
-LOCATION="${GCS_LOCATION:-asia-south1}"
-# Soft delete keeps deleted bytes billable for the retention window; expiry here
-# is meant to actually stop billing, so it is turned off (0s). Override with
-# SOFT_DELETE_DURATION=7d to keep the GCS default.
-SOFT_DELETE_DURATION="${SOFT_DELETE_DURATION:-0s}"
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LIFECYCLE_FILE="${HERE}/lifecycle.json"
+# Nothing above or below main() runs, sets shell options, or defines variables
+# when this file is sourced -- `set -euo pipefail` and the env tweaks live
+# inside main(), which only runs when the script is executed directly.
 
 main() {
+  set -euo pipefail
+
+  # Git-Bash on Windows rewrites "/quote/..." style args; harmless elsewhere.
+  export MSYS_NO_PATHCONV=1
+
+  local PROJECT="${GCP_PROJECT:-calm-segment-184114}"   # same project as scripts/ci/setup-gcp-deployer.sh
+  local LOCATION="${GCS_LOCATION:-asia-south1}"
+  # Soft delete keeps deleted bytes billable for the retention window; expiry here
+  # is meant to actually stop billing, so it is turned off (0s). Override with
+  # SOFT_DELETE_DURATION=7d to keep the GCS default.
+  local SOFT_DELETE_DURATION="${SOFT_DELETE_DURATION:-0s}"
+  local HERE
+  HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local LIFECYCLE_FILE="${HERE}/lifecycle.json"
+
   : "${GCS_BUCKET:?set GCS_BUCKET to the bucket name (no gs:// prefix)}"
   if [[ "${PROMOTION_VERIFIED:-}" != "yes" ]]; then
     echo "Refusing to run: read the header of this script, then re-run with PROMOTION_VERIFIED=yes" >&2

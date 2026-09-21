@@ -19,8 +19,13 @@ Key layout when STORAGE_BACKEND is gcs or local (content-addressed, see
     order/<sha256hex><ext>   copied here by ``promote_to_order`` when an order
                              is created, expires ``daysSinceCustomTime > 365``
 
-Legacy flat keys (``<uuid>.stl``, written before this change) are still read
-as-is and are never touched by the lifecycle rules (they match neither prefix).
+Legacy flat keys (``<uuid>.stl``, written before this change) are never touched
+by the lifecycle rules (they match neither prefix). Under STORAGE_BACKEND=gcs
+those files still live in Supabase, so reads of a legacy key that misses in GCS
+fall back to a READ-ONLY Supabase download when SUPABASE_URL + SUPABASE_KEY are
+configured (nothing is ever written to or deleted from Supabase); without
+Supabase configured such a key is a plain 404. Keep the Supabase project until
+old quotes/orders age out or the objects are migrated.
 
 Retention primitives (``touch`` / ``promote_to_order``) only do real work on
 ``gcs`` -- on ``local``/``supabase`` they are harmless no-ops.
@@ -90,6 +95,11 @@ def content_key(content: bytes, ext: str) -> str:
     if ext and not _EXT.match(ext):
         raise ValueError(f"Invalid file extension '{ext}'.")
     return f"{QUOTE_PREFIX}{hashlib.sha256(content).hexdigest()}{ext}"
+
+
+def _is_legacy_key(key: str) -> bool:
+    """A pre-cutover flat key (``<uuid>.stl``): no prefix, not a bare content name."""
+    return "/" not in key and not _BARE_CONTENT_NAME.match(key)
 
 
 def order_key_for(quote_key: str) -> str:
@@ -169,18 +179,26 @@ class _SupabaseProvider:
         )
         logger.info(f"Successfully uploaded {key} to Supabase storage bucket '{self.bucket_name}'")
 
+    @staticmethod
+    def _is_not_found(e: BaseException) -> bool:
+        """Supabase reports a missing object as a StorageApiError with status
+        404 -- or 400 (private buckets / older storage servers). Everything
+        else (5xx, auth, connection/timeouts) is a real provider error."""
+        status = str(getattr(e, "status", ""))
+        msg = str(e).lower()
+        return status in ("400", "404") or "not_found" in msg or "not found" in msg
+
     def get(self, key: str) -> Optional[bytes]:
+        """bytes, or None if the object does not exist. Any other failure
+        raises, so callers can tell a real outage (500) from a missing file (404)."""
         try:
             res = self._bucket().download(key)
-            if res:
-                return res
         except Exception as e:
-            error_msg = str(e)
-            if "StorageApiError" in type(e).__name__ or "not_found" in error_msg or "not found" in error_msg.lower():
+            if self._is_not_found(e):
                 logger.debug(f"File {key} not found in Supabase storage.")
-            else:
-                logger.warning(f"Supabase download error for {key}: {e}")
-        return None
+                return None
+            raise
+        return res if res else None
 
     def exists(self, key: str) -> bool:
         try:
@@ -445,7 +463,15 @@ class StorageService:
     def _touch(provider, key: str) -> bool:
         if not provider.supports_retention:
             return True
-        return provider.touch(key)
+        if not key.startswith((QUOTE_PREFIX, ORDER_PREFIX)):
+            return True  # legacy/other keys are outside the lifecycle prefixes: no clock to restart
+        if provider.touch(key):
+            return True
+        # Mirror the read fallback: once a file was promoted and its quote/ copy
+        # expired, only order/<x> exists -- re-referencing it must keep THAT alive.
+        if key.startswith(QUOTE_PREFIX):
+            return provider.touch(order_key_for(key))
+        return False
 
     def touch(self, key: str) -> bool:
         """
@@ -468,7 +494,16 @@ class StorageService:
         if not is_safe_key(key):
             raise StorageKeyError(key)
         provider = self._provider()
-        if not provider.supports_retention or not key.startswith(QUOTE_PREFIX):
+        if not provider.supports_retention:
+            return key
+        if not key.startswith(QUOTE_PREFIX):
+            if not key.startswith(ORDER_PREFIX):
+                # A legacy flat key on GCS (file still in Supabase): nothing to copy
+                # and the lifecycle never touches it -- but say so, never silently.
+                logger.warning(
+                    f"promote_to_order: '{key}' is a legacy flat key, not quote/<x>; "
+                    f"nothing promoted (STORAGE_BACKEND={provider.name})."
+                )
             return key
         dst = order_key_for(key)
         provider.promote(key, dst)
@@ -506,8 +541,17 @@ class StorageService:
         if provider.name == "supabase":
             readers.append(_LocalProvider(self.upload_dir))
 
+        provider_error: Optional[str] = None
         for cand in self._read_candidates(filename):
-            for reader in readers:
+            cand_readers = readers
+            if provider.name == "gcs" and _is_legacy_key(cand):
+                # Files uploaded before the GCS cutover still live in Supabase.
+                # READ-ONLY fallback (download only -- nothing is ever written to
+                # or deleted from Supabase); absent creds -> plain 404 below.
+                sb_client = self._get_supabase_client()
+                if sb_client:
+                    cand_readers = readers + [_SupabaseProvider(sb_client, self.bucket_name)]
+            for reader in cand_readers:
                 try:
                     data = reader.get(cand)
                 except StorageKeyError:
@@ -515,11 +559,17 @@ class StorageService:
                 except Exception as e:
                     if reader.name == "local":
                         return None, f"Failed to read local file: {str(e)}", 500
+                    # A real provider failure (outage, auth, 5xx) is NOT "missing":
+                    # remember it, keep trying the remaining readers/keys, and if
+                    # nothing serves the file report 500 rather than a fake 404.
                     logger.error(f"{reader.name} download error for {cand}: {e}", exc_info=True)
-                    return None, f"Failed to read file from storage: {str(e)}", 500
+                    provider_error = provider_error or str(e)
+                    continue
                 if data is not None:
                     return data, None, 200
 
+        if provider_error:
+            return None, provider_error, 500
         return None, "File not found in storage.", 404
 
 

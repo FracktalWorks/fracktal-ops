@@ -401,6 +401,8 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         )
         pla.name = "PLA"
 
+        spans = {}  # name -> (start, end) of each mocked call, for the overlap check
+
         class FakeAsyncClient:
             async def __aenter__(self):
                 return self
@@ -409,7 +411,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 return False
 
             async def post(self, *args, **kwargs):
+                started = time.monotonic()
                 await asyncio.sleep(0.2)
+                spans["slicer"] = (started, time.monotonic())
                 resp = MagicMock()
                 resp.status_code = 200
                 resp.json.return_value = {
@@ -419,7 +423,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 return resp
 
         async def fake_dfm(*args, **kwargs):
+            started = time.monotonic()
             await asyncio.sleep(0.2)
+            spans["dfm"] = (started, time.monotonic())
             return {"printability_score": 0.5}  # -> dfm_score 50
 
         fake_config = {"settings": {"DFM_MIN_SCORE": 90.0}, "dfmRules": {}, "processParams": {}, "charges": []}
@@ -508,7 +514,16 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             any(v.get("check") == "overall_score" for v in (body.get("fitReport") or [])),
             f"expected an overall_score entry in fitReport, got {body.get('fitReport')}",
         )
-        self.assertLess(elapsed, 0.35, "slicer + DFM calls do not appear to have run concurrently")
+        # Concurrency is proven by the two mocked calls' time SPANS overlapping
+        # (each starts before the other ends), which holds however slow or
+        # loaded the machine is -- a wall-clock bound (was `elapsed < 0.35`)
+        # flaked under load. Run serially (slicer then DFM) the spans would be
+        # disjoint. The generous elapsed cap only guards against a hang.
+        self.assertEqual(set(spans), {"slicer", "dfm"})
+        (s_start, s_end), (d_start, d_end) = spans["slicer"], spans["dfm"]
+        self.assertLess(s_start, d_end, "slicer + DFM calls do not appear to have run concurrently")
+        self.assertLess(d_start, s_end, "slicer + DFM calls do not appear to have run concurrently")
+        self.assertLess(elapsed, 5.0)
 
 
 class TestCheckoutShippingWeight(unittest.TestCase):

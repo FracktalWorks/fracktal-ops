@@ -247,17 +247,6 @@ async def calculate_price_endpoint(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found in storage.")
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to download file: {dl_err}")
 
-    # Creating a quote re-references the file: restart its retention clock
-    # (GCS customTime) so the file outlives the quote it backs. Without this,
-    # a file uploaded on day 0 and priced on day 20 would be lifecycle-deleted
-    # on day 35 while its quote is valid until day 50 -- and order creation
-    # could then find nothing to promote. No-op on local/supabase; best-effort
-    # (a failure here must not fail pricing).
-    try:
-        await run_in_threadpool(storage_service.touch, filename)
-    except Exception as e:
-        logger.warning(f"Could not refresh retention clock for {filename}: {e}")
-
     material_id = request.config.materialId
 
     # Resolve the manufacturing process family FIRST — Material/Machine
@@ -644,7 +633,23 @@ async def calculate_price_endpoint(
             logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
             return None, str(e)
 
-    slicer_result, (dfm_result, dfm_error) = await asyncio.gather(_run_slicer(), _run_dfm())
+    async def _refresh_retention() -> None:
+        # Creating a quote re-references the file: restart its retention clock
+        # (GCS customTime) so the file outlives the quote it backs. Without
+        # this, a file uploaded on day 0 and priced on day 20 would be
+        # lifecycle-deleted on day 35 while its quote is valid until day 50,
+        # and order creation would find nothing to promote. Runs inside the
+        # gather below (so it adds no latency next to the multi-second slicer/
+        # DFM calls); no-op on local/supabase; a failure is logged, never
+        # raised -- it must not fail pricing.
+        try:
+            await run_in_threadpool(storage_service.touch, filename)
+        except Exception as e:
+            logger.warning(f"Could not refresh retention clock for {filename}: {e}")
+
+    slicer_result, (dfm_result, dfm_error), _ = await asyncio.gather(
+        _run_slicer(), _run_dfm(), _refresh_retention()
+    )
 
     if request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
         dfm_score = request.dfmMeasurements.score

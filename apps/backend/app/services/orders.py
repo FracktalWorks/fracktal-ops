@@ -37,21 +37,24 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
     already committed here, so every failure is logged (ERROR -> Sentry, with
     the quote id and key needed to promote by hand) and swallowed.
 
-    File key resolution: QuoteLineItem.geometryHash -> UploadedFile.fileUrl ->
-    the key after /api/files/. Falls back to QuoteLineItem.folderPath (which
-    pricing.py sets to the same fileUrl) when no UploadedFile matches the hash.
-    No-op on local/supabase providers and for legacy flat keys.
+    File key resolution: QuoteLineItem.folderPath FIRST -- pricing.py sets it
+    to exactly the fileUrl of the UploadedFile that was priced, so it names
+    the object that was bought. geometryHash is only a fallback for a quote
+    with no folderPath: after the storage cutover several UploadedFile rows
+    (a legacy <uuid>.stl one and a quote/<sha>.stl one) share one hash, and
+    find_first(geometryHash) can return the legacy row, which would make the
+    promotion a silent no-op and let the lifecycle delete the file bought.
+    No-op on local/supabase providers; a legacy flat key on GCS is logged as a
+    WARNING by StorageService.promote_to_order.
     """
     for quote, _, _ in validated:
         key = ""
         try:
-            file_url = None
-            if quote.geometryHash:
+            file_url = quote.folderPath if isinstance(quote.folderPath, str) and quote.folderPath else None
+            if not file_url and quote.geometryHash:
                 uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
                 if uploaded and uploaded.fileUrl:
                     file_url = uploaded.fileUrl
-            if not file_url:
-                file_url = quote.folderPath
             key = key_from_file_url(file_url) if isinstance(file_url, str) and file_url else ""
             if not key:
                 logger.warning(f"No stored file to promote for quote {quote.id} (no UploadedFile/folderPath).")

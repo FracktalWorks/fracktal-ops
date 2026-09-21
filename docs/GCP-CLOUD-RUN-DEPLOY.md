@@ -180,14 +180,17 @@ Run env-var update, same mechanism as everything else here:
 ```
 gcloud run services update backend \
   --region=asia-south1 \
-  --set-env-vars=SLICER_SERVICE_URL=<slicer-service's *.run.app URL>,DFM_SERVICE_URL=<dfm's *.run.app URL>
+  --update-env-vars=SLICER_SERVICE_URL=<slicer-service's *.run.app URL>,DFM_SERVICE_URL=<dfm's *.run.app URL>
 ```
 
 `gcloud run deploy backend --source .` (from `apps/backend`, e.g. after a
 code change) does NOT read the local `.env` file and does NOT clear
 existing env vars — it redeploys the container image while preserving
 whatever env vars are already set on the live service. Use the
-`services update --set-env-vars` form above to actually change one.
+`services update --update-env-vars` form above to actually change one
+(never `--set-env-vars` on `backend`: it replaces ALL env vars, dropping
+DATABASE_URL/JWT_SECRET_KEY, and the backend then crashes at its JWT startup
+guard).
 
 For a normal backend release don't run this by hand: the "Release (manual)"
 workflow (`.github/workflows/release.yml`, see `docs/CLOUDFLARE-PAGES-DEPLOY.md`)
@@ -370,18 +373,23 @@ creds are set, else local disk); GCS is never auto-selected.
 - **Keys are content-addressed only when `STORAGE_BACKEND` is `gcs` (or
   explicitly `local`)**: `quote/<sha256hex><ext>` (ext lowercased). Unset or
   `supabase` keeps the legacy `<uuid><ext>` flat keys with no dedupe and no
-  extra existence-check request. Re-uploading identical bytes writes nothing, just refreshes the object's
-  `customTime`; `UploadedFile` still gets one row per upload, all sharing the
-  same `fileUrl` (`/api/files/quote/<sha>.stl`). Old flat `<uuid>.stl` keys
-  keep working and are never touched by the lifecycle rules.
+  extra existence-check request. Re-uploading identical bytes writes nothing,
+  just refreshes the object's `customTime`; `UploadedFile` still gets one row
+  per upload, all sharing the same `fileUrl` (`/api/files/quote/<sha>.stl`).
+  Old flat `<uuid>.stl` keys are never touched by the lifecycle rules, but
+  under `gcs` they are only readable through the read-only Supabase fallback
+  described in the checklist below — they do NOT live in the bucket.
 - **Retention** (GCS only; no-ops on the other providers): `touch` sets
-  `customTime = now` on every re-reference; `promote_to_order` server-side
-  copies `quote/<x>` → `order/<x>` when an order is created
-  (`services/orders.py`, best-effort — a failure is logged, never fails the
-  order). Reads of `quote/<x>` fall back to `order/<x>`.
+  `customTime = now` on every re-reference (pricing a quote, staff-creating a
+  quote, a dedupe hit; falls back to `order/<x>` if only that copy remains);
+  `promote_to_order` server-side copies `quote/<x>` → `order/<x>` when an
+  order is created (`services/orders.py`, keyed by the quote's `folderPath`,
+  best-effort — a failure is logged, never fails the order). Reads of
+  `quote/<x>` fall back to `order/<x>`.
 - **Lifecycle** (`scripts/gcs/lifecycle.json`, applied by
   `scripts/gcs/apply-lifecycle.sh`): delete `quote/` when `daysSinceCustomTime`
-  ≥ 35 (quotes are valid 30 days), `order/` when ≥ 365. **Do not apply it
+  is **at least 35** (GCS: "at least N days after customTime"; quotes are
+  valid 30 days), `order/` when at least 365. **Do not apply it
   until promotion is deployed and verified** — the script's header has the
   checklist and refuses to run without `PROMOTION_VERIFIED=yes`.
 
@@ -394,5 +402,24 @@ gcloud storage buckets create gs://<bucket> --location=asia-south1 \
 gcloud storage buckets add-iam-policy-binding gs://<bucket> \
   --member=serviceAccount:<backend runtime SA> --role=roles/storage.objectAdmin
 gcloud run services update backend --region=asia-south1 \
-  --set-env-vars=STORAGE_BACKEND=gcs,GCS_BUCKET=<bucket>
+  --update-env-vars=STORAGE_BACKEND=gcs,GCS_BUCKET=<bucket>
 ```
+
+`--update-env-vars` (NOT `--set-env-vars`) — `--set-env-vars` replaces
+every env var on the service (DATABASE_URL, JWT_SECRET_KEY, …) and the
+backend would crash at its JWT startup guard.
+
+**Pre-enable checklist (do not skip):**
+
+1. Files uploaded before the cutover are still in Supabase under flat
+   `<uuid>.stl` keys, and existing quotes/orders point at them. Under
+   `STORAGE_BACKEND=gcs` the backend reads those keys **read-only from
+   Supabase** as a fallback (download only — it never writes to or deletes
+   from Supabase), which needs `SUPABASE_URL` + `SUPABASE_KEY` to stay set.
+   **Keep the Supabase project (and those two env vars) until every old
+   quote has expired and old orders' files are migrated or no longer
+   needed**; with them unset a legacy key is simply a 404.
+2. New uploads go to GCS only, so Supabase's exceeded quota (402) stops
+   mattering for new files; old objects are not migrated or deduped by this
+   change.
+3. Apply the lifecycle only after promotion is verified (above).
