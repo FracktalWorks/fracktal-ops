@@ -374,7 +374,7 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       <GizmoHelper
         alignment="bottom-right"
         margin={[60, 60]}
-        renderPriority={2}
+        renderPriority={1}
       >
         <GizmoViewcube
           color="rgba(168, 85, 247, 0.2)"
