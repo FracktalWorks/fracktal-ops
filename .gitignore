@@ -78,3 +78,6 @@ temp/
 
 # TypeScript incremental build info
 *.tsbuildinfo
+
+# scripts/config_snapshot.py output -- may contain staff password hashes
+*.snapshot.json

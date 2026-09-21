@@ -33,6 +33,32 @@ services:
     networks:
       - fracktal_net
 
+  # Zero-cost local development database (replaces developing against the
+  # shared cloud DB). Postgres 17 to match production. Host port 5433 so it
+  # never clashes with a Postgres you already run on 5432 (or the legacy
+  # `postgres` service below); bound to loopback only so it is not exposed
+  # on the LAN. Credentials are throwaway dev values, not secrets.
+  # Driven by scripts/dev-db.sh (up / migrate / seed / reset).
+  #   DATABASE_URL=postgresql://fracktal:fracktal_dev@localhost:5433/fracktal_dev
+  db:
+    image: postgres:17-alpine
+    container_name: fracktal_dev_db
+    environment:
+      POSTGRES_USER: fracktal
+      POSTGRES_PASSWORD: fracktal_dev
+      POSTGRES_DB: fracktal_dev
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - fracktal_dev_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fracktal -d fracktal_dev"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+      - fracktal_net
+
   postgres:
     image: postgres:15-alpine
     container_name: postgres_db
@@ -49,6 +75,7 @@ services:
 
 volumes:
   postgres_data:
+  fracktal_dev_db_data:
 
 networks:
   fracktal_net:

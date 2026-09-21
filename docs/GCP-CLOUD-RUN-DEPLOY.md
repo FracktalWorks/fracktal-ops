@@ -423,3 +423,81 @@ backend would crash at its JWT startup guard.
    mattering for new files; old objects are not migrated or deduped by this
    change.
 3. Apply the lifecycle only after promotion is verified (above).
+
+## 11. Database cutover — Supabase to Cloud SQL
+
+The production database moves from Supabase to Cloud SQL (Postgres 17,
+`asia-south1`) as a **fresh database built from this repo's migrations**.
+Customer/transactional data (orders, payments, projects, quote lines, uploads,
+slice cache, audit rows) is deliberately *not* copied — it is test data. Only
+what an admin tuned by hand carries over, via
+`apps/backend/scripts/config_snapshot.py`:
+
+`materials`, `processes`, `machines`, `machine_materials`, `infill_options`,
+`precision_options`, `parameter_sets`, `process_parameters`,
+`engine_settings`, `dfm_rules`, `post_processing_charges`, `app_settings`, and
+(with `--include-staff`) the `users` whose role is `internal` or `admin`,
+password hashes included.
+
+The tool needs one extra dependency that the production image does not install:
+`uv sync --frozen --extra snapshot` (or prefix commands with
+`uv run --extra snapshot`). Run everything from `apps/backend`. Pass URLs with
+`--source-url`/`--target-url`, or via the `SNAPSHOT_SOURCE_URL` /
+`SNAPSHOT_TARGET_URL` environment variables to keep credentials out of shell
+history. The tool never reads a `.env` file and never prints a URL or password.
+
+1. **Freeze config edits** on the old system (admin console) for the window.
+   Anything an admin changes after the export is not in the snapshot.
+2. **Build the empty target from migrations** — `migrate deploy` only, never
+   `migrate dev`/`db push`:
+   ```
+   DATABASE_URL=<target> DIRECT_URL=<target> uv run prisma migrate deploy
+   DATABASE_URL=<target> DIRECT_URL=<target> uv run prisma migrate status
+   ```
+   Do **not** run the seeders against the target: the tables must be empty, and
+   the real tuned values come from the snapshot, not from seed defaults.
+3. **Export** from Supabase. The session is `BEGIN ISOLATION LEVEL REPEATABLE
+   READ READ ONLY`, so the database itself rejects any write and every table
+   is read from one consistent snapshot:
+   ```
+   uv run --extra snapshot python scripts/config_snapshot.py export \
+     --source-url "$SOURCE_URL" --out cutover.snapshot.json --include-staff
+   ```
+   The header records the source *host* only, per-table row counts, and the
+   migration names applied on the source. The file holds staff password hashes
+   (`*.snapshot.json` is git-ignored) — keep it private and delete it after
+   the import.
+4. **Dry-run the import.** `--confirm-host` must equal the host in the target
+   URL, exactly as the tool prints it; a mismatch (or omitting it) refuses
+   before any connection is made. `--dry-run` does everything, prints what it
+   would insert per table, then rolls back:
+   ```
+   uv run --extra snapshot python scripts/config_snapshot.py import \
+     --target-url "$TARGET_URL" --in cutover.snapshot.json \
+     --confirm-host <target host> --dry-run
+   ```
+   The tool refuses, with a readable list, if the snapshot names a migration
+   the target has not applied, if the target lacks a column the snapshot has
+   (extra target columns are fine), or if any table it would write to is not
+   empty.
+5. **Import for real** — the same command without `--dry-run`. All tables are
+   inserted in foreign-key order inside one transaction (all-or-nothing);
+   nothing is ever updated or deleted. Compare the printed per-table counts with
+   the export's. `--merge` exists for a partly-populated target (it inserts only
+   rows whose `id` is absent, and a clash on another unique column such as a
+   material `name` or a user `email` aborts the whole import).
+6. **Point the backend at the new database and verify**: update the service's
+   `DATABASE_URL`/`DIRECT_URL` (`gcloud run services update
+   --update-env-vars` — NOT `--set-env-vars`, which replaces every env var on
+   the service and would crash the backend at its JWT startup guard, see §10),
+   then log in as a staff user and check `GET /api/materials/`, the admin
+   pricing pages, and one quote. Keep Supabase untouched and read-only until
+   that is confirmed.
+
+**Cloud SQL Auth Proxy caveat.** `--confirm-host` compares against the host in
+the URL. Through the proxy that is a loopback address, which says nothing about
+*which* instance is behind it. Start the proxy on a distinctive local address
+(e.g. `--address 127.0.0.7 --port 5544`), use that as the URL host and as
+`--confirm-host`, so a stale `localhost` URL can never satisfy the check. A
+`?host=/cloudsql/PROJECT:REGION:INSTANCE` URL uses the instance connection
+name as the host, which is a strong confirmation on its own.

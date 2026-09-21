@@ -81,3 +81,4 @@ jobs:
           test_storage_gcs.py
           test_order_file_promotion.py
           test_file_name_isolation.py
+          test_config_snapshot.py
