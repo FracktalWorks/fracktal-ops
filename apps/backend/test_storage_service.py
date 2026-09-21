@@ -100,6 +100,34 @@ class TestStorageService(unittest.TestCase):
             self.assertFalse(local_file.exists(), "Must not write to ephemeral local disk on cloud failure")
             mock_logger.error.assert_called_once()
 
+    def test_supabase_upload_quota_exceeded_error_handling(self):
+        """When Supabase storage3 crashes with AttributeError ('dict' object has no attribute 'text')
+        due to 402 quota exceeded, store_file must return the user-friendly quota message and not fall back to local disk."""
+        mock_supabase = MagicMock()
+        mock_bucket = MagicMock()
+        mock_supabase.storage.from_.return_value = mock_bucket
+        # Simulate exact storage3 AttributeError signature on 402 exceed_storage_size_quota
+        mock_bucket.upload.side_effect = AttributeError("'dict' object has no attribute 'text'")
+
+        filename = "quota_exceeded_model.stl"
+        content = b"fake-stl-bytes"
+
+        with patch.object(self.storage, "_get_supabase_client", return_value=mock_supabase), \
+             patch("app.services.storage_service.logger") as mock_logger:
+            success, err_msg = self.storage.store_file(filename, content, "model/stl")
+            self.assertFalse(success, "Must return False as success value on quota failure")
+            self.assertEqual(
+                err_msg,
+                "Supabase rejected the upload (likely 402 exceed_storage_size_quota). Please check your Supabase project's storage usage."
+            )
+            # Ensure local disk fallback file was NOT created
+            local_file = Path(self.temp_dir) / filename
+            self.assertFalse(local_file.exists(), "Must not write to local disk when Supabase upload fails")
+            mock_logger.error.assert_called_once()
+            log_args, log_kwargs = mock_logger.error.call_args
+            self.assertIn("Supabase rejected the upload (likely 402 exceed_storage_size_quota)", log_args[0])
+            self.assertTrue(log_kwargs.get("exc_info"), "Must log with exc_info=True for debugging")
+
 
 if __name__ == "__main__":
     unittest.main()
