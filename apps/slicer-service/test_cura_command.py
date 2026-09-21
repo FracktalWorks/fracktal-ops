@@ -4,6 +4,7 @@ Unit tests for cura_command.py and material_quality.py
 
 import os
 import unittest
+from typing import Optional
 from cura_command import (
     SlicerJobConfig,
     GeneratedCuraCommand,
@@ -12,6 +13,8 @@ from cura_command import (
 )
 from material_quality import (
     resolve_fracktal_material_quality,
+    is_literal_setting_value,
+    normalize_literal_setting_value,
 )
 from materials import load_material
 from extruders import ExtruderType
@@ -117,11 +120,52 @@ class TestCuraCommandGeneration(unittest.TestCase):
         return tokens.index(token)
 
     def _find_setting_value(self, tokens: list[str], key: str) -> str:
+        """Returns the LAST occurrence of `-s {key}=...` in the arg list, not
+        the first. This matters now that a field can legitimately appear
+        twice for the same CLI scope — e.g. a machine-class default emitted
+        early, then a caller's explicit_overrides value for the same key
+        emitted later in the same (bare, post-loop) scope — and CuraEngine's
+        own CLI parser applies settings in order, so the later one for a
+        given scope is the one that actually takes effect."""
         prefix = f"{key}="
+        value = None
         for tok in tokens:
             if tok.startswith(prefix):
-                return tok.split("=", 1)[1]
-        raise ValueError(f"Setting {key} not found in tokens")
+                value = tok.split("=", 1)[1]
+        if value is None:
+            raise ValueError(f"Setting {key} not found in tokens")
+        return value
+
+    def _scope_map(self, tokens: list[str]) -> dict[str, list[tuple[Optional[int], str]]]:
+        """Walks the assembled arg list the way CuraEngine's own CLI parser
+        interprets it, not just checking token presence. A "-s key=value"
+        attaches to whichever scope was last opened: Global (None) until
+        the first "-eN" flag, then extruder N's own scope — and, per this
+        file's own CRITICAL SCOPING RULE comment, CuraEngine never resets
+        back to Global on its own, so a bare "-s" appearing anywhere after
+        the last "-eN" in the whole arg list is STILL in that extruder's
+        scope, exactly the failure mode FC-1 fixes for several fields (and
+        the still-open one this file's own comments now flag for
+        material_overrides/explicit_overrides).
+
+        Returns {key: [(scope, value), ...]} in emission order.
+        """
+        result: dict[str, list[tuple[Optional[int], str]]] = {}
+        current_extruder: Optional[int] = None
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if len(tok) > 2 and tok.startswith("-e") and tok[2:].isdigit():
+                current_extruder = int(tok[2:])
+                i += 1
+                continue
+            if tok == "-s" and i + 1 < len(tokens) and "=" in tokens[i + 1]:
+                key, value = tokens[i + 1].split("=", 1)
+                result.setdefault(key, []).append((current_extruder, value))
+                i += 2
+                continue
+            i += 1
+        return result
 
     def test_thread_pool_cap_is_single_token_not_split(self):
         """
@@ -191,9 +235,13 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertIn("-e0", cmd.args)
         self.assertNotIn("-e1", cmd.args)
 
-        # Infill line distance for 25% infill and 0.40 nozzle: (0.40 * 100) / 25 * 2 = 3.2
-        self.assertEqual(cmd.infill_line_distance, 3.2)
-        self.assertEqual(self._find_setting_value(cmd.args, "infill_line_distance"), "3.2")
+        # Infill line distance for 25% infill and 0.40 nozzle, machine-class
+        # default pattern "triangles" (FC-1, 2026-09-19 -- no infill_pattern
+        # passed, so it's no longer CuraEngine's stock "grid"):
+        # (0.40 * 100) / 25 * 3 = 4.8. Would be 3.2 under the pre-FC-1
+        # hardcoded "grid" default.
+        self.assertEqual(cmd.infill_line_distance, 4.8)
+        self.assertEqual(self._find_setting_value(cmd.args, "infill_line_distance"), "4.8")
         self.assertEqual(self._find_setting_value(cmd.args, "infill_sparse_density"), "25.0")
         self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.2")
 
@@ -248,6 +296,15 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "90.0")
 
     def test_overrides_and_support_flags(self):
+        """Note (FC-1, 2026-09-19): speed_print is no longer asserted here —
+        the standalone speed_print CLI override was removed entirely (it
+        never cascaded to per-feature speeds headless anyway, since the
+        formulas that would translate it never evaluate). brim_line_count
+        now also gets a machine-class default (6, per-extruder) emitted
+        BEFORE this test's explicit_overrides value (15) — asserting the
+        LAST occurrence (see _find_setting_value) reflects CuraEngine's own
+        "later -s for the same scope wins" CLI semantics, so 15 (the
+        explicit override) is still what actually takes effect."""
         config = SlicerJobConfig(
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
@@ -256,7 +313,6 @@ class TestCuraCommandGeneration(unittest.TestCase):
             quality_tier="normal",
             support_enabled=True,
             support_angle=45.0,
-            speed_print=80.0,
             explicit_overrides={"brim_line_count": 15},
         )
         cmd = build_cura_command(config)
@@ -267,7 +323,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         # (2026-08-08): "malloc(): unsorted double linked list corrupted".
         self.assertEqual(self._find_setting_value(cmd.args, "support_enable"), "true")
         self.assertEqual(self._find_setting_value(cmd.args, "support_angle"), "45.0")
-        self.assertEqual(self._find_setting_value(cmd.args, "speed_print"), "80.0")
+        self.assertNotIn("speed_print=80.0", cmd.args)
         self.assertEqual(self._find_setting_value(cmd.args, "brim_line_count"), "15")
 
     def test_support_z_seam_setting_reaches_both_global_and_extruder_scope(self):
@@ -329,6 +385,345 @@ class TestCuraCommandGeneration(unittest.TestCase):
         cmd = build_cura_command(config)
         self.assertNotIn("support_z_seam_away_from_model=true", cmd.args)
         self.assertNotIn("support_enable=true", cmd.args)
+
+    def test_fc1_global_fields_are_never_extruder_scoped(self):
+        """Scope-aware regression test for the FC-1 CLI-scoping bug: a plain
+        `assertIn` on a token can't tell "-s key=value" (Global) apart from
+        "-eN -s key=value" (extruder N) — this walks the arg list the way
+        CuraEngine itself does (see _scope_map) and asserts every field this
+        rewrite classified as genuinely global actually resolves to Global
+        scope, on a DUAL-EXTRUDER machine — the case that actually exposes
+        the bug. Some of these fields have an explicit
+        settable_per_extruder=false in the vendored fdmprinter.def.json
+        (layer_height[_0]/material_bed_temperature/machine_acceleration/
+        machine_max_jerk_xy/support_structure/adhesion_type); others have
+        NO explicit key at all and are only inferred-global — see the
+        CONFIDENCE NOTE in cura_command.py's CRITICAL SCOPING RULE comment
+        for exactly which, and why that inference isn't fully verified.
+        A dual-extruder machine is used here (rather than a single-
+        extruder one) since on a single-extruder machine "the last
+        extruder" and "global" are indistinguishable by scope alone.
+        infill_sparse_density/
+        infill_pattern/infill_line_distance are the fields this bug was
+        originally found on (they were emitted after the per-extruder loop);
+        the rest are new FC-1 machine-class fields that would have shipped
+        with the same bug if scoped by copy-paste instead of by checking
+        settable_per_extruder for each one."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Twin Dragon 300",
+            material_key="PLA",
+            quality_tier="normal",
+            infill_percent=20.0,
+            support_enabled=True,
+        )
+        cmd = build_cura_command(config)
+        scopes = self._scope_map(cmd.args)
+
+        global_only_keys = [
+            "layer_height", "layer_height_0", "material_bed_temperature",
+            "infill_sparse_density", "infill_pattern", "infill_line_distance",
+            "line_width", "wall_line_width", "wall_line_width_0", "wall_line_width_x",
+            "skin_line_width", "infill_line_width",
+            "wall_line_count", "top_layers", "bottom_layers",
+            "speed_wall_0", "speed_wall", "speed_wall_x", "speed_topbottom",
+            "speed_infill", "speed_layer_0",
+            "machine_acceleration", "machine_max_acceleration_x", "machine_max_acceleration_y",
+            "machine_max_jerk_xy", "adhesion_type",
+            "support_enable", "support_structure", "support_angle", "support_interface_enable",
+        ]
+        for key in global_only_keys:
+            with self.subTest(key=key):
+                occurrences = scopes.get(key, [])
+                self.assertTrue(occurrences, f"{key} was not emitted at all")
+                for scope, _value in occurrences:
+                    self.assertIsNone(
+                        scope,
+                        f"{key} was emitted in extruder {scope}'s scope, not Global "
+                        f"-- it must precede the first -eN flag",
+                    )
+
+    def test_fc1_per_extruder_fields_reach_every_extruder(self):
+        """The other half of the same scoping discipline: fields that ARE
+        settable_per_extruder=true must appear in EVERY extruder's own
+        scope on a dual-extruder machine, not fall through to a single
+        Global value (there's no formula to cascade one down, since FC-1's
+        whole point is that formulas never evaluate headless)."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Twin Dragon 300",
+            material_key="PLA",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        scopes = self._scope_map(cmd.args)
+
+        per_extruder_keys = [
+            "machine_nozzle_size", "material_print_temperature",
+            "speed_travel", "speed_travel_layer_0",
+            "cool_min_layer_time", "cool_min_speed",
+            "brim_line_count", "retraction_amount", "retraction_speed",
+        ]
+        for key in per_extruder_keys:
+            with self.subTest(key=key):
+                occurrences = scopes.get(key, [])
+                extruders_seen = {scope for scope, _ in occurrences if scope is not None}
+                self.assertEqual(
+                    extruders_seen, {0, 1},
+                    f"{key} must be explicitly scoped to both extruder 0 and 1",
+                )
+
+    def test_julia_250_normal_machine_class_exact_args(self):
+        """FC-1 acceptance criterion (b): asserts the EXACT -s key=value
+        args (and their Global scope) for one full machine-class/tier
+        combination -- julia_250/normal, with supports on -- not just that
+        some token containing the right substring appears somewhere."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250",
+            material_key="PLA",
+            quality_tier="normal",
+            infill_percent=20.0,
+            support_enabled=True,
+        )
+        cmd = build_cura_command(config)
+        scopes = self._scope_map(cmd.args)
+
+        # Global fields: the Julia 250 / Normal seed's values (see
+        # docs/FDM-COSTING-RESEARCH.md's Decision block table) except
+        # material_bed_temperature, which is PLA's real XML-sourced temp
+        # (60.0C), not a machine-class field.
+        expected_global = {
+            "layer_height": "0.2",
+            "layer_height_0": "0.3",
+            "material_bed_temperature": "60.0",
+            "line_width": "0.42",
+            "wall_line_width": "0.42",
+            "wall_line_width_0": "0.42",
+            "wall_line_width_x": "0.42",
+            "skin_line_width": "0.42",
+            "infill_line_width": "0.42",
+            "wall_line_count": "2",
+            "top_layers": "4",
+            "bottom_layers": "4",
+            "speed_wall_0": "34.0",
+            "speed_wall": "45.0",
+            "speed_wall_x": "45.0",
+            "speed_topbottom": "48.0",
+            "speed_infill": "60.0",
+            "speed_layer_0": "24.0",
+            "machine_acceleration": "1000.0",
+            "machine_max_acceleration_x": "1000.0",
+            "machine_max_acceleration_y": "1000.0",
+            "machine_max_jerk_xy": "20.0",
+            "adhesion_type": "brim",
+            "infill_sparse_density": "20.0",
+            "infill_pattern": "triangles",
+            "infill_line_distance": "6.0",
+            "support_enable": "true",
+            "support_structure": "tree",
+            "support_angle": "50.0",
+            "support_interface_enable": "true",
+        }
+        for key, expected_value in expected_global.items():
+            with self.subTest(key=key):
+                occurrences = scopes.get(key, [])
+                self.assertTrue(occurrences, f"{key} not emitted")
+                scope, value = occurrences[0]
+                self.assertIsNone(scope, f"{key} must be Global scope")
+                self.assertEqual(value, expected_value)
+
+        # Per-extruder fields (single extruder -> scope 0): supportDensityPercent
+        # is "-" in the Decision block's seed (unspecified) so support_infill_rate
+        # must NOT be emitted at all -- CuraEngine's own stock 15% applies.
+        expected_extruder_0 = {
+            "machine_nozzle_size": "0.4",
+            "material_print_temperature": "190.0",
+            "speed_travel": "120.0",
+            "speed_travel_layer_0": "80.0",
+            "cool_min_layer_time": "6.0",
+            "cool_min_speed": "7.0",
+            "brim_line_count": "6",
+            "retraction_amount": "1.2",
+            "retraction_speed": "60.0",
+            "speed_support": "48.0",
+            "speed_support_interface": "33.6",
+        }
+        for key, expected_value in expected_extruder_0.items():
+            with self.subTest(key=key):
+                occurrences = scopes.get(key, [])
+                self.assertTrue(occurrences, f"{key} not emitted")
+                scope, value = occurrences[0]
+                self.assertEqual(scope, 0, f"{key} must be scoped to extruder 0")
+                self.assertEqual(value, expected_value)
+
+        self.assertNotIn("support_infill_rate", scopes)
+
+    def test_line_width_falls_back_to_resolved_nozzle_when_placeholder(self):
+        """Regression test for PR #228 review bug #1: julia_250's High/Ultra
+        seed JSON discloses "lineWidthMm" in its own placeholderFields list
+        (copied verbatim from Normal's 0.42mm, not re-derived for the real
+        nozzle those tiers select), but the first version of this rewrite
+        emitted it unconditionally anyway. High/Ultra both actually resolve
+        to a 0.25mm nozzle (see test_idex_printer_command_generation /
+        test_dual_printer_command_generation) -- 0.42mm through a 0.25mm
+        nozzle is 168% of nozzle diameter, physically implausible, and it
+        feeds straight into filament volume/mass/time. line_width (and its
+        wall/skin/infill children) must fall back to nozzle*1.05 (round to
+        2dp) -- the SAME formula that actually produced Normal's own real
+        0.42mm from its 0.4mm nozzle (see FDM-COSTING-RESEARCH.md's
+        Decision block) -- giving 0.26mm for the 0.25mm nozzle, not the
+        disclosed-placeholder 0.42mm and not a bare 1:1 nozzle match either."""
+        for tier in ("high", "ultra"):
+            with self.subTest(tier=tier):
+                config = SlicerJobConfig(
+                    stl_path="/tmp/test.stl",
+                    gcode_path="/tmp/test.gcode",
+                    printer_id="Julia 250",
+                    material_key="PLA",
+                    quality_tier=tier,
+                )
+                cmd = build_cura_command(config)
+                self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
+                for key in (
+                    "line_width", "wall_line_width", "wall_line_width_0",
+                    "wall_line_width_x", "skin_line_width", "infill_line_width",
+                ):
+                    with self.subTest(tier=tier, key=key):
+                        value = self._find_setting_value(cmd.args, key)
+                        self.assertEqual(
+                            value, "0.26",
+                            f"{key} must follow round(resolved nozzle * 1.05, 2), "
+                            f"not the disclosed-placeholder 0.42mm seed value "
+                            f"and not a bare 1:1 nozzle match",
+                        )
+                        self.assertNotEqual(value, "0.42")
+
+    def test_line_width_uses_seed_value_when_not_a_placeholder(self):
+        """Companion to the above: Normal tier's lineWidthMm (0.42mm) is
+        NOT in placeholderFields -- it's the Decision block's real,
+        formula-derived value for a 0.4mm nozzle -- so it must still be
+        used as-is, not overridden by the resolved-nozzle fallback."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250",
+            material_key="PLA",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        self.assertEqual(cmd.resolved_nozzle_mm, 0.4)
+        self.assertEqual(self._find_setting_value(cmd.args, "line_width"), "0.42")
+
+    def test_breakaway_literal_quality_overrides_still_reach_cli(self):
+        """Regression test for PR #228 review bug #2: fracktal_breakaway_175
+        carries real, literal (non-formula) quality-profile overrides
+        (brim_width=4, cool_fan_enabled=False) across every tier in the
+        vendored .inst.cfg tree, which WERE reaching CuraEngine on main
+        before this rewrite's first version blanket-removed the loop that
+        emitted them. cool_fan_enabled=False on a breakaway/support
+        material is plausibly load-bearing, not cosmetic -- it must still
+        reach the CLI, and as lowercase "false" (Cura/CuraEngine's own
+        boolean convention -- configparser returns the raw file's
+        Python-capitalized "False", which previously caused a real
+        CuraEngine crash for a different boolean setting when passed
+        through unnormalized)."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250",
+            material_key="fracktal_breakaway_175",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        self.assertEqual(self._find_setting_value(cmd.args, "brim_width"), "4")
+        self.assertEqual(self._find_setting_value(cmd.args, "cool_fan_enabled"), "false")
+        self.assertNotIn("cool_fan_enabled=False", cmd.args)
+
+    def test_bvoh_literal_quality_override_still_reaches_cli(self):
+        """Same regression as above, second real material:
+        fracktal_bvoh_175 carries a literal speed_print=30 override at
+        Normal/High (its 0.25mm-nozzle Ultra .inst.cfg is genuinely empty
+        in the vendored tree -- verified by reading the file directly, not
+        a bug) that must still reach the CLI."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250",
+            material_key="fracktal_bvoh_175",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        self.assertEqual(self._find_setting_value(cmd.args, "speed_print"), "30")
+
+    def test_breakaway_literal_overrides_reach_every_extruder_on_dual_machine(self):
+        """Regression test for the follow-up review's finding on bug #2's
+        fix: brim_width and cool_fan_enabled are BOTH
+        settable_per_extruder=true in the real vendored fdmprinter.def.json
+        (confirmed via is_setting_per_extruder), so a first pass that
+        restored them as a single bare post-loop "-s" only reached the
+        LAST extruder's scope on a dual-extruder machine, never extruder 0
+        -- invisible on every single-extruder test, including this file's
+        own test_breakaway_literal_quality_overrides_still_reach_cli.
+        Breakaway is the canonical dual-extruder use case (a support
+        material on one nozzle, a build material on the other), which is
+        exactly where cool_fan_enabled's load-bearing-ness matters most.
+        Uses _scope_map (not a plain assertIn) so "reaches the CLI
+        somewhere" can't hide "reaches the wrong extruder"."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Twin Dragon 600",
+            material_key="fracktal_breakaway_175",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        scopes = self._scope_map(cmd.args)
+
+        for key, expected_value in (("brim_width", "4"), ("cool_fan_enabled", "false")):
+            with self.subTest(key=key):
+                occurrences = scopes.get(key, [])
+                extruders_seen = {scope for scope, _ in occurrences if scope is not None}
+                self.assertEqual(
+                    extruders_seen, {0, 1},
+                    f"{key} must reach BOTH extruder 0 and extruder 1, not just "
+                    f"whichever one happened to be last in the arg list",
+                )
+                for scope, value in occurrences:
+                    if scope in (0, 1):
+                        self.assertEqual(value, expected_value)
+                # Must NOT also be sitting in Global scope -- it's genuinely
+                # settable_per_extruder=true, so a stray global copy would
+                # be redundant, not just harmless.
+                global_occurrences = [v for s, v in occurrences if s is None]
+                self.assertEqual(global_occurrences, [], f"{key} must not also be emitted at Global scope")
+
+    def test_bvoh_literal_override_stays_global_on_dual_machine(self):
+        """Companion to the above: speed_print has NO explicit
+        settable_per_extruder key in the vendored fdmprinter.def.json at
+        all (is_setting_per_extruder returns None) -- per this codebase's
+        own "inferred, not proven" policy for that bucket (see the
+        CONFIDENCE NOTE in the CRITICAL SCOPING RULE comment), it's treated
+        as global, consistently with every other field in that bucket, not
+        silently coerced to per-extruder just because it happens to be a
+        restored material override."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Twin Dragon 600",
+            material_key="fracktal_bvoh_175",
+            quality_tier="normal",
+        )
+        cmd = build_cura_command(config)
+        scopes = self._scope_map(cmd.args)
+        occurrences = scopes.get("speed_print", [])
+        self.assertTrue(occurrences, "speed_print not emitted")
+        for scope, value in occurrences:
+            self.assertIsNone(scope, "speed_print must be Global scope, not per-extruder")
+            self.assertEqual(value, "30")
 
     def test_machine_definition_path_points_to_definition_subfolder(self):
         config = SlicerJobConfig(
@@ -431,10 +826,16 @@ class TestInfillPatternMultiplier(unittest.TestCase):
         self.assertIn("infill_line_distance=6.0", cmd.args)
         self.assertIn("infill_pattern=triangles", cmd.args)
 
-    def test_default_pattern_still_grid_when_unspecified(self):
-        """No existing caller sets infill_pattern today (SlicerJobConfig
-        defaults it to "grid") -- confirms the default end-to-end path is
-        byte-for-byte unchanged by this wiring."""
+    def test_default_pattern_now_machine_class_driven_when_unspecified(self):
+        """Behavior intentionally changed by FC-1 (2026-09-19): when no
+        caller passes infill_pattern (None, SlicerJobConfig's default as of
+        FC-1), the pattern now comes from the machine-class record instead
+        of a hardcoded "grid" -- Julia 250's seed is "triangles" below its
+        80% zigzag threshold, giving multiplier 3 not grid's 2. This is one
+        of the real, intended physics changes FC-1 makes (see
+        docs/FDM-COSTING-RESEARCH.md's Decision block table: infill_pattern
+        was silently defaulting to CuraEngine's stock "grid" before this,
+        never the Fracktal profile's intended "triangles"/"zigzag" formula)."""
         config = SlicerJobConfig(
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
@@ -444,7 +845,82 @@ class TestInfillPatternMultiplier(unittest.TestCase):
             infill_percent=20.0,
         )
         cmd = build_cura_command(config)
+        # (0.40 * 100) / 20 * 3 (triangles) = 6.0 -- would be 4.0 (grid) under
+        # the pre-FC-1 hardcoded default.
+        self.assertEqual(cmd.infill_line_distance, 6.0)
+        self.assertIn("infill_pattern=triangles", cmd.args)
+
+    def test_default_pattern_switches_to_zigzag_above_threshold(self):
+        """Mirrors the vendored (never-evaluated) Fracktal formula
+        'zigzag' if density>80 else 'triangles' -- now actually applied,
+        via the machine-class record's infillZigzagAboveDensityPercent,
+        instead of silently never firing."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 200",
+            material_key="PLA",
+            quality_tier="normal",
+            infill_percent=90.0,
+        )
+        cmd = build_cura_command(config)
+        self.assertIn("infill_pattern=zigzag", cmd.args)
+
+    def test_explicit_infill_pattern_still_overrides_machine_class(self):
+        """An explicit, non-None infill_pattern must still win over the
+        machine-class default -- the escape hatch this dataclass field
+        exists for isn't removed by FC-1, just its unspecified-default
+        behavior."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl",
+            gcode_path="/tmp/test.gcode",
+            printer_id="Julia 200",
+            material_key="PLA",
+            quality_tier="normal",
+            infill_percent=20.0,
+            infill_pattern="grid",
+        )
+        cmd = build_cura_command(config)
         self.assertEqual(cmd.infill_line_distance, 4.0)
+        self.assertIn("infill_pattern=grid", cmd.args)
+
+
+class TestLiteralSettingValueDetection(unittest.TestCase):
+    """Unit tests for the literal-vs-formula distinction added to fix PR
+    #228 review bug #2 -- these are the pure-function building blocks the
+    restored quality-profile loop in cura_command.py relies on."""
+
+    def test_numeric_and_boolean_literals_are_literal(self):
+        for raw in ("4", "0.2", "30", "-5", "True", "False"):
+            with self.subTest(raw=raw):
+                self.assertTrue(is_literal_setting_value(raw))
+
+    def test_bare_enum_word_is_literal(self):
+        # Real .inst.cfg values for enum-typed settings are written as
+        # bare unquoted words (e.g. adhesion_type=brim), not quoted strings.
+        self.assertTrue(is_literal_setting_value("grid"))
+        self.assertTrue(is_literal_setting_value("brim"))
+
+    def test_arithmetic_formula_is_not_literal(self):
+        self.assertFalse(is_literal_setting_value("speed_print * 0.75"))
+
+    def test_function_call_formula_is_not_literal(self):
+        self.assertFalse(is_literal_setting_value("min(round(speed_wall*0.75),80)"))
+
+    def test_conditional_formula_is_not_literal(self):
+        self.assertFalse(is_literal_setting_value("'zigzag' if density>80 else 'triangles'"))
+
+    def test_empty_string_is_not_literal(self):
+        self.assertFalse(is_literal_setting_value(""))
+
+    def test_normalize_lowercases_python_capitalized_booleans(self):
+        self.assertEqual(normalize_literal_setting_value("False"), "false")
+        self.assertEqual(normalize_literal_setting_value("True"), "true")
+
+    def test_normalize_leaves_non_boolean_literals_unchanged(self):
+        self.assertEqual(normalize_literal_setting_value("4"), "4")
+        self.assertEqual(normalize_literal_setting_value("30"), "30")
+        self.assertEqual(normalize_literal_setting_value("grid"), "grid")
 
 
 if __name__ == "__main__":

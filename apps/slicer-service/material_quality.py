@@ -6,6 +6,8 @@ global quality profiles, and material-specific quality profiles per nozzle diame
 Strictly excludes generic materials.
 """
 
+import ast
+import json
 import os
 import re
 import configparser
@@ -16,6 +18,144 @@ from typing import Optional, Dict, Any
 
 from nozzle_selector import QUALITY_TO_LAYER_HEIGHT
 logger = logging.getLogger("uvicorn")
+
+
+def is_literal_setting_value(raw: str) -> bool:
+    """
+    True if `raw` (a string from an .inst.cfg [values] entry) is a bare
+    literal CuraEngine can consume directly as a -s override -- an int,
+    float, bool, or a simple bare word/enum token (e.g. "grid") -- rather
+    than a Python expression (e.g. "speed_print * 0.75",
+    "min(round(x, 0), 100)") that only Cura's GUI evaluates, the same class
+    of formula-valued setting FC-1 (2026-09-19) found headless CuraEngine
+    never resolves in the vendored .def.json profile chain.
+
+    Cura's own .inst.cfg "instance container" format is structurally
+    different from .def.json "definition" files -- instance containers are
+    meant to hold already-resolved overrides, not the two-field
+    default_value/value formula scheme .def.json uses -- so in practice
+    every value found across this vendored quality tree
+    (resources/quality/base_fracktal_printer/**/*.inst.cfg, checked
+    2026-09-19 while fixing a bug where two real materials' literal
+    overrides were dropped) is a bare literal, none are formulas. This
+    check exists as a defensive guard for that assumption, not because a
+    formula has actually been found in an .inst.cfg here.
+
+    Known limitation: a bare single identifier with no operators (e.g.
+    "grid", "brim") is treated as literal -- an enum-typed setting's raw
+    string value looks syntactically identical to a formula that's just a
+    bare reference to another setting's name (mirroring how a .def.json
+    setting's own "value" field can be as simple as "line_width"). This
+    check cannot tell those two apart from syntax alone; it hasn't mattered
+    for any value actually found in this vendored tree (which are all
+    plain numbers/booleans), but a future .inst.cfg entry using a bare
+    setting-name reference as a formula would be misclassified as safe.
+    """
+    text = raw.strip()
+    if text == "":
+        return False
+    try:
+        node = ast.parse(text, mode="eval").body
+    except (SyntaxError, ValueError):
+        return False
+    # A bare literal parses as a Constant (numbers, strings, True/False/
+    # None) or Name (a bare word/enum token -- see the limitation above),
+    # optionally wrapped in a UnaryOp for a signed number (e.g. "-5").
+    # Anything else -- BinOp (a * b), Call (math.ceil(...) or
+    # min(...)/round(...)), BoolOp, Compare, IfExp (a Python ternary) -- is
+    # a formula expression, not a literal.
+    if isinstance(node, ast.UnaryOp):
+        node = node.operand
+    return isinstance(node, (ast.Constant, ast.Name))
+
+
+def normalize_literal_setting_value(raw: str) -> str:
+    """
+    Returns the CLI-ready string form of a literal .inst.cfg value.
+    CuraEngine's boolean settings require lowercase "true"/"false" (Cura's
+    own JSON/CLI convention) -- Python's str(bool) spelling ("True"/
+    "False") reproduced a real CuraEngine crash live before (2026-08-08,
+    "malloc(): unsorted double linked list corrupted" -- see the
+    support_enable handling in cura_command.py). configparser returns an
+    .inst.cfg's raw Python-capitalized "True"/"False" verbatim (e.g.
+    Breakaway's `cool_fan_enabled = False`), so it must be normalized here
+    before being emitted, not passed through as-is. Non-boolean literals
+    are returned completely unchanged (as their original string) to avoid
+    reformatting a number CuraEngine already parses fine.
+    """
+    text = raw.strip()
+    if text in ("True", "False"):
+        return text.lower()
+    return raw
+
+
+def _get_fdmprinter_def_path() -> str:
+    """Locates the vendored fdmprinter.def.json, mirroring extruders.py's
+    dev-vs-container resources-dir fallback."""
+    local = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "resources", "process", "FDM", "fdmprinter.def.json",
+    )
+    if os.path.isfile(local):
+        return local
+    container = "/app/resources/process/FDM/fdmprinter.def.json"
+    if os.path.isfile(container):
+        return container
+    return local
+
+
+@lru_cache(maxsize=1)
+def _load_fdmprinter_settings_index() -> Dict[str, dict]:
+    """Parses fdmprinter.def.json once into a flat {setting_key: setting_dict}
+    index across its whole nested settings/category/children tree, so a
+    setting's own real properties (settable_per_extruder, settable_per_mesh,
+    etc.) can be looked up by name without re-walking the tree per call.
+    Cached: the vendored file doesn't change at runtime (same tradeoff
+    resolve_fracktal_material_quality's own lru_cache already makes)."""
+    index: Dict[str, dict] = {}
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if isinstance(value, dict) and (
+                    "default_value" in value or "value" in value or "type" in value
+                ):
+                    index[key] = value
+                if isinstance(value, dict):
+                    walk(value)
+
+    try:
+        with open(_get_fdmprinter_def_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        walk(data.get("settings", data))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        logger.warning("Could not load fdmprinter.def.json for settable_per_extruder lookups")
+    return index
+
+
+def is_setting_per_extruder(setting_key: str) -> Optional[bool]:
+    """
+    Returns the vendored fdmprinter.def.json's own settable_per_extruder
+    value for a Cura setting key:
+      - True  -- the key has an explicit `"settable_per_extruder": true`
+      - False -- the key has an explicit `"settable_per_extruder": false`
+      - None  -- the key isn't a recognized setting, OR it is one but
+                 carries NO settable_per_extruder entry at all
+
+    A None here is an "inferred, not proven" case -- see the CONFIDENCE
+    NOTE in cura_command.py's CRITICAL SCOPING RULE comment for why an
+    absent key can't be safely read as False at face value (Cura's own
+    `cura/CuraApplication.py` registers this property with `default=True`
+    via `SettingDefinition.addSupportedProperty`). Callers should apply
+    the SAME "treat as global, but note the caveat" policy this codebase
+    already uses elsewhere for that bucket, not silently coerce None to
+    either True or False.
+    """
+    setting = _load_fdmprinter_settings_index().get(setting_key)
+    if setting is None or "settable_per_extruder" not in setting:
+        return None
+    return bool(setting["settable_per_extruder"])
+
 
 # Quality profile base directory is usually apps/slicer-service/resources/quality/base_fracktal_printer
 QUALITY_ROOT_DIR = os.environ.get(
