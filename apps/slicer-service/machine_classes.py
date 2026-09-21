@@ -21,8 +21,10 @@ separate Track A schema change).
 This module owns the record's shape (`MachineClassSettings` and its
 sub-dataclasses) and the loader that reads the versioned seed JSON. It
 does NOT decide CLI scoping (global vs per-extruder) — that's
-`cura_command.py`'s job, keyed off each Cura setting's real
-`settable_per_extruder` value in the vendored `fdmprinter.def.json`.
+`cura_command.py`'s job (`partition_by_scope`). NOTE: the scope rule is
+empirical, not derived from `settable_per_extruder` (2026-09-21 real-binary
+check: almost every field must be emitted in extruder scope, because the
+flattened extruder definition's stock defaults shadow a global `-s`).
 
 Seed data lives in `resources/machine_classes/{machine_class}/{quality_tier}.json`.
 Today only `julia_250` (Normal/High/Ultra) has real seed data — see

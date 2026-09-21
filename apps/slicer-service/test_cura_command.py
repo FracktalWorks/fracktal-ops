@@ -10,6 +10,7 @@ from cura_command import (
     GeneratedCuraCommand,
     build_cura_command,
     calculate_infill_line_distance,
+    _GLOBAL_SCOPE_ONLY_KEYS,
 )
 from material_quality import (
     resolve_fracktal_material_quality,
@@ -386,29 +387,19 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertNotIn("support_z_seam_away_from_model=true", cmd.args)
         self.assertNotIn("support_enable=true", cmd.args)
 
-    def test_fc1_global_fields_are_never_extruder_scoped(self):
-        """Scope-aware regression test for the FC-1 CLI-scoping bug: a plain
-        `assertIn` on a token can't tell "-s key=value" (Global) apart from
-        "-eN -s key=value" (extruder N) — this walks the arg list the way
-        CuraEngine itself does (see _scope_map) and asserts every field this
-        rewrite classified as genuinely global actually resolves to Global
-        scope, on a DUAL-EXTRUDER machine — the case that actually exposes
-        the bug. Some of these fields have an explicit
-        settable_per_extruder=false in the vendored fdmprinter.def.json
-        (layer_height[_0]/material_bed_temperature/machine_acceleration/
-        machine_max_jerk_xy/support_structure/adhesion_type); others have
-        NO explicit key at all and are only inferred-global — see the
-        CONFIDENCE NOTE in cura_command.py's CRITICAL SCOPING RULE comment
-        for exactly which, and why that inference isn't fully verified.
-        A dual-extruder machine is used here (rather than a single-
-        extruder one) since on a single-extruder machine "the last
-        extruder" and "global" are indistinguishable by scope alone.
-        infill_sparse_density/
-        infill_pattern/infill_line_distance are the fields this bug was
-        originally found on (they were emitted after the per-extruder loop);
-        the rest are new FC-1 machine-class fields that would have shipped
-        with the same bug if scoped by copy-paste instead of by checking
-        settable_per_extruder for each one."""
+    def test_fc1_fields_reach_every_extruder_scope_on_dual_machine(self):
+        """Scope-aware regression test for the FC-1 scoping bug, rewritten
+        after the 2026-09-21 real-binary check disproved the original
+        premise. FC-1 emitted ~19 machine-class fields at GLOBAL scope on the
+        theory that an absent `settable_per_extruder` key means "global";
+        against the real CuraEngine none of them had any effect, because the
+        flattened extruder definition (`-eN -j`) carries a stock default for
+        every setting and the engine resolves through the extruder train
+        first (infill % changed nothing, supports never generated, outer-wall
+        speed stayed 30). Correct rule (see partition_by_scope): scene-only
+        keys are Global only; every other key must appear in EVERY extruder's
+        scope. A dual-extruder machine is used because on a single-extruder
+        one "extruder 0" and "the last extruder" are indistinguishable."""
         config = SlicerJobConfig(
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
@@ -421,28 +412,53 @@ class TestCuraCommandGeneration(unittest.TestCase):
         cmd = build_cura_command(config)
         scopes = self._scope_map(cmd.args)
 
-        global_only_keys = [
-            "layer_height", "layer_height_0", "material_bed_temperature",
-            "infill_sparse_density", "infill_pattern", "infill_line_distance",
-            "line_width", "wall_line_width", "wall_line_width_0", "wall_line_width_x",
-            "skin_line_width", "infill_line_width",
-            "wall_line_count", "top_layers", "bottom_layers",
-            "speed_wall_0", "speed_wall", "speed_wall_x", "speed_topbottom",
-            "speed_infill", "speed_layer_0",
-            "machine_acceleration", "machine_max_acceleration_x", "machine_max_acceleration_y",
-            "machine_max_jerk_xy", "adhesion_type",
-            "support_enable", "support_structure", "support_angle", "support_interface_enable",
-        ]
-        for key in global_only_keys:
-            with self.subTest(key=key):
+        for key in sorted(_GLOBAL_SCOPE_ONLY_KEYS | {"layer_height", "material_bed_temperature"}):
+            with self.subTest(scene_only_key=key):
                 occurrences = scopes.get(key, [])
                 self.assertTrue(occurrences, f"{key} was not emitted at all")
                 for scope, _value in occurrences:
                     self.assertIsNone(
                         scope,
-                        f"{key} was emitted in extruder {scope}'s scope, not Global "
-                        f"-- it must precede the first -eN flag",
+                        f"{key} is scene-only: emitted in extruder {scope}'s scope, "
+                        f"it must precede the first -eN flag",
                     )
+
+        extruder_keys = [
+            "infill_sparse_density", "infill_pattern", "infill_line_distance",
+            "line_width", "wall_line_width_0", "wall_line_width_x",
+            "skin_line_width", "infill_line_width",
+            "wall_line_count", "top_layers", "bottom_layers", "initial_bottom_layers",
+            "speed_wall_0", "speed_wall", "speed_wall_x", "speed_topbottom",
+            "speed_infill", "speed_layer_0", "speed_print_layer_0", "skirt_brim_speed",
+            "speed_roofing", "adhesion_type",
+            "retraction_retract_speed", "retraction_prime_speed",
+            "support_enable", "support_structure", "support_angle",
+            "support_interface_enable", "support_roof_enable", "support_bottom_enable",
+            "speed_support_infill", "speed_support_roof", "min_wall_line_width",
+        ]
+        for key in extruder_keys:
+            with self.subTest(extruder_key=key):
+                extruders_seen = {s for s, _ in scopes.get(key, []) if s is not None}
+                self.assertEqual(
+                    extruders_seen, {0, 1},
+                    f"{key} must be scoped to both extruder 0 and 1 -- a global-only "
+                    f"value is shadowed by the extruder definition's stock default",
+                )
+
+    def test_global_scope_alone_is_never_enough_for_shadowed_keys(self):
+        """The exact real-binary failure shapes, pinned individually so a
+        future 'tidy-up' that moves them back to Global fails loudly:
+        infill density (had no effect at all), support_enable (supports
+        silently never generated) and the outer-wall speed."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250", material_key="PLA", quality_tier="normal",
+            infill_percent=50.0, support_enabled=True,
+        )
+        scopes = self._scope_map(build_cura_command(config).args)
+        for key in ("infill_sparse_density", "infill_line_distance", "support_enable", "speed_wall_0"):
+            with self.subTest(key=key):
+                self.assertIn(0, {s for s, _ in scopes[key]}, f"{key} must reach extruder 0's scope")
 
     def test_fc1_per_extruder_fields_reach_every_extruder(self):
         """The other half of the same scoping discipline: fields that ARE
@@ -477,9 +493,12 @@ class TestCuraCommandGeneration(unittest.TestCase):
 
     def test_julia_250_normal_machine_class_exact_args(self):
         """FC-1 acceptance criterion (b): asserts the EXACT -s key=value
-        args (and their Global scope) for one full machine-class/tier
-        combination -- julia_250/normal, with supports on -- not just that
-        some token containing the right substring appears somewhere."""
+        args AND their scope for one full machine-class/tier combination --
+        julia_250/normal, with supports on. Updated 2026-09-21 after the
+        real-binary check: values are asserted in the scope where they were
+        PROVEN to take effect (extruder 0 for everything except the
+        scene-only keys), and the last occurrence in a scope is the one that
+        wins, as in CuraEngine's own CLI parser."""
         config = SlicerJobConfig(
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
@@ -492,75 +511,137 @@ class TestCuraCommandGeneration(unittest.TestCase):
         cmd = build_cura_command(config)
         scopes = self._scope_map(cmd.args)
 
-        # Global fields: the Julia 250 / Normal seed's values (see
-        # docs/FDM-COSTING-RESEARCH.md's Decision block table) except
-        # material_bed_temperature, which is PLA's real XML-sourced temp
-        # (60.0C), not a machine-class field.
+        def last_in(key, scope):
+            values = [v for s, v in scopes.get(key, []) if s == scope]
+            self.assertTrue(values, f"{key} not emitted in scope {scope}")
+            return values[-1]
+
+        # Scene-only (Global): layer heights, bed temp (PLA's real XML temp,
+        # not a machine-class field), acceleration/jerk.
         expected_global = {
             "layer_height": "0.2",
             "layer_height_0": "0.3",
             "material_bed_temperature": "60.0",
-            "line_width": "0.42",
-            "wall_line_width": "0.42",
-            "wall_line_width_0": "0.42",
-            "wall_line_width_x": "0.42",
-            "skin_line_width": "0.42",
-            "infill_line_width": "0.42",
-            "wall_line_count": "2",
-            "top_layers": "4",
-            "bottom_layers": "4",
-            "speed_wall_0": "34.0",
-            "speed_wall": "45.0",
-            "speed_wall_x": "45.0",
-            "speed_topbottom": "48.0",
-            "speed_infill": "60.0",
-            "speed_layer_0": "24.0",
             "machine_acceleration": "1000.0",
             "machine_max_acceleration_x": "1000.0",
             "machine_max_acceleration_y": "1000.0",
             "machine_max_jerk_xy": "20.0",
-            "adhesion_type": "brim",
-            "infill_sparse_density": "20.0",
-            "infill_pattern": "triangles",
-            "infill_line_distance": "6.0",
-            "support_enable": "true",
-            "support_structure": "tree",
-            "support_angle": "50.0",
-            "support_interface_enable": "true",
         }
         for key, expected_value in expected_global.items():
-            with self.subTest(key=key):
-                occurrences = scopes.get(key, [])
-                self.assertTrue(occurrences, f"{key} not emitted")
-                scope, value = occurrences[0]
-                self.assertIsNone(scope, f"{key} must be Global scope")
-                self.assertEqual(value, expected_value)
+            with self.subTest(scope="global", key=key):
+                self.assertEqual(last_in(key, None), expected_value)
 
-        # Per-extruder fields (single extruder -> scope 0): supportDensityPercent
-        # is "-" in the Decision block's seed (unspecified) so support_infill_rate
-        # must NOT be emitted at all -- CuraEngine's own stock 15% applies.
+        # Extruder 0: the Julia 250 / Normal seed's values (Decision block
+        # table) + the derived children the engine actually reads.
         expected_extruder_0 = {
             "machine_nozzle_size": "0.4",
             "material_print_temperature": "190.0",
-            "speed_travel": "120.0",
-            "speed_travel_layer_0": "80.0",
-            "cool_min_layer_time": "6.0",
-            "cool_min_speed": "7.0",
-            "brim_line_count": "6",
-            "retraction_amount": "1.2",
-            "retraction_speed": "60.0",
-            "speed_support": "48.0",
-            "speed_support_interface": "33.6",
+            "line_width": "0.42", "wall_line_width": "0.42",
+            "wall_line_width_0": "0.42", "wall_line_width_x": "0.42",
+            "skin_line_width": "0.42", "infill_line_width": "0.42",
+            "roofing_line_width": "0.42", "skirt_brim_line_width": "0.42",
+            "wall_line_count": "2",
+            "top_layers": "4", "bottom_layers": "4", "initial_bottom_layers": "4",
+            "speed_wall_0": "34.0", "speed_wall": "45.0", "speed_wall_x": "45.0",
+            "speed_topbottom": "48.0", "speed_infill": "60.0",
+            "speed_layer_0": "24.0", "speed_print_layer_0": "24.0", "skirt_brim_speed": "24.0",
+            "speed_roofing": "45.0", "speed_wall_0_roofing": "34.0", "speed_wall_x_roofing": "45.0",
+            "speed_travel": "120.0", "speed_travel_layer_0": "80.0",
+            "cool_min_layer_time": "6.0", "cool_min_speed": "7.0",
+            "adhesion_type": "brim", "brim_line_count": "6",
+            "retraction_amount": "1.2", "retraction_speed": "60.0",
+            "retraction_retract_speed": "60.0", "retraction_prime_speed": "45.0",
+            "infill_sparse_density": "20.0", "infill_pattern": "triangles",
+            "infill_line_distance": "6.0",
+            "support_enable": "true", "support_structure": "tree",
+            "support_angle": "50.0",
+            "support_interface_enable": "true",
+            "support_roof_enable": "true", "support_bottom_enable": "true",
+            "speed_support": "48.0", "speed_support_interface": "33.6",
+            "speed_support_infill": "48.0", "speed_support_roof": "33.6",
+            "speed_support_bottom": "43.2",
+            "support_line_width": "0.42",
+            "min_wall_line_width": "0.32",
         }
         for key, expected_value in expected_extruder_0.items():
-            with self.subTest(key=key):
-                occurrences = scopes.get(key, [])
-                self.assertTrue(occurrences, f"{key} not emitted")
-                scope, value = occurrences[0]
-                self.assertEqual(scope, 0, f"{key} must be scoped to extruder 0")
-                self.assertEqual(value, expected_value)
+            with self.subTest(scope=0, key=key):
+                self.assertEqual(last_in(key, 0), expected_value)
 
+        # supportDensityPercent is "-" in the seed (unspecified), so
+        # support_infill_rate must NOT be emitted at all.
         self.assertNotIn("support_infill_rate", scopes)
+
+    def test_derived_children_absent_without_supports(self):
+        """Support-only settings (incl. tree's min_wall_line_width) must not
+        appear when supports are off -- additive, not unconditional."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250", material_key="PLA", quality_tier="normal",
+            support_enabled=False,
+        )
+        scopes = self._scope_map(build_cura_command(config).args)
+        for key in ("support_enable", "support_structure", "min_wall_line_width",
+                    "support_roof_enable", "speed_support_infill"):
+            self.assertNotIn(key, scopes)
+
+    def test_zigzag_lines_concentric_gyroid_use_multiplier_1(self):
+        """Real-binary check finding: fdmprinter's infill_line_distance
+        formula ends `... else 1`, so zigzag/lines/concentric/gyroid have
+        multiplier 1. They fell back to grid's 2, which halved the density of
+        every 81-100 % quote (FC-1 auto-selects zigzag above 80 %)."""
+        for pattern in ("zigzag", "lines", "concentric", "gyroid"):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(calculate_infill_line_distance(100.0, 0.40, pattern), 0.4)
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250", material_key="PLA", quality_tier="normal",
+            infill_percent=100.0,
+        )
+        cmd = build_cura_command(config)
+        self.assertEqual(self._find_setting_value(cmd.args, "infill_pattern"), "zigzag")
+        self.assertEqual(cmd.infill_line_distance, 0.4)
+
+    def test_overrides_reach_every_extruder_on_dual_machine(self):
+        """Issue #227: material_overrides / explicit_overrides were emitted
+        as bare '-s' after the per-extruder loop, i.e. in the LAST
+        extruder's scope only, so on a dual-extruder printer they never
+        reached extruder 0. They must now reach every extruder, and still
+        win over the machine-class value (later '-s' in a scope wins)."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Twin Dragon 300", material_key="PLA", quality_tier="normal",
+            material_overrides={"cool_fan_speed": "77"},
+            explicit_overrides={"speed_wall_0": "12"},
+        )
+        scopes = self._scope_map(build_cura_command(config).args)
+        for key, value in (("cool_fan_speed", "77"), ("speed_wall_0", "12")):
+            with self.subTest(key=key):
+                for extruder in (0, 1):
+                    in_scope = [v for s, v in scopes[key] if s == extruder]
+                    self.assertTrue(in_scope, f"{key} did not reach extruder {extruder}")
+                    self.assertEqual(in_scope[-1], value, f"override must win in extruder {extruder}")
+
+    def test_speed_print_literal_scales_print_speeds(self):
+        """A literal speed_print (fracktal_bvoh_175 carries 30) was a silent
+        no-op: the engine reads per-feature speeds and speed_print only fed
+        them through formulas that never evaluate. The machine-class speeds
+        are the profile's cascade at speed_print = infill speed (60), so a
+        request P scales the PRINT speeds by P/60 (travel untouched)."""
+        config = SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250", material_key="PLA", quality_tier="normal",
+            explicit_overrides={"speed_print": 30},
+        )
+        scopes = self._scope_map(build_cura_command(config).args)
+
+        def last0(key):
+            return [v for s, v in scopes[key] if s == 0][-1]
+
+        self.assertEqual(last0("speed_wall_0"), "17.0")     # 34 * 0.5
+        self.assertEqual(last0("speed_topbottom"), "24.0")  # 48 * 0.5
+        self.assertEqual(last0("speed_infill"), "30.0")
+        self.assertEqual(last0("speed_layer_0"), "12.0")
+        self.assertEqual(last0("speed_travel"), "120.0")    # travel not scaled
 
     def test_line_width_falls_back_to_resolved_nozzle_when_placeholder(self):
         """Regression test for PR #228 review bug #1: julia_250's High/Ultra
@@ -701,15 +782,15 @@ class TestCuraCommandGeneration(unittest.TestCase):
                 global_occurrences = [v for s, v in occurrences if s is None]
                 self.assertEqual(global_occurrences, [], f"{key} must not also be emitted at Global scope")
 
-    def test_bvoh_literal_override_stays_global_on_dual_machine(self):
+    def test_bvoh_literal_override_reaches_every_extruder_on_dual_machine(self):
         """Companion to the above: speed_print has NO explicit
-        settable_per_extruder key in the vendored fdmprinter.def.json at
-        all (is_setting_per_extruder returns None) -- per this codebase's
-        own "inferred, not proven" policy for that bucket (see the
-        CONFIDENCE NOTE in the CRITICAL SCOPING RULE comment), it's treated
-        as global, consistently with every other field in that bucket, not
-        silently coerced to per-extruder just because it happens to be a
-        restored material override."""
+        settable_per_extruder key in the vendored fdmprinter.def.json. The
+        2026-09-21 real-binary check showed an absent key must NOT be read
+        as "global" (a global value is shadowed by the extruder definition's
+        stock default), so it is emitted in every extruder's scope like any
+        other non-scene-only key -- and, being a no-op on its own, it also
+        drives the print-speed multiplier (see
+        test_speed_print_literal_scales_print_speeds)."""
         config = SlicerJobConfig(
             stl_path="/tmp/test.stl",
             gcode_path="/tmp/test.gcode",
@@ -721,9 +802,12 @@ class TestCuraCommandGeneration(unittest.TestCase):
         scopes = self._scope_map(cmd.args)
         occurrences = scopes.get("speed_print", [])
         self.assertTrue(occurrences, "speed_print not emitted")
+        self.assertEqual({s for s, _ in occurrences}, {0, 1})
         for scope, value in occurrences:
-            self.assertIsNone(scope, "speed_print must be Global scope, not per-extruder")
             self.assertEqual(value, "30")
+        # ... and it took effect: outer wall 34 * (30/60) = 17 in both trains.
+        for extruder in (0, 1):
+            self.assertEqual([v for s, v in scopes["speed_wall_0"] if s == extruder][-1], "17.0")
 
     def test_machine_definition_path_points_to_definition_subfolder(self):
         config = SlicerJobConfig(
