@@ -110,6 +110,10 @@ const router = createBrowserRouter(
     { path: "/admin/login", element: <Navigate to="/staff/login" replace /> },
     { path: "/internal/register", element: <Navigate to="/staff/register" replace /> },
     { path: "/admin/register", element: <Navigate to="/staff/register" replace /> },
+    // The customer Support Requests page was removed (it duplicated My
+    // Projects' Needs Help / In Review / Quoted states); anyone with the
+    // old URL bookmarked lands on My Projects instead of a 404.
+    { path: "/support", element: <Navigate to="/projects" replace /> },
     // Merged Internal + Admin dashboard (protected: internal + admin;
     // admin-only children carry their own nested guard)
     {
