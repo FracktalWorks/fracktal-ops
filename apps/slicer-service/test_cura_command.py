@@ -124,13 +124,14 @@ class TestCuraCommandGeneration(unittest.TestCase):
         raise ValueError(f"Setting {key} not found in tokens")
 
     def test_critical_scoping_order_layer_height_before_e0(self):
-        """Global scene settings (layer_height, bed_temperature) MUST precede -e0."""
+        """Global scene settings (layer_height, bed_temperature, speed_print, infill_sparse_density) MUST precede -e0."""
         config = SlicerJobConfig(
             stl_path="/tmp/model.stl",
             gcode_path="/tmp/output.gcode",
             printer_id="Julia 200",
             quality_tier="normal",
             infill_percent=20.0,
+            speed_print=60.0,
         )
         cmd = build_cura_command(config)
         tokens = cmd.args
@@ -141,12 +142,18 @@ class TestCuraCommandGeneration(unittest.TestCase):
         idx_lh = [i for i, tok in enumerate(tokens) if tok.startswith("layer_height=")][0]
         # Index of bed_temperature
         idx_bed = [i for i, tok in enumerate(tokens) if tok.startswith("material_bed_temperature=")][0]
+        
+        idx_infill = [i for i, tok in enumerate(tokens) if tok.startswith("infill_sparse_density=")][0]
+        idx_speed = [i for i, tok in enumerate(tokens) if tok.startswith("speed_print=")][0]
+        
         # Index of first -e0
         idx_e0 = tokens.index("-e0")
 
         self.assertLess(idx_j, idx_lh)
         self.assertLess(idx_lh, idx_e0, "layer_height MUST appear before -e0")
         self.assertLess(idx_bed, idx_e0, "material_bed_temperature MUST appear before -e0")
+        self.assertLess(idx_infill, idx_e0, "infill_sparse_density MUST appear before -e0")
+        self.assertLess(idx_speed, idx_e0, "speed_print MUST appear before -e0")
 
     def test_base_printer_command_generation(self):
         """Base printer: 1 machine def (-j), 1 extruder (-e0), NO -e1."""
