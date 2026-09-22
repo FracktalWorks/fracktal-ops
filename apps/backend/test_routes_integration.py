@@ -590,7 +590,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.api.routes.pricing.db") as mock_db, \
              patch("app.services.reference_cache.db") as mock_ref_db, \
-             patch("app.api.routes.pricing.supabase") as mock_supabase, \
+             patch("app.api.routes.pricing.storage_service.get_file_content") as mock_storage, \
              patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
              patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
@@ -602,7 +602,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
             mock_ref_db.parameterset.find_many = AsyncMock(return_value=[])
             mock_db.quotelineitem.create = AsyncMock(return_value=quote_line_mock)
-            mock_supabase.storage.from_.return_value.download.return_value = b"fake-stl-bytes"
+            mock_storage.return_value = (b"fake-stl-bytes", None, 200)
             mock_client_cls.return_value = FakeAsyncClient()
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
@@ -694,7 +694,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.api.routes.pricing.db") as mock_db, \
              patch("app.services.reference_cache.db") as mock_ref_db, \
-             patch("app.api.routes.pricing.supabase") as mock_supabase, \
+             patch("app.api.routes.pricing.storage_service.get_file_content") as mock_storage, \
              patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
              patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm_error), \
@@ -706,7 +706,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
             mock_ref_db.parameterset.find_many = AsyncMock(return_value=[])
             mock_db.quotelineitem.create = AsyncMock(return_value=quote_line_mock)
-            mock_supabase.storage.from_.return_value.download.return_value = b"fake-stl-bytes"
+            mock_storage.return_value = (b"fake-stl-bytes", None, 200)
             mock_client_cls.return_value = FakeAsyncClient()
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
