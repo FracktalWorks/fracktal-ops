@@ -770,20 +770,30 @@ async def calculate_price_endpoint(
         server_dfm_valid = bool(dfm_result)
 
         if server_dfm_valid:
-            if "manifold" in dfm_result:
-                manifold_val = dfm_result["manifold"].get("is_manifold", True)
-            if "overhang" in dfm_result:
-                overhang_val = 1.0 - float(dfm_result["overhang"].get("overhang_area_fraction", 0.0))
-            if "thin_wall" in dfm_result:
-                thin_wall_val = 1.0 - float(dfm_result["thin_wall"].get("thin_wall_volume_fraction", 0.0))
-            if "trapped_volume" in dfm_result:
-                trapped_volume_val = float(dfm_result["trapped_volume"].get("trapped_volume_mm3", 0.0))
-            if "powder_escape" in dfm_result:
-                openings = dfm_result["powder_escape"].get("escape_openings", [])
-                if openings:
-                    powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
-            if "build_volume" in dfm_result and dfm_result["build_volume"]:
-                oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
+            try:
+                if "manifold" in dfm_result:
+                    manifold_val = bool(dfm_result["manifold"].get("is_manifold", True))
+                if "overhang" in dfm_result:
+                    overhang_val = float(dfm_result["overhang"].get("overhang_percentage", 0.0))
+                if "thin_wall" in dfm_result:
+                    thin_wall_val = float(dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0))
+                
+                cavity = dfm_result.get("cavity", {})
+                if cavity:
+                    trapped_volume_val = float(cavity.get("total_trapped_volume_mm3", 0.0))
+                    openings = cavity.get("narrow_openings", [])
+                    if openings:
+                        powder_escape_val = min(float(o.get("estimated_diameter_mm", 999.0)) for o in openings)
+                
+                if "build_volume" in dfm_result and dfm_result["build_volume"]:
+                    oversize_val = not bool(dfm_result["build_volume"].get("fits_in_build_volume", True))
+            except (ValueError, TypeError, AttributeError, KeyError) as e:
+                # If the DFM response is malformed, we must fail closed to prevent
+                # a silent bypass of the failure gates.
+                raise HTTPException(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    f"Malformed DFM response data: {str(e)}"
+                )
         elif request.dfmMeasurements:
             manifold_val = request.dfmMeasurements.manifold
             overhang_val = request.dfmMeasurements.overhang
