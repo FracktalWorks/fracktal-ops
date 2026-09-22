@@ -22,3 +22,12 @@ dependencies = [
     "trimesh>=4.0.0",
     "google-cloud-storage>=3.14.1",
 ]
+
+[project.optional-dependencies]
+# Only scripts/config_snapshot.py (cutover/dev tooling) needs a *sync* Postgres
+# driver. An extra (not the `dev` dependency group) so `uv sync --frozen` -- what
+# the production Dockerfile and CI run -- does NOT install it. Opt in with:
+#   uv sync --frozen --extra snapshot     (or: uv run --extra snapshot ...)
+snapshot = [
+    "psycopg[binary]>=3.2",
+]

@@ -242,6 +242,47 @@ terminal immediately; use `Get-Job` / `Receive-Job -Name dev-<service>` /
 `Stop-Job -Name dev-<service>` to inspect or stop individual services
 afterwards.
 
+### Local database
+
+Develop against a throwaway local Postgres, never the shared cloud database.
+Needs Docker + `uv`; works from Git Bash on Windows.
+
+```bash
+scripts/dev-db.sh up        # postgres:17-alpine on localhost:5433 (named volume, healthchecked)
+scripts/dev-db.sh migrate   # prisma migrate deploy against the LOCAL db only
+scripts/dev-db.sh seed      # seed_config -> seed_catalog -> seed_admin (+ an internal user)
+scripts/dev-db.sh status    # health, applied migrations, row counts
+scripts/dev-db.sh reset     # drop the local volume and start over (asks first)
+```
+
+`scripts/dev-db.sh all` runs up + migrate + seed. Then put the URL from
+`apps/backend/.env.example` (commented `localhost:5433` values) into your own
+git-ignored `apps/backend/.env` — `main.py` loads `.env` with `override=True`,
+so `.env` beats your shell. `migrate`/`seed` refuse to run unless the URL's
+host is `localhost`/`127.0.0.1`/`::1`, and only ever use `migrate deploy`
+(never `migrate dev`/`db push` — see `CLAUDE.md`). Local staff logins:
+`admin@fracktal.local` / `admin12345` and `internal@fracktal.local` /
+`internal12345`. Port 5433 avoids clashing with a Postgres you already run on
+5432 (the older `postgres` service in `docker-compose.yml` is unrelated).
+
+Want real tuned config locally instead of seed data? Export it from the source
+DB and import into an *empty* local DB (`reset` → `up` → `migrate`, skip `seed`)
+with `apps/backend/scripts/config_snapshot.py` — see "Database cutover" in
+`docs/GCP-CLOUD-RUN-DEPLOY.md`. Snapshot files (`*.snapshot.json`) are
+git-ignored because they can hold password hashes. Files are created mode 0600
+on Linux/macOS, but **on Windows that mode is a no-op**: write snapshots to a
+directory only you can read, keep the `*.snapshot.json` name, and delete the file
+after use. Percent-encode any `@`/`:`/`/`/`?`/`#` in a database password
+(`%40` ...); the tool refuses URLs with `hostaddr=`/`service=`, libpq endpoint
+env vars (`PGHOST`, `PGHOSTADDR`, `PGPORT`, ...) or an unescaped `@`, and
+refuses to import into the host the snapshot came from (`--allow-same-host`,
+loopback only, for two local databases).
+
+Tests for the snapshot tool: `uv run python -m unittest test_config_snapshot`
+(always-on, in CI) and, with Docker running,
+`uv run --extra snapshot python -m unittest test_config_snapshot_roundtrip`
+(real two-Postgres round trip; skips cleanly without Docker).
+
 ### Common failure modes
 
 - **Slicer-service prints/slices look wrong or the process errors on
