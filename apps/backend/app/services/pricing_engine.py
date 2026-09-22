@@ -414,16 +414,24 @@ def build_engine_snapshot(payload: dict, result: dict) -> dict:
             return str(obj)
         return obj
 
+    from app.services.config import process_params_for
+    resolved_process = payload.get("resolvedProcess", {})
+    process_family = resolved_process.get("family") or "fdm"
+    process_id = resolved_process.get("id")
+    resolved_config = payload.get("resolvedConfig", {})
+    process_params = process_params_for(resolved_config, process_family, str(process_id) if process_id else None)
+
     return {
         "engineVersion": PRICING_ENGINE_VERSION,
         "inputs": _clean(payload.get("config", {})),
         "resolved": {
             "material": _clean(payload.get("resolvedMaterial", {})),
-            "process": _clean(payload.get("resolvedProcess", {})),
+            "process": _clean(resolved_process),
             "machine": _clean(payload.get("resolvedMachine", {})),
             "precision": _clean(payload.get("resolvedPrecision", {})),
             "infill": _clean(payload.get("resolvedInfill", {})),
-            "settings": _clean(payload.get("resolvedConfig", {}).get("settings", {})),
+            "settings": _clean(resolved_config.get("settings", {})),
+            "processParams": _clean(process_params),
         },
         "slicer": _clean(payload.get("slicer", {})),
         "geometry": _clean(payload.get("geometry", {})),

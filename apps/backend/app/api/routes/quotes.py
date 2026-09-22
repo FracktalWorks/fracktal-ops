@@ -675,6 +675,12 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                     f"Fields changed: {sorted(_PRICE_AFFECTING_FIELDS & update_data.keys())}"
                 )
 
+            # Invalidate any stored pricing engine snapshot since manual price
+            # edits break the link between the snapshotted config and the new price.
+            from prisma import Json
+            update_data["engineSnapshotJson"] = Json(None)
+            update_data["engineVersion"] = None
+
         import typing
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}

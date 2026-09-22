@@ -776,6 +776,8 @@ export default function InternalQuoteBuilder() {
           margin_price: priceData.margin_price,
           marginPercent: priceData.marginPercent,
           resolvedMachine: priceData.resolvedMachine,
+          engineSnapshotJson: priceData.engineSnapshotJson,
+          engineVersion: priceData.engineVersion,
         });
       }
       
