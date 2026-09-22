@@ -230,6 +230,8 @@ class QuoteLineItemCreate(BaseModel):
     # now shows up as visibly missing shipping, not silently wrong shipping.
     shippingPrice: float = 0.0
     shippingPricePaise: Optional[int] = None
+    engineSnapshotJson: Optional[dict] = None
+    engineVersion: Optional[str] = None
     internalNotes: Optional[str] = None
     createdAt: Optional[datetime] = None
     statusUpdatedAt: Optional[datetime] = None
@@ -590,6 +592,11 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 "internalNotes": item.internalNotes,
                 "color": item.color,
             }
+            if item.engineSnapshotJson is not None:
+                from prisma import Json
+                import json
+                data["engineSnapshotJson"] = Json(json.dumps(item.engineSnapshotJson))
+                data["engineVersion"] = item.engineVersion
             if item.id:
                 data["id"] = item.id
             if item.createdAt:

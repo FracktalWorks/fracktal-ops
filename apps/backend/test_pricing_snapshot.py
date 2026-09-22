@@ -94,8 +94,51 @@ class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sla_resin_cost_multiplier", snapshot2["resolved"]["processParams"])
         self.assertEqual(snapshot2["resolved"]["processParams"]["sla_resin_cost_multiplier"], 1.5)
         
+        # ------------------------------------------------------------------
+        # 3. Manual PATCH and Order Creation
+        # ------------------------------------------------------------------
+        from app.api.routes.quotes import update_quote_line_item, QuoteLineItemUpdate
+        from app.services.orders import create_order_from_quote_lines
+        from prisma import Json
+        import json
+        
+        # 3a. Create a draft quote with engineSnapshotJson
+        patch_quote = await db.quotelineitem.create(data={
+            "quantity": 1,
+            "calculatedPrice": 100.0,
+            "engineSnapshotJson": Json(json.dumps({"result": {"total_price": 100.0}})),
+            "engineVersion": "test-version",
+            "status": "draft"
+        })
+        
+        # 3b. PATCH changes calculatedPrice
+        updated_quote_dict = await update_quote_line_item(
+            patch_quote.id, 
+            QuoteLineItemUpdate(calculatedPrice=200.0)
+        )
+        self.assertIsNone(updated_quote_dict.get("engineSnapshotJson"))
+        self.assertIsNone(updated_quote_dict.get("engineVersion"))
+        self.assertEqual(updated_quote_dict["calculatedPrice"], 200.0)
+        
+        # 3c. Order creation uses edited value
+        customer = await db.customer.create(data={"email": f"test-patch-{uuid.uuid4()}@example.com", "name": "Test Customer"})
+        
+        order_dict = await create_order_from_quote_lines(
+            [updated_quote_dict["id"]], 
+            customer_id=customer.id
+        )
+        order_id = order_dict["orderId"]
+        order = await db.order.find_unique(where={"id": order_id})
+        
+        self.assertEqual(order.subtotal, 200.0)
+        
         # Clean up all
         await db.processparameter.delete(where={"id": param.id})
         await db.process.delete(where={"id": proc.id})
         await db.quotelineitem.delete(where={"id": quote.id})
         await db.material.delete(where={"id": mat.id})
+        await db.quotelineitem.delete(where={"id": patch_quote.id})
+        await db.orderitem.delete_many(where={"orderId": order.id})
+        await db.order.delete(where={"id": order.id})
+        await db.customer.delete(where={"id": customer.id})
+

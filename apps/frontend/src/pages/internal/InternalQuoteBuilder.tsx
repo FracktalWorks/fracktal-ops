@@ -615,6 +615,9 @@ export default function InternalQuoteBuilder() {
       printTimeSeconds: i.slicerOutput?.printTimeSeconds,
       filamentGrams: i.slicerOutput?.filamentGrams,
       layers: i.slicerOutput?.layers,
+      
+      engineSnapshotJson: i.pricing.engineSnapshotJson,
+      engineVersion: i.pricing.engineVersion,
     }));
 
     const res = await fetch(`${BACKEND}/api/quotes/`, {
