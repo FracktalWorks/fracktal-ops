@@ -30,7 +30,6 @@ Re-grounding after rotation:
 import hashlib
 import logging
 import math
-import os
 import uuid as uuid_lib
 from io import BytesIO
 from pathlib import Path
@@ -44,8 +43,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.api.core.db import db
-from app.api.core.supabase import supabase
-from app.services.storage_service import storage_service
+from app.services.storage_service import storage_service, key_from_file_url
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -178,24 +176,20 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
         )
 
     # ── 2. Download original bytes ────────────────────────────────────────
-    original_filename = uploaded_file.fileUrl.split("/")[-1]
-    if supabase:
-        try:
-            content = await run_in_threadpool(
-                supabase.storage.from_("models").download, original_filename
-            )
-        except Exception as e:
-            raise HTTPException(
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                f"Failed to download original file: {e}",
-            )
-    else:
-        local_path = os.path.join("uploads", original_filename)
-        if not os.path.exists(local_path):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Local file not found.")
-        with open(local_path, "rb") as f:
-            content = f.read()
-        logger.info(f"Downloaded original file {original_filename}, size {len(content)} bytes")
+    # Via StorageService (any provider). The key can contain a slash
+    # (quote/<sha>.stl), so it is taken from everything after /api/files/.
+    original_filename = key_from_file_url(uploaded_file.fileUrl)
+    content, dl_err, dl_status = await run_in_threadpool(
+        storage_service.get_file_content, original_filename
+    )
+    if content is None:
+        if dl_status == 404:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Original file not found in storage.")
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            f"Failed to download original file: {dl_err}",
+        )
+    logger.info(f"Downloaded original file {original_filename}, size {len(content)} bytes")
     # ── 3. Rotate + re-ground (CPU-bound, offloaded to thread pool) ───────
     try:
         rotated_bytes: bytes = await run_in_threadpool(
@@ -212,16 +206,17 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
     original_name = uploaded_file.originalName or original_filename
     stem = Path(original_name).stem          # e.g. "bracket" from "bracket.stl"
     opt_display_name = f"{stem}_opt.stl"
-    new_stored_name = f"{uuid_lib.uuid4()}.stl"   # UUID on disk (no collisions)
 
     # ── 5. Store to storage ───────────────────────────────────────────────
-    success, err_msg = await run_in_threadpool(
-        storage_service.store_file,
-        new_stored_name,
+    # Same content-addressed keying as upload.py: quote/<sha256>.stl. Baking
+    # the same rotation twice (or re-uploading that STL) shares one object.
+    success, new_stored_name, err_msg = await run_in_threadpool(
+        storage_service.store_deduped,
         rotated_bytes,
+        ".stl",
         "application/octet-stream",
     )
-    if not success:
+    if not success or not new_stored_name:
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
             f"Failed to store rotated file: {err_msg}",

@@ -40,7 +40,7 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.upload.db") as mock_db, \
              patch("app.api.routes.upload.analyze_with_dfm_engine", new=AsyncMock(return_value={"printability_score": 0.9})):
 
-            mock_storage.store_file.return_value = (True, None)
+            mock_storage.store_deduped.return_value = (True, "quote/" + "cd" * 32 + ".stl", None)
             mock_db.uploadedfile.create = AsyncMock(return_value=record)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
@@ -65,6 +65,72 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(create_kwargs["isManifold"])
         self.assertEqual(create_kwargs["analysisStatus"], "pending")
 
+    async def test_repeated_file_returns_the_shared_content_addressed_key(self):
+        """
+        Same bytes uploaded twice (measured in prod: 56 distinct files, 360
+        uploads): one stored object under quote/<sha256><ext>, one shared
+        fileUrl -- but still one UploadedFile row per upload. Runs against a
+        REAL StorageService on a temp dir, and reads the file back through
+        GET /api/files/<key> to prove a slash-containing key round-trips.
+        """
+        import hashlib
+        import shutil
+        import tempfile
+        from app.services import storage_service as ss
+        from app.services.storage_service import StorageService
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        storage = StorageService(upload_dir=tmp, backend="local")
+        content = b"solid repeated-part"
+        expected_key = f"quote/{hashlib.sha256(content).hexdigest()}.stl"
+        ids = iter(["row-1", "row-2"])
+
+        with patch("app.api.routes.upload.storage_service", storage), \
+             patch("app.api.routes.upload.db") as mock_db, \
+             patch("app.api.routes.upload.analyze_with_dfm_engine", new=AsyncMock(return_value=None)), \
+             patch.object(ss._LocalProvider, "put", autospec=True, side_effect=ss._LocalProvider.put) as put:
+            mock_db.uploadedfile.create = AsyncMock(side_effect=lambda **kw: MagicMock(id=next(ids)))
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                first = await client.put("/api/files/upload", files={"files": ("Part.STL", content, "application/octet-stream")})
+                second = await client.put("/api/files/upload", files={"files": ("copy-of-part.stl", content, "application/octet-stream")})
+
+        f1, f2 = first.json()["files"][0], second.json()["files"][0]
+        self.assertEqual(f1["stored_name"], expected_key)
+        self.assertEqual(f2["stored_name"], expected_key)
+        self.assertEqual(f1["url"], f2["url"])
+        self.assertTrue(f1["url"].endswith(f"/api/files/{expected_key}"), f1["url"])
+        self.assertEqual(put.call_count, 1, "second identical upload must not write again")
+        # ...but each upload still gets its own DB row
+        self.assertEqual((f1["uploadedFileId"], f2["uploadedFileId"]), ("row-1", "row-2"))
+        self.assertEqual(mock_db.uploadedfile.create.await_count, 2)
+        for call in mock_db.uploadedfile.create.call_args_list:
+            self.assertTrue(call.kwargs["data"]["fileUrl"].endswith(expected_key))
+
+        with patch("app.api.routes.upload.storage_service", storage):
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.get(f"/api/files/{expected_key}")
+                bare = await client.get(f"/api/files/{expected_key.split('/')[1]}")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.content, content)
+        # The frontend rebuilds URLs from the last path segment only; that must resolve too.
+        self.assertEqual(bare.status_code, 200)
+        self.assertEqual(bare.content, content)
+
+    async def test_get_file_rejects_path_traversal(self):
+        import shutil
+        import tempfile
+        from app.services.storage_service import StorageService
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        storage = StorageService(upload_dir=tmp, backend="local")
+        with patch("app.api.routes.upload.storage_service", storage):
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.get("/api/files/quote/%2e%2e/%2e%2e/secret.txt")
+        self.assertIn(res.status_code, (400, 404))  # never 200
+
     async def test_rejects_disallowed_extension(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
             res = await client.put(
@@ -83,7 +149,7 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.upload.db") as mock_db, \
              patch("app.api.routes.upload.analyze_with_dfm_engine", new=AsyncMock(side_effect=RuntimeError("dfm down"))):
 
-            mock_storage.store_file.return_value = (True, None)
+            mock_storage.store_deduped.return_value = (True, "quote/" + "cd" * 32 + ".stl", None)
             mock_db.uploadedfile.create = AsyncMock(return_value=record)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:

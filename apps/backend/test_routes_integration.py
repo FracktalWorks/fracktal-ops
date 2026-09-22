@@ -401,6 +401,8 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         )
         pla.name = "PLA"
 
+        spans = {}  # name -> (start, end) of each mocked call, for the overlap check
+
         class FakeAsyncClient:
             async def __aenter__(self):
                 return self
@@ -409,7 +411,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 return False
 
             async def post(self, *args, **kwargs):
+                started = time.monotonic()
                 await asyncio.sleep(0.2)
+                spans["slicer"] = (started, time.monotonic())
                 resp = MagicMock()
                 resp.status_code = 200
                 resp.json.return_value = {
@@ -419,7 +423,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 return resp
 
         async def fake_dfm(*args, **kwargs):
+            started = time.monotonic()
             await asyncio.sleep(0.2)
+            spans["dfm"] = (started, time.monotonic())
             return {"printability_score": 0.5}  # -> dfm_score 50
 
         fake_config = {"settings": {"DFM_MIN_SCORE": 90.0}, "dfmRules": {}, "processParams": {}, "charges": []}
@@ -465,7 +471,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.api.routes.pricing.db") as mock_db, \
              patch("app.services.reference_cache.db") as mock_ref_db, \
-             patch("app.api.routes.pricing.supabase") as mock_supabase, \
+             patch("app.api.routes.pricing.storage_service") as mock_storage, \
              patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
              patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
@@ -477,7 +483,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
             mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
             mock_ref_db.parameterset.find_many = AsyncMock(return_value=[])
             mock_db.quotelineitem.create = AsyncMock(return_value=quote_line_mock)
-            mock_supabase.storage.from_.return_value.download.return_value = b"fake-stl-bytes"
+            mock_storage.get_file_content.return_value = (b"fake-stl-bytes", None, 200)
             mock_client_cls.return_value = FakeAsyncClient()
 
             start = time.monotonic()
@@ -494,12 +500,30 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["dfmVerdict"], "block")
+        # Pricing reads the file via StorageService (not a provider client) and
+        # restarts its retention clock -- quote creation re-references the file.
+        # The quote line snapshots the priced upload's own name (scoped to this
+        # quote; later displays must not look it up by shared fileUrl/hash).
+        created = mock_db.quotelineitem.create.call_args.kwargs["data"]
+        self.assertEqual(created["configJson"].data["fileName"], "part.stl")
+        self.assertEqual(created["configJson"].data["materialId"], "PLA")
+        mock_storage.get_file_content.assert_called_once()
+        mock_storage.touch.assert_called_once_with(mock_storage.get_file_content.call_args.args[0])
         self.assertEqual(body["unit_price"], 500.0)
         self.assertTrue(
             any(v.get("check") == "overall_score" for v in (body.get("fitReport") or [])),
             f"expected an overall_score entry in fitReport, got {body.get('fitReport')}",
         )
-        self.assertLess(elapsed, 0.35, "slicer + DFM calls do not appear to have run concurrently")
+        # Concurrency is proven by the two mocked calls' time SPANS overlapping
+        # (each starts before the other ends), which holds however slow or
+        # loaded the machine is -- a wall-clock bound (was `elapsed < 0.35`)
+        # flaked under load. Run serially (slicer then DFM) the spans would be
+        # disjoint. The generous elapsed cap only guards against a hang.
+        self.assertEqual(set(spans), {"slicer", "dfm"})
+        (s_start, s_end), (d_start, d_end) = spans["slicer"], spans["dfm"]
+        self.assertLess(s_start, d_end, "slicer + DFM calls do not appear to have run concurrently")
+        self.assertLess(d_start, s_end, "slicer + DFM calls do not appear to have run concurrently")
+        self.assertLess(elapsed, 5.0)
 
 
 class TestCheckoutShippingWeight(unittest.TestCase):

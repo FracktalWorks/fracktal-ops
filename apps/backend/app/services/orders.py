@@ -10,15 +10,62 @@ no Order was ever created or linked, unlike what docs/contracts/orders.md
 originally described.
 """
 
+import logging
 import time
 import typing
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
+from starlette.concurrency import run_in_threadpool
 
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
+from app.services.storage_service import storage_service, key_from_file_url
+from app.services.file_names import resolve_file_names
+
+logger = logging.getLogger("uvicorn")
+
+
+async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.Any, int, float]]) -> None:
+    """
+    Best-effort: copy each purchased item's stored file from quote/<x> to
+    order/<x> (StorageService.promote_to_order) so it outlives the 30-day
+    quote-file expiry. REQUIRED for GCS retention -- the bucket lifecycle
+    rule deletes quote/ objects, so a purchased file that is not promoted
+    would be lost -- but it must NEVER block or fail the order: the order is
+    already committed here, so every failure is logged (ERROR -> Sentry, with
+    the quote id and key needed to promote by hand) and swallowed.
+
+    File key resolution: QuoteLineItem.folderPath FIRST -- pricing.py sets it
+    to exactly the fileUrl of the UploadedFile that was priced, so it names
+    the object that was bought. geometryHash is only a fallback for a quote
+    with no folderPath: after the storage cutover several UploadedFile rows
+    (a legacy <uuid>.stl one and a quote/<sha>.stl one) share one hash, and
+    find_first(geometryHash) can return the legacy row, which would make the
+    promotion a silent no-op and let the lifecycle delete the file bought.
+    No-op on local/supabase providers; a legacy flat key on GCS is logged as a
+    WARNING by StorageService.promote_to_order.
+    """
+    for quote, _, _ in validated:
+        key = ""
+        try:
+            file_url = quote.folderPath if isinstance(quote.folderPath, str) and quote.folderPath else None
+            if not file_url and quote.geometryHash:
+                uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+                if uploaded and uploaded.fileUrl:
+                    file_url = uploaded.fileUrl
+            key = key_from_file_url(file_url) if isinstance(file_url, str) and file_url else ""
+            if not key:
+                logger.warning(f"No stored file to promote for quote {quote.id} (no UploadedFile/folderPath).")
+                continue
+            await run_in_threadpool(storage_service.promote_to_order, key)
+        except Exception as e:
+            logger.error(
+                f"Failed to promote file '{key}' for quote {quote.id} to order storage "
+                f"(order NOT affected; promote manually before the quote-file lifecycle expiry): {e}",
+                exc_info=True,
+            )
 
 
 async def create_order_from_quote_lines(
@@ -252,11 +299,13 @@ async def create_order_from_quote_lines(
         # AND customer.py's own checkout endpoint had the identical bug,
         # fixed the same day). Falls back to the hash only if no
         # UploadedFile match exists. Found live 2026-08-19.
+        # NOT find_first(geometryHash): with content-addressed dedupe the rows
+        # for one hash belong to different customers, and this name is
+        # persisted on the OrderItem -- see services/file_names.py.
         resolved_file_name = quote.geometryHash
-        if quote.geometryHash:
-            uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
-            if uploaded and uploaded.originalName:
-                resolved_file_name = uploaded.originalName
+        safe_name = (await resolve_file_names(db, [quote])).get(quote.id)
+        if safe_name:
+            resolved_file_name = safe_name
 
         order_items_data.append(
             {
@@ -308,6 +357,10 @@ async def create_order_from_quote_lines(
             where={"id": quote.id},
             data=typing.cast(typing.Any, {"status": "accepted", "order": {"connect": {"id": order.id}}}),
         )
+
+    # After the order + items are committed, so a storage problem can only ever
+    # be logged, never roll back or fail a real order.
+    await _promote_quote_files(validated)
 
     return {
         "order": order_updated,

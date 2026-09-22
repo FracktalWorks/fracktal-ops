@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.api.core.db import db
-from app.api.core.supabase import supabase
+from app.services.storage_service import storage_service, key_from_file_url
 from app.services.pricing_engine import calculate_price, compute_startup_cost
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
@@ -231,25 +231,21 @@ async def calculate_price_endpoint(
     if not uploaded_file:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"File {file_id} not found.")
 
-    filename = uploaded_file.fileUrl.split("/")[-1]
-    if supabase:
-        try:
-            # supabase-py's storage client is synchronous (no native async
-            # client) -- calling it directly with no await/threadpool
-            # offload blocks the whole single-process event loop for the
-            # full network transfer of up to a 50MB file, on the single
-            # most latency-sensitive customer-facing endpoint. Offload to
-            # Starlette's threadpool instead.
-            res = await run_in_threadpool(supabase.storage.from_("models").download, filename)
-            content = res
-        except Exception as e:
-            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to download file: {e}")
-    else:
-        local_path = os.path.join("uploads", filename)
-        if not os.path.exists(local_path):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Local file not found.")
-        with open(local_path, "rb") as f:
-            content = f.read()
+    # Key = everything after /api/files/ (may contain a slash: quote/<sha>.stl).
+    filename = key_from_file_url(uploaded_file.fileUrl)
+    # StorageService is synchronous (network transfer of up to a 50MB file) --
+    # calling it directly with no await/threadpool offload blocks the whole
+    # single-process event loop on the single most latency-sensitive
+    # customer-facing endpoint. Offload to Starlette's threadpool instead.
+    # All providers (GCS / Supabase / local) go through this one path, so a
+    # provider swap needs no change here. quote/<x> falls back to order/<x>
+    # inside get_file_content, so a promoted file still prices after the
+    # quote copy has expired.
+    content, dl_err, dl_status = await run_in_threadpool(storage_service.get_file_content, filename)
+    if content is None:
+        if dl_status == 404:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found in storage.")
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to download file: {dl_err}")
 
     material_id = request.config.materialId
 
@@ -637,7 +633,23 @@ async def calculate_price_endpoint(
             logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
             return None, str(e)
 
-    slicer_result, (dfm_result, dfm_error) = await asyncio.gather(_run_slicer(), _run_dfm())
+    async def _refresh_retention() -> None:
+        # Creating a quote re-references the file: restart its retention clock
+        # (GCS customTime) so the file outlives the quote it backs. Without
+        # this, a file uploaded on day 0 and priced on day 20 would be
+        # lifecycle-deleted on day 35 while its quote is valid until day 50,
+        # and order creation would find nothing to promote. Runs inside the
+        # gather below (so it adds no latency next to the multi-second slicer/
+        # DFM calls); no-op on local/supabase; a failure is logged, never
+        # raised -- it must not fail pricing.
+        try:
+            await run_in_threadpool(storage_service.touch, filename)
+        except Exception as e:
+            logger.warning(f"Could not refresh retention clock for {filename}: {e}")
+
+    slicer_result, (dfm_result, dfm_error), _ = await asyncio.gather(
+        _run_slicer(), _run_dfm(), _refresh_retention()
+    )
 
     if request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
         dfm_score = request.dfmMeasurements.score
@@ -890,7 +902,16 @@ async def calculate_price_endpoint(
         "shellVolumeMm3": float((slicer_result.get("slicer") or {}).get("shellVolumeMm3", 0)),
         "geometryHash": uploaded_file.geometryHash,
         "slicerJson": Json(slicer_result.get("slicer") or {}),
-        "configJson": Json(request.config.model_dump()),
+        # fileName snapshots the name of the EXACT UploadedFile row this caller
+        # priced (looked up by id), so it is scoped to this quote line. Later
+        # displays must use it rather than a fileUrl/geometryHash lookup: with
+        # content-addressed dedupe those match other customers' rows too
+        # (services/file_names.py). Not snapshotted when the row was found by
+        # fileUrl (ambiguous which customer's row that is).
+        "configJson": Json({
+            **request.config.model_dump(),
+            **({"fileName": uploaded_file.originalName} if not file_id.startswith("http") and uploaded_file.originalName else {}),
+        }),
         "dfmVerdict": dfm_verdict,
         "dfmScore": dfm_score,
         "expiresAt": datetime.utcnow() + timedelta(days=30),

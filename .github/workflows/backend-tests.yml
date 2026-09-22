@@ -78,3 +78,6 @@ jobs:
           test_safe_prisma_migrate.py
           test_send_to_production.py
           test_storage_service.py
+          test_storage_gcs.py
+          test_order_file_promotion.py
+          test_file_name_isolation.py

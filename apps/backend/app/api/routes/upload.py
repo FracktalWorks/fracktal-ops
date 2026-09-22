@@ -1,13 +1,11 @@
 import os
 from pathlib import Path
-import uuid
 import hashlib
 import logging
 import asyncio
 from typing import List, Optional, Tuple
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request
 from starlette.concurrency import run_in_threadpool
-from app.api.core.supabase import supabase
 from app.api.core.db import db
 from app.services.dfm_engine import analyze_with_dfm_engine
 from app.api.core.request_context import outbound_request_id_header
@@ -72,27 +70,35 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
             detail=f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
         )
 
-    unique_filename = f"{uuid.uuid4()}{ext}"
     content_type = file.content_type or "application/octet-stream"
 
-    # storage_service.store_file is a SYNCHRONOUS supabase-py call (no
-    # native async client) -- called with no await/threadpool offload, it
-    # blocks the whole single-process event loop for the full network
-    # transfer of up to a 50MB upload, stalling every other in-flight
-    # request on this backend for that duration. run_in_threadpool moves
-    # the blocking call to Starlette's worker thread pool instead.
-    # We use an asyncio.Lock here because supabase-py shares a single httpx.Client
-    # which is NOT thread-safe for concurrent synchronous requests.
+    # Content-addressed + deduped: the object key is quote/<sha256><ext>, so
+    # re-uploading identical bytes (measured 2026-09: 56 distinct files
+    # uploaded 360 times) writes nothing new -- store_deduped just refreshes
+    # the object's retention clock and hands back the same shared key. The
+    # UploadedFile row below is still created per upload; only its fileUrl is
+    # shared.
+    #
+    # store_deduped is SYNCHRONOUS (network transfer of up to 50MB) -- called
+    # with no await/threadpool offload it blocks the whole single-process
+    # event loop, so run_in_threadpool moves it to Starlette's worker pool.
+    # The asyncio.Lock is kept from the supabase-py days (its shared
+    # httpx.Client is NOT thread-safe for concurrent synchronous requests).
     async with UPLOAD_STORAGE_LOCK:
-        success, err_msg = await run_in_threadpool(storage_service.store_file, unique_filename, content, content_type)
-    if not success:
+        success, stored_key, err_msg = await run_in_threadpool(
+            storage_service.store_deduped, content, ext, content_type
+        )
+    if not success or not stored_key:
         status_code = status.HTTP_413_PAYLOAD_TOO_LARGE if (err_msg and ("413" in err_msg or "Payload too large" in err_msg or "maximum allowed size" in err_msg)) else status.HTTP_500_INTERNAL_SERVER_ERROR
         raise HTTPException(
             status_code=status_code,
             detail=f"Failed to store file {file.filename}: {err_msg}"
         )
+    unique_filename = stored_key
 
-    proxy_url = str(request.url_for("get_file", filename=unique_filename))
+    # The key contains a slash (quote/<sha>.stl); get_file's {filename:path}
+    # converter keeps it intact.
+    proxy_url = str(request.url_for("get_file", filename=stored_key))
 
     # file.filename is Optional[str] per the UploadFile type — fall back to
     # the generated unique_filename (never None) so these calls don't pass
@@ -174,9 +180,9 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 
 @router.get("/{filename:path}")
 async def get_file(filename: str):
-    """Fetch a file using StorageService (Supabase storage or local disk fallback)."""
-    # Same event-loop-blocking concern as store_file above -- offload the
-    # synchronous supabase-py download call to the threadpool.
+    """Fetch a file using StorageService (GCS, Supabase storage or local disk)."""
+    # Same event-loop-blocking concern as store_deduped above -- offload the
+    # synchronous download call to the threadpool.
     content, err_msg, status_code = await run_in_threadpool(storage_service.get_file_content, filename)
     if err_msg or content is None:
         raise HTTPException(status_code=status_code, detail=err_msg or "File not found")
@@ -187,6 +193,6 @@ async def get_file(filename: str):
     return StreamingResponse(
         io.BytesIO(content),
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": f"attachment; filename={filename.rsplit('/', 1)[-1]}"}
     )
 

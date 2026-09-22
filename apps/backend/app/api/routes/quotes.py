@@ -13,6 +13,9 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise
+from starlette.concurrency import run_in_threadpool
+from app.services.storage_service import key_from_file_url, storage_service
+from app.services.file_names import resolve_file_names, snapshot_file_name
 import typing
 
 router = APIRouter()
@@ -465,7 +468,10 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
         d = _serialize_line_item(item, for_customer=is_customer)
 
         # Enrich line item with fileName, dimensions, volume, infill, precision, process
-        file_name = None
+        # Name safety: UploadedFile rows from different customers share one
+        # fileUrl once uploads are content-addressed, so a name is NEVER taken
+        # from "some UploadedFile with this url" -- see services/file_names.py.
+        file_name = snapshot_file_name(item)
         infill_label = d.get("infillLabel")
         precision_label = d.get("precisionLabel")
         process_name = d.get("process", {}).get("name") if isinstance(d.get("process"), dict) else None
@@ -479,7 +485,7 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             if not matched and item.order.items:
                 matched = item.order.items[0]
             if matched:
-                if matched.fileName:
+                if matched.fileName and not file_name:
                     file_name = matched.fileName
                 if not infill_label and matched.infillLabel:
                     infill_label = matched.infillLabel
@@ -494,9 +500,11 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             uf = await db.uploadedfile.find_first(
                 where={"fileUrl": {"endswith": fname}}
             )
+            if not file_name:
+                file_name = (await resolve_file_names(db, [item])).get(item.id)
             if uf:
-                if not file_name and uf.originalName:
-                    file_name = uf.originalName
+                # Geometry is a property of the bytes, identical across every
+                # row sharing this fileUrl -- only originalName is per-upload.
                 if uf.boundingBoxX and uf.boundingBoxY and uf.boundingBoxZ:
                     d["dimensions"] = {
                         "x": round(uf.boundingBoxX, 1),
@@ -530,8 +538,9 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
                 ]
 
         if item.folderPath:
-            fname = item.folderPath.split("/")[-1]
-            d["fileUrl"] = f"/api/files/{fname}"
+            # folderPath is the stored proxy URL; the key after /api/files/ can
+            # contain a slash (quote/<sha>.stl), so don't take the last segment.
+            d["fileUrl"] = f"/api/files/{key_from_file_url(item.folderPath)}"
 
         if file_name:
             d["fileName"] = file_name
@@ -605,7 +614,17 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 include={"customer": True, "material": True}
             )
             created.append(_serialize_line_item(new_item))
-            
+
+            # A staff-built quote re-references its file: restart the GCS
+            # retention clock (customTime) so the file outlives the 35-day
+            # lifecycle rule while the quote is live. Best-effort -- never
+            # fails the request; no-op on local/supabase.
+            if item.folderPath:
+                try:
+                    await run_in_threadpool(storage_service.touch, key_from_file_url(item.folderPath))
+                except Exception as touch_err:
+                    logger.warning(f"Could not refresh retention clock for staff quote file {item.folderPath}: {touch_err}")
+
         # Sync order totals if any quote items were associated with an order
         order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
         for oid in order_ids:

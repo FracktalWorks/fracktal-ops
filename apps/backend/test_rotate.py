@@ -176,13 +176,12 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
         new_record = MagicMock(id="new-file-id-1")
 
         with patch("app.api.routes.rotate.db") as mock_db, \
-             patch("app.api.routes.rotate.supabase") as mock_supabase, \
              patch("app.api.routes.rotate.storage_service") as mock_storage:
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
             mock_db.uploadedfile.create = AsyncMock(return_value=new_record)
-            mock_supabase.storage.from_.return_value.download.return_value = content
-            mock_storage.store_file.return_value = (True, None)
+            mock_storage.get_file_content.return_value = (content, None, 200)
+            mock_storage.store_deduped.return_value = (True, "quote/" + "ab" * 32 + ".stl", None)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
@@ -209,12 +208,11 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
     async def test_500_when_storage_write_fails(self):
         content = _box_stl_bytes()
         with patch("app.api.routes.rotate.db") as mock_db, \
-             patch("app.api.routes.rotate.supabase") as mock_supabase, \
              patch("app.api.routes.rotate.storage_service") as mock_storage:
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
-            mock_supabase.storage.from_.return_value.download.return_value = content
-            mock_storage.store_file.return_value = (False, "disk full")
+            mock_storage.get_file_content.return_value = (content, None, 200)
+            mock_storage.store_deduped.return_value = (False, None, "disk full")
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
@@ -225,12 +223,31 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 500)
         self.assertIn("disk full", res.json()["detail"])
 
+    async def test_provider_error_reading_original_is_500_with_old_message_but_missing_is_404(self):
+        """Legacy-path status semantics: a provider outage must not look like a
+        missing file (500 + the old "Failed to download original file: ..."
+        message), while a genuinely missing file is a 404."""
+        for result, expected_status, expected_text in (
+            ((None, "connection reset by peer", 500), 500, "Failed to download original file: connection reset by peer"),
+            ((None, "File not found in storage.", 404), 404, "not found"),
+        ):
+            with patch("app.api.routes.rotate.db") as mock_db, \
+                 patch("app.api.routes.rotate.storage_service") as mock_storage:
+                mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+                mock_storage.get_file_content.return_value = result
+                async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                    res = await client.post("/api/files/rotate-and-save", json={
+                        "uploadedFileId": self.file_id, "rotationXDeg": 45.0,
+                    })
+            self.assertEqual(res.status_code, expected_status)
+            self.assertIn(expected_text, res.json()["detail"])
+
     async def test_400_when_uploaded_content_is_not_a_valid_mesh(self):
         with patch("app.api.routes.rotate.db") as mock_db, \
-             patch("app.api.routes.rotate.supabase") as mock_supabase:
+             patch("app.api.routes.rotate.storage_service") as mock_storage:
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
-            mock_supabase.storage.from_.return_value.download.return_value = b"garbage, not an stl"
+            mock_storage.get_file_content.return_value = (b"garbage, not an stl", None, 200)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
