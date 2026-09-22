@@ -24,6 +24,8 @@ export interface PricingBreakdown {
   total_price: number;
   shipping_price: number;
   calculatedPrice: number;
+  engineSnapshotJson?: any;
+  engineVersion?: string | null;
   minimumApplied: boolean;
   /** Additional charges from the pricing engine */
   charges?: Array<{
