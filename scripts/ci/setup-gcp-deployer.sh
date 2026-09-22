@@ -4,17 +4,7 @@
 # Revert commands are printed at the end. Run from any terminal where gcloud is logged in as a project owner.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
-
-# On Windows Git Bash, the extension-less `gcloud` launcher (a bash script
-# bundled with Cloud SDK) mis-resolves its own Python entrypoint path when
-# MSYS_NO_PATHCONV=1 is set above -- it fails immediately with something like
-# "python.exe: can't open file 'C:\c\Users\...\gcloud.py'" before running any
-# command. `gcloud.cmd`, installed alongside it, is unaffected (confirmed
-# 2026-09-22). Prefer it when present; elsewhere (Linux/Mac/CI) fall through
-# to the normal `gcloud` on PATH.
-if command -v gcloud.cmd >/dev/null 2>&1; then
-  gcloud() { command gcloud.cmd "$@"; }
-fi
+source "$(dirname "${BASH_SOURCE[0]}")/_win-gcloud-shim.sh"
 
 P=calm-segment-184114
 PN=317797157742
