@@ -31,3 +31,6 @@ dependencies = [
 snapshot = [
     "psycopg[binary]>=3.2",
 ]
+
+[tool.uv]
+link-mode = "copy"

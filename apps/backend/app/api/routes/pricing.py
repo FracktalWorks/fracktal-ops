@@ -651,10 +651,14 @@ async def calculate_price_endpoint(
         _run_slicer(), _run_dfm(), _refresh_retention()
     )
 
-    if request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
+    server_dfm_has_data = bool(dfm_result and "printability_score" in dfm_result)
+
+    if server_dfm_has_data:
+        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0)
+    elif request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
         dfm_score = request.dfmMeasurements.score
     else:
-        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
+        dfm_score = None
 
     # Server-Side DFM Gate — reads EngineSetting.DFM_MIN_SCORE via the same
     # db_config already resolved above, matching the pattern
@@ -763,22 +767,24 @@ async def calculate_price_endpoint(
         trapped_volume_val = 0.0
         powder_escape_val = 999.0
 
-        if dfm_result:
+        server_dfm_valid = bool(dfm_result)
+
+        if server_dfm_valid:
             if "manifold" in dfm_result:
                 manifold_val = dfm_result["manifold"].get("is_manifold", True)
             if "overhang" in dfm_result:
-                overhang_val = dfm_result["overhang"].get("overhang_percentage", 0.0)
+                overhang_val = 1.0 - float(dfm_result["overhang"].get("overhang_area_fraction", 0.0))
             if "thin_wall" in dfm_result:
-                thin_wall_val = dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0)
-            if "cavity" in dfm_result and dfm_result["cavity"]:
-                trapped_volume_val = dfm_result["cavity"].get("total_trapped_volume_mm3", 0.0)
-                openings = dfm_result["cavity"].get("narrow_openings") or []
+                thin_wall_val = 1.0 - float(dfm_result["thin_wall"].get("thin_wall_volume_fraction", 0.0))
+            if "trapped_volume" in dfm_result:
+                trapped_volume_val = float(dfm_result["trapped_volume"].get("trapped_volume_mm3", 0.0))
+            if "powder_escape" in dfm_result:
+                openings = dfm_result["powder_escape"].get("escape_openings", [])
                 if openings:
                     powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
             if "build_volume" in dfm_result and dfm_result["build_volume"]:
                 oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
-
-        if request.dfmMeasurements:
+        elif request.dfmMeasurements:
             manifold_val = request.dfmMeasurements.manifold
             overhang_val = request.dfmMeasurements.overhang
             thin_wall_val = request.dfmMeasurements.thin_wall

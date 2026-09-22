@@ -172,12 +172,18 @@ class _SupabaseProvider:
         return self.client.storage.from_(self.bucket_name)
 
     def put(self, key: str, content: bytes, content_type: str, overwrite: bool = True) -> None:
-        self._bucket().upload(
-            path=key,
-            file=content,
-            file_options={"content-type": content_type, "upsert": "true"},
-        )
-        logger.info(f"Successfully uploaded {key} to Supabase storage bucket '{self.bucket_name}'")
+        try:
+            self._bucket().upload(
+                path=key,
+                file=content,
+                file_options={"content-type": content_type, "upsert": "true"},
+            )
+            logger.info(f"Successfully uploaded {key} to Supabase storage bucket '{self.bucket_name}'")
+        except Exception as e:
+            error_msg = str(e)
+            if "'dict' object has no attribute 'text'" in error_msg:
+                raise StorageConfigError("Supabase rejected the upload (likely 402 exceed_storage_size_quota). Please check your Supabase project's storage usage.") from e
+            raise
 
     @staticmethod
     def _is_not_found(e: BaseException) -> bool:
