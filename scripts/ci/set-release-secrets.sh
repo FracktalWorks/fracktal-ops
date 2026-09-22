@@ -15,6 +15,12 @@
 # script, or `gh secret set PROD_DATABASE_URL` / `PROD_DIRECT_URL`, with the new URLs.
 set -euo pipefail
 
+# See scripts/ci/setup-gcp-deployer.sh for why: prefer gcloud.cmd on Windows
+# Git Bash when present, fall through to plain `gcloud` elsewhere.
+if command -v gcloud.cmd >/dev/null 2>&1; then
+  gcloud() { command gcloud.cmd "$@"; }
+fi
+
 REPO=FracktalWorks/fracktal-ops
 P=calm-segment-184114
 PN=317797157742
