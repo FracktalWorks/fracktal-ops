@@ -118,7 +118,7 @@ class TestStorageService(unittest.TestCase):
             self.assertFalse(success, "Must return False as success value on quota failure")
             self.assertEqual(
                 err_msg,
-                "Supabase rejected the upload (likely 402 exceed_storage_size_quota). Please check your Supabase project's storage usage."
+                "Supabase storage upload failed: Supabase rejected the upload (likely 402 exceed_storage_size_quota). Please check your Supabase project's storage usage."
             )
             # Ensure local disk fallback file was NOT created
             local_file = Path(self.temp_dir) / filename
