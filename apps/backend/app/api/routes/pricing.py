@@ -627,11 +627,13 @@ async def calculate_price_endpoint(
                 overhang_threshold, thin_wall_limit, False,
                 trapped_volume_limit=trapped_volume_limit,
                 powder_escape_limit=powder_escape_limit,
+                process_family=process_family,
             )
             return result, None
         except Exception as e:
             logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
             return None, str(e)
+
 
     async def _refresh_retention() -> None:
         # Creating a quote re-references the file: restart its retention clock
