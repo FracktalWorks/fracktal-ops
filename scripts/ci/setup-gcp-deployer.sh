@@ -45,7 +45,14 @@ for role in roles/run.developer roles/cloudbuild.builds.editor roles/artifactreg
 done
 
 echo "[6/7] bucket-scoped access to the source-upload bucket only"
+# objectAdmin alone is not enough: `gcloud run deploy --source` checks
+# storage.buckets.get on the bucket before uploading the source tarball
+# (confirmed live 2026-09-22 -- "Uploading sources....failed" /
+# "does not have storage.buckets.get access"), which is a bucket-level
+# permission objectAdmin doesn't include. legacyBucketReader adds exactly
+# that (plus objects.list), scoped to this one bucket, no wider than needed.
 gcloud storage buckets add-iam-policy-binding "$SRC_BUCKET" --member="serviceAccount:${SA}" --role=roles/storage.objectAdmin >/dev/null
+gcloud storage buckets add-iam-policy-binding "$SRC_BUCKET" --member="serviceAccount:${SA}" --role=roles/storage.legacyBucketReader >/dev/null
 
 echo "[7/7] permission to deploy as the backend's runtime service account"
 gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_SA" --project "$P" \
