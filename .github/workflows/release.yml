@@ -171,7 +171,7 @@ jobs:
           gcloud run deploy backend \
             --project "$GCP_PROJECT" --region "$GCP_REGION" \
             --source apps/backend \
-            --no-traffic --tag rc \
+            --no-traffic --tag rc1 \
             --revision-suffix "g${SHORT_SHA}-r${{ github.run_number }}" \
             --update-labels "git-sha=${SHORT_SHA}" \
             --quiet
@@ -180,8 +180,8 @@ jobs:
         id: rc
         run: |
           url=$(gcloud run services describe backend --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json \
-            | jq -r '[.status.traffic[] | select(.tag == "rc")] | first | .url // empty')
-          test -n "$url" || { echo "::error::no traffic tag 'rc' found after deploy"; exit 1; }
+            | jq -r '[.status.traffic[] | select(.tag == "rc1")] | first | .url // empty')
+          test -n "$url" || { echo "::error::no traffic tag 'rc1' found after deploy"; exit 1; }
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
       - name: Contract checks against the new revision (no user traffic yet)
@@ -209,7 +209,7 @@ jobs:
         run: |
           gcloud run services update-traffic backend \
             --project "$GCP_PROJECT" --region "$GCP_REGION" \
-            --remove-tags rc --quiet || true
+            --remove-tags rc1 --quiet || true
 
       # ---- frontend ------------------------------------------------------
       - uses: actions/setup-node@v4
