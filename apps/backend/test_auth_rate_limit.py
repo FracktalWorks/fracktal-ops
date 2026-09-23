@@ -84,7 +84,11 @@ class TestRegisterStillWorksAfterHelperExtraction(unittest.IsolatedAsyncioTestCa
 
     async def test_register_creates_user_and_returns_token(self):
         email = f"newuser_{uuid.uuid4()}@example.com"
-        new_user = MagicMock(id="new-id", name="New User", email=email, company=None)
+        # MagicMock(name=...) names the mock object itself, it does NOT set a
+        # `.name` attribute -- the response model needs a real string here, so
+        # assign it after construction.
+        new_user = MagicMock(id="new-id", email=email, company=None)
+        new_user.name = "New User"
 
         with patch("app.api.routes.auth.db") as mock_db:
             mock_db.user.find_unique = AsyncMock(return_value=None)
