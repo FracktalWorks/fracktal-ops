@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
 from prisma.enums import ProcessFamily
 
@@ -104,8 +105,8 @@ async def get_machines():
 # POST  /  — Create a new machine
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def create_machine(body: MachineCreate):
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_machine(body: MachineCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Create a new machine record."""
     await _validate_process(body.processId, body.family)
     try:
@@ -128,6 +129,9 @@ async def create_machine(body: MachineCreate):
             }
         )
         reference_cache.invalidate("machines")
+        await write_audit(current_user.get("id"), "create", [
+            {"scope": "Machine", "key": machine.name, "oldValue": None, "newValue": body.model_dump()}
+        ])
         return {"message": "Machine created successfully", "machine": machine}
     except HTTPException:
         raise
@@ -142,8 +146,8 @@ async def create_machine(body: MachineCreate):
 # PATCH  /{machine_id}  — Update a machine
 # ──────────────────────────────────────────────
 
-@router.patch("/{machine_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
-async def update_machine(machine_id: str, body: MachineUpdate):
+@router.patch("/{machine_id}")
+async def update_machine(machine_id: str, body: MachineUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Partially update an existing machine."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
 
@@ -172,6 +176,10 @@ async def update_machine(machine_id: str, body: MachineUpdate):
             data=typing.cast(typing.Any, update_data),
         )
         reference_cache.invalidate("machines")
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "Machine", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+            for field, new_value in update_data.items()
+        ])
         return {"message": "Machine updated successfully", "machine": machine}
     except HTTPException:
         raise
@@ -186,8 +194,8 @@ async def update_machine(machine_id: str, body: MachineUpdate):
 # DELETE  /{machine_id}  — Delete a machine
 # ──────────────────────────────────────────────
 
-@router.delete("/{machine_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def delete_machine(machine_id: str):
+@router.delete("/{machine_id}", status_code=status.HTTP_200_OK)
+async def delete_machine(machine_id: str, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Delete a machine by its UUID."""
     try:
         existing = await db.machine.find_unique(where={"id": machine_id})
@@ -199,6 +207,9 @@ async def delete_machine(machine_id: str):
 
         await db.machine.delete(where={"id": machine_id})
         reference_cache.invalidate("machines")
+        await write_audit(current_user.get("id"), "delete", [
+            {"scope": "Machine", "key": existing.name, "oldValue": {"costPerHour": existing.costPerHour}, "newValue": None}
+        ])
         return {"message": f"Machine '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
