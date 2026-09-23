@@ -692,3 +692,12 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
     }
   )
 );
+
+import { useCustomerAuthStore } from './authStore';
+
+// Listen for logouts and reset the store securely
+useCustomerAuthStore.subscribe((state, prevState) => {
+  if (prevState.isAuthenticated && !state.isAuthenticated) {
+    useCustomerJobStore.getState().reset();
+  }
+});

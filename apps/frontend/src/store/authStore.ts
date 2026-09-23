@@ -1,7 +1,5 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { useCustomerJobStore } from './customerJobStore';
-import { useProjectStore } from './projectStore';
 
 export interface User {
   id: string;
@@ -65,10 +63,6 @@ function createAuthStore(storageKey: string) {
           set({ token, user, isAuthenticated: true });
         },
         logout: () => {
-          if (storageKey === 'fracktal-auth-customer') {
-            useCustomerJobStore.getState().reset();
-            useProjectStore.getState().reset();
-          }
           set({ token: null, user: null, isAuthenticated: false });
         },
       }),
