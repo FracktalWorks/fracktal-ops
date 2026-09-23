@@ -9,7 +9,7 @@ from typing import List, Optional, Any
 from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise
@@ -197,7 +197,7 @@ class QuoteLineItemCreate(BaseModel):
     processId: Optional[str] = None
     machineId: Optional[str] = None
     color: Optional[str] = None
-    quantity: int = 1
+    quantity: int = Field(default=1, ge=1)
     supportType: str = "none"
     supportDensity: Optional[float] = None
     
@@ -219,7 +219,7 @@ class QuoteLineItemCreate(BaseModel):
     laborCost: Optional[float] = None
     laborCostPaise: Optional[int] = None
     
-    calculatedPrice: float = 0.0
+    calculatedPrice: float = Field(default=0.0, ge=0.0)
     calculatedPricePaise: Optional[int] = None
     taxAmount: float = 0.0
     taxAmountPaise: Optional[int] = None
@@ -255,7 +255,7 @@ class QuoteLineItemUpdate(BaseModel):
     processId: Optional[str] = None
     machineId: Optional[str] = None
     color: Optional[str] = None
-    quantity: Optional[int] = None
+    quantity: Optional[int] = Field(default=None, ge=1)
     supportType: Optional[str] = None
     supportDensity: Optional[float] = None
     printTimeSeconds: Optional[int] = None
@@ -273,7 +273,7 @@ class QuoteLineItemUpdate(BaseModel):
     supportCostPaise: Optional[int] = None
     laborCost: Optional[float] = None
     laborCostPaise: Optional[int] = None
-    calculatedPrice: Optional[float] = None
+    calculatedPrice: Optional[float] = Field(default=None, ge=0.0)
     calculatedPricePaise: Optional[int] = None
     taxAmount: Optional[float] = None
     taxAmountPaise: Optional[int] = None
