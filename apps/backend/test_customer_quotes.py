@@ -21,6 +21,14 @@ from app.api.core.db import db
 from app.api.routes.auth import create_access_token
 
 
+from local_db_guard import require_local_database
+
+
+def setUpModule():
+    # Writes real rows: refuse anything but a local database (see local_db_guard).
+    require_local_database()
+
+
 class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         if not db.is_connected():

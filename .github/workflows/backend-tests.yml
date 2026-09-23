@@ -82,4 +82,5 @@ jobs:
           test_order_file_promotion.py
           test_file_name_isolation.py
           test_config_snapshot.py
+          test_local_db_guard.py
           test_verify_db_restore.py
