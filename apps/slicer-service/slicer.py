@@ -164,8 +164,8 @@ def _rotate_stl(
     if mesh is not None:
         working_mesh = mesh.copy()
     else:
-        import trimesh
-        working_mesh = trimesh.load(stl_path)
+        from geometry import load_mesh
+        working_mesh = load_mesh(stl_path)
 
     matrix_3x3 = _rotation_matrix_3x3(rx_deg, ry_deg, rz_deg)
     transform_4x4 = [row + [0] for row in matrix_3x3] + [[0, 0, 0, 1]]

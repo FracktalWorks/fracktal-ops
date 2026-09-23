@@ -615,6 +615,10 @@ async def calculate_price_endpoint(
                         f"Slicer failed for {uploaded_file.originalName} "
                         f"(HTTP {slicer_response.status_code}): {detail}"
                     )
+                    if slicer_response.status_code == 422:
+                        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
+                    if slicer_response.status_code == 400:
+                        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail)
                     raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {detail}")
                 SLICER_SERVICE_BREAKER.record_success()
                 return slicer_response.json()
