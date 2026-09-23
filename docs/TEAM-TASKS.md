@@ -1007,6 +1007,4 @@ the actual FDM-only seeded DB; CLAUDE.md's PRICING-ENGINE-SPEC
 reconciliation still claims `ParameterSet`/`EngineConfigAudit` don't
 exist in the schema (they do, since 2026-08-11 — only the functional gap
 it's really describing, that nothing reads/writes them yet, is still
-real). No documented backup/disaster-recovery story for the single
-Supabase instance backing all 4 services, despite real traffic now
-flowing.
+real). Documented backup/disaster-recovery story and rehearsal procedures established in `docs/DATABASE-BACKUP-DISASTER-RECOVERY.md` with verification tooling in `apps/backend/scripts/verify_db_restore.py` and template in `docs/operations/database-restore-rehearsal-template.md`; Supabase tier confirmation and live restore rehearsal into scratch project pending operator execution.

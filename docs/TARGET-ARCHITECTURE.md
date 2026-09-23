@@ -318,7 +318,7 @@ for the full six-level chain.
 | **Error tracking** | Sentry in all four services; release + request-ID correlation. |
 | **Structured logs** | JSON logs with a request ID propagated frontend → backend → slicer/dfm. |
 | **Health** | `/health` on every service reporting downstream dependency status; a `/health/deep` that does a trivial slice + DFM run. |
-| **Backups** | Automated Postgres backups + a documented, *tested* restore. |
+| **Backups** | Automated Postgres backups + a documented, *tested* restore (runbook & tooling in `docs/DATABASE-BACKUP-DISASTER-RECOVERY.md`; live rehearsal pending operator Supabase execution). |
 | **Secrets** | No secret ever in `VITE_*`. Everything server-side and injected. |
 
 ---
