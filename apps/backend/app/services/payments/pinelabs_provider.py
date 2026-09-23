@@ -11,8 +11,8 @@ Built on the real `pinelabs-python` SDK (Fern-generated, PyPI) rather than
 hand-rolled HTTP calls -- installed and inspected its actual source
 directly (apps/backend/.venv/Lib/site-packages/pinelabs/), not guessed
 from docs alone. Every call shape below was verified LIVE against Pine
-Labs' real UAT sandbox with the real test credentials (client_id
-2b0676d1…, MID 121450) on 2026-09-08:
+Labs' real UAT sandbox with the real test credentials (client_id and MID 
+redacted — see Pine Labs sandbox dashboard for test credentials) on 2026-09-08:
   - Token bootstrap: confirmed working, POST {base_url}/api/auth/v1/token,
     real 200 response with a real access_token.
   - Order creation: confirmed working via the real SDK's
