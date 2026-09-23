@@ -106,13 +106,15 @@ class PineLabsProvider(PaymentProvider):
     name = "pinelabs"
 
     def __init__(self) -> None:
-        self._client_id = os.environ.get("PINELABS_CLIENT_ID")
-        self._client_secret = os.environ.get("PINELABS_CLIENT_SECRET")
-        if not self._client_id or not self._client_secret:
+        client_id = os.environ.get("PINELABS_CLIENT_ID")
+        client_secret = os.environ.get("PINELABS_CLIENT_SECRET")
+        if not client_id or not client_secret:
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 "Pine Labs is not configured (PINELABS_CLIENT_ID/CLIENT_SECRET unset).",
             )
+        self._client_id: str = client_id
+        self._client_secret: str = client_secret
         # Deliberately not required here, unlike client_id/secret -- create_intent
         # doesn't need it at all, only parse_webhook does (checked there,
         # same separation Razorpay's own provider uses). Testing order
