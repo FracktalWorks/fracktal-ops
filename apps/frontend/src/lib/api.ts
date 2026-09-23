@@ -41,10 +41,17 @@ const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
 // DFM analysis (analyzeDFM below) goes through apps/backend's /dfm route
 // rather than a direct client — see analyzeDFM's docstring for why.
 
-// 25s client-side timeout for backend requests (e.g. /pricing/calculate).
-// Well under the backend's ~300s ceiling, failing fast on network outages
-// or hung slicer workers while allowing ample time for geometry/slice computation.
-export const DEFAULT_API_TIMEOUT_MS = 25000;
+// Client-side timeout for backend requests (e.g. /pricing/calculate).
+// Must clear the backend's own worst-case processing time or a slow-but-
+// legitimate request gets cut off client-side before the backend would
+// ever time it out itself: apps/slicer-service allows up to 180s for a
+// support-heavy slice (DEFAULT_SLICE_TIMEOUT_WITH_SUPPORT_S, see
+// slicer.py), and the backend's own httpx call to it uses a 300s ceiling
+// (pricing.py). 200s clears the real 180s worst case with a 20s margin
+// for DFM/network overhead, while still failing well before the full
+// 300s backend ceiling -- a genuine outage still gets reported in well
+// under the "spins for 5 minutes with no feedback" #195 was filed for.
+export const DEFAULT_API_TIMEOUT_MS = 200000;
 
 export const apiClient = axios.create({
   baseURL: BACKEND_BASE_URL,

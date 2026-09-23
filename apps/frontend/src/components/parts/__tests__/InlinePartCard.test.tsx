@@ -548,13 +548,14 @@ describe('InlinePartCard — client-side pricing timeout (#195)', () => {
       expect(mockCalculatePrice).toHaveBeenCalled();
       expect(screen.getByText(/analyzing & calculating/i)).toBeInTheDocument();
 
-      // Midway through the timeout window (10s), request is still hanging and spinner is active
-      await vi.advanceTimersByTimeAsync(10000);
+      // Midway through the timeout window, request is still hanging and spinner is active
+      const midway = Math.floor(DEFAULT_API_TIMEOUT_MS / 2);
+      await vi.advanceTimersByTimeAsync(midway);
       expect(screen.getByText(/analyzing & calculating/i)).toBeInTheDocument();
       expect(screen.queryByText(/request timed out/i)).not.toBeInTheDocument();
 
-      // Advance time past the capped timeout window (another 15s to reach 25s)
-      await vi.advanceTimersByTimeAsync(15000);
+      // Advance time past the capped timeout window (the remainder, to reach DEFAULT_API_TIMEOUT_MS)
+      await vi.advanceTimersByTimeAsync(DEFAULT_API_TIMEOUT_MS - midway);
 
       // The spinner must clear promptly (does not hang indefinitely)
       expect(screen.queryByText(/analyzing & calculating/i)).not.toBeInTheDocument();
