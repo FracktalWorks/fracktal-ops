@@ -6,7 +6,7 @@ Refactored to handle QuoteLineItem models directly without a parent Quote.
 
 import logging
 from typing import List, Optional, Any
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel, Field
@@ -45,7 +45,7 @@ _PRICE_AFFECTING_FIELDS = frozenset({
 
 def is_valid_uuid(val: str) -> bool:
     try:
-        uuid.UUID(str(val))
+        uuid.UUID(val)
         return True
     except ValueError:
         return False
@@ -83,7 +83,7 @@ async def _assert_quote_owner(item, current_user):
     if getattr(item, "projectId", None):
         project = await db.project.find_unique(where={"id": item.projectId})
         if project:
-            if project.userId and str(project.userId) == jwt_sub:
+            if project.userId and project.userId == jwt_sub:
                 return
             caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
             if project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email:
@@ -93,7 +93,7 @@ async def _assert_quote_owner(item, current_user):
     if getattr(item, "orderId", None):
         order = await db.order.find_unique(where={"id": item.orderId}, include={"customer": True})
         if order:
-            if order.userId and str(order.userId) == jwt_sub:
+            if order.userId and order.userId == jwt_sub:
                 return
             caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
             if order.customer and order.customer.email and caller_email and order.customer.email.strip().lower() == caller_email:
@@ -159,17 +159,17 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
     for ql in active_quote_lines:
         line_total = round((ql.calculatedPrice or 0.0) * (ql.quantity or 1), 2)
         matched_item = None
-        for oi in order.items:
+        for oi in (order.items or []):
             if oi.quoteLineId == ql.id:
                 matched_item = oi
                 break
         if not matched_item and order.items:
-            for oi in order.items:
+            for oi in (order.items or []):
                 if ql.folderPath and oi.folderPath and ql.folderPath == oi.folderPath:
                     matched_item = oi
                     break
-        if not matched_item and len(order.items) == 1 and len(quote_lines) == 1:
-            matched_item = order.items[0]
+        if not matched_item and len(order.items or []) == 1 and len(quote_lines) == 1:
+            matched_item = (order.items or [])[0]
 
         if matched_item:
             await db.orderitem.update(
@@ -467,7 +467,7 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             if item.status == "draft":
                 raise HTTPException(status_code=404, detail="Item not found")
 
-        d = _serialize_line_item(item, for_customer=is_customer)
+        d = typing.cast(typing.Dict[str, typing.Any], _serialize_line_item(item, for_customer=is_customer) or {})
 
         # Enrich line item with fileName, dimensions, volume, infill, precision, process
         # Name safety: UploadedFile rows from different customers share one
@@ -570,7 +570,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
     try:
         created = []
         for item in body:
-            data = {
+            data: typing.Dict[str, typing.Any] = {
                 "quantity": item.quantity,
                 "status": item.status,
                 "supportType": item.supportType,
@@ -702,7 +702,7 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
         import typing
         data: typing.Any = {**update_data, **connections}
         
-        updated = await db.quotelineitem.update(
+        updated = typing.cast(typing.Any, await db.quotelineitem.update(
             where={"id": item_id},
             data=data,
             include={
@@ -713,7 +713,7 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                 "machine": True,
                 "process": True,
             },
-        )
+        ))
         if updated.orderId:
             try:
                 await _sync_order_pricing_from_quotes(updated.orderId)
@@ -746,20 +746,20 @@ async def send_quote_line_item(
             raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
             
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
-        updated = await db.quotelineitem.update(
+        updated = typing.cast(typing.Any, await db.quotelineitem.update(
             where={"id": item_id},
-            data={
+            data=typing.cast(typing.Any, {
                 "status": "sent",
-                "statusUpdatedAt": datetime.utcnow(),
+                "statusUpdatedAt": datetime.now(timezone.utc),
                 "statusActorId": actor_id
-            },
+            }),
             include={
                 "customer": True,
                 "order": {"include": {"customer": True}},
                 "project": True,
                 "material": True, "machine": True, "process": True
             }
-        )
+        ))
 
         # If this quote belongs to an order in 'placed' status, move order to 'confirmed'
         if updated.orderId:
@@ -803,7 +803,7 @@ async def send_quote_line_item(
                 frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
                 _from_addr, _from_name, _reply_to = await support_identity()
                 await send_email_async(
-                    to=recipient_email,
+                    to=str(recipient_email),
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
@@ -831,7 +831,7 @@ async def send_quote_line_item(
                 f"(no linked customer, order customer, or project customerEmail)."
             )
 
-        result = _serialize_line_item(updated)
+        result = typing.cast(typing.Dict[str, typing.Any], _serialize_line_item(updated) or {})
         result["emailSent"] = email_sent
         result["recipientEmail"] = recipient_email
         return result
@@ -883,7 +883,7 @@ async def update_quote_status(
                 # Quote was created against an existing order: accept quote, sync pricing, and confirm order
                 await db.quotelineitem.update(
                     where={"id": item_id},
-                    data={"status": "accepted", "statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
+                    data=typing.cast(typing.Any, {"status": "accepted", "statusActorId": actor_id, "statusUpdatedAt": datetime.now(timezone.utc)}),
                 )
                 try:
                     await _sync_order_pricing_from_quotes(item.orderId, new_status="confirmed")
@@ -922,13 +922,13 @@ async def update_quote_status(
                 )
                 await db.quotelineitem.update(
                     where={"id": item_id},
-                    data={"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
+                    data={"statusActorId": actor_id, "statusUpdatedAt": datetime.now(timezone.utc)},
                 )
         else:
             update_data = {
                 "status": target_status,
                 "statusActorId": actor_id,
-                "statusUpdatedAt": datetime.utcnow()
+                "statusUpdatedAt": datetime.now(timezone.utc)
             }
             await db.quotelineitem.update(
                 where={"id": item_id},
