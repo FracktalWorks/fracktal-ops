@@ -62,6 +62,4 @@ def adapt_dfm_response_to_legacy_shape(report: dict) -> dict:
         "printability_score": (report.get("score") or 0) / 100.0,
         "recommendations": report.get("recommendations") or [],
         "cavity": report.get("cavity"),
-        "fdm_approximation_note": report.get("fdm_approximation_note"),
-        "process_family": report.get("process_family"),
     }

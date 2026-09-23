@@ -935,8 +935,12 @@ async def calculate_price_endpoint(
     price_data["geometry"] = slicer_result.get("geometry") or {}
     price_data["slicer"] = slicer_result.get("slicer") or {}
     if dfm_result:
-        price_data["fdm_approximation_note"] = dfm_result.get("fdm_approximation_note")
-        price_data["process_family"] = dfm_result.get("process_family")
+        pass  # dfm_result is appended to PriceResponse wholesale below
+        
+    # Inject UI fallback disclaimer directly (avoids polluting legacy DFM adapter shape)
+    price_data["process_family"] = process_family
+    if process_family != "fdm":
+        price_data["fdm_approximation_note"] = "Note: Automatic DFM checks for non-FDM processes are not yet supported."
     if resolved_machine:
         price_data["resolvedMachine"] = {
             "id": resolved_machine.get("id"),
