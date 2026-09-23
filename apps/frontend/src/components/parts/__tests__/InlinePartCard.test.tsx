@@ -15,12 +15,18 @@ vi.mock('../ModelThumbnail', () => ({
 
 // ── The real network calls this component makes. Mocked so tests are
 // deterministic and don't hit a live backend/DFM service.
+import { DEFAULT_API_TIMEOUT_MS } from '@/lib/api';
+
 const mockUploadFiles = vi.fn();
 const mockCalculatePrice = vi.fn();
-vi.mock('@/lib/api', () => ({
-  uploadFiles: (...args: any[]) => mockUploadFiles(...args),
-  calculatePrice: (...args: any[]) => mockCalculatePrice(...args),
-}));
+vi.mock('@/lib/api', async () => {
+  const actual = await vi.importActual<any>('@/lib/api');
+  return {
+    ...actual,
+    uploadFiles: (...args: any[]) => mockUploadFiles(...args),
+    calculatePrice: (...args: any[]) => mockCalculatePrice(...args),
+  };
+});
 
 const mockAnalyzeDfm = vi.fn();
 vi.mock('@/lib/dfmCheckerApi', () => ({
@@ -517,6 +523,83 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
     // The calculate button should still be present (might say "Complete Configuration" initially)
     const calcBtn = screen.getByRole('button', { name: /complete configuration|calculate/i });
     expect(calcBtn).toBeInTheDocument();
+  });
+});
+
+describe('InlinePartCard — client-side pricing timeout (#195)', () => {
+  it('surfaces timeout error within capped timeout window and clears loading spinner when /pricing/calculate hangs', async () => {
+    vi.useFakeTimers();
+    try {
+      mockCalculatePrice.mockImplementation(() => {
+        return new Promise((_, reject) => {
+          setTimeout(() => {
+            const err = new Error(`timeout of ${DEFAULT_API_TIMEOUT_MS}ms exceeded`);
+            (err as any).code = 'ECONNABORTED';
+            reject(err);
+          }, DEFAULT_API_TIMEOUT_MS);
+        });
+      });
+
+      const props = baseProps({ thumbnailUrl: 'https://files.example.com/bracket.stl' });
+      render(<InlinePartCard {...props} />);
+
+      // Advance wizard to quantity
+      fireEvent.click(screen.getByText('SLS'));
+      fireEvent.click(screen.getByText('Next'));
+      fireEvent.click(screen.getByText('Next'));
+      fireEvent.click(screen.getByText('Next'));
+
+      const calcBtn = document.getElementById(`btn-calculate-${props.id}`) as HTMLButtonElement;
+      expect(calcBtn).toBeTruthy();
+      fireEvent.click(calcBtn);
+
+      // Flush async handleCalculate microtask
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Verify calculating state is active
+      expect(mockCalculatePrice).toHaveBeenCalled();
+      expect(screen.getByText(/analyzing & calculating/i)).toBeInTheDocument();
+
+      // Midway through the timeout window, request is still hanging and spinner is active
+      const midway = Math.floor(DEFAULT_API_TIMEOUT_MS / 2);
+      await vi.advanceTimersByTimeAsync(midway);
+      expect(screen.getByText(/analyzing & calculating/i)).toBeInTheDocument();
+      expect(screen.queryByText(/request timed out/i)).not.toBeInTheDocument();
+
+      // Advance time past the capped timeout window (the remainder, to reach DEFAULT_API_TIMEOUT_MS)
+      await vi.advanceTimersByTimeAsync(DEFAULT_API_TIMEOUT_MS - midway);
+
+      // The spinner must clear promptly (does not hang indefinitely)
+      expect(screen.queryByText(/analyzing & calculating/i)).not.toBeInTheDocument();
+
+      // The error message must be surfaced in the failure UI state
+      expect(screen.getByText('Request timed out, please retry')).toBeInTheDocument();
+
+      // The calculate button must be re-enabled for retrying
+      expect(calcBtn).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves existing error message for non-timeout failures', async () => {
+    mockCalculatePrice.mockRejectedValueOnce(new Error('Slicer service unavailable'));
+
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+
+    fireEvent.click(screen.getByText('SLS'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+
+    const calcBtn = document.getElementById(`btn-calculate-${props.id}`) as HTMLButtonElement;
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Slicer service unavailable')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/analyzing & calculating/i)).not.toBeInTheDocument();
   });
 });
 
