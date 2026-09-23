@@ -42,7 +42,7 @@ export interface AnalyzedFile extends UploadedFile {
   boundingBox: [number, number, number]; // [x, y, z] in mm
   triangleCount: number;
   isManifold: boolean;
-  analysisStatus: 'pending' | 'analyzing' | 'ready' | 'error';
+  analysisStatus: 'pending' | 'analyzing' | 'ready' | 'error' | 'needs_recalculation';
   analysisError?: string;
   slicer?: SlicerData;
   dfm?: import('@/lib/api').DFMAnalysisResult;

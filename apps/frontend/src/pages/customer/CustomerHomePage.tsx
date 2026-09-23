@@ -197,6 +197,11 @@ export default function CustomerHomePage() {
       ? currentJob.items
       : proj.items.map((item) => {
         const mat = materials.find((m) => m.name === item.materialName);
+        const vol = item.volumeMm3 || 0;
+        const bb = item.boundingBox || [0, 0, 0];
+        const tri = item.triangleCount || 0;
+        const hasUsableGeometry = vol > 0 && tri > 0 && (bb[0] > 0 || bb[1] > 0 || bb[2] > 0);
+        
         return {
           id: item.id || crypto.randomUUID(),
           file: {
@@ -206,13 +211,13 @@ export default function CustomerHomePage() {
             type: '.stl',
             url: item.fileUrl || '',
             uploadedAt: new Date(proj.savedAt),
-            volumeMm3: item.volumeMm3 || 0,
+            volumeMm3: vol,
             surfaceAreaMm2: item.surfaceAreaMm2 || 0,
-            boundingBox: item.boundingBox || [0, 0, 0] as [number, number, number],
-            triangleCount: item.triangleCount || 0,
+            boundingBox: bb as [number, number, number],
+            triangleCount: tri,
             isManifold: item.isManifold ?? true,
             geometryHash: '',
-            analysisStatus: 'ready' as const,
+            analysisStatus: (hasUsableGeometry ? 'ready' : 'needs_recalculation') as AnalyzedFile['analysisStatus'],
             slicer: item.slicer,
             dfm: item.dfm,
           },
@@ -1059,18 +1064,23 @@ export default function CustomerHomePage() {
           const dfm = item.dfm || localItem?.dfm;
 
           // Fallback: If we have the raw file cached but volume/boundingBox are 0, re-analyze it locally
-          if (rawFile && (volumeMm3 === 0 || boundingBox[0] === 0)) {
+          const hasZeroGeometry = volumeMm3 <= 0 || triangleCount <= 0 || !boundingBox || (boundingBox[0] === 0 && boundingBox[1] === 0 && boundingBox[2] === 0);
+          if (rawFile && hasZeroGeometry) {
             try {
               const localAnalysis = await analyzeSTLFile(rawFile);
-              volumeMm3 = localAnalysis.volumeMm3;
-              surfaceAreaMm2 = localAnalysis.surfaceAreaMm2;
-              boundingBox = localAnalysis.boundingBox;
-              triangleCount = localAnalysis.triangleCount;
-              isManifold = localAnalysis.isManifold;
+              if (localAnalysis.volumeMm3 > 0 && localAnalysis.triangleCount > 0) {
+                volumeMm3 = localAnalysis.volumeMm3;
+                surfaceAreaMm2 = localAnalysis.surfaceAreaMm2;
+                boundingBox = localAnalysis.boundingBox;
+                triangleCount = localAnalysis.triangleCount;
+                isManifold = localAnalysis.isManifold;
+              }
             } catch (err) {
               console.warn('Failed to re-analyze cached file:', err);
             }
           }
+          
+          const hasUsableGeometry = volumeMm3 > 0 && triangleCount > 0 && boundingBox && (boundingBox[0] > 0 || boundingBox[1] > 0 || boundingBox[2] > 0);
 
           return {
             id: item.id || crypto.randomUUID(),
@@ -1088,7 +1098,7 @@ export default function CustomerHomePage() {
               triangleCount,
               isManifold,
               geometryHash: '',
-              analysisStatus: 'ready' as const,
+              analysisStatus: hasUsableGeometry ? 'ready' : 'needs_recalculation',
               slicer,
               dfm,
             },
@@ -1629,7 +1639,7 @@ export default function CustomerHomePage() {
                       disabled={
                         isPlacingOrder ||
                         confirmingItemId !== null ||
-                        jobItems.some(i => !i.pricing || i.pricing.totalPrice === undefined) ||
+                        jobItems.some(i => i.file.analysisStatus === 'needs_recalculation' || !i.pricing || i.pricing.totalPrice === undefined) ||
                         jobItems.some(i => {
                           const score = i.file.dfm?.printability_score;
                           return score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
