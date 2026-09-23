@@ -615,6 +615,9 @@ export default function InternalQuoteBuilder() {
       printTimeSeconds: i.slicerOutput?.printTimeSeconds,
       filamentGrams: i.slicerOutput?.filamentGrams,
       layers: i.slicerOutput?.layers,
+      
+      engineSnapshotJson: i.pricing.engineSnapshotJson,
+      engineVersion: i.pricing.engineVersion,
     }));
 
     const res = await fetch(`${BACKEND}/api/quotes/`, {
@@ -776,6 +779,8 @@ export default function InternalQuoteBuilder() {
           margin_price: priceData.margin_price,
           marginPercent: priceData.marginPercent,
           resolvedMachine: priceData.resolvedMachine,
+          engineSnapshotJson: priceData.engineSnapshotJson,
+          engineVersion: priceData.engineVersion,
         });
       }
       

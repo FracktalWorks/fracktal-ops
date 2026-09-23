@@ -128,7 +128,7 @@ money without risk.
 
 ### P1-1 · Server-authoritative quotes — `BE` · 5 d 🔒 ⛔ **highest priority**
 Audit P0-1. See `TARGET-ARCHITECTURE.md` §3.
-- [ ] Extend `QuoteLineItem` → `QuoteLine` with geometry/slicer/config/engine
+- [x] Extend `QuoteLineItem` → `QuoteLine` with geometry/slicer/config/engine
       snapshots, `engineVersion`, `expiresAt`, `consumedByOrderItemId`
 - [ ] `/pricing/calculate` persists the row and returns `{ quoteLineId,
       breakdown, expiresAt }`

@@ -160,6 +160,8 @@ const calculateRealInternalPricing = async (
     // every line item instead of using this real number. See
     // PricingBreakdown.shipping_price in api.ts's calculatePrice().
     shippingPrice: result.shipping_price,
+    engineSnapshotJson: result.engineSnapshotJson,
+    engineVersion: result.engineVersion,
   };
 };
 
