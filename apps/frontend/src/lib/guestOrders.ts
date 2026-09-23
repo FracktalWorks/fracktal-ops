@@ -14,9 +14,9 @@ export function addGuestOrderId(orderId: string): void {
   try {
     const ids = getGuestOrderIds();
     const next = [orderId, ...ids.filter((id) => id !== orderId)].slice(0, MAX_TRACKED);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // localStorage unavailable (private browsing, quota) — non-fatal, the
+    // sessionStorage unavailable (private browsing, quota) — non-fatal, the
     // order still succeeded server-side, the guest just won't see it in
     // their local order list this session.
   }
@@ -24,7 +24,7 @@ export function addGuestOrderId(orderId: string): void {
 
 export function getGuestOrderIds(): string[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = sessionStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [];

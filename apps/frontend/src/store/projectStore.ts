@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import axios from 'axios';
 import { useCustomerJobStore } from './customerJobStore';
+import { hybridStorage } from './hybridStorage';
 
 const BACKEND_BASE_URL = (import.meta as any).env?.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
 
@@ -101,6 +102,9 @@ interface ProjectActions {
     infillPercent: number;
     allPassed: boolean;
   }) => void;
+  
+  // Reset state
+  reset: () => void;
 }
 
 function generateProjectName(existingCount: number): string {
@@ -462,9 +466,14 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           set({ activeSessionProjectId: newId });
         }
       },
+      
+      reset: () => {
+        set({ projects: [], activeSessionProjectId: null });
+      },
     }),
     {
       name: 'fracktal-projects',
+      storage: hybridStorage,
       version: 3,
       migrate: () => ({ projects: [], activeSessionProjectId: null }),
     }

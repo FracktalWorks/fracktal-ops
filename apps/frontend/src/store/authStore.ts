@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { useCustomerJobStore } from './customerJobStore';
+import { useProjectStore } from './projectStore';
 
 export interface User {
   id: string;
@@ -40,8 +42,35 @@ function createAuthStore(storageKey: string) {
         user: null,
         isAuthenticated: false,
 
-        setCredentials: (token, user) => set({ token, user, isAuthenticated: true }),
-        logout: () => set({ token: null, user: null, isAuthenticated: false }),
+        setCredentials: (token, user) => {
+          // If User B logs into a browser that User A left dirty, we hard-clear
+          // the target localStorage keys before any hydration happens to guarantee a clean slate.
+          if (storageKey === 'fracktal-auth-customer') {
+            localStorage.removeItem('fracktal-projects');
+            localStorage.removeItem('fracktal-customer-store');
+            
+            // Also migrate any active guest session over to the logged-in state
+            const guestProjects = sessionStorage.getItem('fracktal-projects');
+            const guestCart = sessionStorage.getItem('fracktal-customer-store');
+            
+            if (guestProjects) {
+              localStorage.setItem('fracktal-projects', guestProjects);
+              sessionStorage.removeItem('fracktal-projects');
+            }
+            if (guestCart) {
+              localStorage.setItem('fracktal-customer-store', guestCart);
+              sessionStorage.removeItem('fracktal-customer-store');
+            }
+          }
+          set({ token, user, isAuthenticated: true });
+        },
+        logout: () => {
+          if (storageKey === 'fracktal-auth-customer') {
+            useCustomerJobStore.getState().reset();
+            useProjectStore.getState().reset();
+          }
+          set({ token: null, user: null, isAuthenticated: false });
+        },
       }),
       {
         name: storageKey,
