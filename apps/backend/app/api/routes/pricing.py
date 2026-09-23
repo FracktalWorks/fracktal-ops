@@ -174,6 +174,8 @@ class PriceResponse(BaseModel):
     # default "strip unknown fields" behavior) silently discarded it from
     # every real response with no error anywhere.
     resolvedMachine: Optional[dict] = None
+    fdm_approximation_note: Optional[str] = None
+    process_family: Optional[str] = None
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -932,6 +934,9 @@ async def calculate_price_endpoint(
     # THIS slice instead of running its own separate one beforehand.
     price_data["geometry"] = slicer_result.get("geometry") or {}
     price_data["slicer"] = slicer_result.get("slicer") or {}
+    if dfm_result:
+        price_data["fdm_approximation_note"] = dfm_result.get("fdm_approximation_note")
+        price_data["process_family"] = dfm_result.get("process_family")
     if resolved_machine:
         price_data["resolvedMachine"] = {
             "id": resolved_machine.get("id"),

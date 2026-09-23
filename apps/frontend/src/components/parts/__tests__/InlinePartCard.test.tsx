@@ -508,6 +508,27 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
   });
 });
 
+describe('InlinePartCard — Disclaimer rendering', () => {
+  it('renders fdm_approximation_note in the DFM panel when present', () => {
+    const props = baseProps({
+      dfm: {
+        ...staleFailingDfm,
+        recommendations: ['Do not use SLS for large parts'],
+        fdm_approximation_note: 'Note: Automatic DFM checks for non-FDM processes are not yet supported.',
+      }
+    });
+    render(<InlinePartCard {...props} />);
+
+    // Disclaimer should be rendered when fdm_approximation_note exists
+    const note = screen.getByText('Note: Automatic DFM checks for non-FDM processes are not yet supported.');
+    expect(note).toBeInTheDocument();
+    
+    // Check that recommendations are also rendered
+    const rec = screen.getByText('Do not use SLS for large parts');
+    expect(rec).toBeInTheDocument();
+  });
+});
+
 describe('InlinePartCard — cleanup', () => {
   it('cleans up between tests', () => {
     cleanup();
