@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
-from app.services.money import to_paise
+from app.services.money import to_paise, DEFAULT_GST_RATE
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
@@ -137,7 +137,6 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
     for ql in active_quote_lines:
         subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
 
-    DEFAULT_GST_RATE = 0.18
     tax = round(subtotal * DEFAULT_GST_RATE, 2)
     delivery_cost = order.deliveryCost or 0.0
     total = round(subtotal + tax + delivery_cost, 2)
