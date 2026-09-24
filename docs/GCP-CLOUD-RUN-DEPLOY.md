@@ -135,13 +135,27 @@ raised 2→4 on both, per the 2026-09-08 latency fix recorded in
 <service>` before trusting this doc's numbers over the live config if
 the two ever drift.
 
+**`slicer-service --timeout` raised 180 s → 240 s (issue #246 gate 1).** The
+supported-slice CuraEngine budget in `apps/slicer-service/slicer.py` is 180 s;
+with the request deadline also 180 s, Cloud Run killed the request first, so
+the subprocess timeout could never fire, the informative 504 turned into
+Cloud Run's generic one, and the orphaned CuraEngine child kept a
+`--concurrency` slot busy. The deadline must now sit at least 30 s above the
+slice budget (upload, mesh parse and grounding happen before the subprocess,
+the response after it). `DEFAULT_REQUEST_DEADLINE_S` in `slicer.py` mirrors
+this value and `test_slice_timeout.py` fails if this flag and that constant
+drift apart — change both together. The backend's own httpx timeout to this
+service is 300 s, still above the deadline. **This takes effect only when the
+service is next deployed / updated** (`gcloud run services update
+slicer-service --timeout=240s` applies it without a rebuild).
+
 ```
 gcloud run deploy slicer-service \
   --image=asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops/slicer-service:latest \
   --region=asia-south1 \
   --memory=4Gi \
   --cpu=2 \
-  --timeout=180s \
+  --timeout=240s \
   --max-instances=4 \
   --concurrency=2 \
   --allow-unauthenticated \

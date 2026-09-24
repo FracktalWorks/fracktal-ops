@@ -42,6 +42,31 @@ _CURA_ENGINE_MEMORY_LIMIT_BYTES = 2048 * 1024 * 1024
 DEFAULT_SLICE_TIMEOUT_S = 60
 DEFAULT_SLICE_TIMEOUT_WITH_SUPPORT_S = 180
 
+# The hosting platform's own request deadline -- Cloud Run's `--timeout` for
+# this service (docs/GCP-CLOUD-RUN-DEPLOY.md §4). It MUST stay in step with
+# that deploy flag; test_slice_timeout.py reads the doc and fails if they
+# drift. Why it matters (issue #246 gate 1): with both at 180 s, Cloud Run
+# killed the *request* at 180 s while CuraEngine was still running, so the
+# subprocess timeout below could never fire first -- the informative 504
+# became Cloud Run's generic one, the CuraEngine child kept burning CPU in
+# a slot nobody was waiting on (`asyncio.to_thread` doesn't stop it), and
+# three of those 5xx responses trip the backend's circuit breaker for every
+# customer. Upload, mesh parse, geometry analysis and grounding all run
+# *before* the subprocess starts and the response is built after it, so the
+# CuraEngine budget must leave head-room under the deadline.
+DEFAULT_REQUEST_DEADLINE_S = 240
+DEADLINE_MARGIN_S = 30
+
+
+def request_deadline_seconds() -> int:
+    """The deploy's request deadline; override with REQUEST_DEADLINE_S if the
+    service is ever deployed with a different --timeout."""
+    try:
+        value = int(os.environ.get("REQUEST_DEADLINE_S", DEFAULT_REQUEST_DEADLINE_S))
+    except ValueError:
+        return DEFAULT_REQUEST_DEADLINE_S
+    return value if value > 0 else DEFAULT_REQUEST_DEADLINE_S
+
 
 def slice_timeout_seconds(support_enabled: bool) -> int:
     name = "SLICE_TIMEOUT_SUPPORT_S" if support_enabled else "SLICE_TIMEOUT_S"
@@ -50,7 +75,18 @@ def slice_timeout_seconds(support_enabled: bool) -> int:
         value = int(os.environ.get(name, default))
     except ValueError:
         return default
-    return value if value > 0 else default
+    if value <= 0:
+        return default
+    # An env override must not be able to recreate the gate-1 failure: cap
+    # the CuraEngine budget below the request deadline.
+    ceiling = max(request_deadline_seconds() - DEADLINE_MARGIN_S, 1)
+    if value > ceiling:
+        logger.warning(
+            f"{name}={value}s exceeds the request deadline "
+            f"({request_deadline_seconds()}s) minus a {DEADLINE_MARGIN_S}s margin; using {ceiling}s"
+        )
+        return ceiling
+    return value
 
 
 def _limit_child_memory() -> None:
@@ -178,6 +214,60 @@ def _rotate_stl(
     return rotated_path
 
 
+# A mesh whose bounding-box minimum is within this of the origin is already
+# "on the bed" -- not worth re-exporting the STL for.
+_GROUNDING_TOLERANCE_MM = 1e-3
+
+
+def _ground_stl(stl_path: str, mesh: Optional[Any] = None) -> Optional[str]:
+    """
+    Puts an UN-ROTATED mesh on the bed the same way _rotate_stl() does for a
+    rotated one: translates it so its bounding-box minimum sits at
+    (0, 0, 0). Returns the path of a temp STL copy (the caller cleans it up),
+    or None when the mesh is already grounded and can be sliced as uploaded.
+
+    Issue #255: grounding only ever happened as a side effect of a requested
+    rotation, so any un-rotated upload whose lowest point wasn't already at
+    Z >= 0 was silently under-quoted. CuraEngine only slices geometry above
+    the bed plane, so a cube centred on the origin (Z in [-10, 10] -- a
+    completely normal way for a CAD tool to author an STL) sliced only its
+    upper half: 49 layers instead of ~100, 195 s / 361 mm^3 instead of
+    358 s / 603 mm^3, with exit code 0 and no warning anywhere. The same
+    holds for X/Y (machine_center_is_zero is false, the origin is a bed
+    corner -- see _rotate_stl()'s docstring), and a mesh *floating* above
+    the bed is not a sensible thing to price either, so all three axes are
+    brought to zero, exactly like the rotated path. It also makes the quote
+    independent of where in the model space the STL happened to be authored.
+
+    Checks the bounds before copying so an already-grounded mesh (the common
+    case for the corpus and for most slicer-exported files) costs nothing.
+    """
+    if mesh is None:
+        import trimesh
+        try:
+            mesh = trimesh.load(stl_path)
+        except Exception as e:
+            # Grounding is a correctness improvement and must never be the
+            # thing that fails a request: hand the original path on and let
+            # CuraEngine report its own, more precise error for an
+            # unreadable file. (main.py always passes the already-loaded
+            # mesh, so this only affects path-only callers.)
+            logger.warning(f"Could not load {stl_path} to ground it ({e}); slicing it as uploaded")
+            return None
+
+    offset = mesh.bounds[0]
+    if all(abs(float(c)) <= _GROUNDING_TOLERANCE_MM for c in offset):
+        return None
+
+    working_mesh = mesh.copy()
+    working_mesh.apply_translation(-offset)
+
+    fd, grounded_path = tempfile.mkstemp(suffix='.stl', prefix='slicer_grounded_')
+    os.close(fd)
+    working_mesh.export(grounded_path)
+    return grounded_path
+
+
 def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = None) -> dict[str, Any]:
     """
     Slices an STL file using CuraEngine via deterministic CLI command generation.
@@ -190,9 +280,9 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
     stays responsive for the full slice duration. See main.py.
 
     `mesh` (an already-loaded trimesh.Trimesh) is passed through to
-    _rotate_stl() when a rotation is requested, so it doesn't need to
-    re-parse `stl_path` from disk a second time — see load_mesh() in
-    geometry.py, which the caller uses to load it once.
+    _rotate_stl() / _ground_stl(), so neither needs to re-parse `stl_path`
+    from disk a second time — see load_mesh() in geometry.py, which the
+    caller uses to load it once.
     """
     fd, gcode_path = tempfile.mkstemp(suffix=".gcode", prefix="slicer_gcode_")
     os.close(fd)
@@ -216,14 +306,19 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
     # the mesh itself rather than passing CuraEngine's mesh_rotation_matrix
     # CLI setting — see _rotate_stl()'s docstring for why that setting
     # turned out to be non-functional despite being the documented
-    # mechanism. rotated_stl_path is cleaned up in the finally block below.
+    # mechanism. prepared_stl_path is cleaned up in the finally block below.
     rotation_x = float(config.get('rotationXDeg') or config.get('rotationX') or 0.0)
     rotation_y = float(config.get('rotationYDeg') or config.get('rotationY') or 0.0)
     rotation_z = float(config.get('rotationZDeg') or config.get('rotationZ') or 0.0)
-    rotated_stl_path = None
+    # Every mesh is grounded before slicing (issue #255), not only rotated
+    # ones: _rotate_stl() grounds as part of rotating, _ground_stl() covers
+    # the un-rotated case (and returns None -- slice the upload as-is --
+    # when it already sits on the bed).
     if rotation_x or rotation_y or rotation_z:
-        rotated_stl_path = _rotate_stl(stl_path, rotation_x, rotation_y, rotation_z, mesh=mesh)
-    effective_stl_path = rotated_stl_path or stl_path
+        prepared_stl_path = _rotate_stl(stl_path, rotation_x, rotation_y, rotation_z, mesh=mesh)
+    else:
+        prepared_stl_path = _ground_stl(stl_path, mesh=mesh)
+    effective_stl_path = prepared_stl_path or stl_path
 
     try:
         job_config = SlicerJobConfig(
@@ -329,9 +424,9 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
         }
     finally:
         # Clean up rotated STL temp file
-        if rotated_stl_path and os.path.exists(rotated_stl_path):
+        if prepared_stl_path and os.path.exists(prepared_stl_path):
             try:
-                os.remove(rotated_stl_path)
+                os.remove(prepared_stl_path)
             except Exception:
                 pass
         # Clean up flattened definition temp files

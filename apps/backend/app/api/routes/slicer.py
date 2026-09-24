@@ -14,6 +14,25 @@ from app.api.core.request_context import outbound_request_id_header
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
+# Part of every slice-cache key. The key used to be only file-hash + config, so
+# a slicer-service change that alters what a slice returns (issue #246 gate 2)
+# left every previously cached preview serving the OLD numbers forever -- while
+# the same part, uploaded fresh, got the new ones: one part, two different
+# prices. BUMP THIS whenever slicer-service's output for the same input
+# changes (machine-class settings / CLI scoping in cura_command.py, mesh
+# grounding, material handling, ...). Old rows are then simply never hit
+# again; they stay in the slice_cache table, harmless, and can be deleted at
+# leisure. Overridable per environment for an emergency invalidation
+# without a code change.
+#   fc1-v2 = FC-1 machine-class settings (#228/#243) + mesh grounding (#255)
+SLICER_CACHE_VERSION = os.environ.get("SLICER_CACHE_VERSION", "fc1-v2")
+
+
+def build_slice_cache_key(file_hash: str, config_json_str: str) -> str:
+    """sha256 of slicer version + file hash + canonical config JSON."""
+    raw = f"{SLICER_CACHE_VERSION}|{file_hash}|{config_json_str}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
 @router.post("/analyze")
 async def analyze_slicer(
     request: Request,
@@ -35,8 +54,7 @@ async def analyze_slicer(
             
     # Deterministic JSON string
     config_json_str = json.dumps(config_params, sort_keys=True)
-    cache_key_raw = file_hash + "|" + config_json_str
-    cache_key = hashlib.sha256(cache_key_raw.encode("utf-8")).hexdigest()
+    cache_key = build_slice_cache_key(file_hash, config_json_str)
     
     # Check cache
     cached = await db.slicecache.find_unique(where={"cacheKey": cache_key})
