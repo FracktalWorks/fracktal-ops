@@ -193,6 +193,31 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     return bool(current_user) and current_user.get("role") in ("internal", "admin")
 
 
+def _slicer_material_key(resolved_material: Optional[dict[str, Any]]) -> str:
+    """The `materialKey` to send slicer-service's /analyze (issue #248).
+
+    Send the key exactly as stored on `Material.slicerMaterialKey` -- the bare
+    form (`pla`, `cf-nylon`) -- and never invent a `fracktal_` prefix.
+    slicer-service (`materials.py::load_material`) resolves a bare key or the
+    full canonical stem (`fracktal_pla_175`); the half-prefixed shape this
+    function used to build (`fracktal_pla`) matches neither, and the live
+    slicer answers it with `400 Invalid material id ... No matching XML
+    configuration found` -- so every /pricing/calculate for a material that
+    has a `slicerMaterialKey` failed. Verified against the live service
+    2026-09-24: `pla`, `cf-nylon`, `fracktal_pla_175` -> 200;
+    `fracktal_pla`, `fracktal_cf-nylon` -> 400.
+
+    Falls back to the material's display label, then to PLA, exactly as
+    before, when no key is stored.
+    """
+    key = (
+        (resolved_material.get("slicerMaterialKey") if resolved_material else None)
+        or (resolved_material.get("label") if resolved_material else None)
+        or "PLA"
+    )
+    return str(key).strip()
+
+
 def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
     """The CuraEngine quality tier to send alongside layerHeight.
 
@@ -539,12 +564,7 @@ async def calculate_price_endpoint(
         (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
         or "julia_250"
     )
-    resolved_material_key = (
-        (resolved_material.get("slicerMaterialKey") if resolved_material else None)
-        or (resolved_material["label"] if resolved_material else "PLA")
-    )
-    if not resolved_material_key.startswith("fracktal_"):
-        resolved_material_key = f"fracktal_{resolved_material_key}"
+    resolved_material_key = _slicer_material_key(resolved_material)
     # qualityType was never sent alongside layerHeight — slicer-service's
     # main.py defaults it to "normal" (main.py:48), so every real quote
     # got its correct numeric layer height (0.3/0.2/0.12mm from the DB
