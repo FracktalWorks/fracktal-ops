@@ -414,6 +414,7 @@ async def calculate_price_endpoint(
                 bounding_box=upload_bbox,
                 process_family=effective_family,
                 material_print_temp_c=match.printTemperatureC if match else None,
+                material_id=match.id if match else None,
             )
             if auto_selected:
                 resolved_machine = auto_selected
