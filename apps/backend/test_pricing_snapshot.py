@@ -5,12 +5,46 @@ import uuid
 from app.services.pricing_engine import build_engine_snapshot, calculate_price, PRICING_ENGINE_VERSION
 import json
 
+from local_db_guard import require_local_database
+
+
+def setUpModule():
+    # Writes real rows: refuse anything but a local database (see local_db_guard).
+    require_local_database()
+
+
 class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         if not db.is_connected():
             await db.connect()
 
+    async def _cleanup(self, created):
+        # Registered via addAsyncCleanup at the top of the test, so it runs
+        # even when an assertion fails partway. The old end-of-test cleanup
+        # didn't: every failed run left a live, customer-visible "Snapshot
+        # Test Material" row behind. Same deletion order that cleanup used;
+        # each step independent so one failure can't skip the rest.
+        steps = [
+            ("processparameter", "id", "param"),
+            ("process", "id", "process"),
+            ("quotelineitem", "id", "quote"),
+            ("material", "id", "material"),
+            ("quotelineitem", "id", "patch_quote"),
+            ("orderitem", "orderId", "order"),
+            ("order", "id", "order"),
+            ("customer", "id", "customer"),
+        ]
+        for model, field, key in steps:
+            if key in created:
+                try:
+                    await getattr(db, model).delete_many(where={field: created[key]})
+                except Exception:
+                    pass
+
     async def test_snapshot_features(self):
+        created = {}
+        self.addAsyncCleanup(self._cleanup, created)
+
         # 1. Immutability Test
         mat = await db.material.create(data={
             "name": f"Snapshot Test Material {uuid.uuid4()}",
@@ -19,7 +53,8 @@ class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
             "density": 1.25,
             "colors": ["Black"]
         })
-        
+        created["material"] = mat.id
+
         payload = {
             "config": {"quantity": 10},
             "resolvedMaterial": mat.model_dump(),
@@ -37,7 +72,8 @@ class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
             "engineVersion": PRICING_ENGINE_VERSION,
             "status": "draft"
         })
-        
+        created["quote"] = quote.id
+
         await db.material.update(where={"id": mat.id}, data={"pricePerGram": 5.0})
         reloaded_quote = await db.quotelineitem.find_unique(where={"id": quote.id})
         snap_json = json.loads(reloaded_quote.engineSnapshotJson) if isinstance(reloaded_quote.engineSnapshotJson, str) else reloaded_quote.engineSnapshotJson
@@ -73,12 +109,14 @@ class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
             "family": "sla",
             "isActive": True,
         })
+        created["process"] = proc.id
         param = await db.processparameter.create(data={
             "processId": proc.id,
             "key": "sla_resin_cost_multiplier",
             "value": 1.5,
             "description": "SLA Resin Multiplier"
         })
+        created["param"] = param.id
         
         payload2 = {
             "config": {"quantity": 1},
@@ -110,7 +148,8 @@ class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
             "engineVersion": "test-version",
             "status": "draft"
         })
-        
+        created["patch_quote"] = patch_quote.id
+
         # 3b. PATCH changes calculatedPrice
         updated_quote_dict = await update_quote_line_item(
             patch_quote.id, 
@@ -122,23 +161,16 @@ class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
         
         # 3c. Order creation uses edited value
         customer = await db.customer.create(data={"email": f"test-patch-{uuid.uuid4()}@example.com", "name": "Test Customer"})
-        
+        created["customer"] = customer.id
+
         order_dict = await create_order_from_quote_lines(
-            [updated_quote_dict["id"]], 
+            [updated_quote_dict["id"]],
             customer_id=customer.id
         )
         order_id = order_dict["orderId"]
+        created["order"] = order_id
         order = await db.order.find_unique(where={"id": order_id})
-        
+
         self.assertEqual(order.subtotal, 200.0)
-        
-        # Clean up all
-        await db.processparameter.delete(where={"id": param.id})
-        await db.process.delete(where={"id": proc.id})
-        await db.quotelineitem.delete(where={"id": quote.id})
-        await db.material.delete(where={"id": mat.id})
-        await db.quotelineitem.delete(where={"id": patch_quote.id})
-        await db.orderitem.delete_many(where={"orderId": order.id})
-        await db.order.delete(where={"id": order.id})
-        await db.customer.delete(where={"id": customer.id})
+        # Cleanup: see _cleanup (registered at the top, runs on pass or fail).
 

@@ -41,7 +41,22 @@ const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
 // DFM analysis (analyzeDFM below) goes through apps/backend's /dfm route
 // rather than a direct client — see analyzeDFM's docstring for why.
 
-const apiClient = axios.create({ baseURL: BACKEND_BASE_URL });
+// Client-side timeout for backend requests (e.g. /pricing/calculate).
+// Must clear the backend's own worst-case processing time or a slow-but-
+// legitimate request gets cut off client-side before the backend would
+// ever time it out itself: apps/slicer-service allows up to 180s for a
+// support-heavy slice (DEFAULT_SLICE_TIMEOUT_WITH_SUPPORT_S, see
+// slicer.py), and the backend's own httpx call to it uses a 300s ceiling
+// (pricing.py). 200s clears the real 180s worst case with a 20s margin
+// for DFM/network overhead, while still failing well before the full
+// 300s backend ceiling -- a genuine outage still gets reported in well
+// under the "spins for 5 minutes with no feedback" #195 was filed for.
+export const DEFAULT_API_TIMEOUT_MS = 200000;
+
+export const apiClient = axios.create({
+  baseURL: BACKEND_BASE_URL,
+  timeout: DEFAULT_API_TIMEOUT_MS,
+});
 const slicerClient = axios.create({ baseURL: SLICER_BASE_URL });
 const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
@@ -64,6 +79,16 @@ apiClient.interceptors.request.use((config) => {
 // app. Every catch block that reads err.response?.data?.detail should go
 // through this instead of using the raw value directly.
 export function extractErrorMessage(err: any, fallback = 'Something went wrong.'): string {
+  const msgStr = typeof err?.message === 'string' ? err.message.toLowerCase() : '';
+  if (
+    err?.code === 'ECONNABORTED' ||
+    err?.code === 'ETIMEDOUT' ||
+    err?.name === 'TimeoutError' ||
+    msgStr.includes('timeout') ||
+    msgStr.includes('timed out')
+  ) {
+    return 'Request timed out, please retry';
+  }
   const detail = err?.response?.data?.detail;
   if (typeof detail === 'string' && detail.trim()) return detail;
   if (Array.isArray(detail)) {
@@ -175,6 +200,7 @@ export const uploadFiles = async (
 
   const response = await apiClient.put<UploadResponse>('/files/upload', formData, {
     onUploadProgress,
+    timeout: 0,
   });
 
   return response.data;
