@@ -84,3 +84,4 @@ jobs:
           test_config_snapshot.py
           test_local_db_guard.py
           test_quote_line_validation.py
+          test_project_resume_security.py

@@ -34,9 +34,12 @@ export function SaveSessionModal({
 
     try {
       await sendResumeLink(projectId, email);
+      // The backend answers the same way whether or not it sent anything
+      // (a link only ever goes to the address already on the project), so
+      // the copy can't promise delivery to whatever address was typed.
       toast({
-        title: 'Resume Link Sent',
-        description: `We've sent a secure link to ${email}. You can use it to resume this session on any device.`,
+        title: 'Check your inbox',
+        description: `If ${email} is the email for this project, a one-time link to resume it is on its way. It expires in 7 days.`,
       });
       setEmail('');
       onOpenChange(false);

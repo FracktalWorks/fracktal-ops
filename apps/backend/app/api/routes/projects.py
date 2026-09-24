@@ -1,6 +1,10 @@
-from datetime import datetime, timedelta
+import time
+import uuid
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+from threading import Lock
 from typing import Optional, List
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, Request, status, Depends
 from pydantic import BaseModel, EmailStr
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
@@ -164,175 +168,175 @@ async def create_project(
 
 
 # ──────────────────────────────────────────────
-# POST  /resume  — Resume session via email link
+# Guest session resume-by-email (#209)
 # ──────────────────────────────────────────────
+#
+# A guest can ask for a one-time link that reopens their project on another
+# device. Security rules (review of #250):
+# - A link is only ever mailed to the address ALREADY on the project. If the
+#   project has an email and the request names a different one, nothing is
+#   sent -- otherwise anyone holding a project id could have its contents
+#   mailed to themselves. The response is identical either way, so the
+#   endpoint can't be used to learn whether an email owns a project.
+# - A project with no email yet: the link goes to the requested address, but
+#   that address is attached to the project only when the link is redeemed
+#   (proof the requester controls the mailbox), never at request time.
+# - Tokens carry their own audience ("project-resume"), so one can never be
+#   accepted by the login-token decoder in auth.py, and vice versa.
+# - Rate-limited per client+project AND per recipient address, so the
+#   endpoint can't be used to flood one inbox from our domain.
 
-@router.post("/resume")
-async def resume_session(body: ResumeSessionRequest):
-    """Decode a resume token and return the project."""
-    try:
-        from app.api.routes.auth import SECRET_KEY, ALGORITHM
-        assert SECRET_KEY is not None
-        try:
-            payload = jwt.decode(body.token, SECRET_KEY, algorithms=[ALGORITHM])
-        except jwt.ExpiredSignatureError:
-            raise HTTPException(status_code=400, detail="Resume link has expired.")
-        except jwt.InvalidTokenError:
-            raise HTTPException(status_code=400, detail="Invalid resume link.")
-            
-        project_id = payload.get("sub")
-        email = payload.get("email")
-        nonce = payload.get("nonce")
-        
-        if payload.get("scope") != "resume":
-            raise HTTPException(status_code=400, detail="Invalid token scope.")
-            
-        if not project_id or not nonce:
-            raise HTTPException(status_code=400, detail="Invalid resume link (missing payload).")
-            
-        # Atomic check-and-consume to prevent TOCTOU races
-        result = await db.project.update_many(
-            where={
-                "id": project_id,
-                "resumeTokenNonce": nonce
-            },
-            data={
-                "resumeTokenNonce": None
-            }
-        )
-        
-        if result == 0:
-            raise HTTPException(status_code=400, detail="Resume link has already been used or is invalid.")
-            
-        project = await db.project.find_unique(where={"id": project_id}, include={"items": True})
-        if not project:
-            raise HTTPException(status_code=404, detail="Project not found")
-            
-        # Ensure email is updated if missing
-        if email and not project.customerEmail:
-            project = await db.project.update(where={"id": project_id}, data={"customerEmail": email}, include={"items": True})
-            
-        return {"message": "Session resumed successfully", "project": project}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to resume session: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to resume session: {str(e)}",
-        )
-
-
-# ──────────────────────────────────────────────
-# POST  /{project_id}/resume-link  — Send resume link
-# ──────────────────────────────────────────────
-
-from fastapi import Request
-import uuid
-import time
-from collections import defaultdict, deque
-from threading import Lock
-
-# ──────────────────────────────────────────────
-# Rate limiting for resume-link
-# ──────────────────────────────────────────────
+_RESUME_AUDIENCE = "project-resume"
+_RESUME_LINK_SENT = {"message": "If this project can be resumed by email, a link has been sent."}
 
 _RESUME_WINDOW_SECONDS = 60
 _RESUME_MAX_ATTEMPTS = 5
+_RECIPIENT_WINDOW_SECONDS = 3600
+_RECIPIENT_MAX_SENDS = 5
 _resume_attempts: dict = defaultdict(deque)
 _resume_attempts_lock = Lock()
 _last_resume_sweep = 0.0
 
-def _check_resume_rate_limit(request: Request, project_id: str) -> None:
+
+def _hit(key: str, window: float, limit: int, now: float) -> bool:
+    """Record one attempt under `key`; False when the limit is already reached."""
+    hits = _resume_attempts[key]
+    while hits and now - hits[0] > window:
+        hits.popleft()
+    if len(hits) >= limit:
+        return False
+    hits.append(now)
+    return True
+
+
+def _check_resume_rate_limit(request: Request, project_id: str, recipient: str) -> None:
     global _last_resume_sweep
     client_ip = request.client.host if request.client else "unknown"
-    key = f"{client_ip}:{project_id}"
     now = time.monotonic()
     with _resume_attempts_lock:
         if now - _last_resume_sweep > 300:
             _last_resume_sweep = now
             for stale_key in [
                 k for k, dq in _resume_attempts.items()
-                if not dq or now - dq[-1] > _RESUME_WINDOW_SECONDS
+                if not dq or now - dq[-1] > _RECIPIENT_WINDOW_SECONDS
             ]:
                 del _resume_attempts[stale_key]
-
-        hits = _resume_attempts[key]
-        while hits and now - hits[0] > _RESUME_WINDOW_SECONDS:
-            hits.popleft()
-        if len(hits) >= _RESUME_MAX_ATTEMPTS:
+        within_ip = _hit(f"ip:{client_ip}:{project_id}", _RESUME_WINDOW_SECONDS, _RESUME_MAX_ATTEMPTS, now)
+        within_recipient = within_ip and _hit(f"to:{recipient}", _RECIPIENT_WINDOW_SECONDS, _RECIPIENT_MAX_SENDS, now)
+        if not within_recipient:
             raise HTTPException(
                 status.HTTP_429_TOO_MANY_REQUESTS,
-                f"Too many resume link requests. Try again in a minute.",
+                "Too many resume link requests. Try again later.",
             )
-        hits.append(now)
 
-@router.post("/{project_id}/resume-link")
-async def send_resume_link(project_id: str, body: ResumeLinkRequest, request: Request):
-    """Generate a resume link for a project and send it via email."""
+
+@router.post("/resume")
+async def resume_session(body: ResumeSessionRequest):
+    """Redeem a one-time resume token and return the project."""
     try:
-        _check_resume_rate_limit(request, project_id)
-        
-        project = await db.project.find_unique(where={"id": project_id})
+        from app.api.routes.auth import SECRET_KEY, ALGORITHM
+        assert SECRET_KEY is not None
+        try:
+            payload = jwt.decode(body.token, SECRET_KEY, algorithms=[ALGORITHM], audience=_RESUME_AUDIENCE)
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(status_code=400, detail="Resume link has expired.")
+        except jwt.InvalidTokenError:
+            raise HTTPException(status_code=400, detail="Invalid resume link.")
+
+        project_id = payload.get("sub")
+        email = payload.get("email")
+        nonce = payload.get("nonce")
+        if payload.get("scope") != "resume" or not project_id or not nonce:
+            raise HTTPException(status_code=400, detail="Invalid resume link.")
+
+        # Atomic check-and-consume: a link works exactly once.
+        consumed = await db.project.update_many(
+            where={"id": project_id, "resumeTokenNonce": nonce},
+            data={"resumeTokenNonce": None},
+        )
+        if consumed == 0:
+            raise HTTPException(status_code=400, detail="Resume link has already been used or is invalid.")
+
+        project = await db.project.find_unique(where={"id": project_id}, include={"items": True})
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
 
+        # Redeeming the link proves the guest controls this mailbox; only now
+        # attach it, and never replace an email the project already has.
+        if email and not project.customerEmail:
+            project = await db.project.update(where={"id": project_id}, data={"customerEmail": email}, include={"items": True})
+
+        return {"message": "Session resumed successfully", "project": project}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to resume session: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to resume session.")
+
+
+@router.post("/{project_id}/resume-link")
+async def send_resume_link(project_id: str, body: ResumeLinkRequest, request: Request):
+    """Email a one-time link that reopens this project on another device."""
+    requested = body.email.strip().lower()
+    try:
+        _check_resume_rate_limit(request, project_id, requested)
+
+        project = await db.project.find_unique(where={"id": project_id})
+        if not project:
+            # Same response as success: don't confirm which project ids exist.
+            return _RESUME_LINK_SENT
+
+        owner = (project.customerEmail or "").strip().lower()
+        if owner and owner != requested:
+            logger.info(f"resume-link for project {project_id} requested for a non-owner address; not sent")
+            return _RESUME_LINK_SENT
+
         from app.api.routes.auth import SECRET_KEY, ALGORITHM
-        from datetime import timezone
         assert SECRET_KEY is not None
-        
+
         nonce = str(uuid.uuid4())
-        
-        # Save nonce to DB
-        await db.project.update(
-            where={"id": project_id},
-            data={"resumeTokenNonce": nonce}
+        await db.project.update(where={"id": project_id}, data={"resumeTokenNonce": nonce})
+
+        token = jwt.encode(
+            {
+                "sub": project_id,
+                "email": requested,
+                "scope": "resume",
+                "nonce": nonce,
+                "aud": _RESUME_AUDIENCE,
+                "exp": datetime.now(timezone.utc) + timedelta(days=7),
+            },
+            SECRET_KEY,
+            algorithm=ALGORITHM,
         )
-        
-        payload = {
-            "sub": project_id,
-            "email": body.email,
-            "scope": "resume",
-            "nonce": nonce,
-            "exp": datetime.now(timezone.utc) + timedelta(days=7)
-        }
-        token = jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
-        
         frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
         resume_url = f"{frontend_url}/resume?token={token}"
-        
-        if not project.customerEmail:
-            await db.project.update(where={"id": project_id}, data={"customerEmail": body.email})
-        
+
         from app.services.email import send_email_async
         from app.services.email_identity import support_identity
-        
+
         _from_addr, _from_name, _reply_to = await support_identity()
-        
         await send_email_async(
-            to=body.email,
+            to=requested,
             subject="Resume your Fracktal Works Session",
             body=(
-                f"Hi there,\n\n"
-                f"You requested a link to resume your Fracktal Works quote/session.\n\n"
-                f"Click the link below to resume your session on any device:\n"
+                "Hi there,\n\n"
+                "You requested a link to resume your Fracktal Works quote/session.\n\n"
+                "Click the link below to resume your session on any device:\n"
                 f"{resume_url}\n\n"
-                f"This link will expire in 7 days.\n\n"
-                f"— Fracktal Works"
+                "This link works once and expires in 7 days.\n\n"
+                "— Fracktal Works"
             ),
             from_address=_from_addr,
             from_name=_from_name,
             reply_to=_reply_to,
         )
-        return {"message": "Resume link sent successfully"}
+        return _RESUME_LINK_SENT
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to send resume link: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to send resume link: {str(e)}",
-        )
+        logger.error(f"Failed to send resume link for project {project_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to send resume link.")
 
 
 # ──────────────────────────────────────────────
