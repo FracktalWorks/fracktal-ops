@@ -57,6 +57,7 @@ def cache_key(
     backend: str,
     engine_version: str,
     calibration: Optional[dict] = None,
+    material_params: Optional[dict] = None,
 ) -> str:
     """Hash of the full contract §3.1 tuple, order-insensitive within each
     block (`sort_keys`) so two equivalent requests share an entry."""
@@ -68,6 +69,9 @@ def cache_key(
             "parameters": parameters,
             "machine": machine,
             "material": material_key,
+            # mass = volume x density x (1 + waste): two requests that differ only in
+            # these must not share an entry (contract §3.1 "full tuple").
+            "materialParams": material_params,
             "process": process,
             "mode": mode,
             "backend": backend,

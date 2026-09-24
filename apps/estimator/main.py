@@ -474,6 +474,7 @@ def _estimate_from_path(req: EstimateRequest, path: str, started: float) -> Esti
         backend=req.backend,
         engine_version=ENGINE_VERSION,
         calibration=req.calibration.model_dump() if req.calibration else None,
+        material_params={"densityGCm3": req.material.densityGCm3, "wasteFactor": req.material.wasteFactor},
     )
     cached = result_cache.get(key)
     if cached is not None:

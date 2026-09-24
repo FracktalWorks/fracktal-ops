@@ -292,6 +292,22 @@ class EndToEnd(unittest.TestCase):
         self.assertGreater(r["estimate"]["massGrams"],
                            self._post(low).json()["estimate"]["massGrams"])
 
+    def test_cache_key_includes_material_density_and_waste(self):
+        """Mass = volume x density x waste: requests differing only in those must
+        not share an entry (a density-8 part was served the density-1.24 mass)."""
+        base = valid_body()
+        first = self._post(base).json()
+        dense = valid_body()
+        dense["material"]["densityGCm3"] = base["material"]["densityGCm3"] * 6
+        r = self._post(dense).json()
+        self.assertFalse(r["cacheHit"])
+        self.assertGreater(r["estimate"]["massGrams"], first["estimate"]["massGrams"] * 5)
+        wasteful = valid_body()
+        wasteful["material"]["wasteFactor"] = 0.5
+        r2 = self._post(wasteful).json()
+        self.assertFalse(r2["cacheHit"])
+        self.assertGreater(r2["estimate"]["massGrams"], first["estimate"]["massGrams"])
+
     def test_scale_unit_is_applied(self):
         """A 20 mm cube declared in inches is 25.4x bigger in every axis."""
         mm = self._post(valid_body()).json()
