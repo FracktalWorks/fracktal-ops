@@ -1101,11 +1101,41 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 detail=f"Order '{order_id}' not found.",
             )
 
+        if existing.status == body.status:
+            return {"message": f"Order status is already '{body.status}'", "order": existing}
+
         order = await db.order.update(
             where={"id": order_id},
             data={"status": typing.cast(typing.Any, body.status)},
             include={"customer": True},
         )
+
+        if order.customer and order.customer.email:
+            try:
+                import os as _os
+                from app.services.email import send_email_async
+                from app.services.email_identity import support_identity
+                _from_addr, _from_name, _reply_to = await support_identity()
+                
+                frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
+                display_status = body.status.replace("_", " ").title()
+                
+                await send_email_async(
+                    to=order.customer.email,
+                    subject=f"Order Update — {order.orderNumber} is now {display_status}",
+                    body=(
+                        f"Hi {order.customer.name or 'there'},\n\n"
+                        f"The status of your order {order.orderNumber} has been updated to: {display_status}.\n\n"
+                        f"Track your order here: {frontend_url}/order/{order.id}\n\n"
+                        "— Fracktal Works"
+                    ),
+                    from_address=_from_addr,
+                    from_name=_from_name,
+                    reply_to=_reply_to,
+                )
+            except Exception as email_err:
+                logger.error(f"Failed to send status update email for order {order.orderNumber}: {email_err}")
+
         return {"message": f"Order status updated to '{body.status}'", "order": order}
     except HTTPException:
         raise

@@ -281,4 +281,24 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     expect(body2.items).toHaveLength(1);
     expect(body2.items[0].quoteLineId).toBe('ql-item-2');
   });
+
+  it('disables "Get Quote for Entire Project" when any item needs recalculation', () => {
+    const items = [
+      makeMockJobItem('item-1', 'ql-1', 'Part 1.stl'),
+      makeMockJobItem('item-2', 'ql-2', 'Part 2.stl')
+    ];
+    // Mark one as needs_recalculation
+    items[1].file.analysisStatus = 'needs_recalculation' as any;
+
+    useCustomerJobStore.getState().setCurrentJob({
+      id: 'job-1',
+      status: 'configuring',
+      items: items as any,
+    } as any);
+
+    render(<CustomerHomePage />);
+
+    const getQuoteBtn = screen.getByRole('button', { name: /get quote for entire project/i });
+    expect(getQuoteBtn).toBeDisabled();
+  });
 });

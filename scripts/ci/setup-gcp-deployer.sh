@@ -4,17 +4,7 @@
 # Revert commands are printed at the end. Run from any terminal where gcloud is logged in as a project owner.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
-
-# On Windows Git Bash, the extension-less `gcloud` launcher (a bash script
-# bundled with Cloud SDK) mis-resolves its own Python entrypoint path when
-# MSYS_NO_PATHCONV=1 is set above -- it fails immediately with something like
-# "python.exe: can't open file 'C:\c\Users\...\gcloud.py'" before running any
-# command. `gcloud.cmd`, installed alongside it, is unaffected (confirmed
-# 2026-09-22). Prefer it when present; elsewhere (Linux/Mac/CI) fall through
-# to the normal `gcloud` on PATH.
-if command -v gcloud.cmd >/dev/null 2>&1; then
-  gcloud() { command gcloud.cmd "$@"; }
-fi
+source "$(dirname "${BASH_SOURCE[0]}")/_win-gcloud-shim.sh"
 
 P=calm-segment-184114
 PN=317797157742
@@ -55,7 +45,14 @@ for role in roles/run.developer roles/cloudbuild.builds.editor roles/artifactreg
 done
 
 echo "[6/7] bucket-scoped access to the source-upload bucket only"
+# objectAdmin alone is not enough: `gcloud run deploy --source` checks
+# storage.buckets.get on the bucket before uploading the source tarball
+# (confirmed live 2026-09-22 -- "Uploading sources....failed" /
+# "does not have storage.buckets.get access"), which is a bucket-level
+# permission objectAdmin doesn't include. legacyBucketReader adds exactly
+# that (plus objects.list), scoped to this one bucket, no wider than needed.
 gcloud storage buckets add-iam-policy-binding "$SRC_BUCKET" --member="serviceAccount:${SA}" --role=roles/storage.objectAdmin >/dev/null
+gcloud storage buckets add-iam-policy-binding "$SRC_BUCKET" --member="serviceAccount:${SA}" --role=roles/storage.legacyBucketReader >/dev/null
 
 echo "[7/7] permission to deploy as the backend's runtime service account"
 gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_SA" --project "$P" \
