@@ -83,3 +83,8 @@ jobs:
           test_file_name_isolation.py
           test_config_snapshot.py
           test_local_db_guard.py
+          test_quote_line_validation.py
+          test_dfm_engine.py
+          test_dfm_routes.py
+          test_materials_delete.py
+          test_fix_high_precision_204.py

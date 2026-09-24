@@ -29,6 +29,10 @@ async def analyze_dfm(
     overhangThreshold: float = Form(45.0),
     thinWallLimit: float = Form(2.0),
     autoOrient: bool = Form(True),
+    processFamily: str = Form(
+        "fdm",
+        description="e.g. 'fdm', 'sla', 'sls', 'mjf' — routes to the correct per-process DFM checks",
+    ),
 ):
     if not file.filename or not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported.")
@@ -45,6 +49,7 @@ async def analyze_dfm(
             overhangThreshold,
             thinWallLimit,
             autoOrient,
+            process_family=processFamily,
         )
     except RuntimeError as e:
         logger.error(f"DFM analysis failed for {file.filename}: {e}")
