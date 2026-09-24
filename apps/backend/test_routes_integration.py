@@ -19,12 +19,45 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         self.transport = ASGITransport(app=app)
         self.base_url = "http://testserver"
 
-    async def test_root_health_check_returns_200(self):
+    async def test_root_liveness_ping_returns_200(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
             res = await client.get("/")
             self.assertEqual(res.status_code, 200)
             data = res.json()
             self.assertIn("message", data)
+
+    async def test_deep_health_check_returns_503_on_db_down(self):
+        """Health endpoint must do a real dependency check and return 503 if DB is unreachable."""
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(side_effect=Exception("DB Connection Refused"))
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 503)
+                data = res.json()
+                self.assertEqual(data["detail"]["status"], "unhealthy")
+
+    async def test_deep_health_check_returns_503_on_db_timeout(self):
+        """Health endpoint must return 503 if DB queries hang."""
+        async def slow_execute(*args, **kwargs):
+            await asyncio.sleep(5.0)
+            return None
+
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(side_effect=slow_execute)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 503)
+                data = res.json()
+                self.assertEqual(data["detail"]["status"], "unhealthy")
+
+    async def test_deep_health_check_returns_200_on_success(self):
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(return_value=None)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 200)
+                data = res.json()
+                self.assertEqual(data["status"], "ok")
 
     async def test_public_materials_endpoint(self):
         mock_materials = [

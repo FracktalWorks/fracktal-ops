@@ -4,6 +4,7 @@ import logging
 import os
 import tempfile
 import time
+import shutil
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -111,8 +112,16 @@ app.add_middleware(
 )
 
 @app.get("/health")
-def health_check():
-    return {"status": "ok"}
+async def health_check():
+    try:
+        # Dependency verification: check if CuraEngine is available on PATH
+        # We use shutil.which instead of spawning a subprocess to avoid fork overhead on every ping.
+        if not shutil.which("CuraEngine"):
+            raise FileNotFoundError("CuraEngine binary not found in PATH")
+        return {"status": "ok", "cura_engine": "available"}
+    except Exception as e:
+        logger.error(f"Health check failed (CuraEngine unavailable): {e}")
+        raise HTTPException(status_code=503, detail={"status": "unhealthy", "cura_engine": "unavailable"})
 
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(

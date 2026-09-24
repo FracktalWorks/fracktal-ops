@@ -67,6 +67,25 @@ class TestAnalyzeFileValidation(unittest.TestCase):
         self.assertEqual(resp.status_code, 400)
 
 
+class TestHealthCheck(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(main.app)
+
+    @patch("main.shutil.which")
+    def test_health_check_success(self, mock_which):
+        mock_which.return_value = "/usr/bin/CuraEngine"
+        resp = self.client.get("/health")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["status"], "ok")
+
+    @patch("main.shutil.which")
+    def test_health_check_failure(self, mock_which):
+        mock_which.return_value = None
+        resp = self.client.get("/health")
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json()["detail"]["status"], "unhealthy")
+
+
 class TestPostSliceSanityCheck(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(main.app)
