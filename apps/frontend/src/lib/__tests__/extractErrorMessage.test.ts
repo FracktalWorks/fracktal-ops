@@ -53,4 +53,19 @@ describe('extractErrorMessage', () => {
     const err = { response: { data: { detail: '' } } };
     expect(extractErrorMessage(err, 'Custom fallback')).toBe('Custom fallback');
   });
+
+  it('returns a clear user-facing message for ECONNABORTED timeout errors', () => {
+    const err = { code: 'ECONNABORTED', message: 'timeout of 25000ms exceeded' };
+    expect(extractErrorMessage(err)).toBe('Request timed out, please retry');
+  });
+
+  it('returns a clear user-facing message for ETIMEDOUT errors', () => {
+    const err = { code: 'ETIMEDOUT', message: 'connect ETIMEDOUT' };
+    expect(extractErrorMessage(err)).toBe('Request timed out, please retry');
+  });
+
+  it('returns a clear user-facing message when error message contains timeout', () => {
+    const err = { message: 'The request timed out while contacting slicer' };
+    expect(extractErrorMessage(err)).toBe('Request timed out, please retry');
+  });
 });

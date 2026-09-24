@@ -118,12 +118,22 @@ index) before building, so you're not shipping a stale DFM version.
 
 ## 4. Deploy both as Cloud Run services
 
-**Updated 2026-09-09 — flags below reflect the actual current live
-config, not the original 2026-08-26 launch values** (`--max-instances`
-was raised 2→4 on both, `--min-instances=1` added to `slicer-service`,
-per the 2026-09-08 latency fix recorded in `docs/TEAM-TASKS.md`). Verify
-against `gcloud run services describe <service>` before trusting this
-doc's numbers over the live config if the two ever drift.
+**Updated 2026-09-23 (FC-3) — `--min-instances=1` on `slicer-service`
+dropped.** Per `FDM-COSTING-RESEARCH.md` §3.2, the warm instance cost
+more per month (~$39) than all measured slicing compute combined at
+realistic volume, and once Tier 1 (FC-5) answers the interactive path
+the warm instance has no remaining latency purpose either. Replaced
+with a free Cloud Scheduler job (`slicer-service-warmup`, `asia-south1`,
+`*/10 * * * *`, GET `/health`) — keeps at most one instance's cold
+start away at any time, at $0 (Cloud Scheduler's free tier is 3 jobs).
+Verified live 2026-09-23: job runs, `/health` returns 200.
+`--min-instances` is otherwise unset below (equivalent to `0`).
+**Updated 2026-09-09** — the rest of the flags reflect the actual live
+config, not the original 2026-08-26 launch values (`--max-instances` was
+raised 2→4 on both, per the 2026-09-08 latency fix recorded in
+`docs/TEAM-TASKS.md`). Verify against `gcloud run services describe
+<service>` before trusting this doc's numbers over the live config if
+the two ever drift.
 
 ```
 gcloud run deploy slicer-service \
@@ -133,10 +143,16 @@ gcloud run deploy slicer-service \
   --cpu=2 \
   --timeout=180s \
   --max-instances=4 \
-  --min-instances=1 \
   --concurrency=2 \
   --allow-unauthenticated \
   --port=8002
+
+gcloud scheduler jobs create http slicer-service-warmup \
+  --location=asia-south1 \
+  --schedule="*/10 * * * *" \
+  --uri="https://slicer-service-317797157742.asia-south1.run.app/health" \
+  --http-method=GET \
+  --attempt-deadline=30s
 
 gcloud run deploy dfm \
   --image=asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops/dfm:latest \
@@ -154,10 +170,10 @@ gcloud run deploy dfm \
 therefore worst-case burn rate) independent of the billing kill-switch
 above, which reacts to lagged cost data rather than instantaneously.
 Revisit upward only once real traffic patterns justify it.
-`--min-instances=1` on `slicer-service` (not `dfm`, whose steady-state
-latency was already sub-1s) eliminates its cold start at a small
-always-on cost — added once cold starts became a real measured pain
-point, not part of the original launch config.
+`--min-instances=1` on `slicer-service` was added once cold starts
+became a real measured pain point, then dropped 2026-09-23 (FC-3, see
+above) once the numbers showed the always-on cost exceeded the traffic
+it was serving.
 
 `--allow-unauthenticated` — no private networking configured between
 these services and `backend`, which calls both over the public internet.

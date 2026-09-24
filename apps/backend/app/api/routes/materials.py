@@ -1,10 +1,13 @@
 from typing import Optional, List
-from fastapi import APIRouter, HTTPException, status, Depends
-from pydantic import BaseModel
-import json
+from fastapi import APIRouter, Depends, HTTPException, status
 import typing
+import json
+from prisma.models import Material
+from pydantic import BaseModel
+
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
+from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
 from prisma.enums import ProcessFamily
 from prisma.types import MaterialWhereInput
@@ -133,8 +136,8 @@ async def get_materials():
 # POST  /  — Create a new material
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def create_material(body: MaterialCreate):
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_material(body: MaterialCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """
     Create a new material.
 
@@ -165,6 +168,9 @@ async def create_material(body: MaterialCreate):
         if material and hasattr(material, 'colors') and isinstance(material.colors, str):
             setattr(material, 'colors', json.loads(material.colors))
         reference_cache.invalidate("materials")
+        await write_audit(current_user.get("id"), "create", [
+            {"scope": "Material", "key": material.name, "oldValue": None, "newValue": body.model_dump()}
+        ])
         return {"message": "Material created successfully", "material": material}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -182,8 +188,8 @@ async def create_material(body: MaterialCreate):
 # PATCH  /{material_id}  — Edit a material
 # ──────────────────────────────────────────────
 
-@router.patch("/{material_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
-async def update_material(material_id: str, body: MaterialUpdate):
+@router.patch("/{material_id}")
+async def update_material(material_id: str, body: MaterialUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """
     Partially update an existing material.
     Only the fields you include in the request body will be changed.
@@ -220,6 +226,10 @@ async def update_material(material_id: str, body: MaterialUpdate):
         if material and hasattr(material, 'colors') and getattr(material, 'colors') and isinstance(getattr(material, 'colors'), str):
             setattr(material, 'colors', json.loads(getattr(material, 'colors')))
         reference_cache.invalidate("materials")
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "Material", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+            for field, new_value in update_data.items()
+        ])
         return {"message": "Material updated successfully", "material": material}
     except HTTPException:
         raise
@@ -239,8 +249,8 @@ async def update_material(material_id: str, body: MaterialUpdate):
 # DELETE  /{material_id}  — Delete a material
 # ──────────────────────────────────────────────
 
-@router.delete("/{material_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def delete_material(material_id: str):
+@router.delete("/{material_id}", status_code=status.HTTP_200_OK)
+async def delete_material(material_id: str, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Delete a material by its UUID."""
     try:
         existing = await db.material.find_unique(where={"id": material_id})
@@ -252,6 +262,9 @@ async def delete_material(material_id: str):
 
         await db.material.delete(where={"id": material_id})
         reference_cache.invalidate("materials")
+        await write_audit(current_user.get("id"), "delete", [
+            {"scope": "Material", "key": existing.name, "oldValue": {"pricePerGram": existing.pricePerGram}, "newValue": None}
+        ])
         return {"message": f"Material '{existing.name}' deleted successfully."}
     except HTTPException:
         raise

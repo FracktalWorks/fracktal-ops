@@ -31,6 +31,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ModelThumbnail } from './ModelThumbnail';
 import { useAnimatedNumber } from '@/hooks/useAnimatedNumber';
+import axios from 'axios';
 import { uploadFiles, calculatePrice, extractErrorMessage, rotateAndSaveFile } from '@/lib/api';
 import type { DFMAnalysisResult } from '@/lib/api';
 import { analyzeDfm, type DFMReport } from '@/lib/dfmCheckerApi';
@@ -74,7 +75,7 @@ export interface InlinePartCardProps {
   thumbnailUrl?: string;
   fileUrl?: string;
   rawFile?: File;
-  status: 'analyzing' | 'ready' | 'error';
+  status: 'analyzing' | 'ready' | 'error' | 'needs_recalculation';
   boundingBox?: [number, number, number];
   volumeMm3?: number;
   isManifold?: boolean;
@@ -682,7 +683,7 @@ export function InlinePartCard({
   const animatedTotal = useAnimatedNumber(displayTotal, { durationMs: 500, decimals: 2 });
   const animatedUnit = useAnimatedNumber(displayUnit, { durationMs: 500, decimals: 2 });
 
-  const isReady = status === 'ready';
+  const isReady = status === 'ready' || status === 'needs_recalculation';
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
@@ -1024,7 +1025,18 @@ export function InlinePartCard({
       hasCalculatedOnceRef.current = true;
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId, pricing.dfmVerdict, pricing.dfmScore);
     } catch (err: unknown) {
-      const msg = extractErrorMessage(err, 'Calculation failed. Are the backend (8001) and slicer service (8002) running?');
+      const isTimeout =
+        (err as any)?.code === 'ECONNABORTED' ||
+        (err as any)?.code === 'ETIMEDOUT' ||
+        (err as any)?.name === 'TimeoutError' ||
+        axios.isCancel(err) ||
+        (typeof (err as any)?.message === 'string' &&
+          ((err as any).message.toLowerCase().includes('timeout') ||
+           (err as any).message.toLowerCase().includes('timed out')));
+
+      const msg = isTimeout
+        ? 'Request timed out, please retry'
+        : extractErrorMessage(err, 'Calculation failed. Are the backend (8001) and slicer service (8002) running?');
       setCalcError(msg);
     } finally {
       setIsCalculating(false);
@@ -1897,6 +1909,15 @@ export function InlinePartCard({
                     </div>
                   ) : (
                     <>
+                      {status === 'needs_recalculation' && (
+                        <div className="mb-3 w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-amber-500/10 border border-amber-500/20 text-xs">
+                          <AlertTriangle className="h-4 w-4 text-amber-400" />
+                          <p className="text-amber-400 text-center leading-relaxed">
+                            This part's geometry data is missing. <br />
+                            Please click Recalculate to restore it, or re-upload the file.
+                          </p>
+                        </div>
+                      )}
                       <button
                         id={`btn-calculate-${id}`}
                         onClick={handleCalculateClick}
