@@ -135,13 +135,27 @@ raised 2→4 on both, per the 2026-09-08 latency fix recorded in
 <service>` before trusting this doc's numbers over the live config if
 the two ever drift.
 
+**`slicer-service --timeout` raised 180 s → 240 s (issue #246 gate 1).** The
+supported-slice CuraEngine budget in `apps/slicer-service/slicer.py` is 180 s;
+with the request deadline also 180 s, Cloud Run killed the request first, so
+the subprocess timeout could never fire, the informative 504 turned into
+Cloud Run's generic one, and the orphaned CuraEngine child kept a
+`--concurrency` slot busy. The deadline must now sit at least 30 s above the
+slice budget (upload, mesh parse and grounding happen before the subprocess,
+the response after it). `DEFAULT_REQUEST_DEADLINE_S` in `slicer.py` mirrors
+this value and `test_slice_timeout.py` fails if this flag and that constant
+drift apart — change both together. The backend's own httpx timeout to this
+service is 300 s, still above the deadline. **This takes effect only when the
+service is next deployed / updated** (`gcloud run services update
+slicer-service --timeout=240s` applies it without a rebuild).
+
 ```
 gcloud run deploy slicer-service \
   --image=asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops/slicer-service:latest \
   --region=asia-south1 \
   --memory=4Gi \
   --cpu=2 \
-  --timeout=180s \
+  --timeout=240s \
   --max-instances=4 \
   --concurrency=2 \
   --allow-unauthenticated \
@@ -185,6 +199,37 @@ migration.
 whatever `backend`'s current value already is — pull it from `backend`'s
 own live Cloud Run environment variables, don't regenerate a new one
 (that would require updating `backend` too, and both must match exactly).
+
+`slicer-service` optionally reads `REQUEST_DEADLINE_S` (default `240`): set it
+only if the service is ever deployed with a `--timeout` other than the one
+above, so its CuraEngine budget (`SLICE_TIMEOUT_S` / `SLICE_TIMEOUT_SUPPORT_S`,
+defaults 60 s / 180 s) keeps a 30 s margin under the real deadline. Any budget
+above `deadline - 30 s` is capped, with a warning in the log.
+
+### Redeploying `slicer-service` after a behaviour change
+
+`release.yml` ships only the backend and the frontend — the slicer, `dfm` and
+the estimator are deployed by hand, so **nothing enforces the order below;
+follow it**. The backend caches previews per (slicer version, file, config)
+(`SLICER_CACHE_VERSION` in `apps/backend/app/api/routes/slicer.py`), and that
+version is only useful if the slicer is already the new one when the backend
+starts writing under the new key.
+
+1. **Slicer first.** `gcloud run deploy slicer-service --source apps/slicer-service …`
+   as a no-traffic revision (`--no-traffic --tag rc`), probe it, then shift
+   traffic. Cloud Run's `--timeout` is part of the service config, so apply
+   the value from the block above at the same time.
+2. **Then the backend** carrying the new `SLICER_CACHE_VERSION` (the normal
+   `Release (manual)` workflow). From that moment every row written under the
+   old key format is unreachable.
+3. **If the backend went out first** (or the version was not bumped for a
+   slicer change): the cache now holds the *old* slicer's output under the
+   *current* key. Fix it with a fresh key — set the backend env
+   `SLICER_CACHE_VERSION=<new value>` (`gcloud run services update backend
+   --update-env-vars=SLICER_CACHE_VERSION=<new>`), or bump the code default.
+4. *Optional cleanup.* Orphaned `slice_cache` rows are never read again but
+   nothing deletes them, and the admin cache metrics count them. It is a
+   pure cache, so `DELETE FROM slice_cache;` is safe once step 2 is live.
 
 ## 5. Wire `backend` → the new URLs
 
