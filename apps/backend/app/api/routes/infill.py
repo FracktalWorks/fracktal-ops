@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
 
 router = APIRouter()
@@ -73,8 +74,8 @@ async def get_infill_options():
 # POST  /  — Create a new infill option
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def create_infill_option(body: InfillCreate):
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_infill_option(body: InfillCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """
     Create a new infill option.
 
@@ -94,6 +95,9 @@ async def create_infill_option(body: InfillCreate):
             }
         )
         reference_cache.invalidate("infill_options")
+        await write_audit(current_user.get("id"), "create", [
+            {"scope": "Infill", "key": infill_option.label, "oldValue": None, "newValue": body.model_dump()}
+        ])
         return {"message": "Infill option created successfully", "infillOption": infill_option}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -111,8 +115,8 @@ async def create_infill_option(body: InfillCreate):
 # PATCH  /{infill_id}  — Partially update an infill option
 # ──────────────────────────────────────────────
 
-@router.patch("/{infill_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
-async def update_infill_option(infill_id: str, body: InfillUpdate):
+@router.patch("/{infill_id}")
+async def update_infill_option(infill_id: str, body: InfillUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """
     Partially update an existing infill option.
     Only the fields you include in the request body will be changed —
@@ -144,6 +148,10 @@ async def update_infill_option(infill_id: str, body: InfillUpdate):
             data=typing.cast(typing.Any, update_data),
         )
         reference_cache.invalidate("infill_options")
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "Infill", "key": f"{existing.label}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+            for field, new_value in update_data.items()
+        ])
         return {"message": "Infill option updated successfully", "infillOption": infill_option}
     except HTTPException:
         raise
@@ -163,8 +171,8 @@ async def update_infill_option(infill_id: str, body: InfillUpdate):
 # DELETE  /{infill_id}  — Delete an infill option
 # ──────────────────────────────────────────────
 
-@router.delete("/{infill_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def delete_infill_option(infill_id: str):
+@router.delete("/{infill_id}", status_code=status.HTTP_200_OK)
+async def delete_infill_option(infill_id: str, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Delete an infill option by its UUID."""
     try:
         existing = await db.infilloption.find_unique(where={"id": infill_id})
@@ -176,6 +184,9 @@ async def delete_infill_option(infill_id: str):
 
         await db.infilloption.delete(where={"id": infill_id})
         reference_cache.invalidate("infill_options")
+        await write_audit(current_user.get("id"), "delete", [
+            {"scope": "Infill", "key": existing.label, "oldValue": {"percent": existing.percent}, "newValue": None}
+        ])
         return {"message": f"Infill option '{existing.label}' deleted successfully."}
     except HTTPException:
         raise

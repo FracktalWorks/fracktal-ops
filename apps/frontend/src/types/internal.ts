@@ -66,6 +66,8 @@ export interface InternalPricing {
    *  added 2026-09-18 so InternalQuoteBuilder.tsx can use the real
    *  per-part number instead of a hardcoded flat rate. */
   shippingPrice?: number;
+  engineSnapshotJson?: unknown;
+  engineVersion?: string;
 }
 
 // Slicer output — same shape as the customer portal's SlicerData (both are

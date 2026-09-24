@@ -7,7 +7,12 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.services.storage_service import storage_service, key_from_file_url
-from app.services.pricing_engine import calculate_price, compute_startup_cost
+from app.services.pricing_engine import (
+    calculate_price, 
+    compute_startup_cost, 
+    build_engine_snapshot, 
+    PRICING_ENGINE_VERSION
+)
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
@@ -913,6 +918,8 @@ async def calculate_price_endpoint(
             **request.config.model_dump(),
             **({"fileName": uploaded_file.originalName} if not file_id.startswith("http") and uploaded_file.originalName else {}),
         }),
+        "engineSnapshotJson": Json(build_engine_snapshot(payload, price_data)),
+        "engineVersion": PRICING_ENGINE_VERSION,
         "dfmVerdict": dfm_verdict,
         "dfmScore": dfm_score,
         "expiresAt": datetime.utcnow() + timedelta(days=30),

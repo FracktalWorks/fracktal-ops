@@ -230,6 +230,8 @@ class QuoteLineItemCreate(BaseModel):
     # now shows up as visibly missing shipping, not silently wrong shipping.
     shippingPrice: float = 0.0
     shippingPricePaise: Optional[int] = None
+    engineSnapshotJson: Optional[dict] = None
+    engineVersion: Optional[str] = None
     internalNotes: Optional[str] = None
     createdAt: Optional[datetime] = None
     statusUpdatedAt: Optional[datetime] = None
@@ -590,6 +592,11 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 "internalNotes": item.internalNotes,
                 "color": item.color,
             }
+            if item.engineSnapshotJson is not None:
+                from prisma import Json
+                import json
+                data["engineSnapshotJson"] = Json(json.dumps(item.engineSnapshotJson))
+                data["engineVersion"] = item.engineVersion
             if item.id:
                 data["id"] = item.id
             if item.createdAt:
@@ -674,6 +681,12 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                     f"sent to the customer -- reverted to draft, requires re-send. "
                     f"Fields changed: {sorted(_PRICE_AFFECTING_FIELDS & update_data.keys())}"
                 )
+
+            # Invalidate any stored pricing engine snapshot since manual price
+            # edits break the link between the snapshotted config and the new price.
+            from prisma import Json
+            update_data["engineSnapshotJson"] = Json(None)
+            update_data["engineVersion"] = None
 
         import typing
         # Extract connections

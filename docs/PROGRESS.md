@@ -1,5 +1,13 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-22 — Issue #191: Implemented immutable engineSnapshotJson for QuoteLineItem
+
+- **Schema & Backend:** Added `engineSnapshotJson` (Json) and `engineVersion` to `QuoteLineItemCreate`. Updated `/api/quotes/` bulk-create endpoint to correctly persist these snapshots using `prisma.Json`.
+- **Manual Price Patching:** Updated the `PATCH /api/quotes/{id}` route to set `engineSnapshotJson` to `null` when a staff member manually overrides the calculated price.
+- **Frontend Sync:** Corrected the payload builder in `InternalQuoteBuilder.tsx` to read the snapshot directly from `i.pricing` rather than the non-existent `breakdown` nested path. Updated `PricingBreakdown` typings to include `engineSnapshotJson`.
+- **Order Creation:** Verified `orders.py` correctly inherits the locked price. Added a regression test (`test_snapshot_features` in `test_pricing_snapshot.py`) to cover the entire quote-to-order flow with manual price overrides and snapshot invalidation.
+- Pushed to `fix/issue-191-engine-snapshot` branch.
+
 ## 2026-09-19 — FDM costing plan finalized (Pavan): keep Cura as Tier 2, explicit machine-class settings for both tiers, ship Tier 1
 
 Follow-up to the 2026-09-17 research. Pavan asked for the most
