@@ -13,7 +13,6 @@ export interface ProcessFamilyOption {
 export const PROCESS_FAMILIES: ProcessFamilyOption[] = [
   { value: 'fdm', label: 'FDM (Fused Deposition Modeling)' },
   { value: 'sla', label: 'SLA (Stereolithography)' },
-  { value: 'dlp', label: 'DLP (Digital Light Processing)' },
   { value: 'sls', label: 'SLS (Selective Laser Sintering)' },
   { value: 'mjf', label: 'MJF (Multi Jet Fusion)' },
   { value: 'polyjet', label: 'PolyJet' },
