@@ -260,6 +260,16 @@ async def delete_material(material_id: str, current_user: dict = Depends(require
                 detail=f"Material with id '{material_id}' not found.",
             )
 
+        quote_line_item_count = await db.quotelineitem.count(where={"materialId": material_id})
+        dfm_rule_count = await db.dfmrule.count(where={"materialId": material_id})
+        machine_material_count = await db.machinematerial.count(where={"materialId": material_id})
+
+        if quote_line_item_count > 0 or dfm_rule_count > 0 or machine_material_count > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Material '{existing.name}' cannot be deleted because it is still in use by {quote_line_item_count} quote line item(s), {dfm_rule_count} DFM rule(s), and {machine_material_count} machine-material mapping(s). Remove or reassign those references first."
+            )
+
         await db.material.delete(where={"id": material_id})
         reference_cache.invalidate("materials")
         await write_audit(current_user.get("id"), "delete", [

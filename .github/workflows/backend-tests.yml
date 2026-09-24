@@ -86,3 +86,4 @@ jobs:
           test_quote_line_validation.py
           test_dfm_engine.py
           test_dfm_routes.py
+          test_materials_delete.py
