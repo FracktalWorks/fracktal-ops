@@ -7,6 +7,14 @@ from main import app
 from app.api.core.db import db
 from app.api.routes.auth import create_access_token
 
+from local_db_guard import require_local_database
+
+
+def setUpModule():
+    # Writes real rows: refuse anything but a local database (see local_db_guard).
+    require_local_database()
+
+
 class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         if not db.is_connected():
@@ -19,11 +27,18 @@ class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
         })
         self.staff_token = create_access_token(data={"sub": self.staff_user.id, "role": "internal"})
         self.headers = {"Authorization": f"Bearer {self.staff_token}"}
-        
-        # Clear audit log
-        await db.engineconfigaudit.delete_many()
+        # No global audit wipe here: get_latest_audit() already filters by
+        # this test's own freshly created staff user, so other rows can't
+        # interfere. The unscoped delete_many() that used to sit here would
+        # erase the whole real audit trail on any database it ran against.
 
     async def asyncTearDown(self):
+        # Remove only what this test created: its user's audit rows first
+        # (they reference the user), then the user itself.
+        try:
+            await db.engineconfigaudit.delete_many(where={"userId": self.staff_user.id})
+        except Exception:
+            pass
         try:
             await db.user.delete(where={"id": self.staff_user.id})
         except Exception:
