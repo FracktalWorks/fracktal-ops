@@ -577,7 +577,8 @@ something else — full context for each is in the matching dated entry in
   - **Pre-deployment Requirement**: Final production rates must be reviewed and confirmed
     with shop/finance owners before deploying to live production.
   - **Remaining note (sub-item b/c)**: Geometry used during machine selection remains the
-    upload-time bounding box per current architecture; post-rotation recalculation is tracked separately.
+    upload-time bounding box per current architecture; post-rotation recalculation is tracked in #267
+    (as is the still-unrun live check that CF-Nylon/PC or oversized parts resolve to Volterra/Twin Dragon).
 
 ---
 
