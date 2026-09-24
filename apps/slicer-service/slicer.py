@@ -264,7 +264,16 @@ def _ground_stl(stl_path: str, mesh: Optional[Any] = None) -> Optional[str]:
 
     fd, grounded_path = tempfile.mkstemp(suffix='.stl', prefix='slicer_grounded_')
     os.close(fd)
-    working_mesh.export(grounded_path)
+    try:
+        working_mesh.export(grounded_path)
+    except BaseException:
+        # Don't leak a half-written temp STL (e.g. disk full) into a
+        # long-lived container; the caller never learns this path.
+        try:
+            os.remove(grounded_path)
+        except OSError:
+            pass
+        raise
     return grounded_path
 
 

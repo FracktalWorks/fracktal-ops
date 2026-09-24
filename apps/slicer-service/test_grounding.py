@@ -100,6 +100,14 @@ class TestGroundStl(unittest.TestCase):
         self._paths.append(out)
         self.assertGroundedCopy(out, centred)
 
+    def test_a_failed_export_leaves_no_temp_file_behind(self):
+        before = {f for f in os.listdir(tempfile.gettempdir()) if f.startswith("slicer_grounded_")}
+        with patch.object(trimesh.Trimesh, "export", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                _ground_stl("unused.stl", mesh=_box((-10, -10, -10)))
+        after = {f for f in os.listdir(tempfile.gettempdir()) if f.startswith("slicer_grounded_")}
+        self.assertEqual(after, before, "a failed export must not leak slicer_grounded_* files")
+
     def test_unreadable_path_does_not_fail_the_request(self):
         # CuraEngine will report its own error for a file it can't read;
         # grounding must not be what turns a request into a failure.

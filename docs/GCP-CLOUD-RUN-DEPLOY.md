@@ -200,6 +200,37 @@ whatever `backend`'s current value already is — pull it from `backend`'s
 own live Cloud Run environment variables, don't regenerate a new one
 (that would require updating `backend` too, and both must match exactly).
 
+`slicer-service` optionally reads `REQUEST_DEADLINE_S` (default `240`): set it
+only if the service is ever deployed with a `--timeout` other than the one
+above, so its CuraEngine budget (`SLICE_TIMEOUT_S` / `SLICE_TIMEOUT_SUPPORT_S`,
+defaults 60 s / 180 s) keeps a 30 s margin under the real deadline. Any budget
+above `deadline - 30 s` is capped, with a warning in the log.
+
+### Redeploying `slicer-service` after a behaviour change
+
+`release.yml` ships only the backend and the frontend — the slicer, `dfm` and
+the estimator are deployed by hand, so **nothing enforces the order below;
+follow it**. The backend caches previews per (slicer version, file, config)
+(`SLICER_CACHE_VERSION` in `apps/backend/app/api/routes/slicer.py`), and that
+version is only useful if the slicer is already the new one when the backend
+starts writing under the new key.
+
+1. **Slicer first.** `gcloud run deploy slicer-service --source apps/slicer-service …`
+   as a no-traffic revision (`--no-traffic --tag rc`), probe it, then shift
+   traffic. Cloud Run's `--timeout` is part of the service config, so apply
+   the value from the block above at the same time.
+2. **Then the backend** carrying the new `SLICER_CACHE_VERSION` (the normal
+   `Release (manual)` workflow). From that moment every row written under the
+   old key format is unreachable.
+3. **If the backend went out first** (or the version was not bumped for a
+   slicer change): the cache now holds the *old* slicer's output under the
+   *current* key. Fix it with a fresh key — set the backend env
+   `SLICER_CACHE_VERSION=<new value>` (`gcloud run services update backend
+   --update-env-vars=SLICER_CACHE_VERSION=<new>`), or bump the code default.
+4. *Optional cleanup.* Orphaned `slice_cache` rows are never read again but
+   nothing deletes them, and the admin cache metrics count them. It is a
+   pure cache, so `DELETE FROM slice_cache;` is safe once step 2 is live.
+
 ## 5. Wire `backend` → the new URLs
 
 Each `gcloud run deploy` above prints a `*.run.app` URL on success.
