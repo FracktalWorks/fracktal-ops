@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from pydantic import BaseModel
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
+from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
 
 router = APIRouter()
@@ -75,8 +76,8 @@ async def get_precision_levels():
 # POST  /  — Create a new precision level
 # ──────────────────────────────────────────────
 
-@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def create_precision_level(body: PrecisionCreate):
+@router.post("/", status_code=status.HTTP_201_CREATED)
+async def create_precision_level(body: PrecisionCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """
     Create a new precision level.
 
@@ -98,6 +99,9 @@ async def create_precision_level(body: PrecisionCreate):
             }
         )
         reference_cache.invalidate("precision_options")
+        await write_audit(current_user.get("id"), "create", [
+            {"scope": "Precision", "key": precision_level.label, "oldValue": None, "newValue": body.model_dump()}
+        ])
         return {
             "message": "Precision level created successfully",
             "precisionLevel": precision_level,
@@ -118,8 +122,8 @@ async def create_precision_level(body: PrecisionCreate):
 # PATCH  /{precision_id}  — Partially update a precision level
 # ──────────────────────────────────────────────
 
-@router.patch("/{precision_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
-async def update_precision_level(precision_id: str, body: PrecisionUpdate):
+@router.patch("/{precision_id}")
+async def update_precision_level(precision_id: str, body: PrecisionUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """
     Partially update an existing precision level.
     Only the fields you include in the request body will be changed —
@@ -166,6 +170,10 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate):
             data=typing.cast(typing.Any, update_data),
         )
         reference_cache.invalidate("precision_options")
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "Precision", "key": f"{existing.label}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+            for field, new_value in update_data.items()
+        ])
         return {
             "message": "Precision level updated successfully",
             "precisionLevel": precision_level,
@@ -188,8 +196,8 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate):
 # DELETE  /{precision_id}  — Delete a precision level
 # ──────────────────────────────────────────────
 
-@router.delete("/{precision_id}", status_code=status.HTTP_200_OK, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def delete_precision_level(precision_id: str):
+@router.delete("/{precision_id}", status_code=status.HTTP_200_OK)
+async def delete_precision_level(precision_id: str, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Delete a precision level by its UUID."""
     try:
         existing = await db.precisionoption.find_unique(where={"id": precision_id})
@@ -201,6 +209,9 @@ async def delete_precision_level(precision_id: str):
 
         await db.precisionoption.delete(where={"id": precision_id})
         reference_cache.invalidate("precision_options")
+        await write_audit(current_user.get("id"), "delete", [
+            {"scope": "Precision", "key": existing.label, "oldValue": {"multiplier": existing.multiplier, "layerHeightMm": existing.layerHeightMm}, "newValue": None}
+        ])
         return {"message": f"Precision level '{existing.label}' deleted successfully."}
     except HTTPException:
         raise
