@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { loadStlSafely } from '@/lib/safeStlLoad';
+import { frameThumbnail } from './thumbnailFraming';
 
 interface ModelThumbnailProps {
   modelUrl?: string;
@@ -129,16 +130,13 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             geometry.computeVertexNormals();
             geometry.computeBoundingBox();
 
-            const bbox = geometry.boundingBox;
-            if (bbox) {
-              const size = new THREE.Vector3();
-              bbox.getSize(size);
-              const maxDim = Math.max(size.x, size.y, size.z);
-              if (maxDim > 0) {
-                const scale = 1.85 / maxDim; // Scaled up from 1.5 to fill the preview square beautifully
-                geometry.scale(scale, scale, scale);
-              }
-            }
+            // Frame by bounding sphere so chunky parts (cubes, blocks) fit the
+            // frame too -- see thumbnailFraming.ts for why the old
+            // longest-side scaling cropped them.
+            const size = new THREE.Vector3();
+            geometry.boundingBox?.getSize(size);
+            const framing = frameThumbnail([size.x, size.y, size.z], camera.fov, camera.aspect);
+            geometry.scale(framing.scale, framing.scale, framing.scale);
 
             // Create mesh with high-tech cyan material to match the theme
             const material = new THREE.MeshStandardMaterial({
@@ -181,8 +179,8 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             fillLight.position.set(-5, 3, -5);
             scene.add(fillLight);
 
-            // Camera position
-            camera.position.set(1.8, 1.2, 1.8);
+            // Camera position (same 3/4 view direction, distance from framing)
+            camera.position.set(...framing.cameraPosition);
             camera.lookAt(0, 0, 0);
 
             // Render using shared renderer
