@@ -135,6 +135,7 @@ async def create_order_from_quote_lines(
         if already_consumed:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{quote_id}' has already been consumed.")
 
+        quote_notes = quote.internalNotes or ""
         if quote.dfmScore is not None:
             config = await get_config()
             dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
@@ -146,11 +147,44 @@ async def create_order_from_quote_lines(
                     current_notes = quote.internalNotes or ""
                     new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
                     await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
+                    quote_notes = new_notes
                 else:
                     raise HTTPException(
                         status.HTTP_400_BAD_REQUEST,
                         f"Quote '{quote_id}' failed DFM (score {quote.dfmScore} < {dfm_threshold}).",
                     )
+
+        # Contract §4 item 3 (docs/contracts/estimate.md): a provisional
+        # quote — priced from a Tier 1 fallback because the slicer was
+        # unavailable — is shown to the customer, but converting it to an
+        # order is routed to a human when its value exceeds the
+        # fallback_manual_review_threshold EngineSetting, when it can never
+        # be re-sliced automatically (a non-retryable fallback), or when the
+        # reconcile job found the real slice outside the estimate's band.
+        # Same gate shape as the DFM check above: a 400 unless staff supply
+        # an explicit override reason (customer.py/quotes.py already 403 a
+        # non-staff override attempt), recorded in internalNotes.
+        from app.services.estimator_client import provisional_review_reason, review_threshold
+
+        review_reason = provisional_review_reason(
+            quote.engineSnapshotJson, review_threshold(await get_config())
+        )
+        if review_reason:
+            if allow_dfm_override:
+                if not dfm_override_reason:
+                    raise HTTPException(
+                        status.HTTP_400_BAD_REQUEST,
+                        "An override reason is required to confirm a provisional estimate.",
+                    )
+                note = f"Provisional estimate confirmed by staff: {dfm_override_reason}"
+                quote_notes = f"{quote_notes}\n{note}" if quote_notes else note
+                await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": quote_notes})
+            else:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"Quote '{quote_id}' needs manual review before it can be ordered: {review_reason}. "
+                    "Our team will confirm the price.",
+                )
 
         quantity = quote.quantity or 1
         # Derive the exact value from the pricing-engine output that produced the quote,

@@ -420,9 +420,20 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 spans["slicer"] = (started, time.monotonic())
                 resp = MagicMock()
                 resp.status_code = 200
+                # FC-5/E11: /calculate now calls apps/estimator's
+                # POST /estimate, whose §3 response is mapped back onto the
+                # old geometry/slicer dicts by estimator_client.
                 resp.json.return_value = {
-                    "geometry": {"volumeMm3": 1000.0},
-                    "slicer": {"printTimeSeconds": 600, "filamentGrams": 10.0},
+                    "geometry": {"volumeMm3": 1000.0, "surfaceAreaMm2": 600.0,
+                                 "boundingBoxMm": [10.0, 10.0, 10.0], "triangleCount": 12,
+                                 "isWatertight": True, "geometryHash": "sha256:x"},
+                    "estimate": {"printTimeSeconds": 600.0, "layers": 50,
+                                 "partVolumeMm3": 8000.0, "supportVolumeMm3": 0.0,
+                                 "massGrams": 10.0, "supportMassGrams": 0.0},
+                    "source": "slicer", "fallback": None,
+                    "confidence": {"level": "measured", "expectedErrorPercent": 5.0,
+                                   "calibrationSamples": 0, "warnings": []},
+                    "engineVersion": "estimator-1.1.1", "computeMs": 1.0,
                 }
                 return resp
 
@@ -476,7 +487,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.pricing.db") as mock_db, \
              patch("app.services.reference_cache.db") as mock_ref_db, \
              patch("app.api.routes.pricing.storage_service") as mock_storage, \
-             patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
+             patch("app.services.estimator_client.httpx.AsyncClient") as mock_client_cls, \
              patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):

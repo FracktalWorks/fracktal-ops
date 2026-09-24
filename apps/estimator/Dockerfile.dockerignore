@@ -1,0 +1,8 @@
+# Repo-root build context: send only what apps/estimator/Dockerfile COPYs.
+*
+!apps/estimator/pyproject.toml
+!apps/estimator/uv.lock
+!apps/estimator/*.py
+!apps/slicer-service/resources
+apps/estimator/test_*.py
+**/__pycache__

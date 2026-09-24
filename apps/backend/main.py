@@ -66,6 +66,7 @@ from app.api.routes import machine_materials
 from app.api.routes import app_settings
 from app.api.routes import dfm
 from app.api.routes import slicer
+from app.api.routes import estimates
 from app.api.routes import payments
 from app.api.routes import rotate
 
@@ -136,6 +137,9 @@ app.include_router(machine_materials.router,     prefix="/api/internal/machine-m
 app.include_router(app_settings.router,     prefix="/api/internal/app-settings", tags=["app-settings"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
 app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
+# Contract §4 item 4 retry-and-reconcile for provisional (fallback) quotes;
+# staff-gated, meant for a scheduled caller — see estimates.py's docstring.
+app.include_router(estimates.router,      prefix="/api/internal/estimates", tags=["estimates"])
 app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])
 app.include_router(payments.webhook_router, prefix="/api/webhooks",       tags=["payments"])
 
