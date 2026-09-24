@@ -327,6 +327,9 @@ class FakeProvider(PaymentProvider):
     async def create_intent(self, *, order_id: str, amount_paise: int, receipt: str) -> PaymentIntent:
         return self._intent or PaymentIntent(intent_id="fake_intent_1", amount_paise=amount_paise, currency="INR")
 
+    async def reuse_intent(self, intent_id: str, *, order_id: str, amount_paise: int, receipt: str) -> PaymentIntent:
+        return PaymentIntent(intent_id=intent_id, amount_paise=amount_paise, currency="INR", client_config=self._intent.client_config if self._intent else {})
+
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         return self._outcome or WebhookOutcome(intent_id="fake_intent_1", event_id="evt_1", result="captured")
 
@@ -339,6 +342,8 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.payment.find_first = AsyncMock(return_value=None)
+            mock_db.payment.find_many = AsyncMock(return_value=[])
             mock_db.payment.create = AsyncMock()
 
             result = await create_payment_intent("order-1")
@@ -355,6 +360,48 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as ctx:
                 await create_payment_intent("does-not-exist")
             self.assertEqual(ctx.exception.status_code, 404)
+
+    async def test_reuses_existing_pending_payment_without_creating_new_intent(self):
+        order = make_mock_order()
+        existing_payment = MagicMock(id="pay-existing", intentId="fake_existing_intent")
+        fake = FakeProvider(intent=PaymentIntent(intent_id="new_fake", amount_paise=150000, currency="INR"))
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.payment.find_first = AsyncMock(return_value=existing_payment)
+            mock_db.payment.update = AsyncMock()
+            mock_db.payment.create = AsyncMock()
+            
+            # Using reuse_intent will return the existing intent_id for FakeProvider
+            result = await create_payment_intent("order-1")
+
+            self.assertEqual(result["intentId"], "fake_existing_intent")
+            mock_db.payment.create.assert_not_called()
+            mock_db.payment.update.assert_not_called()
+
+    async def test_handles_concurrent_duplicate_pending_payments(self):
+        order = make_mock_order()
+        fake = FakeProvider(intent=PaymentIntent(intent_id="fake_2", amount_paise=150000, currency="INR"))
+        
+        # Simulate finding multiple pending payments during the race check
+        winner = MagicMock(id="pay-1", intentId="fake_winner")
+        loser = MagicMock(id="pay-2", intentId="fake_2")
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.payment.find_first = AsyncMock(return_value=None) # Misses the pre-check
+            mock_db.payment.create = AsyncMock()
+            mock_db.payment.find_many = AsyncMock(return_value=[winner, loser])
+            mock_db.payment.delete_many = AsyncMock()
+
+            result = await create_payment_intent("order-1")
+
+            # Returns the winner's intent instead of the newly created one
+            self.assertEqual(result["intentId"], "fake_winner")
+            mock_db.payment.create.assert_called_once()
+            mock_db.payment.delete_many.assert_called_once_with(where={"intentId": "fake_2"})
 
 
 class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):

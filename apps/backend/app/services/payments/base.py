@@ -66,6 +66,14 @@ class PaymentProvider(ABC):
         ...
 
     @abstractmethod
+    async def reuse_intent(self, intent_id: str, *, order_id: str, amount_paise: int, receipt: str) -> PaymentIntent:
+        """Re-construct or refresh a PaymentIntent for an existing pending payment.
+        For gateways with static client configs (like Razorpay), this simply returns
+        the existing intent_id. For redirect-based gateways (like Pine Labs), this
+        may generate a new gateway link and return a NEW intent_id to replace it."""
+        ...
+
+    @abstractmethod
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         """Verify the request is genuinely from this gateway (raise
         HTTPException(400) on a bad/missing signature -- never return an

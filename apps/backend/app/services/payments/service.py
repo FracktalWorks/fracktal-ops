@@ -70,20 +70,62 @@ async def create_payment_intent(order_id: str) -> dict:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
     provider = get_provider()
-    intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
 
-    await db.payment.create(
-        data=typing.cast(
-            typing.Any,
-            {
-                "orderId": order.id,
-                "gateway": provider.name,
-                "intentId": intent.intent_id,
-                "amount": intent.amount_paise,
-                "status": "pending",
-            },
-        )
+    existing_payment = await db.payment.find_first(
+        where={
+            "orderId": order.id,
+            "status": "pending",
+        }
     )
+
+    if existing_payment:
+        intent = await provider.reuse_intent(
+            intent_id=existing_payment.intentId,
+            order_id=order.id,
+            amount_paise=amount_paise,
+            receipt=order.orderNumber,
+        )
+
+        # If provider generated a new gateway intent (e.g. PineLabs missing redirect URL),
+        # update the existing row to track the new intent instead of creating a duplicate.
+        if intent.intent_id != existing_payment.intentId:
+            await db.payment.update(
+                where={"id": existing_payment.id},
+                data={"intentId": intent.intent_id, "gateway": provider.name}
+            )
+    else:
+        intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+
+        await db.payment.create(
+            data=typing.cast(
+                typing.Any,
+                {
+                    "orderId": order.id,
+                    "gateway": provider.name,
+                    "intentId": intent.intent_id,
+                    "amount": intent.amount_paise,
+                    "status": "pending",
+                },
+            )
+        )
+
+        # Race-safety guard: handle concurrent requests creating duplicate pending rows
+        pending_payments = await db.payment.find_many(
+            where={"orderId": order.id, "status": "pending"},
+            order={"createdAt": "asc"}
+        )
+        if len(pending_payments) > 1:
+            winner = pending_payments[0]
+            if winner.intentId != intent.intent_id:
+                # We lost the race. Clean up the duplicate intent we just created in the DB
+                # and return the winner instead.
+                await db.payment.delete_many(where={"intentId": intent.intent_id})
+                intent = await provider.reuse_intent(
+                    intent_id=winner.intentId,
+                    order_id=order.id,
+                    amount_paise=amount_paise,
+                    receipt=order.orderNumber,
+                )
 
     return {
         "intentId": intent.intent_id,

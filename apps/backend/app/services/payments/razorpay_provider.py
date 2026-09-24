@@ -57,6 +57,15 @@ class RazorpayProvider(PaymentProvider):
             client_config={"keyId": self._key_id},
         )
 
+    async def reuse_intent(self, intent_id: str, *, order_id: str, amount_paise: int, receipt: str) -> PaymentIntent:
+        # Client config for Razorpay is static (keyId), so we can just reuse the existing intent.
+        return PaymentIntent(
+            intent_id=intent_id,
+            amount_paise=amount_paise,
+            currency="INR",
+            client_config={"keyId": self._key_id},
+        )
+
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         webhook_secret = os.environ.get("RAZORPAY_WEBHOOK_SECRET")
         if not webhook_secret:
