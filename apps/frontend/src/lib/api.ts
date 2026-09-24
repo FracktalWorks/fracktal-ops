@@ -521,6 +521,8 @@ export interface DFMAnalysisResult {
   manifold: DFMManifoldResult;
   printability_score: number;
   recommendations: string[];
+  fdm_approximation_note?: string | null;
+  process_family?: string | null;
 }
 
 /**
