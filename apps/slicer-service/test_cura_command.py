@@ -557,9 +557,9 @@ class TestCuraCommandGeneration(unittest.TestCase):
             "support_angle": "50.0",
             "support_interface_enable": "true",
             "support_roof_enable": "true", "support_bottom_enable": "true",
-            "speed_support": "48.0", "speed_support_interface": "33.6",
-            "speed_support_infill": "48.0", "speed_support_roof": "33.6",
-            "speed_support_bottom": "43.2",
+            "speed_support": "42.0", "speed_support_interface": "29.4",
+            "speed_support_infill": "42.0", "speed_support_roof": "29.4",
+            "speed_support_bottom": "37.8",
             "support_line_width": "0.42",
             "min_wall_line_width": "0.32",
         }
