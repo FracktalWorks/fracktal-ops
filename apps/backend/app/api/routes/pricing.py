@@ -687,13 +687,17 @@ async def calculate_price_endpoint(
         _run_slicer(), _run_dfm(), _refresh_retention()
     )
 
-    server_dfm_has_data = bool(dfm_result and "printability_score" in dfm_result)
-
-    if server_dfm_has_data:
-        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0)
-    elif dfm_error:
-        # Server DFM attempted and failed or timed out: do NOT allow client-supplied
-        # measurements to bypass the failure (fail-open security protection).
+    # #188: when the server's own DFM call failed or timed out, a
+    # client-supplied score must not stand in for it -- dfm_score stays None
+    # and the verdict is forced to "consult" below, so the order goes to
+    # manual review instead of passing unscreened.
+    #
+    # When the server call SUCCEEDED, the existing precedence is unchanged
+    # (client score first, as documented at the has_measurements block below).
+    # Whether the server's result should win instead is a separate, open
+    # decision: _run_dfm() analyses the file with auto_orient=False, i.e. in
+    # its uploaded orientation, not the customer's chosen rotation.
+    if dfm_error:
         dfm_score = None
     elif request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
         dfm_score = request.dfmMeasurements.score
