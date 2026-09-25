@@ -187,12 +187,6 @@ class PineLabsProvider(PaymentProvider):
             client_config={"redirectUrl": link.redirect_url},
         )
 
-    async def reuse_intent(self, intent_id: str, *, order_id: str, amount_paise: int, receipt: str) -> PaymentIntent:
-        # Pine Labs checkout requires the dynamic redirect URL, which we don't store.
-        # Since this is a test-only gateway, we just recreate the checkout link
-        # to ensure the frontend can proceed. The caller handles updating the intentId.
-        return await self.create_intent(order_id=order_id, amount_paise=amount_paise, receipt=receipt)
-
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         if not self._webhook_secret:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Pine Labs webhook secret not configured.")

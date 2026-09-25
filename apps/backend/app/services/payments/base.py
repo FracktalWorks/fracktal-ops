@@ -11,7 +11,7 @@ later means one new class here, zero changes to service.py or the routes.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Literal, Mapping
+from typing import Any, Literal, Mapping, Optional
 
 
 @dataclass(frozen=True)
@@ -65,13 +65,15 @@ class PaymentProvider(ABC):
         exceptions from this method, it lets them propagate as-is."""
         ...
 
-    @abstractmethod
-    async def reuse_intent(self, intent_id: str, *, order_id: str, amount_paise: int, receipt: str) -> PaymentIntent:
-        """Re-construct or refresh a PaymentIntent for an existing pending payment.
-        For gateways with static client configs (like Razorpay), this simply returns
-        the existing intent_id. For redirect-based gateways (like Pine Labs), this
-        may generate a new gateway link and return a NEW intent_id to replace it."""
-        ...
+    async def reuse_intent(self, intent_id: str, *, amount_paise: int) -> Optional[PaymentIntent]:
+        """Rebuild the client-facing PaymentIntent for an intent this
+        provider already created, so a retried checkout reuses it instead
+        of opening a duplicate (#208). Return None when the gateway can't
+        re-open an existing intent (e.g. a redirect link whose URL we don't
+        store) -- the caller then creates a fresh intent and a new Payment
+        row, leaving the old row in place so a late webhook for the old
+        intent still matches."""
+        return None
 
     @abstractmethod
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:

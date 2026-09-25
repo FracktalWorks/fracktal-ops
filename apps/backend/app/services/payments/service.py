@@ -71,62 +71,47 @@ async def create_payment_intent(order_id: str) -> dict:
 
     provider = get_provider()
 
-    existing_payment = await db.payment.find_first(
-        where={
-            "orderId": order.id,
-            "status": "pending",
-        }
+    # #208: a retried checkout (double click, back button, page reload)
+    # reuses the order's open intent instead of piling up pending rows.
+    # Only an intent from the same gateway for the same amount qualifies:
+    # a Razorpay order is locked to the amount it was created with, and a
+    # PAYMENT_PROVIDER switch must not hand one gateway's id to another.
+    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
+    existing = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
+    if existing:
+        intent = await provider.reuse_intent(existing.intentId, amount_paise=amount_paise)
+        if intent:
+            return _intent_response(order, intent)
+
+    intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    created = await db.payment.create(
+        data=typing.cast(
+            typing.Any,
+            {
+                "orderId": order.id,
+                "gateway": provider.name,
+                "intentId": intent.intent_id,
+                "amount": intent.amount_paise,
+                "status": "pending",
+            },
+        )
     )
 
-    if existing_payment:
-        intent = await provider.reuse_intent(
-            intent_id=existing_payment.intentId,
-            order_id=order.id,
-            amount_paise=amount_paise,
-            receipt=order.orderNumber,
-        )
+    # Two concurrent requests can both miss the lookup above and each
+    # create a row. Both then see the same oldest row here; the later one
+    # drops its own row and returns the oldest, so the customer only ever
+    # holds one open intent. (Its unused gateway order simply expires.)
+    oldest = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
+    if oldest and oldest.id != created.id:
+        reused = await provider.reuse_intent(oldest.intentId, amount_paise=amount_paise)
+        if reused:
+            await db.payment.delete(where={"id": created.id})
+            intent = reused
 
-        # If provider generated a new gateway intent (e.g. PineLabs missing redirect URL),
-        # update the existing row to track the new intent instead of creating a duplicate.
-        if intent.intent_id != existing_payment.intentId:
-            await db.payment.update(
-                where={"id": existing_payment.id},
-                data={"intentId": intent.intent_id, "gateway": provider.name}
-            )
-    else:
-        intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    return _intent_response(order, intent)
 
-        await db.payment.create(
-            data=typing.cast(
-                typing.Any,
-                {
-                    "orderId": order.id,
-                    "gateway": provider.name,
-                    "intentId": intent.intent_id,
-                    "amount": intent.amount_paise,
-                    "status": "pending",
-                },
-            )
-        )
 
-        # Race-safety guard: handle concurrent requests creating duplicate pending rows
-        pending_payments = await db.payment.find_many(
-            where={"orderId": order.id, "status": "pending"},
-            order={"createdAt": "asc"}
-        )
-        if len(pending_payments) > 1:
-            winner = pending_payments[0]
-            if winner.intentId != intent.intent_id:
-                # We lost the race. Clean up the duplicate intent we just created in the DB
-                # and return the winner instead.
-                await db.payment.delete_many(where={"intentId": intent.intent_id})
-                intent = await provider.reuse_intent(
-                    intent_id=winner.intentId,
-                    order_id=order.id,
-                    amount_paise=amount_paise,
-                    receipt=order.orderNumber,
-                )
-
+def _intent_response(order, intent) -> dict:
     return {
         "intentId": intent.intent_id,
         "amount": intent.amount_paise,
