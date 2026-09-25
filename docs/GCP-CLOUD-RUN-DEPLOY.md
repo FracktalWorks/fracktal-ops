@@ -158,10 +158,15 @@ gcloud run deploy slicer-service \
   --timeout=240s \
   --max-instances=4 \
   --concurrency=2 \
-  --allow-unauthenticated \
+  --no-allow-unauthenticated \
   --port=8002 \
   --startup-probe-type=http1 \
   --startup-probe-path=/health
+
+gcloud run services add-iam-policy-binding slicer-service \
+  --region=asia-south1 \
+  --member="serviceAccount:$(gcloud run services describe backend --region=asia-south1 --format='value(spec.template.spec.serviceAccountName)')" \
+  --role="roles/run.invoker"
 
 gcloud scheduler jobs create http slicer-service-warmup \
   --location=asia-south1 \
@@ -193,10 +198,10 @@ became a real measured pain point, then dropped 2026-09-23 (FC-3, see
 above) once the numbers showed the always-on cost exceeded the traffic
 it was serving.
 
-`--allow-unauthenticated` — no private networking configured between
-these services and `backend`, which calls both over the public internet.
-Revisit before any real customer traffic, not blocking for this
-migration.
+`--no-allow-unauthenticated` — slicer-service is now strictly restricted
+to the backend's service account via IAM to prevent public compute exhaustion (Issue #199).
+`dfm` currently remains `--allow-unauthenticated` but relies on its own
+internal token/rate limiting.
 
 `slicer-service` needs no env vars beyond what Cloud Run injects
 (`$PORT`, handled automatically). `dfm` needs `DFM_INTERNAL_KEY` to match

@@ -4,12 +4,14 @@ import json
 import logging
 from typing import Any, Optional, Tuple
 import httpx
-from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File
+from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File, Depends
+from app.api.core.rate_limit import check_compute_rate_limit
 from app.api.core.db import db
 from prisma.models import SliceCache
 from prisma import Json, types
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
+from app.api.core.gcp_auth import get_cloud_run_identity_token
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -41,7 +43,9 @@ def build_slice_cache_key(file_hash: str, config_json_str: str) -> str:
     raw = f"{SLICER_CACHE_VERSION}|{file_hash}|{config_json_str}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-@router.post("/analyze")
+MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB
+
+@router.post("/analyze", dependencies=[Depends(check_compute_rate_limit)])
 async def analyze_slicer(
     request: Request,
     file: UploadFile = File(...)
@@ -51,7 +55,21 @@ async def analyze_slicer(
     """
     form_data = await request.form()
     
-    file_bytes = await file.read()
+    content_length = request.headers.get("content-length")
+    if content_length and int(content_length) > MAX_FILE_SIZE:
+        raise HTTPException(
+            status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
+            detail=f"Content-Length exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
+        )
+
+    file_bytes = b""
+    while chunk := await file.read(1024 * 1024):
+        file_bytes += chunk
+        if len(file_bytes) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
+                detail=f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
+            )
     file_hash = hashlib.sha256(file_bytes).hexdigest()
     
     # Extract config params, ignoring the file itself
@@ -125,9 +143,14 @@ async def analyze_slicer(
             files_data = {"file": (file.filename, file_bytes, file.content_type)}
             data = config_params
 
+            headers = outbound_request_id_header()
+            token = get_cloud_run_identity_token(slicer_url)
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+
             resp = await client.post(
                 analyze_url, files=files_data, data=data,
-                headers=outbound_request_id_header(),
+                headers=headers,
             )
             if resp.status_code != 200:
                 if resp.status_code >= 500:
