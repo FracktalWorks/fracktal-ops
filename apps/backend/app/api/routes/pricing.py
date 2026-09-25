@@ -425,6 +425,9 @@ async def calculate_price_endpoint(
                 process_family=effective_family,
                 material_print_temp_c=match.printTemperatureC if match else None,
                 material_id=match.id if match else None,
+                rotation_x_deg=request.config.rotationXDeg,
+                rotation_y_deg=request.config.rotationYDeg,
+                rotation_z_deg=request.config.rotationZDeg,
             )
             if auto_selected:
                 resolved_machine = auto_selected
@@ -442,6 +445,9 @@ async def calculate_price_endpoint(
                     bounding_box=upload_bbox,
                     process_family=effective_family,
                     material_print_temp_c=match.printTemperatureC if match else None,
+                    rotation_x_deg=request.config.rotationXDeg,
+                    rotation_y_deg=request.config.rotationYDeg,
+                    rotation_z_deg=request.config.rotationZDeg,
                 )
                 # A "nothing fits" 400 is customer-facing, but production
                 # (whoever's on call) needs a traceable log line too --

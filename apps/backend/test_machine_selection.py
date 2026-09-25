@@ -223,6 +223,29 @@ class TestSelectMachine(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["name"], "Machine Beta")
         self.assertEqual(result["costPerHour"], 90.0)
 
+    async def test_rotation_changes_machine_selection(self):
+        # A 50x50x500 rod fits both machines, but A is cheaper.
+        # If rotated 45 degrees, the conservative AABB becomes ~50 x 389 x 389.
+        # This rotated AABB no longer fits Machine A (250x250 footprint means at most one dimension can be > 250),
+        # forcing selection of the wider, more expensive Machine B.
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Machine A", 250, 250, 600, cost=100.0),
+            make_machine("Machine B", 400, 400, 400, cost=150.0),
+        ])
+        
+        part = [50, 50, 500]
+        
+        # Unrotated: Machine A wins on cost
+        res1 = await select_machine(db, part, "fdm")
+        self.assertIsNotNone(res1)
+        self.assertEqual(res1["name"], "Machine A")
+        
+        # Rotated 45 degrees around X:
+        res2 = await select_machine(db, part, "fdm", rotation_x_deg=45.0)
+        self.assertIsNotNone(res2)
+        self.assertEqual(res2["name"], "Machine B")
+
 
 
 class TestExplainNoFit(unittest.IsolatedAsyncioTestCase):
