@@ -315,15 +315,21 @@ model User {
 // path -- removed 2026-08-18 rather than fixed, since nothing legitimate
 // depended on the relation once the two real readers were reworked to
 // use email matching.
+// [DATA GOVERNANCE RISK]: Because ownership relies entirely on string-
+// matching the email address, if this system ever adds support for a User
+// to change their email address, they will instantly lose access to all
+// their past orders (which are permanently stamped with their old email).
+// Furthermore, if another user subsequently registers with the old email,
+// they would inherit access to those historical orders. This decoupling
+// is intentional to support guest-checkout/walk-in workflows, but it
+// strictly requires email addresses to be immutable identities.
 //
-// [DATA GOVERNANCE RISK]: Because the User <-> Customer relationship relies
-// solely on email matching, changing a User's email address will immediately
-// sever their access to all historical quotes and orders (which remain
-// attached to the old email). Furthermore, if an email address is recycled
-// or transferred between two different real people, their histories will
-// cross-link. This is not a currently exploited gap, but we are flagging it
-// so the tradeoff is a documented decision rather than a silent assumption.
-// If email-change support is ever added, this edge case MUST be explicitly handled.
+// REQUIRED POLICY: If email-change is ever built, it MUST NOT simply
+// update the email in place; it must either (a) block the change if the
+// user has Customer-linked history, or (b) explicitly migrate/re-stamp
+// historical Customer records to the new email as part of the same
+// transaction. A guardrail endpoint (PATCH /me/email in auth.py) exists
+// to enforce this.
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
   name           String
