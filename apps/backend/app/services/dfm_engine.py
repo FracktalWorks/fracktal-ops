@@ -102,6 +102,13 @@ async def analyze_with_dfm_engine(
         **outbound_request_id_header(),
     }
 
+    from app.core.mesh_limits import check_mesh_complexity_preload, MeshTooComplexError
+    try:
+        check_mesh_complexity_preload(content)
+    except MeshTooComplexError as e:
+        logger.warning(f"DFM pre-check rejected mesh {filename}: {e}")
+        raise RuntimeError(str(e))
+
     # Circuit breaker: after repeated consecutive failures, fail fast
     # instead of waiting out the full `timeout` on a service that's
     # already known to be down — this already turned one real DFM-service

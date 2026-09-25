@@ -274,6 +274,8 @@ async def analyze_file(
         )
     except HTTPException:
         raise
+    except MeshTooComplexError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except ValueError as e:
         # Bad input geometry (e.g. empty/corrupted mesh) — not a service bug.
         raise HTTPException(status_code=400, detail=str(e))

@@ -41,6 +41,17 @@ async def analyze_dfm(
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(status_code=400, detail=f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
 
+    # analyze_with_dfm_engine() runs the same pre-load check, but checking
+    # here too maps a too-complex or malformed file to a clear 422/400 for
+    # this route instead of whatever error the engine path surfaces.
+    from app.core.mesh_limits import check_mesh_complexity_preload, MeshTooComplexError
+    try:
+        check_mesh_complexity_preload(content)
+    except MeshTooComplexError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     try:
         return await analyze_with_dfm_engine(
             content,

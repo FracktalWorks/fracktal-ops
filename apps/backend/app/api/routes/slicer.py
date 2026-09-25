@@ -145,6 +145,10 @@ async def analyze_slicer(
                     detail = resp.json().get("detail") or resp.text
                 except ValueError:
                     detail = f"Slicer service is temporarily unavailable (HTTP {resp.status_code}). Please try again in a moment."
+                if resp.status_code == 422:
+                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
+                if resp.status_code == 400:
+                    raise HTTPException(status.HTTP_400_BAD_REQUEST, detail)
                 raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service failed: {detail}")
                 
             slicer_result = resp.json()

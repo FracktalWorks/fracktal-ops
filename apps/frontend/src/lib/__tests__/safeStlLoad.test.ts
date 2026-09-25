@@ -95,4 +95,53 @@ describe('loadStlSafely', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect((onError.mock.calls[0][0] as Error).message).toMatch(/404/);
   });
+
+  it('rejects a binary STL exceeding MAX_MODEL_TRIANGLES before invoking loader', async () => {
+    const hugeCount = 3_500_000;
+    const byteLength = 84 + hugeCount * 50;
+    const buffer = makeCorruptedBinaryStl(hugeCount, byteLength);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: () => Promise.resolve(buffer),
+    }));
+
+    const onLoad = vi.fn();
+    const onError = vi.fn();
+
+    await loadStlSafely('https://example.com/oversized.stl', onLoad, onError);
+
+    expect(onLoad).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    const err = onError.mock.calls[0][0] as Error;
+    expect(err.message).toMatch(/3,500,000/);
+    expect(err.message).toMatch(/limit/i);
+  });
+
+  it('detects binary STL starting with "solid" and rejects if exceeding triangle limit', async () => {
+    const hugeCount = 3_500_000;
+    const byteLength = 84 + hugeCount * 50;
+    const buf = new ArrayBuffer(byteLength);
+    const u8 = new Uint8Array(buf);
+    const encoder = new TextEncoder();
+    u8.set(encoder.encode('solid Blender CAD'));
+    u8[20] = 0; // null byte marks it as binary
+    const view = new DataView(buf);
+    view.setUint32(80, hugeCount, true);
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      arrayBuffer: () => Promise.resolve(buf),
+    }));
+
+    const onLoad = vi.fn();
+    const onError = vi.fn();
+
+    await loadStlSafely('https://example.com/blender_solid.stl', onLoad, onError);
+
+    expect(onLoad).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    const err = onError.mock.calls[0][0] as Error;
+    expect(err.message).toMatch(/3,500,000/);
+  });
 });

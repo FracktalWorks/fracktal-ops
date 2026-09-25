@@ -257,6 +257,53 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(res.status_code, 400)
 
+    async def test_422_when_uploaded_mesh_exceeds_complexity_ceiling(self):
+        """A sub-50MB STL declaring > 3M triangles must be rejected with 422 before trimesh parses it."""
+        import struct
+        header = b"test header".ljust(80, b"\x00")
+        oversized_content = header + struct.pack("<I", 3_500_000)
+
+        with patch("app.api.routes.rotate.db") as mock_db, \
+             patch("app.api.routes.rotate.storage_service") as mock_storage, \
+             patch("trimesh.load") as mock_trimesh_load:
+
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+            mock_storage.get_file_content.return_value = (oversized_content, None, 200)
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/files/rotate-and-save", json={
+                    "uploadedFileId": self.file_id,
+                    "rotationXDeg": 45.0,
+                })
+
+            # Assert 422 Unprocessable Entity
+            self.assertEqual(res.status_code, 422)
+            self.assertIn("3,500,000", res.json()["detail"])
+            self.assertIn("limit", res.json()["detail"])
+            # Assert trimesh.load was never called (no memory blowup)
+            mock_trimesh_load.assert_not_called()
+
+
+class TestMeshLimitsCore(unittest.TestCase):
+    def test_preload_rejects_oversized_binary_before_load(self):
+        import struct
+        from app.core.mesh_limits import check_mesh_complexity_preload, MeshTooComplexError, MAX_TRIANGLE_COUNT
+
+        header = b"solid CAD model".ljust(80, b"\x00")
+        data = header + struct.pack("<I", MAX_TRIANGLE_COUNT + 10)
+        with self.assertRaises(MeshTooComplexError) as ctx:
+            check_mesh_complexity_preload(data)
+        self.assertIn(f"{MAX_TRIANGLE_COUNT:,}", str(ctx.exception))
+
+    def test_preload_allows_normal_binary(self):
+        import struct
+        from app.core.mesh_limits import check_mesh_complexity_preload
+
+        header = b"solid CAD model".ljust(80, b"\x00")
+        data = header + struct.pack("<I", 500)
+        count = check_mesh_complexity_preload(data)
+        self.assertEqual(count, 500)
+
 
 if __name__ == "__main__":
     unittest.main()
