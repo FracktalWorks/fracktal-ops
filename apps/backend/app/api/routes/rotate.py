@@ -43,6 +43,11 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.api.core.db import db
+from app.core.mesh_limits import (
+    MAX_TRIANGLE_COUNT,
+    MeshTooComplexError,
+    check_mesh_complexity_preload,
+)
 from app.services.storage_service import storage_service, key_from_file_url
 
 router = APIRouter()
@@ -100,12 +105,21 @@ def _apply_rotation_and_export(content: bytes, rx: float, ry: float, rz: float) 
     4. Export as binary STL bytes and return.
     """
 
+    check_mesh_complexity_preload(content, max_triangles=MAX_TRIANGLE_COUNT)
+
     mesh = trimesh.load(BytesIO(content), file_type="stl", force="mesh")
 
     if mesh is None or len(getattr(mesh, "vertices", [])) == 0:
         raise ValueError(
             "The STL file has no valid geometry (empty or corrupted mesh). "
             "Re-export the STL and try again."
+        )
+
+    if len(mesh.faces) > MAX_TRIANGLE_COUNT:
+        raise MeshTooComplexError(
+            f"This mesh has {len(mesh.faces):,} triangles, above the "
+            f"{MAX_TRIANGLE_COUNT:,}-triangle limit — please simplify/decimate the mesh, "
+            "or contact support if this is a legitimate part that needs to be quoted."
         )
 
     mat_3x3 = _rotation_matrix_3x3(rx, ry, rz)
@@ -196,6 +210,8 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
             _apply_rotation_and_export, content, rx, ry, rz
         )
         logger.info(f"Rotated model for file {original_filename}, resulting size {len(rotated_bytes)} bytes")
+    except MeshTooComplexError as e:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
     except ValueError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
     except RuntimeError as e:
