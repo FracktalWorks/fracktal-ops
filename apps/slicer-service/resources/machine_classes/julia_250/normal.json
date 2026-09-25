@@ -1,8 +1,8 @@
 {
-  "_comment": "FC-1 seed (docs/FDM-COSTING-RESEARCH.md Decision block, decided 2026-09-19). Julia 250 / Normal / 0.4mm nozzle values are the Fracktal profile's FORMULA-DERIVED intent, worked out by hand against base_fracktal_printer.def.json + julia_250.def.json — i.e. what headless CuraEngine SHOULD have been running all along if its value formulas were evaluated. NOT yet confirmed against a real Fracktory desktop-app settings dump (FC-1 acceptance criterion (a)) -- sourceVerifiedAt must stay null until a human does that diff and records it in PROGRESS.md.",
+  "_comment": "FC-1 seed (docs/FDM-COSTING-RESEARCH.md Decision block, decided 2026-09-19). VERIFIED 2026-09-25 against the real installed Fracktory 5.9.13 app (C:\\Program Files\\Fracktory 5.9.13\\share\\cura\\resources), full inheritance chain: julia_250.def.json -> base_fracktal_printer.def.json -> fdmprinter.def.json, variant julia_250_model_0.4.inst.cfg, quality base_fracktal_printer_global_normal.inst.cfg + the PLA/0.4mm normal material-quality file. Diff recorded in docs/PROGRESS.md (2026-09-25 entry). Every field below matched the app exactly EXCEPT speeds.supportMmS, now corrected 48->42 (app: speed_support = speed_print*0.70 for tree supports with strengthen_tree_support=false, i.e. 60*0.70=42, not the *0.80 branch this seed originally assumed). materialClasses.default.printTempC=190 -- DECIDED 2026-09-25 (Pavan): plain PLA, not PLA+. Re-verified against fracktal_pla_175.xml.fdm_material: print temperature=190, heated bed temperature=60, density=1.24 -- exact match. base_fracktal_printer.def.json's own metadata does name fracktal_plapluss_175 (PLA+, 205C) as \"preferred_material\" (line 23, real, re-checked) -- that's the app's auto-selected default for a NEW job, not what this \"materialClasses.default\" field means here (the generic-PLA-physics fallback baseline); the two are deliberately different concepts. maxFlowMm3S has no corresponding Cura setting in this app/version and is dead code in cura_command.py (never emitted as a -s flag) -- left as an engineering-assumption constant, not app-sourced.",
   "machineClass": "julia_250",
   "qualityTier": "normal",
-  "sourceVerifiedAt": null,
+  "sourceVerifiedAt": "2026-09-25T00:00:00Z",
   "nozzleDiameterMm": 0.4,
   "lineWidthMm": 0.42,
   "layerHeightMm": 0.2,
@@ -19,7 +19,7 @@
     "travelMmS": 120,
     "firstLayerPrintMmS": 24,
     "firstLayerTravelMmS": 80,
-    "supportMmS": 48
+    "supportMmS": 42
   },
   "accelerationMmS2": 1000,
   "jerkMmS": 20,

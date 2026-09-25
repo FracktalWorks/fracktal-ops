@@ -1,15 +1,15 @@
 {
-  "_comment": "FC-1 seed, Ultra tier. Same situation as high.json: layerHeightMm/initialLayerHeightMm are real for this tier (nozzle_selector.py resolves Ultra -> 0.10mm layer height on a 0.25mm nozzle with a 0.20mm initial layer -- matches test_cura_command.py's existing Ultra-tier expectations). Every other field is copied verbatim from normal.json as an assumed-same-as-Normal placeholder -- see placeholderFields -- pending a real Fracktory settings dump at Ultra.",
+  "_comment": "FC-1 seed, Ultra tier. VERIFIED 2026-09-25 against the real installed Fracktory 5.9.13 app (C:\\Program Files\\Fracktory 5.9.13\\share\\cura\\resources), same inheritance chain as normal.json/high.json but with base_fracktal_printer_global_ultra.inst.cfg + the PLA/0.4mm ultra material-quality file layered on top. Diff recorded in docs/PROGRESS.md (2026-09-25 entry). Same findings as high.json: (1) every field previously copied from Normal as a placeholder EXCEPT nozzleDiameterMm/lineWidthMm (see caveat) is confirmed tier-independent, verified not placeholder: speeds, acceleration, jerk, cooling, infill pattern, support type/angle/interface, adhesion, retraction. (2) initialLayerHeightMm corrected 0.2->0.3 -- layer_height_0 stays pinned at 0.3mm at every tier for this nozzle/material, this seed wrongly assumed it dropped with quality. (3) topLayers/bottomLayers corrected 4->8: top_bottom_thickness=0.8mm floor / layer_height=0.10 -> ceil(8.0)=8. (4) speeds.supportMmS corrected 48->42, same real bug as normal.json/high.json. CAVEAT (kept in placeholderFields, NOT verified): checked the app's 0.4mm-nozzle variant/quality files, but Ultra actually resolves to a 0.25mm nozzle by default (nozzle_selector.py, confirmed by test_cura_command.py's cmd.resolved_nozzle_mm==0.25 at this tier) -- nozzleDiameterMm=0.4/lineWidthMm=0.42 describe the wrong nozzle for what's actually served, so cura_command.py's existing round(resolved_nozzle*1.05,2)=0.26 fallback correctly stays in effect. materialClasses.default.printTempC=190 -- DECIDED 2026-09-25 (Pavan): plain PLA, not PLA+, same as normal.json (see that file's comment for the re-verification). maxFlowMm3S: no corresponding Cura setting in this app/version; dead code in cura_command.py, left as an engineering constant.",
   "machineClass": "julia_250",
   "qualityTier": "ultra",
-  "sourceVerifiedAt": null,
+  "sourceVerifiedAt": "2026-09-25T00:00:00Z",
   "nozzleDiameterMm": 0.4,
   "lineWidthMm": 0.42,
   "layerHeightMm": 0.1,
-  "initialLayerHeightMm": 0.2,
+  "initialLayerHeightMm": 0.3,
   "wallCount": 2,
-  "topLayers": 4,
-  "bottomLayers": 4,
+  "topLayers": 8,
+  "bottomLayers": 8,
   "speeds": {
     "wallOuterMmS": 34,
     "wallInnerMmS": 45,
@@ -18,7 +18,7 @@
     "travelMmS": 120,
     "firstLayerPrintMmS": 24,
     "firstLayerTravelMmS": 80,
-    "supportMmS": 48
+    "supportMmS": 42
   },
   "accelerationMmS2": 1000,
   "jerkMmS": 20,
@@ -47,14 +47,5 @@
       "densityGCm3": 1.24
     }
   },
-  "placeholderFields": [
-    "nozzleDiameterMm", "lineWidthMm", "wallCount", "topLayers", "bottomLayers",
-    "speeds.wallOuterMmS", "speeds.wallInnerMmS", "speeds.skinMmS", "speeds.infillMmS",
-    "speeds.travelMmS", "speeds.firstLayerPrintMmS", "speeds.firstLayerTravelMmS", "speeds.supportMmS",
-    "accelerationMmS2", "jerkMmS", "minLayerTimeS", "minSpeedMmS",
-    "infillPattern", "infillZigzagAboveDensityPercent",
-    "supportType", "supportAngleDeg", "supportDensityPercent", "supportInterface",
-    "adhesionType", "brimLineCount", "retractionMm", "retractionSpeedMmS",
-    "materialClasses"
-  ]
+  "placeholderFields": ["nozzleDiameterMm", "lineWidthMm"]
 }
