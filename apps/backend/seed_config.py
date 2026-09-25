@@ -34,6 +34,11 @@ ENGINE_SETTINGS = {
     # only accepts card/upi. See customer.py::place_order's own comment
     # on this gate (P1-4 remainder, ROADMAP.md).
     "PAY_LATER_ENABLED":             (1.0, "flag",        0,    1,    "1 = bank transfer/pay-later offered at checkout, 0 = card/UPI only"),
+    # docs/contracts/estimate.md §4 — caller obligations when /estimate
+    # answers from the Tier 1 estimator because CuraEngine was unavailable.
+    # Read by app/services/estimator_client.py (code defaults match these).
+    "fallback_margin_buffer_percent":   (10.0, "%",     0,    100,  "Fallback (slicer-unavailable) quotes: print time + material inputs scaled up by this % so they are never cheaper than a sliced quote"),
+    "fallback_manual_review_threshold": (5000.0, "inr", 0,    None, "Fallback quotes whose line value exceeds this need staff review before they can become an order"),
 }
 
 # Per-process parameter descriptions (fall back to the key itself if missing)

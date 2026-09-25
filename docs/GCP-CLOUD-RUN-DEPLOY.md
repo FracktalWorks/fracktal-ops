@@ -596,3 +596,34 @@ Write it into a directory only you can read (e.g. under your user profile, not a
 shared drive, repo checkout or Downloads), keep the `*.snapshot.json` name so
 `.gitignore` covers it, and delete it after the import. `export` fails before it
 connects to the source if `--out` already exists (unless `--force`).
+
+## 12. Deploying `apps/estimator` (Tier 1) — opt-in, not yet deployed
+
+The estimator is a separate, small Cloud Run service (no CuraEngine; ~855 MB
+image, 1 vCPU / 512 MiB per `FDM-COSTING-RESEARCH.md` §3.2). The backend uses it
+**only when `ESTIMATOR_SERVICE_URL` is set**; unset, `/pricing/calculate` keeps
+calling slicer-service directly, so a backend release never depends on this
+service existing.
+
+The build context is the **repo root** (the image bundles
+`apps/slicer-service/resources`, so its seeds are the same revision as the slicer
+built from that commit):
+
+```bash
+docker build -f apps/estimator/Dockerfile -t $REGION-docker.pkg.dev/$PROJECT/fracktal/estimator:$SHA .
+docker push  $REGION-docker.pkg.dev/$PROJECT/fracktal/estimator:$SHA
+gcloud run deploy estimator --image=... --region=$REGION \
+  --cpu=1 --memory=1Gi --min-instances=0 --concurrency=4 --timeout=300s \
+  --no-allow-unauthenticated \
+  --set-env-vars=SLICER_SERVICE_URL=<slicer-service url>,ESTIMATOR_TIER2_TIMEOUT_MS=120000
+```
+
+Order: slicer-service redeploy (§4) → estimator → then set the backend's
+`ESTIMATOR_SERVICE_URL` (a new backend revision). Rollback = unset the variable.
+`SLICER_SERVICE_URL` on the estimator is what enables Tier 2; empty means every
+`backend=auto` request answers from Tier 1 with a `fallback` block (the backend
+then prices it provisionally with the margin buffer and flags large lines for
+review — `docs/contracts/estimate.md` §4).
+
+`POST /api/internal/estimates/reconcile-provisional` re-slices provisional lines
+with Tier 2; it needs a caller (Cloud Scheduler, OIDC) — not created yet.
