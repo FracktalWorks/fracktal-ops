@@ -8,12 +8,15 @@ and mock database verification flows using unittest.
 from __future__ import annotations
 
 import json
+import os
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from scripts.verify_db_restore import (
+    ORPHAN_CHECKS,
     REQUIRED_TABLES,
     CheckResult,
     DatabaseVerifier,
@@ -99,25 +102,25 @@ class TestSafetyGuards(unittest.TestCase):
 
     def test_safety_refuses_remote_host_without_confirmation(self):
         url = "postgresql://user:pass@db.mycompany.supabase.co:5432/postgres"
-        verifier = DatabaseVerifier(target_url=url, confirm_non_prod=False)
+        verifier = DatabaseVerifier(target_url=url, confirm_remote=False)
         with self.assertRaises(SafetyRefusal) as ctx:
             verifier.validate_safety()
         self.assertIn("SAFETY REFUSAL", str(ctx.exception))
 
     def test_safety_allows_remote_host_with_confirmation(self):
         url = "postgresql://user:pass@db.mycompany.supabase.co:5432/postgres"
-        verifier = DatabaseVerifier(target_url=url, confirm_non_prod=True)
+        verifier = DatabaseVerifier(target_url=url, confirm_remote=True)
         verifier.validate_safety()  # Should not raise
 
     def test_safety_allows_localhost_without_confirmation(self):
         for loopback in ("localhost", "127.0.0.1", "0.0.0.0"):
             url = f"postgresql://user:pass@{loopback}:5432/postgres"
-            verifier = DatabaseVerifier(target_url=url, confirm_non_prod=False)
+            verifier = DatabaseVerifier(target_url=url, confirm_remote=False)
             verifier.validate_safety()  # Should not raise
 
         # IPv6 loopback requires brackets in URI
         url_v6 = "postgresql://user:pass@[::1]:5432/postgres"
-        verifier_v6 = DatabaseVerifier(target_url=url_v6, confirm_non_prod=False)
+        verifier_v6 = DatabaseVerifier(target_url=url_v6, confirm_remote=False)
         verifier_v6.validate_safety()  # Should not raise
 
 
@@ -125,7 +128,7 @@ class TestDatabaseVerifierAsync(unittest.IsolatedAsyncioTestCase):
     async def test_run_checks_connection_failure(self):
         verifier = DatabaseVerifier(
             target_url="postgresql://user:pass@localhost:5432/postgres",
-            confirm_non_prod=False,
+            confirm_remote=False,
         )
 
         mock_asyncpg = MagicMock()
@@ -152,11 +155,7 @@ class TestDatabaseVerifierAsync(unittest.IsolatedAsyncioTestCase):
             3,   # precision_options count
             # remaining required tables counts...
             *[1 for _ in range(len(REQUIRED_TABLES) - 6)],
-            0,   # orphaned order_items count
-            0,   # orphaned payments count
-            0,   # orphaned quote_line_items_project count
-            0,   # orphaned quote_line_items_order count
-            0,   # orphaned project_items count
+            *[0 for _ in ORPHAN_CHECKS],  # no orphans for any FK
         ]
 
         mock_conn.fetch.side_effect = [
@@ -166,7 +165,7 @@ class TestDatabaseVerifierAsync(unittest.IsolatedAsyncioTestCase):
 
         verifier = DatabaseVerifier(
             target_url="postgresql://user:pass@localhost:5432/postgres",
-            confirm_non_prod=False,
+            confirm_remote=False,
         )
 
         mock_asyncpg = MagicMock()
@@ -198,7 +197,7 @@ class TestDatabaseVerifierAsync(unittest.IsolatedAsyncioTestCase):
 
         verifier = DatabaseVerifier(
             target_url="postgresql://user:pass@localhost:5432/postgres",
-            confirm_non_prod=False,
+            confirm_remote=False,
         )
 
         mock_asyncpg = MagicMock()
@@ -221,10 +220,7 @@ class TestDatabaseVerifierAsync(unittest.IsolatedAsyncioTestCase):
             "public._prisma_migrations",
             *[5 for _ in range(len(REQUIRED_TABLES))],
             3,  # 3 orphaned order_items!
-            0,  # 0 orphaned payments
-            0,  # 0 orphaned quote_line_items_project
-            0,  # 0 orphaned quote_line_items_order
-            0,  # 0 orphaned project_items
+            *[0 for _ in ORPHAN_CHECKS[1:]],
         ]
 
         mock_conn.fetch.side_effect = [
@@ -234,7 +230,7 @@ class TestDatabaseVerifierAsync(unittest.IsolatedAsyncioTestCase):
 
         verifier = DatabaseVerifier(
             target_url="postgresql://user:pass@localhost:5432/postgres",
-            confirm_non_prod=False,
+            confirm_remote=False,
         )
 
         mock_asyncpg = MagicMock()
@@ -250,7 +246,49 @@ class TestDatabaseVerifierAsync(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ref_check.details["orphans"]["order_items"], 3)
 
 
+class TestReferentialIntegrity(unittest.IsolatedAsyncioTestCase):
+    async def test_integrity_query_that_cannot_run_is_a_fail_not_a_pass(self):
+        # The first version used snake_case columns that don't exist and
+        # swallowed the errors, so the check always reported 0 orphans.
+        conn = AsyncMock()
+        conn.fetchval.side_effect = Exception("column c.order_id does not exist")
+        report = VerificationReport(timestamp="t", target_host="localhost", overall_status="PASS")
+        await DatabaseVerifier(target_url="postgresql://u:p@localhost/db")._check_referential_integrity(conn, report)
+        self.assertEqual(report.checks[0].status, "FAIL")
+        self.assertEqual(len(report.checks[0].details["errors"]), len(ORPHAN_CHECKS))
+
+    async def test_integrity_sql_quotes_camelcase_columns(self):
+        conn = AsyncMock()
+        conn.fetchval.return_value = 0
+        report = VerificationReport(timestamp="t", target_host="localhost", overall_status="PASS")
+        await DatabaseVerifier(target_url="postgresql://u:p@localhost/db")._check_referential_integrity(conn, report)
+        for call, (_, _, fk, _) in zip(conn.fetchval.await_args_list, ORPHAN_CHECKS):
+            self.assertIn(f'"{fk}"', call.args[0])
+        self.assertEqual(report.checks[0].status, "PASS")
+
+
 class TestCliAndFormatting(unittest.TestCase):
+    def test_orphan_checks_match_real_schema_columns(self):
+        schema = (Path(__file__).parent / "prisma" / "schema.prisma").read_text()
+        models = {}
+        for body in re.findall(r"^model \w+ \{(.*?)^\}", schema, re.S | re.M):
+            table = re.search(r'@@map\("([^"]+)"\)', body)
+            if table:
+                models[table.group(1)] = body
+        for label, child, fk, parent in ORPHAN_CHECKS:
+            self.assertIn(child, models, label)
+            self.assertIn(parent, models, label)
+            column = re.search(rf"^\s+{fk}\s+.*$", models[child], re.M)
+            self.assertIsNotNone(column, f"{child} has no column {fk}")
+            self.assertNotIn("@map(", column.group(0), f"{child}.{fk} is renamed in the DB")
+
+    def test_cli_ignores_database_url_env(self):
+        # Only an explicit target counts; DATABASE_URL is usually production.
+        env = {"DATABASE_URL": "postgresql://u:p@prod.example.com/db", "DIRECT_URL": "postgresql://u:p@prod.example.com/db"}
+        with patch.dict(os.environ, env):
+            os.environ.pop("RESTORE_TARGET_URL", None)
+            self.assertEqual(main([]), SafetyRefusal.exit_code)
+
     def test_cli_safety_refusal_exit_code(self):
         with patch("sys.stderr"):
             ret = main(["--target-url", "postgresql://u:p@db.supabase.co:5432/postgres"])

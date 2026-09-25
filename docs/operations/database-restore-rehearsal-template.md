@@ -68,7 +68,7 @@ Attach or paste the command output from `apps/backend/scripts/verify_db_restore.
 
 ```
 Command executed:
-uv run python scripts/verify_db_restore.py --target-url "$TARGET_DIRECT_URL" --confirm-non-production
+uv run python scripts/verify_db_restore.py --target-url "$TARGET_DIRECT_URL" --confirm-remote
 
 Output:
 [PASS] Connection to PostgreSQL established (PostgreSQL 17.x, latency: XX ms)

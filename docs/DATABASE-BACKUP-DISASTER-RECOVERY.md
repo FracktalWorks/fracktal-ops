@@ -4,8 +4,10 @@
 **Effective Date:** 2026-09-23  
 **Status:** Operational Runbook (Cloud backup tier confirmation & live rehearsal pending operator execution)  
 **Owners:** DevOps / Backend Engineering Lead  
-**Applicable Services:** `apps/backend`, `apps/frontend`, `apps/slicer-service`, `apps/dfm`  
+**Applicable Services:** `apps/backend` (the only service with a database connection; slicer-service and dfm are stateless, and the frontend reaches data only through the backend)  
 **Target Database:** Primary PostgreSQL database hosted on Supabase (accessed by Cloud Run backend via pooled and direct connections)
+
+> **Platform note (2026-09-25):** production still runs on Supabase, but a Cloud SQL instance has been provisioned and a cutover is pending. When that cutover happens, the Supabase-specific steps here (dashboard PITR, pooler URLs, project-scoped restores) must be rewritten for Cloud SQL before this runbook is relied on. The verification script is database-agnostic and still applies.
 
 ---
 
@@ -13,7 +15,7 @@
 
 This runbook defines the backup architecture, disaster recovery procedures, and restore rehearsal protocols for the Supabase PostgreSQL database backing Fracktal Ops.
 
-All four services in the Fracktal Ops ecosystem depend on a shared PostgreSQL instance for:
+The backend is the only service that reads or writes this database; it holds:
 - User identities, roles, and bcrypt password hashes (`users`)
 - Customer profiles, billing addresses, and GST records (`customers`)
 - Quotes, pricing breakdowns, accepted parameters, and project workspaces (`quote_line_items`, `projects`, `project_items`)
@@ -160,7 +162,7 @@ The following external dependencies are outside the PostgreSQL database and requ
    - Once the dashboard marks the restore as `Complete`, run the safe verification tool:
      ```bash
      cd apps/backend
-     uv run python scripts/verify_db_restore.py --target-url "$PROD_DIRECT_URL" --confirm-non-production
+     uv run python scripts/verify_db_restore.py --target-url "$PROD_DIRECT_URL" --confirm-remote
      ```
    - Run the health smoke test:
      ```bash
@@ -218,7 +220,7 @@ Execute the automated restore validation script:
 cd apps/backend
 uv run python scripts/verify_db_restore.py \
   --target-url "$TARGET_DIRECT_URL" \
-  --confirm-non-production \
+  --confirm-remote \
   --json > restore_verification_report.json
 ```
 
@@ -272,7 +274,7 @@ Every drill must follow these 12 documented steps:
 4. **Apply Schema Migrations:** Run `prisma migrate deploy` against the scratch database to ensure all 17 migrations are up to date.
 5. **Configure Safe Environment:** Point a local or ephemeral backend instance at the scratch database using throwaway secrets (`JWT_SECRET_KEY=drill-test-secret`).
 6. **Prevent Production Side Effects:** Verify `SMTP_HOST=""`, `PAYMENT_PROVIDER="pinelabs"`, and live payment keys are empty.
-7. **Run Database Integrity Verification:** Run `apps/backend/scripts/verify_db_restore.py --target-url "$SCRATCH_DIRECT_URL" --confirm-non-production --json`.
+7. **Run Database Integrity Verification:** Run `apps/backend/scripts/verify_db_restore.py --target-url "$SCRATCH_DIRECT_URL" --confirm-remote --json`.
 8. **Verify Representative Application Flows:**
    - Authenticate as staff user.
    - Query materials catalog (`GET /api/materials/`).

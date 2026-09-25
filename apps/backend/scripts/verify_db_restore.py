@@ -8,16 +8,16 @@ schema, migration, catalog, and referential integrity requirements for Fracktal 
 
 Usage:
     # Test an ephemeral scratch database:
-    uv run python scripts/verify_db_restore.py --target-url "$TARGET_DIRECT_URL" --confirm-non-production
+    uv run python scripts/verify_db_restore.py --target-url "$TARGET_DIRECT_URL" --confirm-remote
 
     # Output JSON for rehearsal evidence templates or CI:
-    uv run python scripts/verify_db_restore.py --target-url "$TARGET_DIRECT_URL" --confirm-non-production --json
+    uv run python scripts/verify_db_restore.py --target-url "$TARGET_DIRECT_URL" --confirm-remote --json
 
 Safety properties:
   - Read-only: executes only SELECT queries and transaction rollbacks. Never executes INSERT,
     UPDATE, DELETE, ALTER, or DROP.
   - Secret redaction: database credentials (passwords, auth tokens) are stripped from all output.
-  - Non-production guard: remote hosts require explicit `--confirm-non-production` confirmation.
+  - Remote-host guard: non-loopback hosts require explicit `--confirm-remote` confirmation.
 """
 
 from __future__ import annotations
@@ -70,6 +70,16 @@ REQUIRED_TABLES = (
     "parameter_sets",
     "engine_config_audits",
     "payments",
+)
+
+# (label, child table, FK column as named in schema.prisma, parent table)
+ORPHAN_CHECKS = (
+    ("order_items", "order_items", "orderId", "orders"),
+    ("payments", "payments", "orderId", "orders"),
+    ("quote_line_items_project", "quote_line_items", "projectId", "projects"),
+    ("quote_line_items_order", "quote_line_items", "orderId", "orders"),
+    ("project_items", "project_items", "projectId", "projects"),
+    ("orders_project", "orders", "projectId", "projects"),
 )
 
 CATALOG_TABLES = (
@@ -185,24 +195,24 @@ def discover_disk_migrations(migrations_dir: Path | None = None) -> list[str]:
 # ---------------------------------------------------------------------------
 
 class DatabaseVerifier:
-    def __init__(self, target_url: str, confirm_non_prod: bool = False, migrations_dir: Path | None = None):
+    def __init__(self, target_url: str, confirm_remote: bool = False, migrations_dir: Path | None = None):
         self.target_url = target_url
-        self.confirm_non_prod = confirm_non_prod
+        self.confirm_remote = confirm_remote
         self.migrations_dir = migrations_dir
         self.host = extract_host(target_url)
 
     def validate_safety(self) -> None:
         if not self.target_url:
-            raise SafetyRefusal("No database URL provided. Pass --target-url or set DATABASE_URL/DIRECT_URL.")
+            raise SafetyRefusal("No database URL provided. Pass --target-url or set RESTORE_TARGET_URL.")
 
         if not self.host:
             raise SafetyRefusal(f"Could not parse valid hostname from database URL: {redact_database_url(self.target_url)}")
 
         is_local = self.host.lower() in LOOPBACK_HOSTS
-        if not is_local and not self.confirm_non_prod:
+        if not is_local and not self.confirm_remote:
             raise SafetyRefusal(
                 f"SAFETY REFUSAL: Target database host '{self.host}' is not a local loopback address.\n"
-                f"To verify a remote or scratch database, you must pass the --confirm-non-production flag."
+                f"To verify a remote or scratch database, you must pass the --confirm-remote flag."
             )
 
     async def run_checks(self) -> VerificationReport:
@@ -363,69 +373,40 @@ class DatabaseVerifier:
 
     async def _check_referential_integrity(self, conn: asyncpg.Connection, report: VerificationReport) -> None:
         orphans = {}
-
-        # 1. Orphaned order_items
-        try:
-            cnt = await conn.fetchval(
-                "SELECT count(*) FROM order_items oi LEFT JOIN orders o ON oi.order_id = o.id WHERE oi.order_id IS NOT NULL AND o.id IS NULL;"
+        errors = {}
+        for label, child, fk, parent in ORPHAN_CHECKS:
+            # Prisma keeps camelCase field names as column names (no @map on
+            # these FKs), so the column must be double-quoted.
+            query = (
+                f'SELECT count(*) FROM {child} c LEFT JOIN {parent} p ON c."{fk}" = p.id '
+                f'WHERE c."{fk}" IS NOT NULL AND p.id IS NULL;'
             )
-            if cnt and cnt > 0:
-                orphans["order_items"] = cnt
-        except Exception:
-            pass
+            try:
+                cnt = await conn.fetchval(query)
+            except Exception as e:
+                # A check that could not run is not a pass.
+                errors[label] = type(e).__name__
+                continue
+            if cnt:
+                orphans[label] = cnt
 
-        # 2. Orphaned payments
-        try:
-            cnt = await conn.fetchval(
-                "SELECT count(*) FROM payments p LEFT JOIN orders o ON p.order_id = o.id WHERE p.order_id IS NOT NULL AND o.id IS NULL;"
-            )
-            if cnt and cnt > 0:
-                orphans["payments"] = cnt
-        except Exception:
-            pass
-
-        # 3. Orphaned quote_line_items (project foreign key)
-        try:
-            cnt = await conn.fetchval(
-                "SELECT count(*) FROM quote_line_items qli LEFT JOIN projects p ON qli.project_id = p.id WHERE qli.project_id IS NOT NULL AND p.id IS NULL;"
-            )
-            if cnt and cnt > 0:
-                orphans["quote_line_items_project"] = cnt
-        except Exception:
-            pass
-
-        # 4. Orphaned quote_line_items (order foreign key)
-        try:
-            cnt = await conn.fetchval(
-                "SELECT count(*) FROM quote_line_items qli LEFT JOIN orders o ON qli.order_id = o.id WHERE qli.order_id IS NOT NULL AND o.id IS NULL;"
-            )
-            if cnt and cnt > 0:
-                orphans["quote_line_items_order"] = cnt
-        except Exception:
-            pass
-
-        # 5. Orphaned project_items (project foreign key)
-        try:
-            cnt = await conn.fetchval(
-                "SELECT count(*) FROM project_items pi LEFT JOIN projects p ON pi.project_id = p.id WHERE pi.project_id IS NOT NULL AND p.id IS NULL;"
-            )
-            if cnt and cnt > 0:
-                orphans["project_items"] = cnt
-        except Exception:
-            pass
-
-        if orphans:
+        if orphans or errors:
+            parts = []
+            if orphans:
+                parts.append(f"orphaned records with broken foreign keys: {orphans}")
+            if errors:
+                parts.append(f"checks that could not run: {errors}")
             report.checks.append(CheckResult(
                 name="referential_integrity",
                 status="FAIL",
-                message=f"Found orphaned records with broken foreign keys: {orphans}",
-                details={"orphans": orphans},
+                message="Found " + "; ".join(parts),
+                details={"orphans": orphans, "errors": errors},
             ))
         else:
             report.checks.append(CheckResult(
                 name="referential_integrity",
                 status="PASS",
-                message="Referential integrity check passed: 0 orphaned child records found.",
+                message=f"Referential integrity check passed: 0 orphaned child records across {len(ORPHAN_CHECKS)} foreign keys.",
             ))
 
 
@@ -464,13 +445,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--target-url",
-        default=os.getenv("RESTORE_TARGET_URL") or os.getenv("DIRECT_URL") or os.getenv("DATABASE_URL") or "",
-        help="PostgreSQL connection string (defaults to RESTORE_TARGET_URL, DIRECT_URL, or DATABASE_URL).",
+        # Deliberately NOT DATABASE_URL/DIRECT_URL: a shell that exports the
+        # production URL would otherwise "verify" production and the result
+        # would be filed as restore-rehearsal evidence.
+        default=os.getenv("RESTORE_TARGET_URL", ""),
+        help="PostgreSQL connection string of the restored database (defaults to RESTORE_TARGET_URL).",
     )
     parser.add_argument(
-        "--confirm-non-production",
+        "--confirm-remote",
         action="store_true",
-        help="Required when connecting to non-loopback / remote host.",
+        help="Required for any non-loopback host (a scratch project, or production after an in-place PITR restore). The tool is read-only either way.",
     )
     parser.add_argument(
         "--json",
@@ -482,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:
 
     verifier = DatabaseVerifier(
         target_url=args.target_url,
-        confirm_non_prod=args.confirm_non_production,
+        confirm_remote=args.confirm_remote,
     )
 
     try:
