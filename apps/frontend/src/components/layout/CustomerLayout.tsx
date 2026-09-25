@@ -83,7 +83,7 @@ export function CustomerLayout() {
     useCustomerJobStore.getState().clearJob();
     useProjectStore.getState().clearProjects();
     setActiveSessionProject(null);
-    localStorage.removeItem('fracktal-guest-orders');
+    sessionStorage.removeItem('fracktal-guest-order-ids');
     navigate('/');
   };
 
