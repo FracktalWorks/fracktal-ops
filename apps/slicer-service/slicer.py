@@ -19,13 +19,17 @@ try:
 except ImportError:
     _HAS_RESOURCE_MODULE = False
 
-# Caps the CuraEngine child process's own address space so a pathological
-# mesh OOMs *itself* (a clean, catchable subprocess failure) instead of
-# taking down the whole container -- this service has genuinely OOM-crashed
-# in production on Render's 512MB tier (2026-08-19). 350MB leaves headroom4
-# for the Python/uvicorn process's own footprint within that same 512MB
-# ceiling; deliberately not the full 512MB.
-_CURA_ENGINE_MEMORY_LIMIT_BYTES = 2048 * 1024 * 1024
+# Cloud Run service upgraded to 4Gi memory (see docs/GCP-CLOUD-RUN-DEPLOY.md).
+# CuraEngine subprocess capped at 3GB, leaving ~1GB headroom for the
+# Python/FastAPI parent process to load and hold meshes in memory.
+#
+# IMPORTANT: previously set to 350MB/512MB-ceiling era (Render). Raised to 3GB
+# after a confirmed production std::bad_alloc abort during a valid customer
+# slice on 2026-09-09. This value was accidentally reverted to the old
+# 350MB comment / 2GB constant in a bad merge on 2026-09-10 (see git blame) —
+# if you're touching this line, check current Cloud Run memory allocation
+# before changing it again.
+_CURA_ENGINE_MEMORY_LIMIT_BYTES = 3 * 1024 * 1024 * 1024
 
 
 # CuraEngine wall-clock budget (see slice_object's long timeout comment for
