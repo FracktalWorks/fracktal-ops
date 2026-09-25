@@ -42,6 +42,11 @@ async def create_order_payment_intent(
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+    if order.status != "pending_payment":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Order is no longer pending payment."
+        )
     if order.userId:
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if not is_staff and (not current_user or current_user.get("id") != order.userId):

@@ -5,10 +5,18 @@ import { cn } from '@/lib/utils';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { getAuthHeaders } from '@/lib/api';
 import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
+import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
+import { toast } from '@/hooks/use-toast';
+import axios from 'axios';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const statusConfig: Record<string, { label: string; icon: any; color: string }> = {
+  pending_payment: {
+    label: 'Payment Pending',
+    icon: AlertCircle,
+    color: 'bg-warning/20 text-warning-foreground border-warning/50',
+  },
   placed: {
     label: 'Placed',
     icon: CheckCircle,
@@ -68,6 +76,28 @@ export default function OrdersListPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
+
+  const handleRetryPayment = async (orderId: string) => {
+    try {
+      setRetryingOrderId(orderId);
+      
+      const success = await processPaymentRetry(
+        orderId,
+        `${BACKEND}/api`,
+        {},
+        toast
+      );
+
+      if (success || !success) {
+        // Refresh the list regardless of success or failure/cancellation, 
+        // as the order might have become paid in the background.
+        fetchOrders();
+      }
+    } finally {
+      setRetryingOrderId(null);
+    }
+  };
 
   const fetchOrders = async () => {
     try {
@@ -260,8 +290,22 @@ export default function OrdersListPage() {
                 <div className="text-sm text-muted-foreground font-medium">
                   {itemCount} {itemCount === 1 ? 'item' : 'items'}
                 </div>
-                <div className="text-lg font-bold text-foreground font-mono">
-                  ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                <div className="flex items-center gap-4">
+                  {order.status === 'pending_payment' && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRetryPayment(order.id);
+                      }}
+                      disabled={retryingOrderId === order.id}
+                      className="px-3 py-1.5 rounded-lg bg-warning hover:bg-warning/90 text-warning-foreground text-xs font-semibold transition-colors flex items-center gap-2"
+                    >
+                      {retryingOrderId === order.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Retry Payment'}
+                    </button>
+                  )}
+                  <div className="text-lg font-bold text-foreground font-mono">
+                    ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                  </div>
                 </div>
               </div>
             </div>
