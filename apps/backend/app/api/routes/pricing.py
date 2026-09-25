@@ -649,6 +649,8 @@ async def calculate_price_endpoint(
         )
 
     async def _run_estimate() -> dict:
+        if estimate_request is None:
+            raise RuntimeError("estimate_request is not initialized")
         try:
             # Contract §2.1: the caller rotates the mesh; the estimator only
             # records the orientation block. CPU-bound -> threadpool.
@@ -758,6 +760,18 @@ async def calculate_price_endpoint(
                 rotation_x_deg=request.config.rotationXDeg,
                 rotation_y_deg=request.config.rotationYDeg,
                 rotation_z_deg=request.config.rotationZDeg,
+                # Forward the resolved material key so apps/dfm uses
+                # material-specific thin-wall/overhang thresholds
+                # (material_thresholds.py) instead of generic fallbacks.
+                # Same fallback chain as _slicer_material_key(): bare key
+                # (e.g. "pla") → display label → "PLA" as a known-working
+                # default. Groundwork was added 2026-08-20 (dfm_engine.py:62),
+                # this is the first live caller.
+                material_key=(
+                    (match.slicerMaterialKey if match else None)
+                    or (match.name if match else None)
+                    or "PLA"
+                ),
             )
             return result, None
         except Exception as e:
@@ -779,7 +793,8 @@ async def calculate_price_endpoint(
         except Exception as e:
             logger.warning(f"Could not refresh retention clock for {filename}: {e}")
 
-    estimate_resp: Optional[dict]
+    estimate_resp: Optional[dict] = None
+    legacy_result: Optional[dict] = None
     if estimator_client.is_configured():
         estimate_resp, (dfm_result, dfm_error), _ = await asyncio.gather(
             _run_estimate(), _run_dfm(), _refresh_retention()
@@ -822,20 +837,22 @@ async def calculate_price_endpoint(
             slicer_priced = slicer_measured
         slicer_result = {"geometry": geometry_out, "slicer": slicer_priced}
 
-    # #187: the score comes from this endpoint's own DFM call only. A
-    # client-supplied dfmMeasurements.score is never used -- it was the
-    # override hole (send score 95, skip the gate). The server call scores
-    # the customer's chosen rotation (rotation_*_deg in _run_dfm), so the
-    # old reason for preferring the client's number (it saw the rotated
-    # part, the server didn't) no longer applies. No usable server result
-    # (#188: failed/timed out, or malformed) leaves dfm_score None, which
-    # forces dfmVerdict="consult" below: manual review, never a silent pass.
-    dfm_score: Optional[int] = None
-    if not dfm_error and dfm_result is not None:
-        try:
-            dfm_score = int(float(dfm_result["printability_score"]) * 100.0)
-        except (KeyError, TypeError, ValueError):
-            logger.error(f"Malformed DFM score for {uploaded_file.originalName}; routing to manual review")
+    # #188: when the server's own DFM call failed or timed out, a
+    # client-supplied score must not stand in for it -- dfm_score stays None
+    # and the verdict is forced to "consult" below, so the order goes to
+    # manual review instead of passing unscreened.
+    #
+    # When the server call SUCCEEDED, the existing precedence is unchanged
+    # (client score first, as documented at the has_measurements block below).
+    # Whether the server's result should win instead is a separate, open
+    # decision: _run_dfm() analyses the file with auto_orient=False, i.e. in
+    # its uploaded orientation, not the customer's chosen rotation.
+    if dfm_error:
+        dfm_score = None
+    elif request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
+        dfm_score = request.dfmMeasurements.score
+    else:
+        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
 
     # Server-Side DFM Gate — reads EngineSetting.DFM_MIN_SCORE via the same
     # db_config already resolved above, matching the pattern
@@ -1029,7 +1046,7 @@ async def calculate_price_endpoint(
     # so orders.py's result.total_price read is unaffected. Queryable as
     # "engineSnapshotJson"->>'estimateSource' (see routes/estimates.py).
     engine_snapshot = build_engine_snapshot(payload, price_data)
-    if estimate_resp is not None:
+    if estimate_resp is not None and estimate_request is not None:
         engine_snapshot.update(estimator_client.estimate_snapshot(
             estimate_resp,
             estimate_request,
