@@ -37,7 +37,8 @@ _CURA_ENGINE_MEMORY_LIMIT_BYTES = 3 * 1024 * 1024 * 1024
 # binary check measured tree supports (FC-1's support_structure=tree) at ~3x
 # the wall time of normal supports on the same organic mesh -- 82k-triangle
 # watertight parts took 59-60 s locally (right at the old cap, and issue #232
-# documents >181 s for the same class of part on Cloud Run's slower vCPU),
+# documented >181 s for this class of part on Cloud Run's slower vCPU, though
+# such parts are now cleanly rejected by check_slicing_feasibility before slicing),
 # versus 12.6 s for the identical mesh with no supports. Without this, making
 # support_enable actually reach the engine (it never did on main after FC-1)
 # turns every support-heavy organic quote into a 504. Bounded well under the

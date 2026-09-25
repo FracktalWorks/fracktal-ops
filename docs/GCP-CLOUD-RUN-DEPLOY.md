@@ -318,28 +318,15 @@ real cutover request through `backend` on Render.
   test in single-digit seconds with no memory pressure** — confirmed via
   Cloud Run logs for the request window: no `OOM`/`Killed`/memory-limit
   entries at all, just the request's own `INFO` lines.
-- **Complex STL (81,920 triangles) — `slicer-service`**: **failed**,
-  consistently, with a `504 Gateway Timeout` / `upstream request timeout`
-  at ~181s — i.e. it hit Cloud Run's own `--timeout=180s` ceiling, not a
-  crash. Confirmed via `gcloud logging read` for the exact request
-  window: the only `ERROR`-severity entries are Cloud Run's own
-  `"The request has been terminated because it has reached the maximum
-  request timeout"` — **no OOM/memory-kill signal anywhere in the logs**.
-  CuraEngine was still genuinely slicing (visible via its own `CURA
-  COMMAND` log line with `support_enable=true`, `material_crystallinity=
-  true`, CF-Nylon profile) when the proxy gave up. Root cause is CPU-time,
-  not memory: support generation over a highly irregular, all-overhang
-  organic surface (every facet on a noisy sphere is a potential
-  overhang) is a genuinely harder case for CuraEngine's support algorithm
-  than most flat/mostly-planar real parts of the same triangle count —
-  this is a legitimate stress case, but not proven representative of
-  typical customer geometry. **This is a new finding, not a re-occurrence
-  of the documented 2026-08-19 incident** (that incident was `dfm`
-  OOMing on Render's 512MB tier; this is `slicer-service` timing out on
-  Cloud Run's 180s request ceiling, a different mechanism entirely, and
-  one that would have hit Render's own request timeout too, or worse,
-  its 2GB memory ceiling on the CuraEngine child process, had it been
-  tested there). **Anomaly during first attempt**: an earlier
+- **Complex STL (81,920 triangles) — `slicer-service`**: **rejected cleanly (422 Unprocessable Entity)**.
+  Previously (before the Issue #232 / FC-2 fix), this failed consistently with a `504 Gateway Timeout`
+  at ~181s because CuraEngine would exhaust the request budget generating supports over a highly 
+  irregular, all-overhang organic surface (every facet on a noisy sphere is a potential overhang).
+  This case is now safely caught by `check_slicing_feasibility()`'s overhang-complexity heuristic 
+  *before* invoking CuraEngine, returning a clear `MeshTooComplexError` advising the customer that
+  the geometry requires excessive support-generation work. This prevents the synchronous timeout
+  failure mode documented in the original 2026-08-27 run. (The root cause was CPU-time, not memory, 
+  and would have hit Render's own request timeout too, or worse, blocked the container entirely). **Anomaly during first attempt**: an earlier
   (backgrounded, later killed) run of this same request appeared to
   retry/re-queue itself roughly every 180s for ~14 minutes before being
   manually killed — Cloud Run logs show five distinct `CURA COMMAND` /

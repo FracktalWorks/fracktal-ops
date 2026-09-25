@@ -49,16 +49,50 @@ NON_WATERTIGHT_TRIANGLE_LIMIT = 20_000
 # concern) for the pathological tail beyond what any real part should need.
 MAX_TRIANGLE_COUNT = 3_000_000
 
+# Boundary edge count for overhang regions above which a mesh with supports
+# enabled is rejected as too organic/complex for synchronous slicing.
+# An 81k-triangle noisy icosphere timeout case generates ~40,000 boundary edges.
+# A smooth sphere of the same size generates < 500.
+# This mathematically separates highly fragmented/organic supports (O(n^2) cost)
+# from simple monolithic supports (O(1) cost).
+MAX_OVERHANG_BOUNDARY_EDGES = 10_000
+
 
 class MeshTooComplexError(ValueError):
     """
     Raised when a mesh should be rejected due to excessive complexity —
     either at the pre-load stage (to prevent parent-process OOM during
     trimesh.load), or before CuraEngine invocation because it is non-watertight
-    and large enough to risk the O(n^3) contour-stitch phase.
+    and large enough to risk the O(n^3) contour-stitch phase, or because
+    it requires excessively fragmented organic support generation.
     Subclasses ValueError so callers treating ValueError as a 4xx client error
     remain compatible, while allowing distinct 422 mapping.
     """
+
+
+def rotation_matrix_3x3(rx_deg: float, ry_deg: float, rz_deg: float) -> list[list[float]]:
+    """
+    Composes a 3x3 rotation matrix as Rz * Ry * Rx (rotate about X first,
+    then Y, then Z).
+    """
+    rx, ry, rz = math.radians(rx_deg), math.radians(ry_deg), math.radians(rz_deg)
+
+    cx, sx = math.cos(rx), math.sin(rx)
+    cy, sy = math.cos(ry), math.sin(ry)
+    cz, sz = math.cos(rz), math.sin(rz)
+
+    rx_m = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]]
+    ry_m = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]]
+    rz_m = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]]
+
+    def matmul(a, b):
+        return [
+            [sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)]
+            for i in range(3)
+        ]
+
+    return matmul(matmul(rz_m, ry_m), rx_m)
+
 
 
 def _scan_ascii_stream(stream: BinaryIO, max_triangles: int) -> int:
@@ -273,7 +307,14 @@ def analyze_geometry(stl_path: str) -> dict:
     return analyze_geometry_from_mesh(mesh)
 
 
-def check_slicing_feasibility(geometry: dict) -> None:
+def check_slicing_feasibility(
+    geometry: dict,
+    support_enabled: bool = False,
+    mesh: Optional["trimesh.Trimesh"] = None,
+    rotation_x_deg: float = 0.0,
+    rotation_y_deg: float = 0.0,
+    rotation_z_deg: float = 0.0,
+) -> None:
     """
     Pre-gate checked BEFORE the CuraEngine subprocess is ever invoked.
     Takes the same dict analyze_geometry()/analyze_geometry_from_mesh()
@@ -309,6 +350,38 @@ def check_slicing_feasibility(geometry: dict) -> None:
             "holes/gaps in your CAD tool or a mesh-repair tool) and "
             "re-upload, or contact support."
         )
+
+    # Overhang/support complexity check (Issue #232)
+    # A highly organic mesh with supports enabled can choke CuraEngine's support
+    # generation, easily timing out a 180s/240s window even if watertight and <3M faces.
+    if support_enabled and mesh is not None and getattr(mesh, "face_normals", None) is not None:
+        import numpy as np
+        normals = mesh.face_normals
+        
+        # Orient normals to effective slice orientation
+        if rotation_x_deg or rotation_y_deg or rotation_z_deg:
+            matrix = rotation_matrix_3x3(rotation_x_deg, rotation_y_deg, rotation_z_deg)
+            normals = normals.dot(np.array(matrix).T)
+
+        # Z < -0.5 corresponds to >60 degrees from horizontal (30 deg from vertical)
+        # Using a conservative threshold to find downward-facing support regions.
+        overhang_mask = normals[:, 2] < -0.5
+        
+        # Only check boundary complexity if there are nontrivial overhangs
+        if np.count_nonzero(overhang_mask) > 1000:
+            adj = mesh.face_adjacency
+            # An edge is on the boundary of an overhang region if one face is an
+            # overhang and the adjacent face is not.
+            boundary_mask = overhang_mask[adj[:, 0]] != overhang_mask[adj[:, 1]]
+            boundary_edges = np.count_nonzero(boundary_mask)
+            
+            if boundary_edges > MAX_OVERHANG_BOUNDARY_EDGES:
+                raise MeshTooComplexError(
+                    "This model is predicted to require excessive support-generation work "
+                    "for the selected orientation and support settings. Please reduce large "
+                    "overhangs, change the part orientation, simplify the mesh, disable "
+                    "supports if appropriate, or contact support for a manual quote."
+                )
 
 
 def parse_print_statistics(

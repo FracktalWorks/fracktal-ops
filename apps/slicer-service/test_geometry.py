@@ -887,6 +887,51 @@ class TestSlicerApiPreloadGate(unittest.TestCase):
             if os.path.exists(tmp):
                 os.remove(tmp)
 
+class TestCheckSlicingFeasibility(unittest.TestCase):
+    def test_small_watertight_mesh_passes(self):
+        mesh = trimesh.creation.box(extents=[10, 10, 10])
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+        check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh)
+        
+    def test_watertight_support_heavy_mesh_is_rejected_before_curaengine(self):
+        # Issue #232 regression test
+        import numpy as np
+        mesh = trimesh.creation.icosphere(subdivisions=5, radius=40)
+        # Add noise to make it highly organic/fragmented boundary
+        np.random.seed(42)
+        mesh.vertices += np.random.normal(0, 1.0, mesh.vertices.shape)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+        
+        with self.assertRaises(MeshTooComplexError) as ctx:
+            check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh)
+        self.assertIn("excessive support-generation work", str(ctx.exception))
+        
+    def test_smooth_watertight_mesh_passes(self):
+        # A 20k triangle smooth sphere should pass even with supports enabled
+        mesh = trimesh.creation.icosphere(subdivisions=5, radius=40)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+        
+        check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh)
+
+    def test_large_non_watertight_mesh_rejects(self):
+        geometry = {"triangleCount": NON_WATERTIGHT_TRIANGLE_LIMIT + 1, "isManifold": False}
+        with self.assertRaises(MeshTooComplexError):
+            check_slicing_feasibility(geometry)
+            
+    def test_max_triangle_count_rejects(self):
+        geometry = {"triangleCount": MAX_TRIANGLE_COUNT + 1, "isManifold": True}
+        with self.assertRaises(MeshTooComplexError):
+            check_slicing_feasibility(geometry)
+
+    def test_support_disabled_allows_complex_mesh(self):
+        import numpy as np
+        mesh = trimesh.creation.icosphere(subdivisions=4, radius=40)
+        np.random.seed(42)
+        mesh.vertices += np.random.normal(0, 1.0, mesh.vertices.shape)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+        
+        # With support_enabled=False, the support complexity check is skipped
+        check_slicing_feasibility(geometry, support_enabled=False, mesh=mesh)
 
 if __name__ == "__main__":
     unittest.main()
