@@ -597,6 +597,63 @@ shared drive, repo checkout or Downloads), keep the `*.snapshot.json` name so
 `.gitignore` covers it, and delete it after the import. `export` fails before it
 connects to the source if `--out` already exists (unless `--force`).
 
+### Connecting to Cloud SQL (state as of 2026-09-25)
+
+Instance `calm-segment-184114:asia-south1:fracktal-ops-db` (Postgres 17,
+db-f1-micro, max ~25 connections). It has no authorised networks: every
+connection goes through the Cloud SQL Auth Proxy or the Cloud Run connector,
+authenticated by Google IAM. Two databases, isolated from each other:
+
+| Database | Login | Password (Secret Manager) | Used by |
+|---|---|---|---|
+| `postgres` | `postgres` | `fracktal-ops-db-password` | production backend only |
+| `fracktal_dev` | `fracktal_dev` | `fracktal-ops-dev-db-password` | internal development and testing |
+
+`fracktal_dev` is an ordinary role (not a member of `cloudsqlsuperuser`), and
+`CONNECT` on the production database is revoked from `PUBLIC`, so the dev
+login cannot open production at all. Do not hand out the `postgres` password
+for development. The dev database holds production's config (copied
+2026-09-25, no staff users) plus two dev-only staff logins,
+`admin@dev.fracktal.local` and `internal@dev.fracktal.local`, sharing the
+password in `fracktal-ops-dev-staff-password`.
+
+**Production backend (Cloud Run).** Attach the instance and read the URL from
+Secret Manager `fracktal-ops-db-url`, which connects over the unix socket
+(`postgresql://postgres:<pw>@localhost/postgres?host=/cloudsql/<connection>&connection_limit=5`):
+```
+gcloud run services update backend --region asia-south1 \
+  --add-cloudsql-instances calm-segment-184114:asia-south1:fracktal-ops-db \
+  --remove-env-vars DATABASE_URL,DIRECT_URL \
+  --update-secrets DATABASE_URL=fracktal-ops-db-url:latest,DIRECT_URL=fracktal-ops-db-url:latest
+```
+The runtime service account has `secretAccessor` on that one secret. For the
+release workflow's migration checks, set the `PROD_DATABASE_URL` and
+`PROD_DIRECT_URL` repository secrets to
+`postgresql://postgres:<pw>@127.0.0.1:5432/postgres`: the workflow starts the
+proxy on that address when the secret targets it. The deploy service account
+needs `roles/cloudsql.client`.
+
+**Developers.** Needs `roles/cloudsql.client` on the project for your Google
+account (plus `secretAccessor` on the dev secrets, or ask for the password).
+Download the proxy from
+<https://cloud.google.com/sql/docs/postgres/sql-proxy#install>, then:
+```
+cloud-sql-proxy --gcloud-auth --address 127.0.0.1 --port 5434 \
+  calm-segment-184114:asia-south1:fracktal-ops-db
+# apps/backend, in another shell:
+DATABASE_URL=postgresql://fracktal_dev:<pw>@127.0.0.1:5434/fracktal_dev
+DIRECT_URL=$DATABASE_URL
+```
+Fully local work still uses `scripts/dev-db.sh` (Docker, `localhost:5433`).
+DB-backed tests treat any `127.0.0.1` URL as local, so run them only against
+`scripts/dev-db.sh` or `fracktal_dev`, never with a production URL.
+
+**Migration history.** Production recorded four hand-applied migration names
+(`20260824054854_fix_schema`, `20260824111610/…640/…650_fix_crit_schema`) for
+dead `intentCategory` columns. They are committed as documented no-op
+placeholders so `prisma migrate status` reports "up to date" everywhere and a
+fresh database records the same history without recreating the columns.
+
 ## 12. Deploying `apps/estimator` (Tier 1) — opt-in, not yet deployed
 
 The estimator is a separate, small Cloud Run service (no CuraEngine; ~855 MB
