@@ -188,6 +188,10 @@ def calculate_infill_line_distance(
     return round((nozzle_size_mm * 100.0) / infill_percent * multiplier, 3)
 
 
+# The binary every slice runs (the Docker image sets it; it is not on PATH).
+CURA_ENGINE_BIN = os.environ.get("CURA_ENGINE_BIN", "/app/bin/CuraEngine")
+
+
 @dataclass
 class SlicerJobConfig:
     """Input configuration for a single slicing job."""
@@ -224,7 +228,7 @@ class SlicerJobConfig:
     print_temperature: Optional[float] = None
     material_overrides: dict[str, Any] = field(default_factory=dict)
     explicit_overrides: dict[str, Any] = field(default_factory=dict)
-    cura_engine_bin: str = os.environ.get("CURA_ENGINE_BIN", "/app/bin/CuraEngine")
+    cura_engine_bin: str = CURA_ENGINE_BIN
 
 
 @dataclass
