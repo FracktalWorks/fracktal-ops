@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'apps/slicer-service/**'
+      - 'docs/GCP-CLOUD-RUN-DEPLOY.md'   # test_slice_timeout.py checks its --timeout against slicer.py
       - '.github/workflows/slicer-service-tests.yml'
   push:
     branches: [main]
     paths:
       - 'apps/slicer-service/**'
+      - 'docs/GCP-CLOUD-RUN-DEPLOY.md'   # test_slice_timeout.py checks its --timeout against slicer.py
       - '.github/workflows/slicer-service-tests.yml'
 
 jobs:
@@ -28,16 +30,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      # All 6 suites are pure/local — geometry math, CLI-command
-      # generation, and profile resolution against the vendored files
-      # already in the repo. None invokes the real CuraEngine binary
-      # (which isn't built in this job), so no bin/ setup is needed here.
+      # Every test_*.py in the service, discovered -- not a hand-kept list. The
+      # old list named 6 files and silently skipped the rest (e.g.
+      # test_slice_timeout.py, test_dockerfile_modules.py, test_main.py), so a
+      # regression in them could merge green. All suites are pure/local --
+      # geometry math, CLI-command generation, profile resolution against the
+      # vendored files already in the repo; none invokes the real CuraEngine
+      # binary (not built in this job), so no bin/ setup is needed here.
       - name: Run test suites
-        run: >
-          uv run python -m unittest
-          test_cura_command.py
-          test_def_json_resolver.py
-          test_extruders.py
-          test_geometry.py
-          test_nozzle_selector.py
-          test_profiles.py
+        run: uv run python -m unittest discover -p "test_*.py"

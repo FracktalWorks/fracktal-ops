@@ -13,7 +13,7 @@ Pine Labs (pinelabs_provider.py) is test-mode only, per Pavan 2026-09-08.
 
 import json
 import os
-from typing import Mapping
+from typing import Mapping, Optional
 
 import razorpay
 from fastapi import HTTPException, status
@@ -52,6 +52,16 @@ class RazorpayProvider(PaymentProvider):
 
         return PaymentIntent(
             intent_id=razorpay_order["id"],
+            amount_paise=amount_paise,
+            currency="INR",
+            client_config={"keyId": self._key_id},
+        )
+
+    async def reuse_intent(self, intent_id: str, *, amount_paise: int) -> Optional[PaymentIntent]:
+        # A Razorpay order accepts repeated checkout attempts until one is
+        # paid, and the widget config is static (keyId), so reuse is free.
+        return PaymentIntent(
+            intent_id=intent_id,
             amount_paise=amount_paise,
             currency="INR",
             client_config={"keyId": self._key_id},

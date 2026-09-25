@@ -125,7 +125,33 @@ export interface AutoOrientResult {
   improvement_percent: number;
 }
 
+// ── Per-process result interfaces ─────────────────────────────────────────
+
+export interface PowderEscapeResult {
+  has_escape_risk: boolean;
+  sealed_cavity_count: number;
+  inadequate_opening_count: number;
+  min_escape_hole_diameter_mm: number;
+  at_risk_cavities: { volume_mm3: number; centroid: [number, number, number] }[];
+  at_risk_openings: { location: [number, number, number]; estimated_diameter_mm: number; estimated_depth_mm: number }[];
+}
+
+export interface DrainHoleResult {
+  has_drain_risk: boolean;
+  sealed_cavity_count: number;
+  single_opening_count: number;
+  min_drain_diameter_mm: number;
+  at_risk_cavities: { volume_mm3: number; centroid: [number, number, number] }[];
+}
+
+export interface CuppingRiskResult {
+  has_cupping_risk: boolean;
+  cupping_region_count: number;
+  cupping_regions: { location: [number, number, number]; area_mm2: number }[];
+}
+
 export interface DFMReport {
+
   score: number;
   checks: CheckSummary[];
   mesh_integrity: MeshIntegrityResult;
@@ -138,6 +164,12 @@ export interface DFMReport {
   build_volume: BuildVolumeResult | null;
   auto_orient: AutoOrientResult | null;
   recommendations: string[];
+  // Per-process fields — null for processes that don't use them
+  powder_escape: PowderEscapeResult | null;
+  drain_holes: DrainHoleResult | null;
+  cupping_risk: CuppingRiskResult | null;
+  process_family: string | null;
+  fdm_approximation_note: string | null;
 }
 
 export interface AnalyzeParams {
@@ -161,6 +193,9 @@ export interface AnalyzeParams {
   rotationXDeg?: number;
   rotationYDeg?: number;
   rotationZDeg?: number;
+  /** e.g. 'fdm', 'sla', 'sls', 'mjf' — routes to the correct per-process
+   * DFM checks. Defaults to 'fdm' if omitted (backward-compatible). */
+  processFamily?: string;
 }
 
 export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
@@ -183,6 +218,7 @@ export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
   if (params.rotationXDeg) formData.append('rotationXDeg', String(params.rotationXDeg));
   if (params.rotationYDeg) formData.append('rotationYDeg', String(params.rotationYDeg));
   if (params.rotationZDeg) formData.append('rotationZDeg', String(params.rotationZDeg));
+  if (params.processFamily) formData.append('processFamily', params.processFamily);
 
   const response = await dfmClient.post<DFMReport>('/analyze', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
