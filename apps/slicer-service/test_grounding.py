@@ -113,6 +113,22 @@ class TestGroundStl(unittest.TestCase):
         # grounding must not be what turns a request into a failure.
         self.assertIsNone(_ground_stl(os.path.join(tempfile.gettempdir(), "definitely-not-here-255.stl")))
 
+    def test_path_only_load_enforces_the_complexity_ceiling(self):
+        # #203: the path-only fallback must go through load_mesh()'s
+        # pre-load ceiling, and a too-complex mesh must fail the request
+        # rather than be swallowed by the "slice it as uploaded" fallback.
+        import struct
+        from geometry import MeshTooComplexError
+
+        fd, src = tempfile.mkstemp(suffix=".stl")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"oversized".ljust(80, b"\x00") + struct.pack("<I", 3_500_000))
+        self._paths.append(src)
+        with patch("trimesh.load") as mock_load:
+            with self.assertRaises(MeshTooComplexError):
+                _ground_stl(src)
+            mock_load.assert_not_called()
+
 
 class TestSliceObjectGrounds(unittest.TestCase):
     """The wiring: which STL does slice_object hand to CuraEngine?"""

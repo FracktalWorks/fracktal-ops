@@ -2,6 +2,12 @@
 Mesh complexity limits and pre-load validation helpers.
 Guards the server against out-of-memory crashes and resource exhaustion
 from multi-million triangle models before trimesh.load() parses them into RAM.
+
+This is a separate copy of apps/slicer-service/geometry.py's
+check_mesh_complexity_preload() and its limits, not shared code: the two
+services deploy independently. Keep MAX_TRIANGLE_COUNT,
+NON_WATERTIGHT_TRIANGLE_LIMIT and the parsing rules in step with that file
+(and apps/frontend/src/lib/safeStlLoad.ts) by hand when changing either.
 """
 
 import io

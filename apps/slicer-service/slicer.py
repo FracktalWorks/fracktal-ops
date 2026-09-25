@@ -243,9 +243,15 @@ def _ground_stl(stl_path: str, mesh: Optional[Any] = None) -> Optional[str]:
     case for the corpus and for most slicer-exported files) costs nothing.
     """
     if mesh is None:
-        import trimesh
+        # load_mesh() runs the pre-load complexity ceiling (#203) before
+        # trimesh parses anything, the same way _rotate_stl()'s fallback
+        # does. A too-complex mesh must fail the request, not be caught
+        # below and sliced as uploaded -- so that error is re-raised.
+        from geometry import MeshTooComplexError, load_mesh
         try:
-            mesh = trimesh.load(stl_path)
+            mesh = load_mesh(stl_path)
+        except MeshTooComplexError:
+            raise
         except Exception as e:
             # Grounding is a correctness improvement and must never be the
             # thing that fails a request: hand the original path on and let
