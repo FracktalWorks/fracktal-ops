@@ -456,6 +456,19 @@ export const updateQuoteStatus = async (quoteId: string, status: 'accepted' | 'r
   return response.data;
 };
 
+// ── Projects / Session Resume ─────────────────────────────────────────────
+
+export const sendResumeLink = async (projectId: string, email: string): Promise<any> => {
+  const response = await apiClient.post(`/projects/${projectId}/resume-link`, { email });
+  return response.data;
+};
+
+export const resumeSession = async (token: string): Promise<any> => {
+  const response = await apiClient.post(`/projects/resume`, { token });
+  return response.data;
+};
+
+
 
 // ── DFM Service ───────────────────────────────────────────────────────────
 
@@ -508,6 +521,8 @@ export interface DFMAnalysisResult {
   manifold: DFMManifoldResult;
   printability_score: number;
   recommendations: string[];
+  fdm_approximation_note?: string | null;
+  process_family?: string | null;
 }
 
 /**

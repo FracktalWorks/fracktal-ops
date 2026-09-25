@@ -74,3 +74,7 @@ class LocalStorageMock {
 const mockLS = new LocalStorageMock();
 Object.defineProperty(globalThis, "localStorage", { value: mockLS, writable: true, configurable: true });
 Object.defineProperty(window, "localStorage", { value: mockLS, writable: true, configurable: true });
+
+const mockSS = new LocalStorageMock();
+Object.defineProperty(globalThis, "sessionStorage", { value: mockSS, writable: true, configurable: true });
+Object.defineProperty(window, "sessionStorage", { value: mockSS, writable: true, configurable: true });

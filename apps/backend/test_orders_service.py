@@ -38,7 +38,7 @@ import unittest
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.services.orders import create_order_from_quote_lines
+from app.services.orders import create_order_from_quote_lines, DfmState, get_dfm_state
 
 
 class _FakeTx:
@@ -118,6 +118,38 @@ class TestCreateOrderFromQuoteLinesRaceFix(unittest.IsolatedAsyncioTestCase):
         # (single quote, price 100.0 x qty 1) -- not touched by whatever
         # the "existing" stale value said.
         self.assertEqual(first_call.kwargs["data"]["subtotal"]["increment"], 100.0)
+
+
+class TestDfmStateClassification(unittest.TestCase):
+    def test_dfm_not_attempted(self):
+        """Staff-created or manual quotes with no DFM analysis have None for score and verdict."""
+        quote = MagicMock(dfmScore=None, dfmVerdict=None, dfmAnalysisJson=None)
+        self.assertEqual(get_dfm_state(quote, 30.0), DfmState.NOT_ATTEMPTED)
+
+    def test_dfm_failed_or_timed_out_with_consult_verdict(self):
+        """When DFM failed or timed out, dfmScore is None and dfmVerdict is 'consult'."""
+        quote = MagicMock(dfmScore=None, dfmVerdict="consult", dfmAnalysisJson=None)
+        self.assertEqual(get_dfm_state(quote, 30.0), DfmState.FAILED_OR_TIMED_OUT)
+
+    def test_dfm_failed_or_timed_out_with_analysis_json(self):
+        """When DFM analysis record is present with an error even without verdict."""
+        quote = MagicMock(dfmScore=None, dfmVerdict=None, dfmAnalysisJson={"status": "failed"})
+        self.assertEqual(get_dfm_state(quote, 30.0), DfmState.FAILED_OR_TIMED_OUT)
+
+    def test_dfm_below_threshold(self):
+        """When DFM score is below minimum threshold."""
+        quote = MagicMock(dfmScore=25, dfmVerdict="block", dfmAnalysisJson={})
+        self.assertEqual(get_dfm_state(quote, 30.0), DfmState.BELOW_THRESHOLD)
+
+    def test_dfm_blocked_by_verdict_despite_high_score(self):
+        """When DFM score clears threshold but a rule (e.g. non-manifold or oversize) forces 'block'."""
+        quote = MagicMock(dfmScore=80, dfmVerdict="block", dfmAnalysisJson={})
+        self.assertEqual(get_dfm_state(quote, 30.0), DfmState.BELOW_THRESHOLD)
+
+    def test_dfm_passed(self):
+        """When DFM score meets threshold and verdict is not block."""
+        quote = MagicMock(dfmScore=85, dfmVerdict="pass", dfmAnalysisJson={})
+        self.assertEqual(get_dfm_state(quote, 30.0), DfmState.PASSED)
 
 
 if __name__ == "__main__":

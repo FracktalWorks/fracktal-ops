@@ -200,13 +200,14 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       deleteMaterial: async (id) => {
         try {
           await adminApi.delete(`/internal/materials/${id}`);
+          set((state) => ({
+            materials: state.materials.filter((m) => m.id !== id),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
         } catch (err) {
           console.error("Failed to delete material in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          materials: state.materials.filter((m) => m.id !== id),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
       },
 
       // Generic Materials

@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { toast } from '@/hooks/use-toast';
+import { isAxiosError } from 'axios';
 import { useAdminStore } from '@/store/adminStore';
 import { useMaterialsQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Database, Layers, FlaskConical } from 'lucide-react';
@@ -320,8 +322,24 @@ export default function InternalMaterials() {
 
   const handleFracktalDelete = async (id: string) => {
     if (confirm('Are you sure you want to delete this material?')) {
-      await deleteMaterial(id);
-      invalidateMaterials();
+      try {
+        await deleteMaterial(id);
+        invalidateMaterials();
+      } catch (err) {
+        if (isAxiosError(err) && err.response?.data?.detail) {
+          toast({
+            title: 'Cannot delete material',
+            description: err.response.data.detail,
+            variant: 'destructive',
+          });
+        } else {
+          toast({
+            title: 'Delete failed',
+            description: 'An unexpected error occurred while deleting the material.',
+            variant: 'destructive',
+          });
+        }
+      }
     }
   };
 

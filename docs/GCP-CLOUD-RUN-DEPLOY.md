@@ -159,7 +159,9 @@ gcloud run deploy slicer-service \
   --max-instances=4 \
   --concurrency=2 \
   --allow-unauthenticated \
-  --port=8002
+  --port=8002 \
+  --startup-probe-type=http1 \
+  --startup-probe-path=/health
 
 gcloud scheduler jobs create http slicer-service-warmup \
   --location=asia-south1 \
@@ -177,7 +179,9 @@ gcloud run deploy dfm \
   --max-instances=4 \
   --set-env-vars=DFM_INTERNAL_KEY=<same value backend already uses> \
   --allow-unauthenticated \
-  --port=8006
+  --port=8006 \
+  --startup-probe-type=http1 \
+  --startup-probe-path=/health
 ```
 
 `--max-instances` bounds the worst-case concurrent compute (and
@@ -247,7 +251,13 @@ gcloud run services update backend \
 `gcloud run deploy backend --source .` (from `apps/backend`, e.g. after a
 code change) does NOT read the local `.env` file and does NOT clear
 existing env vars — it redeploys the container image while preserving
-whatever env vars are already set on the live service. Use the
+whatever env vars are already set on the live service. Be sure to configure the startup probe on the backend as well: `--startup-probe-type=http1 --startup-probe-path=/health`.
+
+**Important Note on Health Checks (Startup vs Liveness)**: All three services expose `/health`. The backend's runs `SELECT 1` against the DB (2 s timeout); slicer-service's checks that the `CURA_ENGINE_BIN` binary exists and is executable; dfm's is still a plain liveness reply. These should be wired as **Cloud Run startup probes**, not liveness probes. A startup probe successfully gates initial traffic (delaying routing until the DB connects), fulfilling the health-check requirement without risk. **Do NOT wire these as liveness probes.** If the DB goes down later, a liveness probe would continuously restart all running backend instances (a crash-restart storm) instead of letting them cleanly serve 503s until the DB recovers. 
+
+**Steady-State Monitoring (Mid-Life Failures)**: Because a startup probe only runs at boot, it cannot detect a dependency (like the DB) dying underneath an already-running instance. To detect mid-life failures, you must configure a **GCP Cloud Monitoring Uptime Check** against the `/health` endpoint for each service, with an alerting policy that pages on sustained `503` responses. This is the required companion piece to the startup probes.
+
+Use the
 `services update --update-env-vars` form above to actually change one
 (never `--set-env-vars` on `backend`: it replaces ALL env vars, dropping
 DATABASE_URL/JWT_SECRET_KEY, and the backend then crashes at its JWT startup

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from enum import Enum
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
@@ -188,6 +189,13 @@ class PriceResponse(BaseModel):
     # provisional). Existing clients ignore both.
     estimateSource: Optional[str] = None
     provisional: Optional[bool] = None
+    fdm_approximation_note: Optional[str] = None
+    process_family: Optional[str] = None
+
+
+# Process families the DFM engine has its own check set for; anything else
+# falls through to its FDM checks (see DFM-Engine main.py's routing).
+DFM_ENGINE_PROCESS_FAMILIES = frozenset({"fdm", "sla", "sls", "mjf"})
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -416,6 +424,7 @@ async def calculate_price_endpoint(
                 bounding_box=upload_bbox,
                 process_family=effective_family,
                 material_print_temp_c=match.printTemperatureC if match else None,
+                material_id=match.id if match else None,
             )
             if auto_selected:
                 resolved_machine = auto_selected
@@ -594,38 +603,42 @@ async def calculate_price_endpoint(
     resolved_layer_height = resolved_precision["layerHeightMm"] if resolved_precision else 0.2
     resolved_quality_type = _resolve_quality_type(resolved_precision)
 
-    # The machine's real nozzle (ESTIMATION-ENGINE.md §6.1 "nozzle diameter"
-    # gap). An auto-selected machine's dict from machine_selection carries
-    # no nozzleSizeMm, so it is looked up from the same cached machine list.
-    nozzle_mm: Optional[float] = None
-    if machine_match is not None and isinstance(getattr(machine_match, "nozzleSizeMm", None), (int, float)):
-        nozzle_mm = float(machine_match.nozzleSizeMm)
-    elif resolved_machine and resolved_machine.get("id"):
-        try:
-            cached_machine = next(
-                (m for m in await reference_cache.get_available_machines() if m.id == resolved_machine["id"]),
-                None,
-            )
-            if cached_machine is not None and isinstance(getattr(cached_machine, "nozzleSizeMm", None), (int, float)):
-                nozzle_mm = float(cached_machine.nozzleSizeMm)
-        except Exception as e:  # a lookup gap must not fail the quote
-            logger.warning(f"Could not resolve nozzle for machine {resolved_machine.get('id')}: {e}")
+    # Estimator-only request prep: skipped entirely while ESTIMATOR_SERVICE_URL
+    # is unset, so the legacy slicer path is byte-for-byte what it was.
+    estimate_request: Optional[dict] = None
+    if estimator_client.is_configured():
+        # The machine's real nozzle (ESTIMATION-ENGINE.md §6.1 "nozzle diameter"
+        # gap). An auto-selected machine's dict from machine_selection carries
+        # no nozzleSizeMm, so it is looked up from the same cached machine list.
+        nozzle_mm: Optional[float] = None
+        if machine_match is not None and isinstance(getattr(machine_match, "nozzleSizeMm", None), (int, float)):
+            nozzle_mm = float(machine_match.nozzleSizeMm)
+        elif resolved_machine and resolved_machine.get("id"):
+            try:
+                cached_machine = next(
+                    (m for m in await reference_cache.get_available_machines() if m.id == resolved_machine["id"]),
+                    None,
+                )
+                if cached_machine is not None and isinstance(getattr(cached_machine, "nozzleSizeMm", None), (int, float)):
+                    nozzle_mm = float(cached_machine.nozzleSizeMm)
+            except Exception as e:  # a lookup gap must not fail the quote
+                logger.warning(f"Could not resolve nozzle for machine {resolved_machine.get('id')}: {e}")
 
-    estimate_request = estimator_client.build_estimate_request(
-        family=effective_family.value if isinstance(effective_family, ProcessFamily) else str(effective_family),
-        quantity=request.config.quantity,
-        rotation_deg=(request.config.rotationXDeg, request.config.rotationYDeg, request.config.rotationZDeg),
-        layer_height_mm=resolved_layer_height,
-        infill_percent=request.config.infillPercent,
-        support_enabled=request.config.supportEnabled,
-        slicer_printer_id=resolved_printer_id,
-        quality_type=resolved_quality_type,
-        resolved_machine=resolved_machine,
-        nozzle_diameter_mm=nozzle_mm,
-        resolved_material=resolved_material,
-        material_id=match.id if match else None,
-        density_g_cm3=float((resolved_material or {}).get("density") or 1.24),
-    )
+        estimate_request = estimator_client.build_estimate_request(
+            family=effective_family.value if isinstance(effective_family, ProcessFamily) else str(effective_family),
+            quantity=request.config.quantity,
+            rotation_deg=(request.config.rotationXDeg, request.config.rotationYDeg, request.config.rotationZDeg),
+            layer_height_mm=resolved_layer_height,
+            infill_percent=request.config.infillPercent,
+            support_enabled=request.config.supportEnabled,
+            slicer_printer_id=resolved_printer_id,
+            quality_type=resolved_quality_type,
+            resolved_machine=resolved_machine,
+            nozzle_diameter_mm=nozzle_mm,
+            resolved_material=resolved_material,
+            material_id=match.id if match else None,
+            density_g_cm3=float((resolved_material or {}).get("density") or 1.24),
+        )
 
     async def _run_estimate() -> dict:
         try:
@@ -712,6 +725,10 @@ async def calculate_price_endpoint(
                         f"Slicer failed for {uploaded_file.originalName} "
                         f"(HTTP {slicer_response.status_code}): {detail}"
                     )
+                    if slicer_response.status_code == 422:
+                        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
+                    if slicer_response.status_code == 400:
+                        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail)
                     raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {detail}")
                 SLICER_SERVICE_BREAKER.record_success()
                 return slicer_response.json()
@@ -729,11 +746,13 @@ async def calculate_price_endpoint(
                 overhang_threshold, thin_wall_limit, False,
                 trapped_volume_limit=trapped_volume_limit,
                 powder_escape_limit=powder_escape_limit,
+                process_family=process_family,
             )
             return result, None
         except Exception as e:
             logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
             return None, str(e)
+
 
     async def _refresh_retention() -> None:
         # Creating a quote re-references the file: restart its retention clock
@@ -792,7 +811,19 @@ async def calculate_price_endpoint(
             slicer_priced = slicer_measured
         slicer_result = {"geometry": geometry_out, "slicer": slicer_priced}
 
-    if request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
+    # #188: when the server's own DFM call failed or timed out, a
+    # client-supplied score must not stand in for it -- dfm_score stays None
+    # and the verdict is forced to "consult" below, so the order goes to
+    # manual review instead of passing unscreened.
+    #
+    # When the server call SUCCEEDED, the existing precedence is unchanged
+    # (client score first, as documented at the has_measurements block below).
+    # Whether the server's result should win instead is a separate, open
+    # decision: _run_dfm() analyses the file with auto_orient=False, i.e. in
+    # its uploaded orientation, not the customer's chosen rotation.
+    if dfm_error:
+        dfm_score = None
+    elif request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
         dfm_score = request.dfmMeasurements.score
     else:
         dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
@@ -969,6 +1000,14 @@ async def calculate_price_endpoint(
             "severity": "hard",
             "threshold": dfm_threshold,
         }]
+    elif dfm_score is None and dfm_verdict not in ("block", "consult"):
+        dfm_verdict = "consult"
+        dfm_violations = dfm_violations + [{
+            "check": "dfm_service",
+            "action": "consult",
+            "severity": "hard",
+            "message": "DFM analysis failed or timed out. Manual review required."
+        }]
 
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
@@ -1080,6 +1119,8 @@ async def calculate_price_endpoint(
     }
     if dfm_result:
         quote_data["dfmAnalysisJson"] = Json(dfm_result)
+    elif dfm_error:
+        quote_data["dfmAnalysisJson"] = Json({"status": "failed", "error": dfm_error})
 
     quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
     
@@ -1096,6 +1137,16 @@ async def calculate_price_endpoint(
     # the order-time review gate (orders.py) does not depend on the client.
     price_data["estimateSource"] = estimate_resp.get("source") if estimate_resp else "slicer"
     price_data["provisional"] = is_fallback_estimate
+    # The DFM engine routes fdm / sla / sls / mjf to their own check sets
+    # (DFM-Engine #3). Any other family (polyjet, vacuum casting, dmls, ...)
+    # still gets the FDM check set, so say so rather than presenting FDM
+    # results as if they applied to that process.
+    price_data["process_family"] = process_family
+    if (process_family or "fdm").lower() not in DFM_ENGINE_PROCESS_FAMILIES:
+        price_data["fdm_approximation_note"] = (
+            f"Automatic DFM checks for {process_family} are not available yet; "
+            "the results shown use FDM rules and are approximate."
+        )
     if resolved_machine:
         price_data["resolvedMachine"] = {
             "id": resolved_machine.get("id"),
