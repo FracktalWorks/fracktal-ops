@@ -57,10 +57,25 @@ async def create_payment_intent(order_id: str) -> dict:
     """Creates a payment intent via the currently-active provider for the
     given Order's total, and persists a pending Payment row. Returns the
     shape the frontend needs, merging in whatever provider-specific
-    client_config the active provider's widget/redirect flow needs."""
+    client_config the active provider's widget/redirect flow needs.
+    Rejects orders that are not in pending_payment status or are already paid.
+    Reuses existing pending payment intents to avoid duplicate gateway orders."""
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+
+    if order.status != "pending_payment":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Order '{order_id}' is no longer pending payment."
+        )
+
+    succeeded_payment = await db.payment.find_first(where={"orderId": order.id, "status": "succeeded"})
+    if succeeded_payment:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Order '{order_id}' has already been paid."
+        )
 
     amount_paise = order.totalAmountPaise
     if not amount_paise:

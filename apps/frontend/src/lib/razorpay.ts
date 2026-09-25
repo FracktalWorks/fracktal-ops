@@ -1,5 +1,9 @@
 import axios from 'axios';
 import { getAuthHeaders } from '@/lib/api';
+import { retryOrderPayment, RetryPaymentResult, CustomerInfo } from './orderPayment';
+export { retryOrderPayment };
+export type { RetryPaymentResult, CustomerInfo };
+
 
 // Razorpay's Checkout.js -- loaded ON DEMAND (loadRazorpayScript below), not
 // via a static <script> tag in index.html. A static tag ran Razorpay's SDK
@@ -98,3 +102,27 @@ export async function pollForOrderPaid(orderId: string, backendUrl: string, time
   }
   return false;
 }
+
+/** 
+
+ * Shared helper for retrying payments for `pending_payment` orders.
+ * Verifies live order status from the backend before opening the checkout widget.
+ * If the order is no longer `pending_payment` (e.g. already paid in another tab/webhook),
+ * it displays an informative toast and aborts without opening Razorpay.
+ * Calls the backend to create an intent, opens checkout, and polls for status.
+ * Handles the HTTP 409 (Conflict) case explicitly if the order is no longer pending.
+ * Returns true if payment succeeds, false if cancelled/failed/already paid.
+ */
+export async function processPaymentRetry(
+  orderId: string,
+  backendUrl: string,
+  customerData: CustomerInfo = {},
+  onToast: (toastProps: any) => void,
+): Promise<boolean> {
+  const result = await retryOrderPayment(orderId, backendUrl, {
+    customer: customerData,
+    onToast,
+  });
+  return result.orderPaid;
+}
+

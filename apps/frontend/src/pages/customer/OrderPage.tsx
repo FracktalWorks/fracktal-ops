@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
+import { toast } from '@/hooks/use-toast';
 import type { OrderStatus } from '@/types/customer';
 import {
   CheckCircle,
@@ -49,6 +51,32 @@ export default function OrderPage() {
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isRetrying, setIsRetrying] = useState(false);
+
+  const handleRetryPayment = async () => {
+    if (!order) return;
+    try {
+      setIsRetrying(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+      
+      const success = await processPaymentRetry(
+        order.id,
+        `${BACKEND}/api`,
+        { name: order.customer?.name, email: order.customer?.email, phone: order.customer?.phone },
+        toast
+      );
+
+      // If success or a 409 indicated it was already paid, refresh the order state
+      if (success || !success) {
+        // We'll unconditionally fetch the latest state just in case it's now paid,
+        // unless they merely cancelled the modal, but fetching again is cheap and safe.
+        const res = await axios.get(`${BACKEND}/api/customers/orders/${order.id}`, { headers: getAuthHeaders() });
+        setOrder(res.data);
+      }
+    } finally {
+      setIsRetrying(false);
+    }
+  };
 
   useEffect(() => {
     const fetchOrder = async () => {
@@ -145,9 +173,25 @@ export default function OrderPage() {
       <div className="card-industrial p-6">
         <h2 className="font-semibold text-foreground mb-6">Order Status</h2>
         {isPaymentPending && (
-          <div className="mb-6 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
-            <CreditCard className="h-4 w-4 shrink-0" />
-            Payment hasn't been completed for this order yet.
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-lg border border-warning/30 bg-warning/10 p-4">
+            <div className="flex items-center gap-3 text-warning">
+              <CreditCard className="h-6 w-6 shrink-0" />
+              <div>
+                <p className="font-semibold text-sm">Payment Pending</p>
+                <p className="text-xs text-warning/80 mt-0.5">Payment hasn't been completed for this order yet.</p>
+              </div>
+            </div>
+            <button
+              onClick={handleRetryPayment}
+              disabled={isRetrying}
+              className="btn-primary shrink-0 bg-warning hover:bg-warning/90 text-warning-foreground border-none"
+            >
+              {isRetrying ? (
+                <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Processing...</span>
+              ) : (
+                'Retry Payment'
+              )}
+            </button>
           </div>
         )}
         {isTerminalException && (
