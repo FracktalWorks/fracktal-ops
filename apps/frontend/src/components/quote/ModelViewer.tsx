@@ -1,4 +1,4 @@
-import { Suspense, useRef, useState, useEffect, useMemo, useCallback } from 'react';
+import { Suspense, useRef, useState, useEffect, useMemo } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport, Html } from '@react-three/drei';
 import * as THREE from 'three';
@@ -42,16 +42,15 @@ function toLocalPosition(raw: [number, number, number], transform?: ModelTransfo
   ];
 }
 
-export interface ModelProps {
+interface ModelProps {
   geometry: THREE.BufferGeometry | null;
   rotationDeg?: [number, number, number];
   markers?: ModelMarker[];
   transform?: ModelTransform | null;
   highlights?: FaceHighlight[] | null;
-  onBoundsChange?: (gridY: number) => void;
 }
 
-function Model({ geometry, rotationDeg, markers, transform, highlights, onBoundsChange }: ModelProps) {
+function Model({ geometry, rotationDeg, markers, transform, highlights }: ModelProps) {
   const groupRef = useRef<THREE.Group>(null);
 
   useFrame(() => {
@@ -122,6 +121,8 @@ function Model({ geometry, rotationDeg, markers, transform, highlights, onBounds
 
   if (geometry) {
     // Show the loaded geometry at its real physical size
+    geometry.computeBoundingBox();
+    geometry.computeVertexNormals();
 
     // Order matters here, not just the angles: apps/dfm's auto_orient composes
     // its rotation matrix as Rz . Ry . Rx (checks/orientation.py's
@@ -161,12 +162,9 @@ function Model({ geometry, rotationDeg, markers, transform, highlights, onBounds
       // whose height happened to be close to the viewer's fixed max-dimension
       // scale, and floated with an obvious gap for anything flatter/wider —
       // the gap size depended on each part's own proportions and, after
-      <Center 
-        cacheKey={rotationDeg ? rotationDeg.join(',') : 'unrotated'} 
-        onCentered={useCallback(({ boundingBox }: { boundingBox: THREE.Box3 }) => {
-          if (onBoundsChange) onBoundsChange(boundingBox.min.y);
-        }, [onBoundsChange])}
-      >
+      // auto-orient, on which axis became "up", instead of the part actually
+      // resting on the grid the way a real build plate would show it.
+      <Center cacheKey={rotationDeg ? rotationDeg.join(',') : 'unrotated'} top>
         <group ref={groupRef} rotation={[-Math.PI / 2, 0, 0]}>
           {/* rotationDeg lives on this inner group (not the mesh) so markers,
               rendered as siblings of the mesh here, inherit the exact same
@@ -250,7 +248,6 @@ interface SceneContentProps {
 
 function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, rotationDeg, markers, transform, highlights }: SceneContentProps) {
   const controlsRef = useRef<any>(null);
-  const gridRef = useRef<any>(null);
   const { camera, size: canvasSize } = useThree();
 
   useEffect(() => {
@@ -340,22 +337,15 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       <pointLight position={[0, 5, 0]} intensity={0.3} color="#14b8a6" />
 
       {/* Model */}
-      <Model 
-        geometry={geometry} 
-        rotationDeg={rotationDeg} 
-        markers={markers} 
-        transform={transform} 
-        highlights={highlights} 
-        onBoundsChange={useCallback((y: number) => {
-          if (gridRef.current) {
-            gridRef.current.position.y = y - 0.01;
-          }
-        }, [])}
-      />
+      <Model geometry={geometry} rotationDeg={rotationDeg} markers={markers} transform={transform} highlights={highlights} />
 
+      {/* Ground — sits a hair below y=0, matching Center's `top` alignment
+          above (the model's bottom face lands exactly at y=0 regardless of
+          the part's shape or rotation). A tiny epsilon rather than exactly 0
+          avoids z-fighting flicker between the grid plane and the model's
+          own flat bottom face when they'd otherwise coincide exactly. */}
       <Grid
-        ref={gridRef}
-        position={[0, -1.01, 0]}
+        position={[0, -0.01, 0]}
         args={[500, 500]}
         cellSize={10}
         cellThickness={1}
@@ -374,7 +364,6 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       <GizmoHelper
         alignment="bottom-right"
         margin={[60, 60]}
-        renderPriority={1}
       >
         <GizmoViewcube
           color="rgba(168, 85, 247, 0.2)"
@@ -540,26 +529,22 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         }
         // Initial compute
         loadedGeometry.computeBoundingBox();
+        loadedGeometry.computeVertexNormals();
 
         // --- Compute REAL volume from original geometry (before scaling) ---
         // Uses signed-volume / divergence-theorem method (same as stlAnalyzer)
         const positions = loadedGeometry.getAttribute('position');
-        const posArray = positions.array;
         let realVolumeMm3 = 0;
         for (let i = 0; i < positions.count; i += 3) {
-          const idx1 = i * 3;
-          const idx2 = idx1 + 3;
-          const idx3 = idx1 + 6;
-
-          const x1 = posArray[idx1];
-          const y1 = posArray[idx1 + 1];
-          const z1 = posArray[idx1 + 2];
-          const x2 = posArray[idx2];
-          const y2 = posArray[idx2 + 1];
-          const z2 = posArray[idx2 + 2];
-          const x3 = posArray[idx3];
-          const y3 = posArray[idx3 + 1];
-          const z3 = posArray[idx3 + 2];
+          const x1 = positions.getX(i);
+          const y1 = positions.getY(i);
+          const z1 = positions.getZ(i);
+          const x2 = positions.getX(i + 1);
+          const y2 = positions.getY(i + 1);
+          const z2 = positions.getZ(i + 1);
+          const x3 = positions.getX(i + 2);
+          const y3 = positions.getY(i + 2);
+          const z3 = positions.getZ(i + 2);
 
           realVolumeMm3 += (x1 * (y2 * z3 - z2 * y3) + y1 * (z2 * x3 - x2 * z3) + z1 * (x2 * y3 - y2 * x3)) / 6.0;
         }
@@ -641,12 +626,12 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       <div className="card-industrial overflow-hidden h-full flex flex-col relative">
         {/* Header */}
         <div className="absolute top-4 left-4 right-4 z-10 flex items-center justify-between gap-4 flex-nowrap pointer-events-auto">
-          <div className="flex items-center gap-2 shrink overflow-hidden min-w-0 flex-1 mr-4">
+          <div className="flex items-center gap-2 shrink-0 min-w-0">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/20 backdrop-blur shrink-0">
               <Box className="h-4 w-4 text-primary" />
             </div>
             {fileName && (
-              <span className="text-xs font-mono text-muted-foreground bg-background/60 backdrop-blur px-2 py-1 rounded truncate max-w-full">
+              <span className="text-xs font-mono text-muted-foreground bg-background/60 backdrop-blur px-2 py-1 rounded truncate max-w-[80px] sm:max-w-[180px]">
                 {fileName}
               </span>
             )}

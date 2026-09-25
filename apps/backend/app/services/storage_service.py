@@ -180,8 +180,16 @@ class _SupabaseProvider:
             )
             logger.info(f"Successfully uploaded {key} to Supabase storage bucket '{self.bucket_name}'")
         except Exception as e:
-            error_msg = str(e)
-            if "'dict' object has no attribute 'text'" in error_msg:
+            status = str(getattr(e, "status", getattr(e, "status_code", getattr(e, "code", ""))))
+            msg = str(e).lower()
+
+            is_quota_error = (
+                status in ("402", "403") and "quota" in msg
+                or "exceed_storage_size_quota" in msg
+                or "'dict' object has no attribute 'text'" in msg
+            )
+
+            if is_quota_error:
                 raise StorageConfigError("Supabase rejected the upload (likely 402 exceed_storage_size_quota). Please check your Supabase project's storage usage.") from e
             raise
 
