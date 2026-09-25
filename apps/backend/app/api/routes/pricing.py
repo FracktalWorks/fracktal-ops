@@ -179,6 +179,13 @@ class PriceResponse(BaseModel):
     # default "strip unknown fields" behavior) silently discarded it from
     # every real response with no error anywhere.
     resolvedMachine: Optional[dict] = None
+    fdm_approximation_note: Optional[str] = None
+    process_family: Optional[str] = None
+
+
+# Process families the DFM engine has its own check set for; anything else
+# falls through to its FDM checks (see DFM-Engine main.py's routing).
+DFM_ENGINE_PROCESS_FAMILIES = frozenset({"fdm", "sla", "sls", "mjf"})
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -407,6 +414,7 @@ async def calculate_price_endpoint(
                 bounding_box=upload_bbox,
                 process_family=effective_family,
                 material_print_temp_c=match.printTemperatureC if match else None,
+                material_id=match.id if match else None,
             )
             if auto_selected:
                 resolved_machine = auto_selected
@@ -652,11 +660,13 @@ async def calculate_price_endpoint(
                 overhang_threshold, thin_wall_limit, False,
                 trapped_volume_limit=trapped_volume_limit,
                 powder_escape_limit=powder_escape_limit,
+                process_family=process_family,
             )
             return result, None
         except Exception as e:
             logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
             return None, str(e)
+
 
     async def _refresh_retention() -> None:
         # Creating a quote re-references the file: restart its retention clock
@@ -957,6 +967,16 @@ async def calculate_price_endpoint(
     # THIS slice instead of running its own separate one beforehand.
     price_data["geometry"] = slicer_result.get("geometry") or {}
     price_data["slicer"] = slicer_result.get("slicer") or {}
+    # The DFM engine routes fdm / sla / sls / mjf to their own check sets
+    # (DFM-Engine #3). Any other family (polyjet, vacuum casting, dmls, ...)
+    # still gets the FDM check set, so say so rather than presenting FDM
+    # results as if they applied to that process.
+    price_data["process_family"] = process_family
+    if (process_family or "fdm").lower() not in DFM_ENGINE_PROCESS_FAMILIES:
+        price_data["fdm_approximation_note"] = (
+            f"Automatic DFM checks for {process_family} are not available yet; "
+            "the results shown use FDM rules and are approximate."
+        )
     if resolved_machine:
         price_data["resolvedMachine"] = {
             "id": resolved_machine.get("id"),

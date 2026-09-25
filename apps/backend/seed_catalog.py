@@ -26,9 +26,15 @@ any DB that matters:**
   reads at slice time. Repointed at the current real directory.
 - PrecisionOption multipliers: REAL — pulled from the already-restored
   EngineSetting rows (precision_factor_draft/standard/high), not invented.
-- Machine.costPerHour: still a **PLACEHOLDER** (100.0/hr) — no real
-  per-machine shop economics exist anywhere in this repo or in
-  Fracktory-5 (it's a slicing GUI, not a pricing/costing tool).
+- Machine.costPerHour: differentiated tiered rates (INR/hour) defined per
+  machine class (Issue #198). Can be overridden via environment variables
+  (e.g., `MACHINE_RATE_JULIA_250`, `MACHINE_RATE_VOLTERRA_300_ALF`,
+  `MACHINE_RATE_TWIN_DRAGON_600`). Seeding enforces positive, finite,
+  differentiated rates and rejects the old placeholder rate (100.0/hr).
+  Run `uv run python seed_catalog.py --backfill-placeholders` to backfill
+  existing database rows on the placeholder rate without altering admin rates.
+  Note: Final production machine rates must be reviewed and confirmed with
+  shop/finance owners before production deployment.
 - Material.pricePerGram: **upgraded 2026-08-10 from a flat placeholder to
   real per-material spool cost**, parsed from the same vendored XML's
   `<properties><cost>`/`<weight>` tags (e.g. PLA `cost=1800`,
@@ -50,19 +56,116 @@ import glob
 import os
 import re
 
+import math
+from typing import Any, Optional
+
 from prisma import Prisma
 
 PLACEHOLDER_RATE_PER_GRAM = 3.5   # matches seed_config.py's default_rate_per_gram
 PLACEHOLDER_COST_PER_HOUR = 100.0  # matches seed_config.py's default_printer_cost_per_hour
 
-# Real data, Fracktory-5.9 (resources/definitions/, resources/variants/fracktalworks/),
-# verified live via `gh api repos/FracktalWorks/Fracktory-5/contents/...` on 2026-08-07.
-MACHINES = [
-    # name, model, buildVolume(x,y,z), nozzleSizeMm, slicerPrinterId, qualityDirName, heatedChamber, maxNozzleTempC
-    ("Julia 250", "julia_250", (250.0, 250.0, 300.0), 0.4, "julia_250", "base_fracktal_printer", False, None),
-    ("Volterra 300 ALF", "volterra_300_alf", (300.0, 300.0, 400.0), 0.4, "volterra_300_alf", "base_fracktal_printer", True, 450.0),
-    ("Twin Dragon 600", "twin_dragon_600", (700.0, 600.0, 400.0), 0.4, "twin_dragon_600", "base_fracktal_printer", False, None),
+# Structured FDM machine catalog.
+# Physical machine metadata verified from Fracktory-5.9 definitions (2026-08-07).
+# Machine.costPerHour is expressed in INR / hour.
+#
+# NOTE ON MACHINE RATES (Issue #198):
+# Prior to issue #198, every seeded machine was assigned PLACEHOLDER_COST_PER_HOUR (100.0/hr).
+# The default rates below provide tiered staging rates based on build volume and hardware
+# capability (basic desktop vs high-temp heated chamber vs large-format dual extruder).
+# Environment variables (e.g. MACHINE_RATE_JULIA_250) can override these defaults.
+# Final production shop rates must be reviewed and confirmed with shop/finance owners.
+MACHINES: list[dict[str, Any]] = [
+    {
+        "name": "Julia 250",
+        "model": "julia_250",
+        "build_volume": (250.0, 250.0, 300.0),
+        "nozzle_size_mm": 0.4,
+        "slicer_printer_id": "julia_250",
+        "quality_dir_name": "base_fracktal_printer",
+        "heated_chamber": False,
+        "max_nozzle_temp_c": None,
+        "default_cost_per_hour": 120.0,
+    },
+    {
+        "name": "Volterra 300 ALF",
+        "model": "volterra_300_alf",
+        "build_volume": (300.0, 300.0, 400.0),
+        "nozzle_size_mm": 0.4,
+        "slicer_printer_id": "volterra_300_alf",
+        "quality_dir_name": "base_fracktal_printer",
+        "heated_chamber": True,
+        "max_nozzle_temp_c": 450.0,
+        "default_cost_per_hour": 220.0,
+    },
+    {
+        "name": "Twin Dragon 600",
+        "model": "twin_dragon_600",
+        "build_volume": (700.0, 600.0, 400.0),
+        "nozzle_size_mm": 0.4,
+        "slicer_printer_id": "twin_dragon_600",
+        "quality_dir_name": "base_fracktal_printer",
+        "heated_chamber": False,
+        "max_nozzle_temp_c": None,
+        "default_cost_per_hour": 320.0,
+    },
 ]
+
+
+def validate_machine_rates(machines: list[dict[str, Any]]) -> dict[str, float]:
+    """
+    Validates that every machine in the catalog has an explicit, valid,
+    positive, finite, differentiated hourly cost that is not the placeholder rate.
+    Returns a mapping of model -> validated float rate.
+    """
+    if not machines:
+        raise ValueError("Machine catalog is empty.")
+
+    resolved_rates: dict[str, float] = {}
+    for m in machines:
+        name = m.get("name", "Unknown")
+        model = m.get("model", "unknown")
+
+        env_key = f"MACHINE_RATE_{model.upper()}"
+        env_val = os.environ.get(env_key)
+        if env_val is not None and env_val.strip() != "":
+            try:
+                rate = float(env_val.strip())
+            except ValueError:
+                raise ValueError(
+                    f"Invalid rate for machine '{name}' ({model}) from environment variable {env_key}: '{env_val}'. Must be a valid number."
+                )
+        else:
+            rate = m.get("cost_per_hour") if "cost_per_hour" in m else m.get("default_cost_per_hour")
+
+        if rate is None:
+            raise ValueError(
+                f"Missing costPerHour for machine '{name}' ({model}). A positive, finite hourly rate must be configured."
+            )
+        if not isinstance(rate, (int, float)) or not math.isfinite(rate):
+            raise ValueError(
+                f"Invalid non-finite costPerHour for machine '{name}' ({model}): {rate}. Rate must be a finite number."
+            )
+        if rate <= 0:
+            raise ValueError(
+                f"Non-positive costPerHour for machine '{name}' ({model}): {rate}. Rate must be strictly greater than 0."
+            )
+        if math.isclose(rate, PLACEHOLDER_COST_PER_HOUR, rel_tol=1e-5):
+            raise ValueError(
+                f"Machine '{name}' ({model}) is configured with the placeholder rate ({PLACEHOLDER_COST_PER_HOUR} INR/hr). "
+                f"A differentiated shop rate must be provided."
+            )
+
+        resolved_rates[model] = float(rate)
+
+    unique_rates = set(resolved_rates.values())
+    if len(resolved_rates) > 1 and len(unique_rates) <= 1:
+        raise ValueError(
+            f"All machine rates are identical ({next(iter(unique_rates))} INR/hr). "
+            f"Machine rates must be differentiated across machine tiers to enable cost optimization."
+        )
+
+    return resolved_rates
+
 
 # Real physics + cost, parsed from apps/slicer-service's current vendored
 # tree — NOT apps/slicer-service/profiles/materials/, a stale pre-PR-123
@@ -129,10 +232,16 @@ def _parse_vendored_materials() -> list[dict]:
 
 
 async def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Seed the product catalog with materials, machines, options, and processes.")
     parser.add_argument("--check-placeholders", action="store_true",
-                         help="List rows still on a placeholder rate, don't seed")
+                         help="List database rows still sitting on a placeholder rate without modifying data")
+    parser.add_argument("--backfill-placeholders", action="store_true",
+                         help="Backfill existing machine rows still on placeholder rate (100.0/hr) to configured rates, strictly preserving admin rates")
     args = parser.parse_args()
+
+    # Validate that all configured machine rates are positive, finite, differentiated,
+    # and not left on the placeholder rate.
+    validated_rates = validate_machine_rates(MACHINES)
 
     db = Prisma()
     await db.connect()
@@ -143,13 +252,19 @@ async def main() -> None:
         print(f"{len(materials)} materials still on the placeholder rate (Rs.{PLACEHOLDER_RATE_PER_GRAM}/g):")
         for m in materials:
             print(f"  - {m.name}")
-        print(f"{len(machines)} machines still on the placeholder rate (Rs.{PLACEHOLDER_COST_PER_HOUR}/hr):")
+        print(f"\n{len(machines)} machines in database still on the placeholder rate (Rs.{PLACEHOLDER_COST_PER_HOUR}/hr):")
         for m in machines:
-            print(f"  - {m.name}")
+            cfg_rate = validated_rates.get(m.model, "N/A")
+            print(f"  - {m.name} (model: {m.model}, current in DB: Rs.{m.costPerHour}/hr, configured in seed: Rs.{cfg_rate}/hr)")
+        print("\nConfigured seed machine rates (INR/hour):")
+        for m in MACHINES:
+            print(f"  - {m['name']} ({m['model']}): Rs.{validated_rates[m['model']]}/hr")
         await db.disconnect()
         return
 
     inserted = 0
+    backfilled = 0
+    preserved = 0
 
     # Process — FDM only. SLA/DLP/SLS/MJF/PolyJet/VacuumCasting deliberately
     # not seeded here: they have no Machine rows and their cost parameters
@@ -159,18 +274,44 @@ async def main() -> None:
         fdm_process = await db.process.create(data={"name": "FDM", "family": "fdm", "isActive": True})
         inserted += 1
 
-    for name, model, (bx, by, bz), nozzle, slicer_id, quality_dir, heated, max_temp in MACHINES:
+    for m in MACHINES:
+        name = m["name"]
+        model = m["model"]
+        bx, by, bz = m["build_volume"]
+        nozzle = m["nozzle_size_mm"]
+        slicer_id = m["slicer_printer_id"]
+        quality_dir = m["quality_dir_name"]
+        heated = m["heated_chamber"]
+        max_temp = m["max_nozzle_temp_c"]
+        rate = validated_rates[model]
+
         existing = await db.machine.find_first(where={"name": name})
         if existing is None:
             await db.machine.create(data={
                 "name": name, "model": model,
                 "buildVolumeX": bx, "buildVolumeY": by, "buildVolumeZ": bz,
-                "nozzleSizeMm": nozzle, "costPerHour": PLACEHOLDER_COST_PER_HOUR,
+                "nozzleSizeMm": nozzle, "costPerHour": rate,
                 "isAvailable": True, "family": "fdm", "processId": fdm_process.id,
                 "slicerPrinterId": slicer_id, "qualityDirName": quality_dir,
                 "heatedChamber": heated, "maxNozzleTempC": max_temp,
             })
             inserted += 1
+            print(f"  [INSERT] Created machine '{name}' with rate Rs.{rate}/hr")
+        else:
+            if args.backfill_placeholders:
+                if math.isclose(existing.costPerHour, PLACEHOLDER_COST_PER_HOUR, rel_tol=1e-5):
+                    await db.machine.update(
+                        where={"id": existing.id},
+                        data={"costPerHour": rate},
+                    )
+                    backfilled += 1
+                    print(f"  [BACKFILL] Updated machine '{name}' from placeholder (Rs.{existing.costPerHour}/hr) to Rs.{rate}/hr")
+                else:
+                    preserved += 1
+                    print(f"  [PRESERVED] Preserved admin-configured rate for machine '{name}': Rs.{existing.costPerHour}/hr (seed rate: Rs.{rate}/hr)")
+            else:
+                if math.isclose(existing.costPerHour, PLACEHOLDER_COST_PER_HOUR, rel_tol=1e-5):
+                    print(f"  [NOTE] Machine '{name}' exists with placeholder rate (Rs.{existing.costPerHour}/hr). Pass --backfill-placeholders to update.")
 
     for mat in _parse_vendored_materials():
         existing = await db.material.find_unique(where={"name": mat["name"]})
@@ -238,14 +379,13 @@ async def main() -> None:
         "infill_options": await db.infilloption.count(),
     }
     await db.disconnect()
-    print(f"inserted {inserted} new rows; totals: {counts}")
-    print(f"\nReminder: Machine.costPerHour is still a placeholder (Rs.{PLACEHOLDER_COST_PER_HOUR}/hr) "
-          f"until real per-machine shop economics are supplied. Material.pricePerGram now seeds from "
-          f"real per-material spool cost (parsed from the vendored XML's <cost>/<weight> tags) where "
-          f"available — confirm the currency assumption with Pavan/finance before trusting it in "
-          f"production (see this file's module docstring). Run with --check-placeholders any time to "
-          f"list rows still sitting on the flat placeholder rate.")
+    print(f"inserted {inserted} new rows; backfilled {backfilled} placeholder machine rows; preserved {preserved} admin machine rows; totals: {counts}")
+    rates_summary = ", ".join(f"{m['name']}: Rs.{validated_rates[m['model']]}/hr" for m in MACHINES)
+    print(f"\nMachine rates configured: {rates_summary} (INR/hour).\n"
+          f"Run with --check-placeholders to verify rows in the database, "
+          f"or --backfill-placeholders to update placeholder rows while preserving admin edits.")
 
 
 if __name__ == "__main__":
     asyncio.run(main())
+
