@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from enum import Enum
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from starlette.concurrency import run_in_threadpool
@@ -690,7 +691,19 @@ async def calculate_price_endpoint(
         _run_slicer(), _run_dfm(), _refresh_retention()
     )
 
-    if request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
+    # #188: when the server's own DFM call failed or timed out, a
+    # client-supplied score must not stand in for it -- dfm_score stays None
+    # and the verdict is forced to "consult" below, so the order goes to
+    # manual review instead of passing unscreened.
+    #
+    # When the server call SUCCEEDED, the existing precedence is unchanged
+    # (client score first, as documented at the has_measurements block below).
+    # Whether the server's result should win instead is a separate, open
+    # decision: _run_dfm() analyses the file with auto_orient=False, i.e. in
+    # its uploaded orientation, not the customer's chosen rotation.
+    if dfm_error:
+        dfm_score = None
+    elif request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
         dfm_score = request.dfmMeasurements.score
     else:
         dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
@@ -867,6 +880,14 @@ async def calculate_price_endpoint(
             "severity": "hard",
             "threshold": dfm_threshold,
         }]
+    elif dfm_score is None and dfm_verdict not in ("block", "consult"):
+        dfm_verdict = "consult"
+        dfm_violations = dfm_violations + [{
+            "check": "dfm_service",
+            "action": "consult",
+            "severity": "hard",
+            "message": "DFM analysis failed or timed out. Manual review required."
+        }]
 
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
@@ -960,6 +981,8 @@ async def calculate_price_endpoint(
     }
     if dfm_result:
         quote_data["dfmAnalysisJson"] = Json(dfm_result)
+    elif dfm_error:
+        quote_data["dfmAnalysisJson"] = Json({"status": "failed", "error": dfm_error})
 
     quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
     
