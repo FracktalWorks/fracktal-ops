@@ -10,6 +10,7 @@ class TestPaymentsRoute(unittest.IsolatedAsyncioTestCase):
         mock_order = MagicMock()
         mock_order.id = "test-order-paid"
         mock_order.status = "paid"
+        mock_order.userId = None  # guest order: reachable by UUID, so the status check decides
         mock_db.order.find_unique = AsyncMock(return_value=mock_order)
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -23,6 +24,7 @@ class TestPaymentsRoute(unittest.IsolatedAsyncioTestCase):
         mock_order = MagicMock()
         mock_order.id = "test-order-cancelled"
         mock_order.status = "cancelled"
+        mock_order.userId = None  # guest order: reachable by UUID, so the status check decides
         mock_db.order.find_unique = AsyncMock(return_value=mock_order)
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -36,6 +38,7 @@ class TestPaymentsRoute(unittest.IsolatedAsyncioTestCase):
         mock_order = MagicMock()
         mock_order.id = "test-order-refunded"
         mock_order.status = "refunded"
+        mock_order.userId = None  # guest order: reachable by UUID, so the status check decides
         mock_db.order.find_unique = AsyncMock(return_value=mock_order)
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -77,6 +80,24 @@ class TestPaymentsRoute(unittest.IsolatedAsyncioTestCase):
                 
             self.assertEqual(response.status_code, 403)
             self.assertIn("do not have permission", response.json()["detail"])
+        finally:
+            app.dependency_overrides.pop(get_current_user_optional, None)
+
+    @patch("app.api.routes.payments.db")
+    async def test_non_owner_gets_403_not_409_for_someone_elses_paid_order(self, mock_db):
+        # The status check must come after the ownership check, or a 409
+        # tells a stranger that another user's order exists and is paid.
+        mock_order = MagicMock()
+        mock_order.id = "alice-paid-order"
+        mock_order.status = "paid"
+        mock_order.userId = "user-alice"
+        mock_db.order.find_unique = AsyncMock(return_value=mock_order)
+
+        app.dependency_overrides[get_current_user_optional] = lambda: {"id": "user-bob", "role": "customer"}
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post(f"/api/orders/{mock_order.id}/payment-intent")
+            self.assertEqual(response.status_code, 403)
         finally:
             app.dependency_overrides.pop(get_current_user_optional, None)
 

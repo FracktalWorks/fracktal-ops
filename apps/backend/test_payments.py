@@ -99,6 +99,22 @@ class TestRazorpayProvider(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call_kwargs["amount"], 150000)
         self.assertEqual(call_kwargs["receipt"], "FW-TEST1")
 
+    async def test_reuse_intent_reopens_the_same_order_without_a_gateway_call(self):
+        # #208/#265: Razorpay is the one gateway whose open orders can be
+        # re-checked-out, so it MUST override reuse_intent. The base class
+        # default returns None, which silently makes every retry create a
+        # new gateway order -- a regression #234 briefly reintroduced.
+        mock_client = MagicMock()
+        provider = self._provider(mock_client)
+
+        intent = await provider.reuse_intent("order_RZP_OLD", amount_paise=150000)
+
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent.intent_id, "order_RZP_OLD")
+        self.assertEqual(intent.amount_paise, 150000)
+        self.assertEqual(intent.client_config, {"keyId": "rzp_test_key"})
+        mock_client.order.create.assert_not_called()
+
     async def test_missing_config_raises_503(self):
         from app.services.payments.razorpay_provider import RazorpayProvider
         with patch.dict("os.environ", {}, clear=True):
@@ -321,12 +337,18 @@ class FakeProvider(PaymentProvider):
     service.py's DB/dedupe logic without any gateway involved at all."""
     name = "fake"
 
-    def __init__(self, intent: Optional[PaymentIntent] = None, outcome: Optional[WebhookOutcome] = None):
+    def __init__(self, intent: Optional[PaymentIntent] = None, outcome: Optional[WebhookOutcome] = None, reusable: bool = True):
         self._intent = intent
         self._outcome = outcome
+        self._reusable = reusable
 
     async def create_intent(self, *, order_id: str, amount_paise: int, receipt: str) -> PaymentIntent:
         return self._intent or PaymentIntent(intent_id="fake_intent_1", amount_paise=amount_paise, currency="INR")
+
+    async def reuse_intent(self, intent_id: str, *, amount_paise: int) -> Optional[PaymentIntent]:
+        if not self._reusable:
+            return None
+        return PaymentIntent(intent_id=intent_id, amount_paise=amount_paise, currency="INR")
 
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         return self._outcome or WebhookOutcome(intent_id="fake_intent_1", event_id="evt_1", result="captured")
@@ -424,6 +446,73 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(result["intentId"], "new_intent_1")
             self.assertEqual(result["amount"], 150000)
+
+    # --- #265 (issue #208) duplicate-intent guards, restored. #192 added an
+    # "already paid?" lookup ahead of #265's reuse lookup, so every
+    # find_first side-effect list now starts with None for that check.
+
+    def _db(self, mock_db, order, find_first):
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.payment.find_first = AsyncMock(side_effect=[None, *find_first])
+        mock_db.payment.create = AsyncMock(return_value=MagicMock(id="pay-new"))
+        mock_db.payment.delete = AsyncMock()
+        mock_db.payment.update = AsyncMock()
+
+    async def test_retry_reuses_open_intent_without_a_new_row(self):
+        order = make_mock_order()
+        existing = MagicMock(id="pay-old", intentId="intent_old")
+        fake = FakeProvider(intent=PaymentIntent(intent_id="intent_new", amount_paise=150000, currency="INR"))
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            self._db(mock_db, order, [existing])
+            result = await create_payment_intent("order-1")
+
+        self.assertEqual(result["intentId"], "intent_old")
+        mock_db.payment.create.assert_not_awaited()
+        # Only same-gateway, same-amount intents are reusable.
+        where = mock_db.payment.find_first.await_args.kwargs["where"]
+        self.assertEqual(where, {"orderId": order.id, "status": "pending", "gateway": "fake", "amount": 150000})
+
+    async def test_non_reusable_gateway_keeps_old_row_so_its_webhook_still_matches(self):
+        # A redirect gateway (Pine Labs) can't re-open an old link. The old
+        # row must stay untouched: a customer paying through that link later
+        # sends a webhook for the OLD intent id, which must still find a row.
+        order = make_mock_order()
+        existing = MagicMock(id="pay-old", intentId="intent_old")
+        fake = FakeProvider(intent=PaymentIntent(intent_id="intent_new", amount_paise=150000, currency="INR"), reusable=False)
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            self._db(mock_db, order, [existing, existing])
+            result = await create_payment_intent("order-1")
+
+        self.assertEqual(result["intentId"], "intent_new")
+        self.assertEqual(mock_db.payment.create.await_args.kwargs["data"]["intentId"], "intent_new")
+        mock_db.payment.update.assert_not_awaited()
+        mock_db.payment.delete.assert_not_awaited()
+
+    async def test_concurrent_loser_drops_its_row_and_returns_the_oldest(self):
+        order = make_mock_order()
+        winner = MagicMock(id="pay-winner", intentId="intent_winner")
+        fake = FakeProvider(intent=PaymentIntent(intent_id="intent_loser", amount_paise=150000, currency="INR"))
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            # Misses the pre-check, then sees the other request's older row.
+            self._db(mock_db, order, [None, winner])
+            result = await create_payment_intent("order-1")
+
+        self.assertEqual(result["intentId"], "intent_winner")
+        mock_db.payment.delete.assert_awaited_once_with(where={"id": "pay-new"})
+
+    async def test_concurrent_winner_keeps_its_own_row(self):
+        order = make_mock_order()
+        fake = FakeProvider(intent=PaymentIntent(intent_id="intent_mine", amount_paise=150000, currency="INR"))
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            self._db(mock_db, order, [None, MagicMock(id="pay-new", intentId="intent_mine")])
+            result = await create_payment_intent("order-1")
+
+        self.assertEqual(result["intentId"], "intent_mine")
+        mock_db.payment.delete.assert_not_awaited()
 
 
 class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
