@@ -56,6 +56,10 @@ def is_valid_uuid(val: str) -> bool:
 # customer-owned QuoteLineItem is matched by comparing the caller's JWT
 # email against the linked Customer's email at check time, rather than
 # through a stored relation.
+#
+# [DATA GOVERNANCE RISK]: Quote ownership relies on email matching (no User FK) —
+# see schema.prisma's Customer model comment for the full explanation and
+# the residual risk this creates if email-change support is ever added.
 async def _assert_quote_owner(item, current_user):
     """
     item: the QuoteLineItem row returned from db

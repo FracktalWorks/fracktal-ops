@@ -315,6 +315,15 @@ model User {
 // path -- removed 2026-08-18 rather than fixed, since nothing legitimate
 // depended on the relation once the two real readers were reworked to
 // use email matching.
+//
+// [DATA GOVERNANCE RISK]: Because the User <-> Customer relationship relies
+// solely on email matching, changing a User's email address will immediately
+// sever their access to all historical quotes and orders (which remain
+// attached to the old email). Furthermore, if an email address is recycled
+// or transferred between two different real people, their histories will
+// cross-link. This is not a currently exploited gap, but we are flagging it
+// so the tradeoff is a documented decision rather than a silent assumption.
+// If email-change support is ever added, this edge case MUST be explicitly handled.
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
   name           String

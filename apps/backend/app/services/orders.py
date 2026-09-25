@@ -114,6 +114,9 @@ def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
     return DfmState.NOT_ATTEMPTED
 
 
+# [DATA GOVERNANCE RISK]: Order ownership relies on email matching (no User FK) —
+# see schema.prisma's Customer model comment for the full explanation and
+# the residual risk this creates if email-change support is ever added.
 async def create_order_from_quote_lines(
     quote_ids: typing.List[str],
     *,
