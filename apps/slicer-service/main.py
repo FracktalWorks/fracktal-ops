@@ -4,11 +4,11 @@ import logging
 import os
 import tempfile
 import time
-import shutil
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
+from cura_command import CURA_ENGINE_BIN
 from slicer import slice_object
 from geometry import (
     load_mesh,
@@ -112,16 +112,13 @@ app.add_middleware(
 )
 
 @app.get("/health")
-async def health_check():
-    try:
-        # Dependency verification: check if CuraEngine is available on PATH
-        # We use shutil.which instead of spawning a subprocess to avoid fork overhead on every ping.
-        if not shutil.which("CuraEngine"):
-            raise FileNotFoundError("CuraEngine binary not found in PATH")
-        return {"status": "ok", "cura_engine": "available"}
-    except Exception as e:
-        logger.error(f"Health check failed (CuraEngine unavailable): {e}")
+def health_check():
+    # Probe the binary slicing actually runs (CURA_ENGINE_BIN -- the image
+    # never puts CuraEngine on PATH), without spawning it on every ping.
+    if not (os.path.isfile(CURA_ENGINE_BIN) and os.access(CURA_ENGINE_BIN, os.X_OK)):
+        logger.error("Health check failed: CuraEngine not executable at %s", CURA_ENGINE_BIN)
         raise HTTPException(status_code=503, detail={"status": "unhealthy", "cura_engine": "unavailable"})
+    return {"status": "ok", "cura_engine": "available"}
 
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(

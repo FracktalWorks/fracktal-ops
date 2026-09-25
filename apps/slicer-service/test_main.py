@@ -15,6 +15,7 @@ already checked into this directory for exactly this purpose.
 """
 
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -71,17 +72,17 @@ class TestHealthCheck(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(main.app)
 
-    @patch("main.shutil.which")
-    def test_health_check_success(self, mock_which):
-        mock_which.return_value = "/usr/bin/CuraEngine"
-        resp = self.client.get("/health")
+    def test_health_ok_when_configured_binary_exists(self):
+        # Production runs /app/bin/CuraEngine, which is not on PATH, so the
+        # check must look at the configured path and ignore PATH entirely.
+        with patch("main.CURA_ENGINE_BIN", sys.executable), patch.dict(os.environ, {"PATH": ""}):
+            resp = self.client.get("/health")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["status"], "ok")
 
-    @patch("main.shutil.which")
-    def test_health_check_failure(self, mock_which):
-        mock_which.return_value = None
-        resp = self.client.get("/health")
+    def test_health_503_when_configured_binary_missing(self):
+        with patch("main.CURA_ENGINE_BIN", os.path.join(tempfile.gettempdir(), "no-such-CuraEngine")):
+            resp = self.client.get("/health")
         self.assertEqual(resp.status_code, 503)
         self.assertEqual(resp.json()["detail"]["status"], "unhealthy")
 
@@ -179,7 +180,7 @@ class TestSliceOffloadedToThreadpool(unittest.TestCase):
         results = {}
 
         def do_analyze():
-            with patch("main.slice_object", side_effect=slow_slice_object):
+            with patch("main.slice_object", side_effect=slow_slice_object), patch("main.CURA_ENGINE_BIN", sys.executable):
                 results["resp"] = self.client.post("/analyze", files=files)
 
         t = threading.Thread(target=do_analyze)
