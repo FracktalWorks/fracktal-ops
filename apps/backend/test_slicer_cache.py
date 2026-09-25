@@ -195,5 +195,76 @@ class TestCacheHitReturnsRealShape(unittest.IsolatedAsyncioTestCase):
             )
 
 
+class TestCacheKeyCarriesTheSlicerVersion(unittest.IsolatedAsyncioTestCase):
+    """Issue #246 gate 2. The key used to be sha256(file hash | config), so
+    a slicer-service change that altered what a slice returns left every
+    previously cached preview serving the OLD numbers, while a fresh upload
+    of the same part got the new ones."""
+
+    FILE_HASH = "a" * 64
+    CONFIG = '{"infillPercent": "20"}'
+
+    def test_key_is_deterministic(self):
+        from app.api.routes.slicer import build_slice_cache_key
+        self.assertEqual(
+            build_slice_cache_key(self.FILE_HASH, self.CONFIG),
+            build_slice_cache_key(self.FILE_HASH, self.CONFIG),
+        )
+
+    def test_bumping_the_version_changes_the_key(self):
+        import app.api.routes.slicer as route
+        with patch.object(route, "SLICER_CACHE_VERSION", "v-old"):
+            old = route.build_slice_cache_key(self.FILE_HASH, self.CONFIG)
+        with patch.object(route, "SLICER_CACHE_VERSION", "v-new"):
+            new = route.build_slice_cache_key(self.FILE_HASH, self.CONFIG)
+        self.assertNotEqual(old, new, "a version bump must orphan every row written under the old one")
+
+    def test_a_row_written_under_the_pre_versioning_key_can_never_be_hit(self):
+        """Every row already in production was written under
+        sha256(file|config). The new key must not collide with it, or the
+        stale numbers this fix exists to retire would still be served."""
+        import hashlib
+        import app.api.routes.slicer as route
+        legacy = hashlib.sha256((self.FILE_HASH + "|" + self.CONFIG).encode("utf-8")).hexdigest()
+        self.assertNotEqual(route.build_slice_cache_key(self.FILE_HASH, self.CONFIG), legacy)
+
+    def test_file_and_config_still_discriminate(self):
+        from app.api.routes.slicer import build_slice_cache_key
+        base = build_slice_cache_key(self.FILE_HASH, self.CONFIG)
+        self.assertNotEqual(base, build_slice_cache_key("b" * 64, self.CONFIG))
+        self.assertNotEqual(base, build_slice_cache_key(self.FILE_HASH, '{"infillPercent": "40"}'))
+
+    async def test_the_route_looks_up_the_versioned_key(self):
+        """Not just the helper: analyze_slicer itself must query with it."""
+        import hashlib
+        import app.api.routes.slicer as route
+        content = b"fake-stl-bytes"
+        request = make_mock_request({"infillPercent": "20"})
+        file = make_mock_file(content)
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json = MagicMock(return_value=dict(REAL_ANALYZE_RESPONSE))
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_resp)
+        mock_client_cm = AsyncMock()
+        mock_client_cm.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("app.api.routes.slicer.db") as mock_db, \
+             patch("app.api.routes.slicer.httpx.AsyncClient", return_value=mock_client_cm):
+            mock_db.slicecache.find_unique = AsyncMock(return_value=None)
+            mock_db.slicecache.create = AsyncMock()
+            await analyze_slicer(request=request, file=file)
+
+            expected = route.build_slice_cache_key(
+                hashlib.sha256(content).hexdigest(), '{"infillPercent": "20"}'
+            )
+            looked_up = mock_db.slicecache.find_unique.call_args.kwargs["where"]["cacheKey"]
+            written = mock_db.slicecache.create.call_args.kwargs["data"]["cacheKey"]
+            self.assertEqual(looked_up, expected)
+            self.assertEqual(written, expected)
+
+
 if __name__ == "__main__":
     unittest.main()

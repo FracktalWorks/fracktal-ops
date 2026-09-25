@@ -4,7 +4,9 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createBrowserRouter, RouterProvider, Outlet, Navigate, useParams } from "react-router-dom";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
+import { useCustomerAuthStore } from "@/store/authStore";
+import { useProjectStore } from "@/store/projectStore";
 import { queryClient } from "@/lib/queryClient";
 import { useAllReferenceData } from "@/hooks/useReferenceData";
 import { SplashScreen } from "@/components/ui/splash-screen";
@@ -26,6 +28,7 @@ import OrdersListPage from "@/pages/customer/OrdersListPage";
 import CustomerQuotesPage from "@/pages/customer/CustomerQuotesPage";
 import QuoteDetailPage from "@/pages/customer/QuoteDetailPage";
 import ProjectsPage from "@/pages/customer/ProjectsPage";
+import { ResumeSessionPage } from "@/pages/customer/ResumeSessionPage";
 
 // Merged Internal+Admin dashboard — every page below this line (plus its
 // layout) is staff-only, reachable only after /dashboard's ProtectedRoute
@@ -93,6 +96,7 @@ const router = createBrowserRouter(
         { path: "/register", element: <RegisterPage /> },
         { path: "/quote/:id", element: <QuoteDetailPage /> },
         { path: "/projects", element: <ProjectsPage /> },
+        { path: "/resume", element: <ResumeSessionPage /> },
       ],
     },
     // Standalone public tools (no auth, no portal layout)
@@ -232,6 +236,22 @@ const ReferenceDataPrefetch = () => {
 };
 
 const App = () => {
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const isAuth = useCustomerAuthStore.getState().isAuthenticated;
+      const hasActiveProject = !!useProjectStore.getState().activeSessionProjectId;
+      
+      if (!isAuth && hasActiveProject) {
+        // Modern browsers ignore this string, but it triggers the generic prompt
+        e.preventDefault();
+        e.returnValue = "You have an unsaved session — save it before leaving?";
+        return e.returnValue;
+      }
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, []);
+
   return (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
       <SplashScreen />

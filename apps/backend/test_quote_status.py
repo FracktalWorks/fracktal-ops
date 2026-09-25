@@ -135,3 +135,75 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
             if accepted.order:
                 await db.orderitem.delete_many(where={"orderId": accepted.order.id})
                 await db.order.delete(where={"id": accepted.order.id})
+
+    async def test_quote_dfm_failure_requires_staff_override(self):
+        """
+        Verify that a quote where DFM analysis failed/timed out (dfmScore is None,
+        dfmVerdict is 'consult') cannot be accepted without an explicit staff override,
+        while staff can override with a recorded reason.
+        """
+        quote_fail = await db.quotelineitem.create(data={
+            "id": str(uuid.uuid4()),
+            "customer": {"connect": {"id": self.customer.id}},
+            "status": "sent",
+            "quantity": 1,
+            "calculatedPrice": 150.0,
+            "dfmScore": None,
+            "dfmVerdict": "consult",
+            "createdAt": datetime.utcnow()
+        })
+
+        try:
+            # 1. Customer accepts without override -> 400 requires manual review
+            headers_owner = {"Authorization": f"Bearer {self.owner_token}"}
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                resp = await ac.patch(
+                    f"/api/quotes/{quote_fail.id}/status",
+                    headers=headers_owner,
+                    json={"status": "accepted"}
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("requires manual review", resp.text)
+
+            # 2. Customer attempts to supply overrideReason -> 403 Forbidden
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                resp = await ac.patch(
+                    f"/api/quotes/{quote_fail.id}/status",
+                    headers=headers_owner,
+                    json={"status": "accepted", "overrideReason": "Customer bypass"}
+                )
+                self.assertEqual(resp.status_code, 403)
+                self.assertIn("Only internal staff can override", resp.text)
+
+            # 3. Staff accepts without overrideReason -> 400 reason required
+            headers_staff = {"Authorization": f"Bearer {self.staff_token}"}
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                resp = await ac.patch(
+                    f"/api/quotes/{quote_fail.id}/status",
+                    headers=headers_staff,
+                    json={"status": "accepted"}
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("requires manual review", resp.text)
+
+            # 4. Staff accepts with explicit overrideReason -> 200/201 success
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                resp = await ac.patch(
+                    f"/api/quotes/{quote_fail.id}/status",
+                    headers=headers_staff,
+                    json={"status": "accepted", "overrideReason": "Approved after manual STL inspection"}
+                )
+                self.assertIn(resp.status_code, (200, 201), msg=resp.text)
+
+            # Verify order created and internalNotes recorded with DFM Bypass
+            accepted = await db.quotelineitem.find_unique(where={"id": quote_fail.id}, include={"order": True})
+            self.assertIsNotNone(accepted.order)
+            self.assertIn("DFM Bypass (Service Unavailable): Approved after manual STL inspection", accepted.internalNotes or "")
+            if accepted.order:
+                await db.orderitem.delete_many(where={"orderId": accepted.order.id})
+                await db.order.delete(where={"id": accepted.order.id})
+        finally:
+            try:
+                await db.quotelineitem.delete(where={"id": quote_fail.id})
+            except Exception:
+                pass

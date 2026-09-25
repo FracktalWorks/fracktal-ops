@@ -19,12 +19,45 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         self.transport = ASGITransport(app=app)
         self.base_url = "http://testserver"
 
-    async def test_root_health_check_returns_200(self):
+    async def test_root_liveness_ping_returns_200(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
             res = await client.get("/")
             self.assertEqual(res.status_code, 200)
             data = res.json()
             self.assertIn("message", data)
+
+    async def test_deep_health_check_returns_503_on_db_down(self):
+        """Health endpoint must do a real dependency check and return 503 if DB is unreachable."""
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(side_effect=Exception("DB Connection Refused"))
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 503)
+                data = res.json()
+                self.assertEqual(data["detail"]["status"], "unhealthy")
+
+    async def test_deep_health_check_returns_503_on_db_timeout(self):
+        """Health endpoint must return 503 if DB queries hang."""
+        async def slow_execute(*args, **kwargs):
+            await asyncio.sleep(5.0)
+            return None
+
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(side_effect=slow_execute)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 503)
+                data = res.json()
+                self.assertEqual(data["detail"]["status"], "unhealthy")
+
+    async def test_deep_health_check_returns_200_on_success(self):
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(return_value=None)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 200)
+                data = res.json()
+                self.assertEqual(data["status"], "ok")
 
     async def test_public_materials_endpoint(self):
         mock_materials = [
@@ -395,12 +428,15 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         # after construction instead.
         pla = MagicMock(
             id="mat-pla-1", family=ProcessFamily.fdm,
-            pricePerGram=2.0, density=1.24, slicerMaterialKey=None,
+            # Production materials store the BARE key (checked read-only against
+            # the live DB: 'pla', 'cf-nylon', ...). Issue #248.
+            pricePerGram=2.0, density=1.24, slicerMaterialKey="cf-nylon",
             marginPercent=None, pricePerArea=None, startupCostBase=None,
             machineCostPerHour=None, printTemperatureC=200.0,
         )
         pla.name = "PLA"
 
+        slicer_posts = []  # kwargs of every POST the route makes to slicer-service
         spans = {}  # name -> (start, end) of each mocked call, for the overlap check
 
         class FakeAsyncClient:
@@ -411,14 +447,26 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 return False
 
             async def post(self, *args, **kwargs):
+                slicer_posts.append(kwargs)
                 started = time.monotonic()
                 await asyncio.sleep(0.2)
                 spans["slicer"] = (started, time.monotonic())
                 resp = MagicMock()
                 resp.status_code = 200
+                # FC-5/E11: /calculate now calls apps/estimator's
+                # POST /estimate, whose §3 response is mapped back onto the
+                # old geometry/slicer dicts by estimator_client.
                 resp.json.return_value = {
-                    "geometry": {"volumeMm3": 1000.0},
-                    "slicer": {"printTimeSeconds": 600, "filamentGrams": 10.0},
+                    "geometry": {"volumeMm3": 1000.0, "surfaceAreaMm2": 600.0,
+                                 "boundingBoxMm": [10.0, 10.0, 10.0], "triangleCount": 12,
+                                 "isWatertight": True, "geometryHash": "sha256:x"},
+                    "estimate": {"printTimeSeconds": 600.0, "layers": 50,
+                                 "partVolumeMm3": 8000.0, "supportVolumeMm3": 0.0,
+                                 "massGrams": 10.0, "supportMassGrams": 0.0},
+                    "source": "slicer", "fallback": None,
+                    "confidence": {"level": "measured", "expectedErrorPercent": 5.0,
+                                   "calibrationSamples": 0, "warnings": []},
+                    "engineVersion": "estimator-1.1.1", "computeMs": 1.0,
                 }
                 return resp
 
@@ -472,7 +520,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.pricing.db") as mock_db, \
              patch("app.services.reference_cache.db") as mock_ref_db, \
              patch("app.api.routes.pricing.storage_service") as mock_storage, \
-             patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
+             patch("app.services.estimator_client.httpx.AsyncClient") as mock_client_cls, \
              patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
@@ -519,11 +567,151 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         # loaded the machine is -- a wall-clock bound (was `elapsed < 0.35`)
         # flaked under load. Run serially (slicer then DFM) the spans would be
         # disjoint. The generous elapsed cap only guards against a hang.
+        # Issue #248: the slicer must receive the material key exactly as stored
+        # (bare 'cf-nylon'). This route used to send 'fracktal_cf-nylon', which the
+        # live slicer-service rejects with 400 'Invalid material id' -- failing every
+        # quote for every material that has a slicerMaterialKey.
+        self.assertEqual(len(slicer_posts), 1)
+        self.assertEqual(slicer_posts[0]["data"]["materialKey"], "cf-nylon")
         self.assertEqual(set(spans), {"slicer", "dfm"})
         (s_start, s_end), (d_start, d_end) = spans["slicer"], spans["dfm"]
         self.assertLess(s_start, d_end, "slicer + DFM calls do not appear to have run concurrently")
         self.assertLess(d_start, s_end, "slicer + DFM calls do not appear to have run concurrently")
         self.assertLess(elapsed, 5.0)
+
+    async def test_pricing_calculate_dfm_failure_forces_review(self):
+        """
+        Verify that when the DFM service fails or times out, the pricing endpoint
+        returns dfmVerdict="consult", dfmScore=None, and downstream order creation
+        blocks unless an explicit staff override is provided.
+        """
+        import uuid as uuid_mod
+        from prisma.enums import ProcessFamily
+        from app.services import reference_cache
+
+        file_id = str(uuid_mod.uuid4())
+        uploaded_file = MagicMock(
+            id=file_id,
+            fileUrl="http://example.com/models/test.stl",
+            originalName="test.stl",
+            boundingBoxX=None, boundingBoxY=None, boundingBoxZ=None,
+            geometryHash="hash123",
+        )
+        default_proc = MagicMock(id="proc-fdm-1", family=ProcessFamily.fdm, multiplier=1.0)
+        pla = MagicMock(
+            id="mat-pla-1", family=ProcessFamily.fdm,
+            pricePerGram=2.0, density=1.24, slicerMaterialKey=None,
+            marginPercent=None, pricePerArea=None, startupCostBase=None,
+            machineCostPerHour=None, printTemperatureC=200.0,
+        )
+        pla.name = "PLA"
+        quote_line_mock = MagicMock(id=str(uuid_mod.uuid4()))
+
+        class FakeAsyncClient:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def post(self, *args, **kwargs):
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.json.return_value = {
+                    "geometry": {"volumeMm3": 1000.0},
+                    "slicer": {"printTimeSeconds": 600, "filamentGrams": 10.0},
+                }
+                return resp
+
+        async def fake_dfm_error(*args, **kwargs):
+            raise Exception("DFM Timeout Error")
+
+        fake_config = {"settings": {"DFM_MIN_SCORE": 30.0}, "dfmRules": {}, "processParams": {}, "charges": []}
+
+        def fake_calculate_price(payload):
+            return {
+                "unit_price": 500.0,
+                "total_price": 500.0,
+                "shipping_price": 50.0,
+                "calculatedPrice": 550.0,
+                "minimumApplied": False,
+                "break_down": {
+                    "material_cost": 100.0,
+                    "machineTime_price": 200.0,
+                    "support_cost": 0.0,
+                    "post_processing_cost": 0.0,
+                }
+            }
+
+        with patch("app.api.routes.pricing.db") as mock_db, \
+             patch("app.services.reference_cache.db") as mock_ref_db, \
+             patch("app.api.routes.pricing.storage_service.get_file_content") as mock_storage, \
+             patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
+             patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
+             patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm_error), \
+             patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
+
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+            mock_ref_db.process.find_many = AsyncMock(return_value=[default_proc])
+            mock_ref_db.material.find_many = AsyncMock(return_value=[pla])
+            mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
+            mock_ref_db.parameterset.find_many = AsyncMock(return_value=[])
+            mock_db.quotelineitem.create = AsyncMock(return_value=quote_line_mock)
+            mock_storage.return_value = (b"fake-stl-bytes", None, 200)
+            mock_client_cls.return_value = FakeAsyncClient()
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.post("/api/pricing/calculate", json={
+                    "uploadedFileId": file_id,
+                    "processId": "proc-fdm-1",
+                    "materialId": "mat-pla-1",
+                    "quantity": 1,
+                    "config": {
+                        "infillPercent": 20.0,
+                        "supportEnabled": True,
+                    }
+                })
+
+        for key in ("materials", "processes", "precision_options", "parameter_sets", "machines"):
+            reference_cache.invalidate(key)
+
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+
+        # Verdict should be consult, requiring manual review, and dfmScore should be None
+        self.assertEqual(body["dfmVerdict"], "consult")
+        self.assertIsNone(body["dfmScore"])
+
+        # Downstream order creation gate verification:
+        from app.services.orders import create_order_from_quote_lines
+        from fastapi import HTTPException
+
+        fake_quote_failed = MagicMock(
+            id="ql-failed-1",
+            dfmScore=None,
+            dfmVerdict="consult",
+            dfmAnalysisJson={"status": "failed", "error": "DFM Timeout Error"},
+            calculatedPrice=500.0,
+            quantity=1,
+            expiresAt=None,
+            internalNotes=None
+        )
+
+        with patch("app.services.orders.db") as mock_order_db, \
+             patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
+            mock_order_db.quotelineitem.find_unique = AsyncMock(return_value=fake_quote_failed)
+            mock_order_db.orderitem.find_first = AsyncMock(return_value=None)
+
+            # 1. Blocked without override
+            with self.assertRaises(HTTPException) as ctx:
+                await create_order_from_quote_lines(quote_ids=["ql-failed-1"])
+            self.assertIn("requires manual review", str(ctx.exception.detail))
+
+            # 2. Blocked when override requested without reason
+            with self.assertRaises(HTTPException) as ctx:
+                await create_order_from_quote_lines(
+                    quote_ids=["ql-failed-1"],
+                    allow_dfm_override=True,
+                    dfm_override_reason=None
+                )
+            self.assertIn("An override reason is required", str(ctx.exception.detail))
+
 
 
 class TestCheckoutShippingWeight(unittest.IsolatedAsyncioTestCase):

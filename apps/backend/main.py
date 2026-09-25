@@ -4,7 +4,8 @@ load_dotenv(override=True) # reload check
 from contextlib import asynccontextmanager
 import logging
 import os
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+import asyncio
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.core.db import db          # single shared Prisma instance
 from app.api.core.request_context import RequestIDMiddleware, install_request_id_logging
@@ -66,6 +67,7 @@ from app.api.routes import machine_materials
 from app.api.routes import app_settings
 from app.api.routes import dfm
 from app.api.routes import slicer
+from app.api.routes import estimates
 from app.api.routes import payments
 from app.api.routes import rotate
 
@@ -136,11 +138,23 @@ app.include_router(machine_materials.router,     prefix="/api/internal/machine-m
 app.include_router(app_settings.router,     prefix="/api/internal/app-settings", tags=["app-settings"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
 app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
+# Contract §4 item 4 retry-and-reconcile for provisional (fallback) quotes;
+# staff-gated, meant for a scheduled caller — see estimates.py's docstring.
+app.include_router(estimates.router,      prefix="/api/internal/estimates", tags=["estimates"])
 app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])
 app.include_router(payments.webhook_router, prefix="/api/webhooks",       tags=["payments"])
 
 def main():
     print("Hello from Backend")
+
+@app.get("/health")
+async def health():
+    try:
+        await asyncio.wait_for(db.execute_raw("SELECT 1"), timeout=2.0)
+        return {"status": "ok", "database": "connected"}
+    except Exception as e:
+        logger.error(f"Health check failed: {e}")
+        raise HTTPException(status_code=503, detail={"status": "unhealthy", "database": "disconnected"})
 
 @app.get("/")
 async def root():

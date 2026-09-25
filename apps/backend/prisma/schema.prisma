@@ -618,6 +618,7 @@ model Project {
   id             String          @id @default(uuid()) @db.Uuid
   userId         String?         @db.Uuid
   name           String
+  resumeTokenNonce String?
   customerEmail  String?
   // Added 2026-09-10 (migration 20260910120000) for a guest-contact
   // collection flow that was then superseded before shipping by PR

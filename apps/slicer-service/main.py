@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
+from cura_command import CURA_ENGINE_BIN
 from slicer import slice_object
 from geometry import (
     load_mesh,
@@ -112,7 +113,12 @@ app.add_middleware(
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok"}
+    # Probe the binary slicing actually runs (CURA_ENGINE_BIN -- the image
+    # never puts CuraEngine on PATH), without spawning it on every ping.
+    if not (os.path.isfile(CURA_ENGINE_BIN) and os.access(CURA_ENGINE_BIN, os.X_OK)):
+        logger.error("Health check failed: CuraEngine not executable at %s", CURA_ENGINE_BIN)
+        raise HTTPException(status_code=503, detail={"status": "unhealthy", "cura_engine": "unavailable"})
+    return {"status": "ok", "cura_engine": "available"}
 
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
@@ -268,6 +274,8 @@ async def analyze_file(
         )
     except HTTPException:
         raise
+    except MeshTooComplexError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except ValueError as e:
         # Bad input geometry (e.g. empty/corrupted mesh) — not a service bug.
         raise HTTPException(status_code=400, detail=str(e))

@@ -553,44 +553,32 @@ something else — full context for each is in the matching dated entry in
     computes `infill_line_distance` directly in Python
     (`calculate_infill_line_distance()`) rather than trusting CuraEngine
     to derive it. Not re-broken.
-- [ ] **2026-09-17 — Auto machine selection likely always picks the same
-  machine for ordinary parts.** `machine_selection.py`'s own filter logic
-  (build-volume-fit across 6 orientations + temperature compatibility)
-  reads correctly — the real issue is upstream data: `seed_catalog.py`'s
-  own comment confirms all 3 seeded machines (Julia 250, Volterra 300
-  ALF, Twin Dragon 600) share the **identical placeholder `costPerHour`
-  (100.0/hr)**. `select_machine()`'s tie-break is
-  `min(candidates, key=costPerHour)` — for any normal-sized,
-  standard-temperature part (the large majority of real uploads), all 3
-  machines pass both checks, so "cheapest" is a pure tie always resolved
-  the same deterministic way (whichever machine `db.machine.find_many()`
-  returns first — almost certainly Julia 250, seeded first in
-  `seed_catalog.py`). Genuinely different machines (Volterra for
-  >250°C-print-temp materials — `Material.printTemperatureC` is
-  confirmed correctly parsed from the real vendored XML at seed time, not
-  a placeholder — or Twin Dragon for oversized parts) should still get
-  selected correctly since those specific cases aren't tied on cost.
-  **That half is a reasoned prediction from reading the code, not
-  independently confirmed live** — no reachable DB/running stack in the
-  investigating environment. Quick manual check before trusting it: quote
-  a CF-Nylon or PC part (or a part too big for Julia 250) and confirm
-  `resolvedMachine` in the `/pricing/calculate` response is actually
-  Volterra/Twin Dragon, not Julia 250.
-  - **Second, independent bug in the same code path**: the bounding box
-    `select_machine()` uses is `UploadedFile.boundingBoxX/Y/Z` — the
-    **upload-time, pre-rotation** geometry — not the real calculate-time
-    slice's post-rotation geometry (`pricing.py`'s own comment confirms
-    this is deliberate given the single-slice architecture, but doesn't
-    address the mismatch). A customer applying DFM's recommended
-    orientation (or any rotation) changes the part's effective
-    footprint/height without that reaching machine selection at all — a
-    rotated part can be matched against the wrong candidate set.
-  - Real fix needs: (a) real per-machine `costPerHour` values so the
-    tie-break has something genuine to differentiate on — today it can't,
-    by construction; (b) the manual live check above, to confirm
-    temp/oversize-specific selection actually works before assuming it
-    does; (c) a decision on whether machine selection should use the
-    real post-rotation slice geometry instead of the upload-time one.
+- [x] **2026-09-17 — Auto machine selection can't optimize on cost (#198).** Resolved:
+  - **Differentiated Machine Rates**: `seed_catalog.py` now uses structured machine
+    definitions with tiered staging rates in INR/hour:
+    - **Julia 250** (Basic desktop FDM, 250×250×300 mm): **₹120.0/hr**
+    - **Volterra 300 ALF** (High-temp heated chamber, 300×300×400 mm, 450°C): **₹220.0/hr**
+    - **Twin Dragon 600** (Large-format dual extruder, 700×600×400 mm): **₹320.0/hr**
+    Can be configured via environment variables (`MACHINE_RATE_JULIA_250`,
+    `MACHINE_RATE_VOLTERRA_300_ALF`, `MACHINE_RATE_TWIN_DRAGON_600`).
+  - **Validation**: `validate_machine_rates()` rejects missing, non-positive, non-finite,
+    undifferentiated, or placeholder (100.0/hr) rates, failing loudly with actionable errors.
+  - **Admin Safety & Backfill**: Seeder preserves idempotency. An explicit command
+    `uv run python seed_catalog.py --backfill-placeholders` updates existing database rows
+    sitting at the placeholder rate (₹100.0/hr) while strictly preserving admin-configured rates.
+    Run `uv run python seed_catalog.py --check-placeholders` to inspect current rates.
+  - **MachineMaterial Overrides**: `machine_selection.select_machine()` now accepts `material_id`
+    and optimizes using the effective rate (`costPerHourOverride` if active), keeping selection
+    and pricing breakdown synchronized.
+  - **Testing**: Added unit tests in `test_machine_selection.py` (selection across differentiated
+    costs, volume constraints, high-temp gating, cost inversion, tie-breaker, and overrides)
+    and `test_seed_catalog.py` (rate validation, insert, backfill, admin preservation, idempotency).
+    Verify with `uv run --with pytest pytest test_machine_selection.py test_seed_catalog.py`.
+  - **Pre-deployment Requirement**: Final production rates must be reviewed and confirmed
+    with shop/finance owners before deploying to live production.
+  - **Remaining note (sub-item b/c)**: Geometry used during machine selection remains the
+    upload-time bounding box per current architecture; post-rotation recalculation is tracked in #267
+    (as is the still-unrun live check that CF-Nylon/PC or oversized parts resolve to Volterra/Twin Dragon).
 
 ---
 
@@ -1007,6 +995,4 @@ the actual FDM-only seeded DB; CLAUDE.md's PRICING-ENGINE-SPEC
 reconciliation still claims `ParameterSet`/`EngineConfigAudit` don't
 exist in the schema (they do, since 2026-08-11 — only the functional gap
 it's really describing, that nothing reads/writes them yet, is still
-real). No documented backup/disaster-recovery story for the single
-Supabase instance backing all 4 services, despite real traffic now
-flowing.
+real). Documented backup/disaster-recovery story and rehearsal procedures established in `docs/DATABASE-BACKUP-DISASTER-RECOVERY.md` with verification tooling in `apps/backend/scripts/verify_db_restore.py` and template in `docs/operations/database-restore-rehearsal-template.md`; Supabase tier confirmation and live restore rehearsal into scratch project pending operator execution.

@@ -60,6 +60,10 @@ async def analyze_with_dfm_engine(
     trapped_volume_limit: float = 1000.0,
     powder_escape_limit: float = 3.0,
     material_key: Optional[str] = None,
+    process_family: Optional[str] = None,
+    rotation_x_deg: float = 0.0,
+    rotation_y_deg: float = 0.0,
+    rotation_z_deg: float = 0.0,
 ) -> dict:
     """Calls apps/dfm's /analyze with the internal-key exemption and
     returns the adapted, legacy-shaped result. Always raises RuntimeError
@@ -92,6 +96,10 @@ async def analyze_with_dfm_engine(
         "autoOrient": str(auto_orient),
         "powderEscapeLimit": str(powder_escape_limit) if powder_escape_limit is not None else None,
         "materialKey": material_key,
+        "processFamily": process_family,
+        "rotationXDeg": str(rotation_x_deg) if rotation_x_deg else None,
+        "rotationYDeg": str(rotation_y_deg) if rotation_y_deg else None,
+        "rotationZDeg": str(rotation_z_deg) if rotation_z_deg else None,
     }
     # Filter out None values
     data = {k: v for k, v in data.items() if v is not None}
@@ -99,6 +107,13 @@ async def analyze_with_dfm_engine(
         "X-Internal-Key": os.environ.get("DFM_INTERNAL_KEY", ""),
         **outbound_request_id_header(),
     }
+
+    from app.core.mesh_limits import check_mesh_complexity_preload, MeshTooComplexError
+    try:
+        check_mesh_complexity_preload(content)
+    except MeshTooComplexError as e:
+        logger.warning(f"DFM pre-check rejected mesh {filename}: {e}")
+        raise RuntimeError(str(e))
 
     # Circuit breaker: after repeated consecutive failures, fail fast
     # instead of waiting out the full `timeout` on a service that's

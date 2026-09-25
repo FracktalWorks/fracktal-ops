@@ -413,5 +413,174 @@ class TestCheckoutPayLaterGate(unittest.IsolatedAsyncioTestCase):
         mock_get_config.assert_not_awaited()
 
 
+class TestCustomerConfirmOrderAndCheckoutDfmGate(unittest.IsolatedAsyncioTestCase):
+    """
+    Route-level tests for POST /api/customers/confirm-order and POST /api/customers/checkout
+    exercising the DFM gate with null-score (manual) quotes and failed DFM quotes.
+    """
+
+    async def asyncSetUp(self):
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+
+    async def test_confirm_order_with_null_dfm_score_manual_quote_succeeds(self):
+        """
+        A manual quote created without DFM (dfmScore=None, dfmVerdict=None)
+        must proceed through confirm-order without requiring an override or raising an error.
+        """
+        quote_id = str(uuid.uuid4())
+        quote_mock = MagicMock(
+            id=quote_id,
+            dfmScore=None,
+            dfmVerdict=None,
+            dfmAnalysisJson=None,
+            quantity=1,
+            calculatedPrice=100.0,
+            calculatedPricePaise=10000,
+            expiresAt=None,
+            internalNotes=None,
+            geometryHash=None,
+            configJson={},
+            color=None,
+            folderPath=None,
+            material=None,
+            process=None,
+        )
+        fake_order = MagicMock(
+            id="order-confirm-1",
+            orderNumber="FW-CONFIRM-1",
+            status="confirmed",
+            subtotal=100.0,
+            taxAmount=18.0,
+            totalAmount=118.0,
+        )
+
+        with patch("app.services.orders.db") as mock_orders_db, \
+             patch("app.services.config.get_config", new=AsyncMock(return_value={"settings": {"DFM_MIN_SCORE": 30.0}})):
+            mock_orders_db.quotelineitem.find_unique = AsyncMock(return_value=quote_mock)
+            mock_orders_db.orderitem.find_first = AsyncMock(return_value=None)
+            mock_orders_db.order.find_first = AsyncMock(return_value=None)
+            mock_orders_db.order.create = AsyncMock(return_value=fake_order)
+            mock_orders_db.order.update = AsyncMock(return_value=fake_order)
+            mock_orders_db.orderitem.create = AsyncMock()
+            mock_orders_db.quotelineitem.update = AsyncMock()
+            mock_orders_db.precisionoption.find_unique = AsyncMock(return_value=None)
+            mock_orders_db.uploadedfile.find_first = AsyncMock(return_value=None)
+            mock_orders_db.project.update = AsyncMock()
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post(
+                    "/api/customers/confirm-order",
+                    json={"items": [{"quoteLineId": quote_id}]},
+                )
+
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertEqual(res.json()["message"], "Order confirmed")
+
+    async def test_confirm_order_with_failed_dfm_quote_blocks_without_override(self):
+        """
+        A quote where DFM analysis failed or timed out (dfmScore=None, dfmVerdict='consult')
+        must be blocked during confirm-order unless overridden by staff.
+        """
+        quote_id = str(uuid.uuid4())
+        quote_failed = MagicMock(
+            id=quote_id,
+            dfmScore=None,
+            dfmVerdict="consult",
+            dfmAnalysisJson={"status": "failed", "error": "timeout"},
+            quantity=1,
+            calculatedPrice=100.0,
+            calculatedPricePaise=10000,
+            expiresAt=None,
+            internalNotes=None,
+            geometryHash=None,
+            configJson={},
+            color=None,
+            folderPath=None,
+            material=None,
+            process=None,
+        )
+
+        with patch("app.services.orders.db") as mock_orders_db, \
+             patch("app.services.config.get_config", new=AsyncMock(return_value={"settings": {"DFM_MIN_SCORE": 30.0}})):
+            mock_orders_db.quotelineitem.find_unique = AsyncMock(return_value=quote_failed)
+            mock_orders_db.orderitem.find_first = AsyncMock(return_value=None)
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post(
+                    "/api/customers/confirm-order",
+                    json={"items": [{"quoteLineId": quote_id}]},
+                )
+
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertIn("requires manual review", res.json()["detail"])
+
+    async def test_confirm_order_with_failed_dfm_quote_allows_staff_override(self):
+        """
+        A quote where DFM failed can be confirmed by staff if an explicit overrideReason is provided.
+        """
+        quote_id = str(uuid.uuid4())
+        quote_failed = MagicMock(
+            id=quote_id,
+            dfmScore=None,
+            dfmVerdict="consult",
+            dfmAnalysisJson={"status": "failed"},
+            quantity=1,
+            calculatedPrice=100.0,
+            calculatedPricePaise=10000,
+            expiresAt=None,
+            internalNotes=None,
+            geometryHash=None,
+            configJson={},
+            color=None,
+            folderPath=None,
+            material=None,
+            process=None,
+        )
+        fake_order = MagicMock(
+            id="order-confirm-2",
+            orderNumber="FW-CONFIRM-2",
+            status="confirmed",
+            subtotal=100.0,
+            taxAmount=18.0,
+            totalAmount=118.0,
+        )
+        staff_token = create_access_token(data={"sub": "staff-user-id", "role": "internal"})
+
+        with patch("app.services.orders.db") as mock_orders_db, \
+             patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.services.config.get_config", new=AsyncMock(return_value={"settings": {"DFM_MIN_SCORE": 30.0}})):
+            mock_auth_db.user.find_unique = AsyncMock(return_value=MagicMock(id="staff-user-id", role="internal"))
+            mock_orders_db.quotelineitem.find_unique = AsyncMock(return_value=quote_failed)
+            mock_orders_db.orderitem.find_first = AsyncMock(return_value=None)
+            mock_orders_db.order.find_first = AsyncMock(return_value=None)
+            mock_orders_db.order.create = AsyncMock(return_value=fake_order)
+            mock_orders_db.order.update = AsyncMock(return_value=fake_order)
+            mock_orders_db.orderitem.create = AsyncMock()
+            mock_orders_db.quotelineitem.update = AsyncMock()
+            mock_orders_db.precisionoption.find_unique = AsyncMock(return_value=None)
+            mock_orders_db.uploadedfile.find_first = AsyncMock(return_value=None)
+            mock_orders_db.project.update = AsyncMock()
+
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post(
+                    "/api/customers/confirm-order",
+                    headers={"Authorization": f"Bearer {staff_token}"},
+                    json={
+                        "items": [{
+                            "quoteLineId": quote_id,
+                            "ignoreDfm": True,
+                            "overrideReason": "Manual approval by engineering team"
+                        }]
+                    },
+                )
+
+        self.assertEqual(res.status_code, 201, res.text)
+        mock_orders_db.quotelineitem.update.assert_any_await(
+            where={"id": quote_id},
+            data={"internalNotes": "DFM Bypass (Service Unavailable): Manual approval by engineering team"}
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

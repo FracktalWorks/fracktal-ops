@@ -1,33 +1,248 @@
-import re
+import io
 import math
-import trimesh
+import os
+import re
+import struct
 from pathlib import Path
+from typing import BinaryIO, Optional, Union
+
+import trimesh
 
 # M83 = relative extrusion mode. Matched as its own G-code word (not a
 # substring of some other Mxxx code) with an optional trailing comment.
 _RELATIVE_EXTRUSION_RE = re.compile(r'^M83(\s|;|$)', re.IGNORECASE)
 
 
+# --- Pre-slice mesh-complexity gate (FC-2 / issue #219, and issue #203) -------
+#
+# docs/FDM-COSTING-RESEARCH.md §3.1 (measured): CuraEngine's stitch() phase
+# (closes gaps up to 10mm, O(n^3) in open-polyline count — src/slicer.cpp)
+# only runs meaningfully on a NON-watertight mesh, and burns real time doing
+# it — a 43,368-triangle dirty mesh measured 49.6s without supports / 82.7s
+# with, vs. a median of 1.5s across the whole research corpus. A watertight
+# mesh doesn't hit this path at all regardless of size (a watertight 327k-
+# triangle sphere sliced in 5.9s). So triangle count alone doesn't predict
+# the pathological case — non-watertightness does, and only above a
+# nontrivial size (a small non-watertight mesh stitches in the same
+# split-second as anything else). Both thresholds below are named constants
+# specifically so someone tuning them later doesn't have to go spelunking
+# in this function's body — see docs/TEAM-TASKS.md's FC-2 row / GitHub
+# issue #219 and issue #203 for the research this is based on.
+
+# Above this many triangles, a NON-watertight mesh is rejected outright
+# rather than risking CuraEngine's O(n^3) stitch phase. Set well below the
+# 43,368-triangle dirty mesh that measured 50-83s in the research corpus —
+# a non-watertight mesh gets no benefit of the doubt once it's in the
+# "this could genuinely stitch slowly" range, since a legitimate use case
+# has no reason to upload a large non-watertight mesh anyway (a real part
+# should be watertight; a large *and* leaky STL is generally either a
+# corrupted export or something that needs mesh repair first).
+NON_WATERTIGHT_TRIANGLE_LIMIT = 20_000
+
+# Hard ceiling regardless of watertightness. docs/FDM-COSTING-RESEARCH.md /
+# docs/SCALING-AND-COMPLEXITY-ANALYSIS.md's own worst-case analysis: a
+# legitimate sub-50MB STL can plausibly reach ~1,000,000 triangles. This is
+# set a few times above that measured legitimate ceiling so genuinely
+# complex (but valid) parts aren't rejected, while still bounding worst-case
+# parent-process memory during trimesh.load() and CuraEngine child-process
+# memory/CPU time on the shared --concurrency=2 container (issue #203's OOM
+# concern) for the pathological tail beyond what any real part should need.
+MAX_TRIANGLE_COUNT = 3_000_000
+
+
+class MeshTooComplexError(ValueError):
+    """
+    Raised when a mesh should be rejected due to excessive complexity —
+    either at the pre-load stage (to prevent parent-process OOM during
+    trimesh.load), or before CuraEngine invocation because it is non-watertight
+    and large enough to risk the O(n^3) contour-stitch phase.
+    Subclasses ValueError so callers treating ValueError as a 4xx client error
+    remain compatible, while allowing distinct 422 mapping.
+    """
+
+
+def _scan_ascii_stream(stream: BinaryIO, max_triangles: int) -> int:
+    """
+    Stream line-by-line through an ASCII STL without reading the entire file
+    into memory. Counts lines starting with 'facet'.
+    Raises MeshTooComplexError immediately if count exceeds max_triangles.
+    """
+    count = 0
+    # Stream line by line with a bounded line length (65536) to prevent
+    # memory spikes on malformed files without newlines.
+    while True:
+        line = stream.readline(65536)
+        if not line:
+            break
+        stripped = line.lstrip().lower()
+        if stripped.startswith(b"facet"):
+            count += 1
+            if count > max_triangles:
+                raise MeshTooComplexError(
+                    f"This mesh has at least {count:,} triangles, above the "
+                    f"{max_triangles:,}-triangle limit this service can slice — "
+                    "please simplify/decimate the mesh, or contact support if this "
+                    "is a legitimate part that needs to be quoted."
+                )
+    return count
+
+
+def _check_stream_complexity_preload(
+    stream: BinaryIO,
+    file_size: int,
+    max_triangles: int,
+) -> Optional[int]:
+    """
+    Inspects a binary or ASCII STL stream to check triangle count before trimesh.load().
+    """
+    if file_size < 84:
+        # Too short to be a binary STL with triangles.
+        # Check if it could be an ASCII STL (e.g. empty 'solid ... endsolid').
+        stream.seek(0)
+        sample = stream.read(84)
+        if sample.lstrip().lower().startswith(b"solid"):
+            stream.seek(0)
+            return _scan_ascii_stream(stream, max_triangles)
+        return 0
+
+    header = stream.read(84)
+    if len(header) < 84:
+        return 0
+
+    raw_count = struct.unpack("<I", header[80:84])[0]
+    expected_binary_size = 84 + raw_count * 50
+
+    # 1. Exact size match for binary STL: definitive binary format
+    if file_size == expected_binary_size:
+        if raw_count > max_triangles:
+            raise MeshTooComplexError(
+                f"This mesh specifies {raw_count:,} triangles, above the "
+                f"{max_triangles:,}-triangle limit this service can slice — "
+                "please simplify/decimate the mesh, or contact support if this "
+                "is a legitimate part that needs to be quoted."
+            )
+        return raw_count
+
+    # 2. Check if file starts with 'solid'
+    starts_with_solid = header[:6].lstrip().lower().startswith(b"solid")
+
+    if not starts_with_solid:
+        # Not ASCII, so it must be binary (or malformed binary).
+        # Any binary STL declaring > max_triangles at offset 80 is rejected immediately.
+        if raw_count > max_triangles:
+            raise MeshTooComplexError(
+                f"This mesh specifies {raw_count:,} triangles, above the "
+                f"{max_triangles:,}-triangle limit this service can slice — "
+                "please simplify/decimate the mesh, or contact support if this "
+                "is a legitimate part that needs to be quoted."
+            )
+        return raw_count
+
+    # 3. Starts with 'solid'. Disambiguate ASCII STL vs binary STL starting with "solid".
+    stream.seek(0)
+    sample = stream.read(4096)
+    has_null_bytes = b"\x00" in sample
+    has_facet_keyword = bool(re.search(rb"\bfacet\b", sample, re.IGNORECASE))
+
+    if has_null_bytes or not has_facet_keyword:
+        # Binary STL whose 80-byte header starts with "solid"
+        if raw_count > max_triangles:
+            raise MeshTooComplexError(
+                f"This mesh specifies {raw_count:,} triangles, above the "
+                f"{max_triangles:,}-triangle limit this service can slice — "
+                "please simplify/decimate the mesh, or contact support if this "
+                "is a legitimate part that needs to be quoted."
+            )
+        return raw_count
+
+    # True ASCII STL: stream in bounded memory to count facets
+    stream.seek(0)
+    return _scan_ascii_stream(stream, max_triangles)
+
+
+def check_mesh_complexity_preload(
+    source: Union[str, Path, bytes, BinaryIO],
+    max_triangles: int = MAX_TRIANGLE_COUNT,
+) -> Optional[int]:
+    """
+    Inspects an STL file, bytes, or buffer to reject oversized meshes BEFORE
+    calling trimesh.load().
+
+    Guards the parent process against out-of-memory (OOM) crashes by reading only
+    the binary STL header (84 bytes) or streaming ASCII records line-by-line.
+    """
+    if isinstance(source, (str, Path)):
+        file_path = Path(source)
+        if not file_path.exists():
+            return None
+        file_size = file_path.stat().st_size
+        if file_size == 0:
+            raise ValueError(
+                "The STL file has no valid geometry (empty or corrupted mesh) — "
+                "re-export the STL and try again."
+            )
+        with open(file_path, "rb") as f:
+            return _check_stream_complexity_preload(f, file_size, max_triangles)
+    elif isinstance(source, (bytes, bytearray)):
+        file_size = len(source)
+        if file_size == 0:
+            raise ValueError(
+                "The STL file has no valid geometry (empty or corrupted mesh) — "
+                "re-export the STL and try again."
+            )
+        bio = io.BytesIO(source)
+        return _check_stream_complexity_preload(bio, file_size, max_triangles)
+    elif hasattr(source, "read") and hasattr(source, "seek"):
+        pos = source.tell()
+        source.seek(0, 2)
+        file_size = source.tell() - pos
+        source.seek(pos)
+        if file_size == 0:
+            raise ValueError(
+                "The STL file has no valid geometry (empty or corrupted mesh) — "
+                "re-export the STL and try again."
+            )
+        result = _check_stream_complexity_preload(source, file_size, max_triangles)
+        source.seek(pos)
+        return result
+    return None
+
+
 def load_mesh(stl_path: str) -> "trimesh.Trimesh":
     """
-    Loads and validates an STL mesh. Split out of analyze_geometry() so a
-    caller that needs the mesh object itself (e.g. main.py, which used to
-    hand slice_object() a bare file path and let _rotate_stl() load the
-    same file a second time from scratch) can load it once and reuse it —
-    see slicer.py's _rotate_stl() for the reuse side of this.
+    Loads and validates an STL mesh with pre-load complexity protection.
+    Rejects oversized meshes (exceeding MAX_TRIANGLE_COUNT) BEFORE calling
+    trimesh.load() to protect the parent process from memory exhaustion.
     """
+    # 1. Pre-load check: reject oversized binary or ASCII STLs before full parsing
+    check_mesh_complexity_preload(stl_path, max_triangles=MAX_TRIANGLE_COUNT)
+
+    # 2. Parse mesh with trimesh
     mesh = trimesh.load(stl_path, force='mesh')
 
-    # trimesh.load() can succeed but return a mesh with zero vertices (a
-    # corrupted/empty STL export) — mesh.extents is then None, and
-    # mesh.extents.tolist() below would crash with a raw
-    # 'NoneType' object has no attribute 'tolist'.
-    if mesh.extents is None or len(mesh.vertices) == 0:
+    # 3. Post-load defense-in-depth: empty or corrupted geometry
+    if (
+        mesh is None
+        or getattr(mesh, "extents", None) is None
+        or len(getattr(mesh, "vertices", [])) == 0
+        or len(getattr(mesh, "faces", [])) == 0
+    ):
         raise ValueError(
             "The STL file has no valid geometry (empty or corrupted mesh) — "
             "re-export the STL and try again."
         )
+
+    # 4. Post-load defense-in-depth: verify face count under limit
+    if len(mesh.faces) > MAX_TRIANGLE_COUNT:
+        raise MeshTooComplexError(
+            f"This mesh has {len(mesh.faces):,} triangles, above the "
+            f"{MAX_TRIANGLE_COUNT:,}-triangle limit this service can slice — "
+            "please simplify/decimate the mesh, or contact support if this "
+            "is a legitimate part that needs to be quoted."
+        )
+
     return mesh
+
 
 
 def analyze_geometry_from_mesh(mesh: "trimesh.Trimesh") -> dict:
@@ -56,57 +271,6 @@ def analyze_geometry(stl_path: str) -> dict:
     """
     mesh = load_mesh(stl_path)
     return analyze_geometry_from_mesh(mesh)
-
-
-# --- Pre-slice mesh-complexity gate (FC-2 / issue #219, and the mesh- --------
-# --- complexity half of issue #203) ------------------------------------------
-#
-# docs/FDM-COSTING-RESEARCH.md §3.1 (measured): CuraEngine's stitch() phase
-# (closes gaps up to 10mm, O(n^3) in open-polyline count — src/slicer.cpp)
-# only runs meaningfully on a NON-watertight mesh, and burns real time doing
-# it — a 43,368-triangle dirty mesh measured 49.6s without supports / 82.7s
-# with, vs. a median of 1.5s across the whole research corpus. A watertight
-# mesh doesn't hit this path at all regardless of size (a watertight 327k-
-# triangle sphere sliced in 5.9s). So triangle count alone doesn't predict
-# the pathological case — non-watertightness does, and only above a
-# nontrivial size (a small non-watertight mesh stitches in the same
-# split-second as anything else). Both thresholds below are named constants
-# specifically so someone tuning them later doesn't have to go spelunking
-# in this function's body — see docs/TEAM-TASKS.md's FC-2 row / GitHub
-# issue #219 for the research this is based on.
-
-# Above this many triangles, a NON-watertight mesh is rejected outright
-# rather than risking CuraEngine's O(n^3) stitch phase. Set well below the
-# 43,368-triangle dirty mesh that measured 50-83s in the research corpus —
-# a non-watertight mesh gets no benefit of the doubt once it's in the
-# "this could genuinely stitch slowly" range, since a legitimate use case
-# has no reason to upload a large non-watertight mesh anyway (a real part
-# should be watertight; a large *and* leaky STL is generally either a
-# corrupted export or something that needs mesh repair first).
-NON_WATERTIGHT_TRIANGLE_LIMIT = 20_000
-
-# Hard ceiling regardless of watertightness. docs/FDM-COSTING-RESEARCH.md /
-# docs/SCALING-AND-COMPLEXITY-ANALYSIS.md's own worst-case analysis: a
-# legitimate sub-50MB STL can plausibly reach ~1,000,000 triangles. This is
-# set a few times above that measured legitimate ceiling so genuinely
-# complex (but valid) parts aren't rejected, while still bounding worst-case
-# CuraEngine memory/CPU time on the shared --concurrency=2 container (issue
-# #203's OOM concern) for the pathological tail beyond what any real part
-# should need.
-MAX_TRIANGLE_COUNT = 3_000_000
-
-
-class MeshTooComplexError(ValueError):
-    """
-    Raised by check_slicing_feasibility() when a mesh should be rejected
-    BEFORE CuraEngine is ever invoked — either because it's non-watertight
-    and large enough to risk the O(n^3) contour-stitch phase, or because it
-    exceeds the hard triangle ceiling outright. Subclasses ValueError so it
-    composes with any caller that already treats ValueError as "bad input,
-    return a 4xx" (e.g. main.py's existing except-ValueError handling),
-    while still being catchable specifically where a caller wants a
-    distinct status code or message shape.
-    """
 
 
 def check_slicing_feasibility(geometry: dict) -> None:
