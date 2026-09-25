@@ -68,14 +68,20 @@ async def select_machine(
     bounding_box: list[float],
     process_family: str,
     material_print_temp_c: Optional[float] = None,
+    material_id: Optional[str] = None,
 ) -> Optional[dict]:
     """
     Returns the cheapest available, fitting, temperature-compatible
-    Machine as {"id", "name", "costPerHour", "slicerPrinterId"} — the same
-    shape pricing.py builds for an explicit machineId — or None if nothing
+    Machine as {"id", "name", "costPerHour", "slicerPrinterId", "buildVolumeMm"}
+    — the same shape pricing.py builds for an explicit machineId — or None if nothing
     fits (never a silent fallback to a machine that doesn't actually fit;
     the caller decides how to surface "nothing fits", matching DFM's own
     build-volume check design).
+
+    When material_id is provided and active MachineMaterial overrides exist
+    for that material, the effective costPerHourOverride is used for candidate
+    cost ranking and returned in the result. When costs are tied, smallest
+    build volume is used as the deterministic tie-breaker.
     """
     machines = await db.machine.find_many(where={"isAvailable": True, "family": process_family})
 
@@ -91,28 +97,36 @@ async def select_machine(
     if not candidates:
         return None
 
-    # Secondary sort key, added 2026-09-17: every seeded Machine shares an
-    # identical placeholder costPerHour (100/hr, see seed_catalog.py's own
-    # docstring) — for any normal-sized, standard-temperature part, EVERY
-    # machine in the family passes both checks above, so this used to be a
-    # pure tie broken only by db.machine.find_many()'s row order (in
-    # practice, always whichever machine was seeded first). Real cost
-    # differentiation needs real per-machine costPerHour data, which
-    # doesn't exist yet — until it does, prefer the smallest build volume
-    # among cost-tied candidates, so the choice is at least a deliberate
-    # "don't reserve the biggest machine for a part that doesn't need it"
-    # policy rather than an accident of insertion order.
+    overrides: dict[str, float] = {}
+    if material_id and hasattr(db, "machinematerial"):
+        try:
+            mm_rows = await db.machinematerial.find_many(
+                where={"materialId": material_id, "isActive": True}
+            )
+            for mm in mm_rows:
+                if getattr(mm, "costPerHourOverride", None) is not None:
+                    overrides[mm.machineId] = mm.costPerHourOverride
+        except Exception as e:
+            logger.warning(f"select_machine: could not query MachineMaterial overrides: {e}")
+
+    def effective_cost(m) -> float:
+        return overrides.get(m.id, m.costPerHour)
+
+    # Cost optimization with build-volume tie-breaker:
+    # 1. Primary sort key: effective hourly cost (incorporating material-specific override if present)
+    # 2. Secondary sort key: build volume (smallest first, preventing allocating oversized machines needlessly)
     best = min(
         candidates,
-        key=lambda m: (m.costPerHour, m.buildVolumeX * m.buildVolumeY * m.buildVolumeZ),
+        key=lambda m: (effective_cost(m), m.buildVolumeX * m.buildVolumeY * m.buildVolumeZ),
     )
     return {
         "id": best.id,
         "name": best.name,
-        "costPerHour": best.costPerHour,
+        "costPerHour": effective_cost(best),
         "slicerPrinterId": best.slicerPrinterId,
         "buildVolumeMm": [best.buildVolumeX, best.buildVolumeY, best.buildVolumeZ],
     }
+
 
 
 async def explain_no_fit(

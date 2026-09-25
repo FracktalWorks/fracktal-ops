@@ -19,12 +19,45 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         self.transport = ASGITransport(app=app)
         self.base_url = "http://testserver"
 
-    async def test_root_health_check_returns_200(self):
+    async def test_root_liveness_ping_returns_200(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
             res = await client.get("/")
             self.assertEqual(res.status_code, 200)
             data = res.json()
             self.assertIn("message", data)
+
+    async def test_deep_health_check_returns_503_on_db_down(self):
+        """Health endpoint must do a real dependency check and return 503 if DB is unreachable."""
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(side_effect=Exception("DB Connection Refused"))
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 503)
+                data = res.json()
+                self.assertEqual(data["detail"]["status"], "unhealthy")
+
+    async def test_deep_health_check_returns_503_on_db_timeout(self):
+        """Health endpoint must return 503 if DB queries hang."""
+        async def slow_execute(*args, **kwargs):
+            await asyncio.sleep(5.0)
+            return None
+
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(side_effect=slow_execute)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 503)
+                data = res.json()
+                self.assertEqual(data["detail"]["status"], "unhealthy")
+
+    async def test_deep_health_check_returns_200_on_success(self):
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(return_value=None)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 200)
+                data = res.json()
+                self.assertEqual(data["status"], "ok")
 
     async def test_public_materials_endpoint(self):
         mock_materials = [
@@ -395,12 +428,15 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         # after construction instead.
         pla = MagicMock(
             id="mat-pla-1", family=ProcessFamily.fdm,
-            pricePerGram=2.0, density=1.24, slicerMaterialKey=None,
+            # Production materials store the BARE key (checked read-only against
+            # the live DB: 'pla', 'cf-nylon', ...). Issue #248.
+            pricePerGram=2.0, density=1.24, slicerMaterialKey="cf-nylon",
             marginPercent=None, pricePerArea=None, startupCostBase=None,
             machineCostPerHour=None, printTemperatureC=200.0,
         )
         pla.name = "PLA"
 
+        slicer_posts = []  # kwargs of every POST the route makes to slicer-service
         spans = {}  # name -> (start, end) of each mocked call, for the overlap check
 
         class FakeAsyncClient:
@@ -411,6 +447,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 return False
 
             async def post(self, *args, **kwargs):
+                slicer_posts.append(kwargs)
                 started = time.monotonic()
                 await asyncio.sleep(0.2)
                 spans["slicer"] = (started, time.monotonic())
@@ -519,6 +556,12 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         # loaded the machine is -- a wall-clock bound (was `elapsed < 0.35`)
         # flaked under load. Run serially (slicer then DFM) the spans would be
         # disjoint. The generous elapsed cap only guards against a hang.
+        # Issue #248: the slicer must receive the material key exactly as stored
+        # (bare 'cf-nylon'). This route used to send 'fracktal_cf-nylon', which the
+        # live slicer-service rejects with 400 'Invalid material id' -- failing every
+        # quote for every material that has a slicerMaterialKey.
+        self.assertEqual(len(slicer_posts), 1)
+        self.assertEqual(slicer_posts[0]["data"]["materialKey"], "cf-nylon")
         self.assertEqual(set(spans), {"slicer", "dfm"})
         (s_start, s_end), (d_start, d_end) = spans["slicer"], spans["dfm"]
         self.assertLess(s_start, d_end, "slicer + DFM calls do not appear to have run concurrently")

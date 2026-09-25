@@ -3,7 +3,7 @@ import { addGuestOrderId, getGuestOrderIds, guestOrderIdsQueryParam } from '../g
 
 describe('guestOrders helper', () => {
   beforeEach(() => {
-    localStorage.clear();
+    sessionStorage.clear();
   });
 
   it('returns an empty array when no guest order IDs are stored', () => {
@@ -25,8 +25,8 @@ describe('guestOrders helper', () => {
     expect(guestOrderIdsQueryParam()).toBe('&ids=order-1,order-2');
   });
 
-  it('handles invalid or corrupted data in localStorage gracefully', () => {
-    localStorage.setItem('fracktal-guest-order-ids', 'invalid-json');
+  it('handles invalid or corrupted data in sessionStorage gracefully', () => {
+    sessionStorage.setItem('fracktal-guest-order-ids', 'invalid-json');
     expect(getGuestOrderIds()).toEqual([]);
     expect(guestOrderIdsQueryParam()).toBe('');
   });

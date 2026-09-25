@@ -135,17 +135,33 @@ raised 2→4 on both, per the 2026-09-08 latency fix recorded in
 <service>` before trusting this doc's numbers over the live config if
 the two ever drift.
 
+**`slicer-service --timeout` raised 180 s → 240 s (issue #246 gate 1).** The
+supported-slice CuraEngine budget in `apps/slicer-service/slicer.py` is 180 s;
+with the request deadline also 180 s, Cloud Run killed the request first, so
+the subprocess timeout could never fire, the informative 504 turned into
+Cloud Run's generic one, and the orphaned CuraEngine child kept a
+`--concurrency` slot busy. The deadline must now sit at least 30 s above the
+slice budget (upload, mesh parse and grounding happen before the subprocess,
+the response after it). `DEFAULT_REQUEST_DEADLINE_S` in `slicer.py` mirrors
+this value and `test_slice_timeout.py` fails if this flag and that constant
+drift apart — change both together. The backend's own httpx timeout to this
+service is 300 s, still above the deadline. **This takes effect only when the
+service is next deployed / updated** (`gcloud run services update
+slicer-service --timeout=240s` applies it without a rebuild).
+
 ```
 gcloud run deploy slicer-service \
   --image=asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops/slicer-service:latest \
   --region=asia-south1 \
   --memory=4Gi \
   --cpu=2 \
-  --timeout=180s \
+  --timeout=240s \
   --max-instances=4 \
   --concurrency=2 \
   --allow-unauthenticated \
-  --port=8002
+  --port=8002 \
+  --startup-probe-type=http1 \
+  --startup-probe-path=/health
 
 gcloud scheduler jobs create http slicer-service-warmup \
   --location=asia-south1 \
@@ -163,7 +179,9 @@ gcloud run deploy dfm \
   --max-instances=4 \
   --set-env-vars=DFM_INTERNAL_KEY=<same value backend already uses> \
   --allow-unauthenticated \
-  --port=8006
+  --port=8006 \
+  --startup-probe-type=http1 \
+  --startup-probe-path=/health
 ```
 
 `--max-instances` bounds the worst-case concurrent compute (and
@@ -186,6 +204,37 @@ whatever `backend`'s current value already is — pull it from `backend`'s
 own live Cloud Run environment variables, don't regenerate a new one
 (that would require updating `backend` too, and both must match exactly).
 
+`slicer-service` optionally reads `REQUEST_DEADLINE_S` (default `240`): set it
+only if the service is ever deployed with a `--timeout` other than the one
+above, so its CuraEngine budget (`SLICE_TIMEOUT_S` / `SLICE_TIMEOUT_SUPPORT_S`,
+defaults 60 s / 180 s) keeps a 30 s margin under the real deadline. Any budget
+above `deadline - 30 s` is capped, with a warning in the log.
+
+### Redeploying `slicer-service` after a behaviour change
+
+`release.yml` ships only the backend and the frontend — the slicer, `dfm` and
+the estimator are deployed by hand, so **nothing enforces the order below;
+follow it**. The backend caches previews per (slicer version, file, config)
+(`SLICER_CACHE_VERSION` in `apps/backend/app/api/routes/slicer.py`), and that
+version is only useful if the slicer is already the new one when the backend
+starts writing under the new key.
+
+1. **Slicer first.** `gcloud run deploy slicer-service --source apps/slicer-service …`
+   as a no-traffic revision (`--no-traffic --tag rc`), probe it, then shift
+   traffic. Cloud Run's `--timeout` is part of the service config, so apply
+   the value from the block above at the same time.
+2. **Then the backend** carrying the new `SLICER_CACHE_VERSION` (the normal
+   `Release (manual)` workflow). From that moment every row written under the
+   old key format is unreachable.
+3. **If the backend went out first** (or the version was not bumped for a
+   slicer change): the cache now holds the *old* slicer's output under the
+   *current* key. Fix it with a fresh key — set the backend env
+   `SLICER_CACHE_VERSION=<new value>` (`gcloud run services update backend
+   --update-env-vars=SLICER_CACHE_VERSION=<new>`), or bump the code default.
+4. *Optional cleanup.* Orphaned `slice_cache` rows are never read again but
+   nothing deletes them, and the admin cache metrics count them. It is a
+   pure cache, so `DELETE FROM slice_cache;` is safe once step 2 is live.
+
 ## 5. Wire `backend` → the new URLs
 
 Each `gcloud run deploy` above prints a `*.run.app` URL on success.
@@ -202,7 +251,13 @@ gcloud run services update backend \
 `gcloud run deploy backend --source .` (from `apps/backend`, e.g. after a
 code change) does NOT read the local `.env` file and does NOT clear
 existing env vars — it redeploys the container image while preserving
-whatever env vars are already set on the live service. Use the
+whatever env vars are already set on the live service. Be sure to configure the startup probe on the backend as well: `--startup-probe-type=http1 --startup-probe-path=/health`.
+
+**Important Note on Health Checks (Startup vs Liveness)**: All three services expose `/health`. The backend's runs `SELECT 1` against the DB (2 s timeout); slicer-service's checks that the `CURA_ENGINE_BIN` binary exists and is executable; dfm's is still a plain liveness reply. These should be wired as **Cloud Run startup probes**, not liveness probes. A startup probe successfully gates initial traffic (delaying routing until the DB connects), fulfilling the health-check requirement without risk. **Do NOT wire these as liveness probes.** If the DB goes down later, a liveness probe would continuously restart all running backend instances (a crash-restart storm) instead of letting them cleanly serve 503s until the DB recovers. 
+
+**Steady-State Monitoring (Mid-Life Failures)**: Because a startup probe only runs at boot, it cannot detect a dependency (like the DB) dying underneath an already-running instance. To detect mid-life failures, you must configure a **GCP Cloud Monitoring Uptime Check** against the `/health` endpoint for each service, with an alerting policy that pages on sustained `503` responses. This is the required companion piece to the startup probes.
+
+Use the
 `services update --update-env-vars` form above to actually change one
 (never `--set-env-vars` on `backend`: it replaces ALL env vars, dropping
 DATABASE_URL/JWT_SECRET_KEY, and the backend then crashes at its JWT startup

@@ -70,9 +70,21 @@ async def create_payment_intent(order_id: str) -> dict:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
     provider = get_provider()
-    intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
 
-    await db.payment.create(
+    # #208: a retried checkout (double click, back button, page reload)
+    # reuses the order's open intent instead of piling up pending rows.
+    # Only an intent from the same gateway for the same amount qualifies:
+    # a Razorpay order is locked to the amount it was created with, and a
+    # PAYMENT_PROVIDER switch must not hand one gateway's id to another.
+    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
+    existing = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
+    if existing:
+        intent = await provider.reuse_intent(existing.intentId, amount_paise=amount_paise)
+        if intent:
+            return _intent_response(order, intent)
+
+    intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    created = await db.payment.create(
         data=typing.cast(
             typing.Any,
             {
@@ -85,6 +97,21 @@ async def create_payment_intent(order_id: str) -> dict:
         )
     )
 
+    # Two concurrent requests can both miss the lookup above and each
+    # create a row. Both then see the same oldest row here; the later one
+    # drops its own row and returns the oldest, so the customer only ever
+    # holds one open intent. (Its unused gateway order simply expires.)
+    oldest = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
+    if oldest and oldest.id != created.id:
+        reused = await provider.reuse_intent(oldest.intentId, amount_paise=amount_paise)
+        if reused:
+            await db.payment.delete(where={"id": created.id})
+            intent = reused
+
+    return _intent_response(order, intent)
+
+
+def _intent_response(order, intent) -> dict:
     return {
         "intentId": intent.intent_id,
         "amount": intent.amount_paise,

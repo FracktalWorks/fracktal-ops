@@ -98,11 +98,131 @@ class TestSelectMachine(unittest.IsolatedAsyncioTestCase):
         result = await select_machine(db, [50, 50, 50], "fdm", material_print_temp_c=190.0)
         self.assertEqual(result["buildVolumeMm"], [250, 250, 300])
 
-    async def test_only_available_machines_of_the_matching_family_are_queried(self):
+    async def test_differentiated_costs_selects_cheapest_compatible_machine(self):
+        # Synthetic named test rates
+        SYNTHETIC_CHEAP = 110.0
+        SYNTHETIC_MID = 210.0
+        SYNTHETIC_EXPENSIVE = 310.0
+
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Machine Alpha", 250, 250, 300, cost=SYNTHETIC_CHEAP),
+            make_machine("Machine Beta", 300, 300, 400, cost=SYNTHETIC_MID),
+            make_machine("Machine Gamma", 700, 600, 400, cost=SYNTHETIC_EXPENSIVE),
+        ])
+        result = await select_machine(db, [50, 50, 50], "fdm", material_print_temp_c=190.0)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["name"], "Machine Alpha")
+        self.assertEqual(result["costPerHour"], SYNTHETIC_CHEAP)
+
+    async def test_larger_part_selects_larger_machine_when_cheaper_cannot_fit(self):
+        SYNTHETIC_CHEAP = 110.0
+        SYNTHETIC_MID = 210.0
+        SYNTHETIC_EXPENSIVE = 310.0
+
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Machine Alpha", 250, 250, 300, cost=SYNTHETIC_CHEAP),
+            make_machine("Machine Beta", 300, 300, 400, cost=SYNTHETIC_MID),
+            make_machine("Machine Gamma", 700, 600, 400, cost=SYNTHETIC_EXPENSIVE),
+        ])
+        # Part [280, 280, 280] cannot fit 250x250x300 (Alpha), but fits 300x300x400 (Beta)
+        result = await select_machine(db, [280, 280, 280], "fdm", material_print_temp_c=190.0)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["name"], "Machine Beta")
+        self.assertEqual(result["costPerHour"], SYNTHETIC_MID)
+
+    async def test_high_temp_material_selects_heated_machine_even_when_more_expensive(self):
+        SYNTHETIC_CHEAP = 110.0
+        SYNTHETIC_EXPENSIVE = 310.0
+
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Standard Printer", 250, 250, 300, cost=SYNTHETIC_CHEAP, max_temp=None),  # stock 250C ceiling
+            make_machine("HighTemp Chamber", 300, 300, 400, cost=SYNTHETIC_EXPENSIVE, max_temp=450.0),
+        ])
+        # 260C requires HighTemp Chamber
+        result = await select_machine(db, [50, 50, 50], "fdm", material_print_temp_c=260.0)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["name"], "HighTemp Chamber")
+        self.assertEqual(result["costPerHour"], SYNTHETIC_EXPENSIVE)
+
+    async def test_cost_ordering_change_dynamically_changes_selection(self):
+        RATE_OPTION_A = 125.0
+        RATE_OPTION_B = 175.0
+
+        # Scenario 1: Alpha cheaper than Beta
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Machine Alpha", 300, 300, 300, cost=RATE_OPTION_A),
+            make_machine("Machine Beta", 300, 300, 300, cost=RATE_OPTION_B),
+        ])
+        res1 = await select_machine(db, [50, 50, 50], "fdm")
+        self.assertEqual(res1["name"], "Machine Alpha")
+
+        # Scenario 2: Inverted costs (Beta cheaper than Alpha)
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Machine Alpha", 300, 300, 300, cost=RATE_OPTION_B),
+            make_machine("Machine Beta", 300, 300, 300, cost=RATE_OPTION_A),
+        ])
+        res2 = await select_machine(db, [50, 50, 50], "fdm")
+        self.assertEqual(res2["name"], "Machine Beta")
+
+    async def test_equal_cost_candidates_use_smallest_build_volume_tie_breaker(self):
+        SHARED_RATE = 150.0
+
+        db = MagicMock()
+        # Machine Small: 250x250x300 = 18,750,000 mm3
+        # Machine Big:   700x600x400 = 168,000,000 mm3
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Machine Big", 700, 600, 400, cost=SHARED_RATE),
+            make_machine("Machine Small", 250, 250, 300, cost=SHARED_RATE),
+        ])
+        result = await select_machine(db, [50, 50, 50], "fdm")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["name"], "Machine Small")
+
+    async def test_unavailable_or_wrong_family_machines_are_ignored(self):
         db = MagicMock()
         db.machine.find_many = AsyncMock(return_value=[])
         await select_machine(db, [50, 50, 50], "sla", material_print_temp_c=None)
         db.machine.find_many.assert_awaited_once_with(where={"isAvailable": True, "family": "sla"})
+
+    async def test_returned_result_contains_cost_per_hour_and_build_volume(self):
+        TEST_RATE = 145.0
+        db = MagicMock()
+        db.machine.find_many = AsyncMock(return_value=[
+            make_machine("Julia 250", 250, 250, 300, cost=TEST_RATE, machine_id="m-uuid-1"),
+        ])
+        result = await select_machine(db, [50, 50, 50], "fdm", material_print_temp_c=190.0)
+        self.assertEqual(result["id"], "m-uuid-1")
+        self.assertEqual(result["name"], "Julia 250")
+        self.assertEqual(result["costPerHour"], TEST_RATE)
+        self.assertEqual(result["buildVolumeMm"], [250, 250, 300])
+
+    async def test_material_cost_per_hour_override_alters_selection(self):
+        # Base: Alpha (120/hr) is cheaper than Beta (150/hr).
+        # Material Override: For material "mat-cf", Beta has an override of 90/hr.
+        # With material_id="mat-cf", Beta should win because its effective rate is 90 < 120.
+        db = MagicMock()
+        m_alpha = make_machine("Machine Alpha", 300, 300, 300, cost=120.0, machine_id="mach-alpha")
+        m_beta = make_machine("Machine Beta", 300, 300, 300, cost=150.0, machine_id="mach-beta")
+        db.machine.find_many = AsyncMock(return_value=[m_alpha, m_beta])
+
+        override_mock = MagicMock()
+        override_mock.machineId = "mach-beta"
+        override_mock.materialId = "mat-cf"
+        override_mock.costPerHourOverride = 90.0
+        override_mock.isActive = True
+
+        db.machinematerial = MagicMock()
+        db.machinematerial.find_many = AsyncMock(return_value=[override_mock])
+
+        result = await select_machine(db, [50, 50, 50], "fdm", material_id="mat-cf")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["name"], "Machine Beta")
+        self.assertEqual(result["costPerHour"], 90.0)
+
 
 
 class TestExplainNoFit(unittest.IsolatedAsyncioTestCase):

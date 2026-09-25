@@ -4,7 +4,8 @@ load_dotenv(override=True) # reload check
 from contextlib import asynccontextmanager
 import logging
 import os
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+import asyncio
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.core.db import db          # single shared Prisma instance
 from app.api.core.request_context import RequestIDMiddleware, install_request_id_logging
@@ -141,6 +142,15 @@ app.include_router(payments.webhook_router, prefix="/api/webhooks",       tags=[
 
 def main():
     print("Hello from Backend")
+
+@app.get("/health")
+async def health():
+    try:
+        await asyncio.wait_for(db.execute_raw("SELECT 1"), timeout=2.0)
+        return {"status": "ok", "database": "connected"}
+    except Exception as e:
+        logger.error(f"Health check failed: {e}")
+        raise HTTPException(status_code=503, detail={"status": "unhealthy", "database": "disconnected"})
 
 @app.get("/")
 async def root():
