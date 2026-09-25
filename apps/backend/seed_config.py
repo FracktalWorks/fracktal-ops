@@ -73,9 +73,6 @@ DFM_RULES = [
     # SLA Rules
     (ProcessFamily.sla, "thin_wall",      0.6,    "warning",  "warn"),
     (ProcessFamily.sla, "trapped_volume", 1000.0, "warning",  "consult"),
-    # DLP Rules
-    (ProcessFamily.dlp, "thin_wall",      0.6,    "warning",  "warn"),
-    (ProcessFamily.dlp, "trapped_volume", 1000.0, "warning",  "consult"),
     # SLS Rules
     (ProcessFamily.sls, "thin_wall",      1.0,    "warning",  "warn"),
     (ProcessFamily.sls, "powder_escape",  3.0,    "warning",  "consult"),

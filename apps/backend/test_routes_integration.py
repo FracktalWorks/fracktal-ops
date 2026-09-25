@@ -395,12 +395,15 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         # after construction instead.
         pla = MagicMock(
             id="mat-pla-1", family=ProcessFamily.fdm,
-            pricePerGram=2.0, density=1.24, slicerMaterialKey=None,
+            # Production materials store the BARE key (checked read-only against
+            # the live DB: 'pla', 'cf-nylon', ...). Issue #248.
+            pricePerGram=2.0, density=1.24, slicerMaterialKey="cf-nylon",
             marginPercent=None, pricePerArea=None, startupCostBase=None,
             machineCostPerHour=None, printTemperatureC=200.0,
         )
         pla.name = "PLA"
 
+        slicer_posts = []  # kwargs of every POST the route makes to slicer-service
         spans = {}  # name -> (start, end) of each mocked call, for the overlap check
 
         class FakeAsyncClient:
@@ -411,6 +414,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 return False
 
             async def post(self, *args, **kwargs):
+                slicer_posts.append(kwargs)
                 started = time.monotonic()
                 await asyncio.sleep(0.2)
                 spans["slicer"] = (started, time.monotonic())
@@ -519,6 +523,12 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         # loaded the machine is -- a wall-clock bound (was `elapsed < 0.35`)
         # flaked under load. Run serially (slicer then DFM) the spans would be
         # disjoint. The generous elapsed cap only guards against a hang.
+        # Issue #248: the slicer must receive the material key exactly as stored
+        # (bare 'cf-nylon'). This route used to send 'fracktal_cf-nylon', which the
+        # live slicer-service rejects with 400 'Invalid material id' -- failing every
+        # quote for every material that has a slicerMaterialKey.
+        self.assertEqual(len(slicer_posts), 1)
+        self.assertEqual(slicer_posts[0]["data"]["materialKey"], "cf-nylon")
         self.assertEqual(set(spans), {"slicer", "dfm"})
         (s_start, s_end), (d_start, d_end) = spans["slicer"], spans["dfm"]
         self.assertLess(s_start, d_end, "slicer + DFM calls do not appear to have run concurrently")

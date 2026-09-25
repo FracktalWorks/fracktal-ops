@@ -22,6 +22,9 @@ const ModelViewer = lazy(() =>
   import('@/components/quote/ModelViewer').then((m) => ({ default: m.ModelViewer }))
 );
 
+import { PROCESS_FAMILIES } from '@/config/processFamilies';
+
+
 const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> = {
   pass: { icon: CheckCircle2, color: 'text-success', bg: 'bg-success/10' },
   warn: { icon: AlertTriangle, color: 'text-amber-500', bg: 'bg-amber-500/10' },
@@ -115,6 +118,36 @@ function getMarkersForCheck(report: DFMReport, checkName: string): ModelMarker[]
         position: report.warping_risk.location, kind: 'warping-risk',
         label: `${report.warping_risk.largest_flat_base_area_mm2.toFixed(0)}mm² flat base`,
       }] : [];
+    case 'Powder Escape':
+      if (report.powder_escape) {
+        return [
+          ...report.powder_escape.at_risk_cavities.map((c) => ({
+            position: c.centroid, kind: 'cavity' as const,
+            label: `${c.volume_mm3.toFixed(1)} mm³ trapped`,
+          })),
+          ...report.powder_escape.at_risk_openings.map((o) => ({
+            position: o.location, kind: 'narrow-opening' as const,
+            label: `${o.estimated_diameter_mm.toFixed(1)}mm ⌀`,
+          })),
+        ];
+      }
+      return [];
+    case 'Drain Holes':
+      if (report.drain_holes) {
+        return report.drain_holes.at_risk_cavities.map((c) => ({
+            position: c.centroid, kind: 'cavity' as const,
+            label: `${c.volume_mm3.toFixed(1)} mm³ trapped`,
+        }));
+      }
+      return [];
+    case 'Cupping Risk':
+      if (report.cupping_risk) {
+        return report.cupping_risk.cupping_regions.map((r) => ({
+            position: r.location, kind: 'cavity' as const,
+            label: `${r.area_mm2.toFixed(1)} mm² cupping`,
+        }));
+      }
+      return [];
     default:
       return null;
   }
@@ -167,6 +200,9 @@ function getKindsForCheck(checkName: string): NonNullable<ModelMarker['kind']>[]
     case 'Bridge Span': return ['bridge'];
     case 'Trapped Overhang': return ['trapped-overhang'];
     case 'Warping Risk': return ['warping-risk'];
+    case 'Powder Escape': return ['cavity', 'narrow-opening'];
+    case 'Drain Holes': return ['cavity'];
+    case 'Cupping Risk': return ['cavity'];
     default: return [];
   }
 }
@@ -189,6 +225,7 @@ export default function DfmCheckPage() {
   const [dragActive, setDragActive] = useState(false);
   const [selectedCheck, setSelectedCheck] = useState<string | null>(null);
   const [materialKey, setMaterialKey] = useState('');
+  const [processFamily, setProcessFamily] = useState('fdm');
   // Mirrors InlinePartCard.tsx's orientation UX (Apply Recommendation / Reset)
   // so this standalone tool doesn't silently rotate the model with no way to
   // see the as-uploaded pose or even notice a rotation happened — previously
@@ -202,7 +239,7 @@ export default function DfmCheckPage() {
 
   const report = showRecommendedPose ? (rotatedReport ?? originalReport) : originalReport;
 
-  const runAnalysis = useCallback(async (selected: File, material: string) => {
+  const runAnalysis = useCallback(async (selected: File, material: string, process: string) => {
     if (!selected.name.toLowerCase().endsWith('.stl')) {
       setError('Only STL files are supported right now.');
       return;
@@ -225,8 +262,8 @@ export default function DfmCheckPage() {
       // specific thresholds instead of overriding them with these defaults.
       const result = await analyzeDfm(
         material
-          ? { file: selected, autoOrient: true, materialKey: material }
-          : { file: selected, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45 }
+          ? { file: selected, autoOrient: true, materialKey: material, processFamily: process }
+          : { file: selected, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45, processFamily: process }
       );
       setOriginalReport(result);
     } catch (err: any) {
@@ -246,19 +283,24 @@ export default function DfmCheckPage() {
     e.preventDefault();
     setDragActive(false);
     const dropped = e.dataTransfer.files?.[0];
-    if (dropped) runAnalysis(dropped, materialKey);
-  }, [runAnalysis, materialKey]);
+    if (dropped) runAnalysis(dropped, materialKey, processFamily);
+  }, [runAnalysis, materialKey, processFamily]);
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
-    if (selected) runAnalysis(selected, materialKey);
-  }, [runAnalysis, materialKey]);
+    if (selected) runAnalysis(selected, materialKey, processFamily);
+  }, [runAnalysis, materialKey, processFamily]);
 
   const handleMaterialChange = (newMaterial: string) => {
     setMaterialKey(newMaterial);
     // Re-run against the already-uploaded file so the report reflects the
     // newly-selected material's thresholds without a re-upload.
-    if (file) runAnalysis(file, newMaterial);
+    if (file) runAnalysis(file, newMaterial, processFamily);
+  };
+
+  const handleProcessChange = (newProcess: string) => {
+    setProcessFamily(newProcess);
+    if (file) runAnalysis(file, materialKey, newProcess);
   };
 
   const reset = () => {
@@ -304,8 +346,8 @@ export default function DfmCheckPage() {
     try {
       const result = await analyzeDfm(
         targetMaterial
-          ? { file: targetFile, autoOrient: true, materialKey: targetMaterial, rotationXDeg: rotation[0], rotationYDeg: rotation[1], rotationZDeg: rotation[2] }
-          : { file: targetFile, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45, rotationXDeg: rotation[0], rotationYDeg: rotation[1], rotationZDeg: rotation[2] }
+          ? { file: targetFile, autoOrient: true, materialKey: targetMaterial, rotationXDeg: rotation[0], rotationYDeg: rotation[1], rotationZDeg: rotation[2], processFamily: processFamily }
+          : { file: targetFile, autoOrient: true, thinWallLimit: 2, overhangThreshold: 45, rotationXDeg: rotation[0], rotationYDeg: rotation[1], rotationZDeg: rotation[2], processFamily: processFamily }
       );
       setRotatedReport(result);
     } catch (err: any) {
@@ -321,7 +363,7 @@ export default function DfmCheckPage() {
       rescoreAtRecommendedPose(file, materialKey, recommendedRotationDeg);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showRecommendedPose, originalReport, recommendedRotationDeg]);
+  }, [showRecommendedPose, originalReport, recommendedRotationDeg, processFamily]);
 
   const handleShowRecommended = () => setShowRecommendedPose(true);
 
@@ -353,18 +395,33 @@ export default function DfmCheckPage() {
         </div>
 
         {!file && (
-          <div className="max-w-sm mx-auto flex items-center justify-center gap-2">
-            <label htmlFor="material-select" className="text-sm text-muted-foreground shrink-0">Material:</label>
-            <select
-              id="material-select"
-              value={materialKey}
-              onChange={(e) => setMaterialKey(e.target.value)}
-              className="input-field text-sm flex-1"
-            >
-              {MATERIAL_OPTIONS.map((m) => (
-                <option key={m.key} value={m.key}>{m.label}</option>
-              ))}
-            </select>
+          <div className="max-w-sm mx-auto flex flex-col gap-3">
+            <div className="flex items-center justify-center gap-2">
+              <label htmlFor="family-select" className="text-sm text-muted-foreground shrink-0 w-24 text-right">Process:</label>
+              <select
+                id="family-select"
+                value={processFamily}
+                onChange={(e) => setProcessFamily(e.target.value)}
+                className="input-field text-sm flex-1"
+              >
+                {PROCESS_FAMILIES.map((f) => (
+                  <option key={f.value} value={f.value}>{f.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center justify-center gap-2">
+              <label htmlFor="material-select" className="text-sm text-muted-foreground shrink-0 w-24 text-right">Material:</label>
+              <select
+                id="material-select"
+                value={materialKey}
+                onChange={(e) => setMaterialKey(e.target.value)}
+                className="input-field text-sm flex-1"
+              >
+                {MATERIAL_OPTIONS.map((m) => (
+                  <option key={m.key} value={m.key}>{m.label}</option>
+                ))}
+              </select>
+            </div>
           </div>
         )}
 
@@ -428,19 +485,35 @@ export default function DfmCheckPage() {
                   New file
                 </button>
               </div>
-              <div className="flex items-center gap-2">
-                <label htmlFor="material-select-loaded" className="text-xs text-muted-foreground shrink-0">Material:</label>
-                <select
-                  id="material-select-loaded"
-                  value={materialKey}
-                  onChange={(e) => handleMaterialChange(e.target.value)}
-                  disabled={loading}
-                  className="input-field text-xs py-1"
-                >
-                  {MATERIAL_OPTIONS.map((m) => (
-                    <option key={m.key} value={m.key}>{m.label}</option>
-                  ))}
-                </select>
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="family-select-loaded" className="text-xs text-muted-foreground shrink-0 w-16 text-right">Process:</label>
+                  <select
+                    id="family-select-loaded"
+                    value={processFamily}
+                    onChange={(e) => handleProcessChange(e.target.value)}
+                    disabled={loading}
+                    className="input-field text-xs py-1 flex-1"
+                  >
+                    {PROCESS_FAMILIES.map((f) => (
+                      <option key={f.value} value={f.value}>{f.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="material-select-loaded" className="text-xs text-muted-foreground shrink-0 w-16 text-right">Material:</label>
+                  <select
+                    id="material-select-loaded"
+                    value={materialKey}
+                    onChange={(e) => handleMaterialChange(e.target.value)}
+                    disabled={loading}
+                    className="input-field text-xs py-1 flex-1"
+                  >
+                    {MATERIAL_OPTIONS.map((m) => (
+                      <option key={m.key} value={m.key}>{m.label}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               {loading && (

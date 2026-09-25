@@ -3,6 +3,10 @@ import { Bell, ChevronRight, Home, Menu } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocation, Link } from "react-router-dom";
 import { dashboardRouteLabels } from "@/config/navigation";
+import { useCustomerAuthStore } from "@/store/authStore";
+import { useProjectStore } from "@/store/projectStore";
+import { SaveSessionModal } from "@/components/customer/SaveSessionModal";
+import { useState } from "react";
 
 interface TopNavbarProps {
   className?: string;
@@ -48,6 +52,10 @@ export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
   const location = useLocation();
   const crumbs = getBreadcrumbs(location.pathname);
   const pageTitle = routeLabels[location.pathname] || "Dashboard";
+
+  const { isAuthenticated } = useCustomerAuthStore();
+  const { activeSessionProjectId } = useProjectStore();
+  const [isSaveSessionModalOpen, setIsSaveSessionModalOpen] = useState(false);
 
   return (
     <header
@@ -97,6 +105,18 @@ export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
 
       {/* Right section: Controls */}
       <div className="flex items-center gap-2">
+        {!isAuthenticated && activeSessionProjectId && (
+          <>
+            <button
+              onClick={() => setIsSaveSessionModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary/30 bg-primary/10 hover:bg-primary/20 text-primary transition-all duration-200 text-xs font-semibold whitespace-nowrap"
+              title="Save Session"
+            >
+              Save Session
+            </button>
+            <div className="h-5 w-px bg-border/60 mx-1 hidden sm:block" />
+          </>
+        )}
         {/* Notification bell */}
         <button
           className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-border/60 bg-secondary/50 hover:bg-secondary/80 hover:border-primary/30 text-muted-foreground hover:text-foreground transition-all duration-200"
@@ -113,6 +133,14 @@ export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
         {/* Theme Toggle */}
         <ThemeToggle />
       </div>
+
+      {!isAuthenticated && activeSessionProjectId && (
+        <SaveSessionModal
+          open={isSaveSessionModalOpen}
+          onOpenChange={setIsSaveSessionModalOpen}
+          projectId={activeSessionProjectId}
+        />
+      )}
     </header>
   );
 }
