@@ -11,8 +11,8 @@ Built on the real `pinelabs-python` SDK (Fern-generated, PyPI) rather than
 hand-rolled HTTP calls -- installed and inspected its actual source
 directly (apps/backend/.venv/Lib/site-packages/pinelabs/), not guessed
 from docs alone. Every call shape below was verified LIVE against Pine
-Labs' real UAT sandbox with the real test credentials (client_id
-2b0676d1…, MID 121450) on 2026-09-08:
+Labs' real UAT sandbox with the real test credentials (client_id and MID 
+redacted — see Pine Labs sandbox dashboard for test credentials) on 2026-09-08:
   - Token bootstrap: confirmed working, POST {base_url}/api/auth/v1/token,
     real 200 response with a real access_token.
   - Order creation: confirmed working via the real SDK's
@@ -106,13 +106,15 @@ class PineLabsProvider(PaymentProvider):
     name = "pinelabs"
 
     def __init__(self) -> None:
-        self._client_id = os.environ.get("PINELABS_CLIENT_ID")
-        self._client_secret = os.environ.get("PINELABS_CLIENT_SECRET")
-        if not self._client_id or not self._client_secret:
+        client_id = os.environ.get("PINELABS_CLIENT_ID")
+        client_secret = os.environ.get("PINELABS_CLIENT_SECRET")
+        if not client_id or not client_secret:
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 "Pine Labs is not configured (PINELABS_CLIENT_ID/CLIENT_SECRET unset).",
             )
+        self._client_id: str = client_id
+        self._client_secret: str = client_secret
         # Deliberately not required here, unlike client_id/secret -- create_intent
         # doesn't need it at all, only parse_webhook does (checked there,
         # same separation Razorpay's own provider uses). Testing order

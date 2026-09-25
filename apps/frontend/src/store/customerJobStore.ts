@@ -5,6 +5,7 @@ import { QUERY_KEYS } from '@/hooks/useReferenceData';
 import { calculatePrice } from '@/lib/api';
 import { GST_RATE } from '@/lib/money';
 import { LocalFileCache } from '@/lib/blobRegistry';
+import { hybridStorage } from './hybridStorage';
 import type {
   Job,
   JobItem,
@@ -80,6 +81,9 @@ interface CustomerJobActions {
   // Quote actions
   approveQuote: (quoteId: string) => void;
   rejectQuote: (quoteId: string) => void;
+
+  // Reset state (e.g. on logout)
+  reset: () => void;
 }
 
 // Calls the real backend pricing engine (/pricing/calculate) and adapts its response
@@ -659,9 +663,20 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
           ),
         }));
       },
+      
+      reset: () => {
+        set({
+          currentJob: null,
+          cart: [],
+          checkoutInfo: null,
+          orders: [],
+          quotes: [],
+        });
+      },
     }),
     {
       name: 'fracktal-customer-store',
+      storage: hybridStorage,
       version: 2,
       migrate: (persistedState: unknown) => ({
         ...(persistedState as object),
@@ -677,3 +692,12 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
     }
   )
 );
+
+import { useCustomerAuthStore } from './authStore';
+
+// Listen for logouts and reset the store securely
+useCustomerAuthStore.subscribe((state, prevState) => {
+  if (prevState.isAuthenticated && !state.isAuthenticated) {
+    useCustomerJobStore.getState().reset();
+  }
+});
