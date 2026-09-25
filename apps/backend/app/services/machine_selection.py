@@ -24,6 +24,7 @@ name, which never matched a real .def.json id.
 """
 
 import logging
+import math
 from itertools import permutations
 from typing import Optional
 
@@ -41,6 +42,68 @@ logger = logging.getLogger("uvicorn")
 # placeholders in seed_catalog.py. Adjust once real per-machine hot-end
 # limits are confirmed.
 ASSUMED_STOCK_MAX_PRINT_TEMP_C = 250.0
+
+
+def _rotation_matrix_3x3(rx_deg: float, ry_deg: float, rz_deg: float) -> list:
+    """Rz · Ry · Rx — matches apps/dfm and slicer-service exactly."""
+    rx = math.radians(rx_deg)
+    ry = math.radians(ry_deg)
+    rz = math.radians(rz_deg)
+
+    cx, sx = math.cos(rx), math.sin(rx)
+    cy, sy = math.cos(ry), math.sin(ry)
+    cz, sz = math.cos(rz), math.sin(rz)
+
+    rx_m = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]]
+    ry_m = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]]
+    rz_m = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]]
+
+    def matmul(a, b):
+        return [
+            [sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)]
+            for i in range(3)
+        ]
+
+    return matmul(matmul(rz_m, ry_m), rx_m)
+
+
+def _get_rotated_bounding_box(bounding_box: list[float], rx_deg: float, ry_deg: float, rz_deg: float) -> list[float]:
+    """
+    Computes a conservative axis-aligned bounding box (AABB) for the part after 
+    applying the requested rotation. It rotates the 8 corners of the original 
+    box and finds the new min/max spanning dimensions.
+    """
+    if not (rx_deg or ry_deg or rz_deg):
+        return bounding_box
+    if len(bounding_box) != 3:
+        return bounding_box
+
+    w, h, d = bounding_box
+    hw, hh, hd = w / 2, h / 2, d / 2
+    corners = [
+        [hw, hh, hd], [hw, hh, -hd], [hw, -hh, hd], [hw, -hh, -hd],
+        [-hw, hh, hd], [-hw, hh, -hd], [-hw, -hh, hd], [-hw, -hh, -hd]
+    ]
+
+    mat = _rotation_matrix_3x3(rx_deg, ry_deg, rz_deg)
+    
+    rotated_corners = []
+    for c in corners:
+        rotated = [
+            sum(mat[0][i] * c[i] for i in range(3)),
+            sum(mat[1][i] * c[i] for i in range(3)),
+            sum(mat[2][i] * c[i] for i in range(3))
+        ]
+        rotated_corners.append(rotated)
+        
+    min_x = min(c[0] for c in rotated_corners)
+    max_x = max(c[0] for c in rotated_corners)
+    min_y = min(c[1] for c in rotated_corners)
+    max_y = max(c[1] for c in rotated_corners)
+    min_z = min(c[2] for c in rotated_corners)
+    max_z = max(c[2] for c in rotated_corners)
+    
+    return [max_x - min_x, max_y - min_y, max_z - min_z]
 
 
 def _fits_any_orientation(part_dims: list[float], bed_dims: list[float]) -> bool:
@@ -69,6 +132,9 @@ async def select_machine(
     process_family: str,
     material_print_temp_c: Optional[float] = None,
     material_id: Optional[str] = None,
+    rotation_x_deg: float = 0.0,
+    rotation_y_deg: float = 0.0,
+    rotation_z_deg: float = 0.0,
 ) -> Optional[dict]:
     """
     Returns the cheapest available, fitting, temperature-compatible
@@ -84,6 +150,8 @@ async def select_machine(
     build volume is used as the deterministic tie-breaker.
     """
     machines = await db.machine.find_many(where={"isAvailable": True, "family": process_family})
+
+    bounding_box = _get_rotated_bounding_box(bounding_box, rotation_x_deg, rotation_y_deg, rotation_z_deg)
 
     candidates = []
     for m in machines:
@@ -134,6 +202,9 @@ async def explain_no_fit(
     bounding_box: list[float],
     process_family: str,
     material_print_temp_c: Optional[float] = None,
+    rotation_x_deg: float = 0.0,
+    rotation_y_deg: float = 0.0,
+    rotation_z_deg: float = 0.0,
 ) -> str:
     """
     Builds a human-readable reason for why select_machine() returned None,
@@ -147,6 +218,8 @@ async def explain_no_fit(
     generic "no machine fits" message is not actionable for either.
     """
     machines = await db.machine.find_many(where={"isAvailable": True, "family": process_family})
+    bounding_box = _get_rotated_bounding_box(bounding_box, rotation_x_deg, rotation_y_deg, rotation_z_deg)
+    
     if not machines:
         reason = f"No {process_family.upper()} machines are currently available."
         logger.warning(
