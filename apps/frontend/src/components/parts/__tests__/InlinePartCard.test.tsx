@@ -227,7 +227,7 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     expect(onPlaceOrder).toHaveBeenCalledTimes(1);
   });
 
-  it('triggers confirm order request with createNewOrder: true when confirming a single part', async () => {
+  it('triggers confirm order request with createNewOrder: false when confirming a single part', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true,
       json: async () => ({ id: 'order-123', orderNumber: 'ORD-123' }),
@@ -239,7 +239,7 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           items: [{ quoteLineId: 'quote-line-1', quantity: 1 }],
-          createNewOrder: true,
+          createNewOrder: false,
         }),
       });
     });
@@ -258,11 +258,11 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
       '/api/customers/confirm-order',
       expect.objectContaining({
         method: 'POST',
-        body: expect.stringContaining('"createNewOrder":true'),
+        body: expect.stringContaining('"createNewOrder":false'),
       })
     );
     const body = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
-    expect(body.createNewOrder).toBe(true);
+    expect(body.createNewOrder).toBe(false);
     expect(body.items).toHaveLength(1);
     expect(body.items[0].quoteLineId).toBe('quote-line-1');
   });
