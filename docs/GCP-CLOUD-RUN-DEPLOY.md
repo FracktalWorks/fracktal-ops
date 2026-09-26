@@ -615,9 +615,11 @@ refused by the database itself. `CONNECT` on the database is revoked from
 `PUBLIC`; only these two logins are granted it.
 
 **Viewing production data (the Supabase-dashboard equivalent).**
-- *Prisma Studio*, one command from the repo root:
-  `bash scripts/prod-db-studio.sh`. It starts the proxy, reads the read-only
-  password from Secret Manager without printing it, and opens Studio.
+- *Prisma Studio*, one command from the repo root: `.\scripts\prod-db-studio.ps1`
+  in PowerShell, or `bash scripts/prod-db-studio.sh` in a Git Bash window.
+  (In PowerShell, plain `bash` is usually WSL, which can't run it.) It starts
+  the proxy, reads the read-only password from Secret Manager without
+  printing it, and opens Studio.
 - *Cloud SQL Studio* in the console (SQL > fracktal-ops-db > Cloud SQL
   Studio): database `postgres`, user `fracktal_readonly`, password from
   `bash scripts/prod-db-studio.sh --password`.
