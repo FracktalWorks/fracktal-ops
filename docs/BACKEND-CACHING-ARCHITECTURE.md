@@ -10,8 +10,8 @@ implement a cache eviction strategy" — and the open, unstaffed
 deployment-architecture review... not a standalone task."*
 
 > **Platform note, 2026-09-09**: written when `backend` still ran on Render.
-> `backend` has since fully migrated to GCP Cloud Run (Render is fully
-> decommissioned — every service deleted, not just suspended), and the two
+> `backend` has since fully migrated to GCP Cloud Run. A decision was made
+> to decommission Render (delete every service), but actual deletion is pending manual verification. The two
 > docs this audit cites (`docs/RENDER-DEPLOY.md`, `docs/RENDER-VS-GCP-
 > COMPARISON.md`) are themselves deleted. The "single instance" premise
 > below is still accurate today (Cloud Run's `backend` has no

@@ -6,9 +6,9 @@ migration (2026-08-26/27); `backend` migrated the same way shortly after
 identically today (`gcloud run deploy <service> --source .` from that
 service's own directory reuses its existing Cloud Run config). All four
 services (these three plus `frontend` on Cloudflare Pages) are fully
-migrated; the old Render services were suspended, then permanently
-deleted 2026-09-09 — there is no rollback path back to Render anymore,
-by deliberate choice (see CLAUDE.md's decision record). §0-§6 below are
+migrated; the old Render services were suspended. A decision was made to
+permanently delete them on 2026-09-09 — there is no rollback path back to Render anymore,
+by deliberate choice (see CLAUDE.md's decision record), but actual deletion is pending manual verification. §0-§6 below are
 kept as the original historical migration record (real measured numbers,
 not invented); §7 reflects the actual current state.
 
@@ -395,7 +395,7 @@ real cutover request through `backend` on Render.
    `--timeout`? cap triangle count pre-slice? both remain **1. Real
    limits** and **§8**'s open items, not closed by this pass).
 
-## 7. Render decommission — done, 2026-09-09
+## 7. Render decommission decision finalized — 2026-09-09
 
 The original plan here was to keep the old Render services suspended (not
 deleted) as an instant rollback path for a real QA window before removing
@@ -404,7 +404,9 @@ them. Cloud Run had been the live stack for real traffic since 2026-08-26/
 ever exercised, so Pavan's call 2026-09-09 was to permanently delete the
 old Render services outright rather than keep a suspended-but-not-deleted
 service sitting around as an unused secret/credential-exposure surface.
-Done — every old Render service is deleted, not just suspended. There is
+Note: Actual deletion has not been verified in the repository (no Render API
+integration or audit evidence exists). This remains pending manual dashboard
+verification and credential rotation. If deleted, there will be
 no rollback path back to Render anymore; if Cloud Run ever needs to be
 abandoned, that's a fresh migration, not a revert.
 

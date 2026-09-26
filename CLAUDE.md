@@ -192,14 +192,20 @@ is what it points at.
   exercised, and a suspended-but-not-deleted service is a live secret/
   credential-exposure surface (its own env vars, including the old
   Supabase creds) sitting untouched for no real benefit. **Not yet
-  executed** — this repo holds no Render API key/automation (checked, none
-  exists), so deletion has to happen manually in Render's own dashboard:
-  Dashboard → each of the 3 old services (`backend`/`slicer-service`/`dfm`,
-  or whatever they're named there) → Settings → Delete Service. Do this
-  once nothing is still pointed at their `.onrender.com` URLs (confirmed:
-  nothing is — `backend`'s live env vars only reference the Cloud Run
-  `SLICER_SERVICE_URL`/`DFM_SERVICE_URL`, and DNS/frontend `VITE_*` vars
-  point at Cloud Run too).
+  verified as executed** — a decision to delete is not proof that deletion
+  occurred. This repo holds no Render API key/automation (checked, none
+  exists), so deletion and verification must happen manually in Render's
+  dashboard.
+  
+  **Manual Render Verification Required:**
+  1. Log in to the authorized Render account.
+  2. Open the services list.
+  3. Locate the legacy Render services associated with the former deployment.
+  4. If they exist, inspect and delete them through Render's dashboard.
+  5. Confirm the services no longer appear.
+  6. Capture a screenshot or equivalent dated audit evidence showing the empty/absent services list.
+  7. Rotate or revoke any old Supabase credentials that may have been present in those services.
+  8. Update this repository documentation with the verification date and evidence reference.
 - `docs/GCP-CLOUD-RUN-DEPLOY.md` (2026-08-26) — the actual, current
   deploy runbook: project/billing/region setup, Artifact Registry,
   build+push, `gcloud run deploy`, wiring env vars, smoke-test.

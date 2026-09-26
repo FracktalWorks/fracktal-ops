@@ -466,7 +466,7 @@ something else — full context for each is in the matching dated entry in
   own clean JSON error response — likely something in front of it (a
   platform/proxy body-size cap) intercepting before FastAPI's handler
   runs. `backend`/`dfm`/`slicer-service` have all since moved to Cloud
-  Run (Render fully decommissioned 2026-09-09) — worth re-checking
+  Run (decision to decommission Render finalized 2026-09-09, pending manual verification) — worth re-checking
   whether Cloud Run's own proxy has the same behavior on a real upload,
   not assumed fixed by the platform change alone.
 - [ ] **2026-08-28 — cosmetic only.** The `"PLA "`/`"ABS "` material rows

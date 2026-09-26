@@ -10,8 +10,9 @@ section's detail is heavier than what's excerpted here where noted.
 
 > **Platform note, 2026-09-09**: the "Render tier call" this doc argues
 > against below was superseded by a full platform migration — all four
-> services now run on GCP Cloud Run / Cloudflare Pages, and Render is
-> fully decommissioned (every service deleted, `docs/RENDER-DEPLOY.md`/
+> services now run on GCP Cloud Run / Cloudflare Pages. A decision was made
+> to decommission Render (delete every service), but actual deletion is
+> pending manual verification. `docs/RENDER-DEPLOY.md`/
 > `docs/RENDER-VS-GCP-COMPARISON.md` deleted with it). The actual finding
 > — no triangle-count ceiling exists, a legitimate sub-50MB STL can
 > plausibly exceed available memory regardless of platform — is unaffected

@@ -189,7 +189,7 @@ recursion → calibration loop → optional firmware-level simulation) and
 Reeban's list got FC-1/FC-2 ahead of the quality-profile item. No
 production code changed.
 
-## 2026-09-09 — PR #152 shipping-cost finding quantified live, payment hard-gate, admin-configurable email identities, Render fully deleted
+## 2026-09-09 — PR #152 shipping-cost finding quantified live, payment hard-gate, admin-configurable email identities, Render deletion decision finalized
 
 **PR #152 verified against a real merged-branch stack, not just unit
 tests.** Merged `fix/bulk-actions-ui` onto `main` in a disposable
@@ -243,11 +243,12 @@ by design. Real Workspace/365 relay credentials (`SMTP_HOST`/`SMTP_USER`/
 before any of this actually sends mail; until then everything still logs
 instead, unchanged from before.
 
-**Render fully deleted** (Pavan, manually, in Render's own dashboard —
-no API key/automation exists in this repo for it). Decision was to
+**Render deletion decision finalized** (Pavan). Decision was to
 permanently delete rather than keep the old services suspended as a
 rollback path — Cloud Run had been the live stack with no rollback ever
-exercised since 2026-08-26/27. Followed by a repo-wide sweep for
+exercised since 2026-08-26/27. Note: Actual deletion has not been verified 
+in the repository (no Render API integration or audit evidence exists). This
+remains pending manual dashboard verification and credential rotation. Followed by a repo-wide sweep for
 Render-specific code/doc references: updated code comments in
 `pricing.py`/`slicer.py`/`invoice.py`/`reference_cache.py`/
 `safe_prisma_migrate.py` (backend), `main.py`/`slicer.py`/`test_main.py`

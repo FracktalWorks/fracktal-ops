@@ -19,8 +19,9 @@ proposal).
 > **Platform note, 2026-09-09**: written when `backend` still ran on
 > Render (this doc's own "not moving" framing was accurate then —
 > `slicer-service`/`dfm` had just migrated to Cloud Run, `backend` hadn't
-> yet). `backend` has since fully migrated to Cloud Run too, and Render is
-> fully decommissioned (every service deleted). That makes this doc's
+> yet). `backend` has since fully migrated to Cloud Run too. A decision was made
+> to decommission Render (delete every service), but actual deletion is pending manual
+> verification. That makes this doc's
 > **"Render tier bump" option (§3.8 and elsewhere) moot** — `backend`
 > already got a full platform migration instead of a tier bump on the old
 > platform. The doc's actual recommendation — async ingestion (`backend`
