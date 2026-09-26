@@ -597,6 +597,64 @@ shared drive, repo checkout or Downloads), keep the `*.snapshot.json` name so
 `.gitignore` covers it, and delete it after the import. `export` fails before it
 connects to the source if `--out` already exists (unless `--force`).
 
+### Connecting to Cloud SQL (state as of 2026-09-26)
+
+Instance `calm-segment-184114:asia-south1:fracktal-ops-db` (Postgres 17,
+db-f1-micro, max ~25 connections). It has no authorised networks: every
+connection goes through the Cloud SQL Auth Proxy or the Cloud Run connector,
+authenticated by Google IAM. One database, `postgres`, two logins:
+
+| Login | Password (Secret Manager) | Can | Used by |
+|---|---|---|---|
+| `postgres` | `fracktal-ops-db-password` | read and write | the production backend; deliberate fixes only |
+| `fracktal_readonly` | `fracktal-ops-db-readonly-password` | read only | viewing data: Prisma Studio, Cloud SQL Studio, DBeaver |
+
+`fracktal_readonly` has `SELECT` on every table (including tables future
+migrations create) and its sessions are read-only by default, so writes are
+refused by the database itself. `CONNECT` on the database is revoked from
+`PUBLIC`; only these two logins are granted it.
+
+**Viewing production data (the Supabase-dashboard equivalent).**
+- *Prisma Studio*, one command from the repo root:
+  `bash scripts/prod-db-studio.sh`. It starts the proxy, reads the read-only
+  password from Secret Manager without printing it, and opens Studio.
+- *Cloud SQL Studio* in the console (SQL > fracktal-ops-db > Cloud SQL
+  Studio): database `postgres`, user `fracktal_readonly`, password from
+  `bash scripts/prod-db-studio.sh --password`.
+- *Logs*: the database's own logs are in Cloud Logging; per-query timing is
+  Query Insights on the instance page; request flow is in the `backend`
+  service's Cloud Run logs.
+
+Needs, per person: `roles/cloudsql.client` on the project and
+`roles/secretmanager.secretAccessor` on `fracktal-ops-db-readonly-password`.
+
+**Production backend (Cloud Run).** Attach the instance and read the URL from
+Secret Manager `fracktal-ops-db-url`, which connects over the unix socket
+(`postgresql://postgres:<pw>@localhost/postgres?host=/cloudsql/<connection>&connection_limit=5`):
+```
+gcloud run services update backend --region asia-south1 \
+  --add-cloudsql-instances calm-segment-184114:asia-south1:fracktal-ops-db \
+  --remove-env-vars DATABASE_URL,DIRECT_URL \
+  --update-secrets DATABASE_URL=fracktal-ops-db-url:latest,DIRECT_URL=fracktal-ops-db-url:latest
+```
+The runtime service account has `secretAccessor` on that one secret. For the
+release workflow's migration checks, set the `PROD_DATABASE_URL` and
+`PROD_DIRECT_URL` repository secrets to
+`postgresql://postgres:<pw>@127.0.0.1:5432/postgres`: the workflow starts the
+proxy on that address when the secret targets it. The deploy service account
+needs `roles/cloudsql.client`.
+
+**Development and tests.** Anything that writes (running the backend locally,
+DB-backed tests) uses the local `scripts/dev-db.sh` database (Docker,
+`localhost:5433`), never production: DB-backed tests treat any `127.0.0.1`
+URL as local, so a proxied production URL would pass their guard.
+
+**Migration history.** Production recorded four hand-applied migration names
+(`20260824054854_fix_schema`, `20260824111610/…640/…650_fix_crit_schema`) for
+dead `intentCategory` columns. They are committed as documented no-op
+placeholders so `prisma migrate status` reports "up to date" everywhere and a
+fresh database records the same history without recreating the columns.
+
 ## 12. Deploying `apps/estimator` (Tier 1) — opt-in, not yet deployed
 
 The estimator is a separate, small Cloud Run service (no CuraEngine; ~855 MB
