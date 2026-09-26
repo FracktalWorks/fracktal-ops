@@ -597,25 +597,36 @@ shared drive, repo checkout or Downloads), keep the `*.snapshot.json` name so
 `.gitignore` covers it, and delete it after the import. `export` fails before it
 connects to the source if `--out` already exists (unless `--force`).
 
-### Connecting to Cloud SQL (state as of 2026-09-25)
+### Connecting to Cloud SQL (state as of 2026-09-26)
 
 Instance `calm-segment-184114:asia-south1:fracktal-ops-db` (Postgres 17,
 db-f1-micro, max ~25 connections). It has no authorised networks: every
 connection goes through the Cloud SQL Auth Proxy or the Cloud Run connector,
-authenticated by Google IAM. Two databases, isolated from each other:
+authenticated by Google IAM. One database, `postgres`, two logins:
 
-| Database | Login | Password (Secret Manager) | Used by |
+| Login | Password (Secret Manager) | Can | Used by |
 |---|---|---|---|
-| `postgres` | `postgres` | `fracktal-ops-db-password` | production backend only |
-| `fracktal_dev` | `fracktal_dev` | `fracktal-ops-dev-db-password` | internal development and testing |
+| `postgres` | `fracktal-ops-db-password` | read and write | the production backend; deliberate fixes only |
+| `fracktal_readonly` | `fracktal-ops-db-readonly-password` | read only | viewing data: Prisma Studio, Cloud SQL Studio, DBeaver |
 
-`fracktal_dev` is an ordinary role (not a member of `cloudsqlsuperuser`), and
-`CONNECT` on the production database is revoked from `PUBLIC`, so the dev
-login cannot open production at all. Do not hand out the `postgres` password
-for development. The dev database holds production's config (copied
-2026-09-25, no staff users) plus two dev-only staff logins,
-`admin@dev.fracktal.local` and `internal@dev.fracktal.local`, sharing the
-password in `fracktal-ops-dev-staff-password`.
+`fracktal_readonly` has `SELECT` on every table (including tables future
+migrations create) and its sessions are read-only by default, so writes are
+refused by the database itself. `CONNECT` on the database is revoked from
+`PUBLIC`; only these two logins are granted it.
+
+**Viewing production data (the Supabase-dashboard equivalent).**
+- *Prisma Studio*, one command from the repo root:
+  `bash scripts/prod-db-studio.sh`. It starts the proxy, reads the read-only
+  password from Secret Manager without printing it, and opens Studio.
+- *Cloud SQL Studio* in the console (SQL > fracktal-ops-db > Cloud SQL
+  Studio): database `postgres`, user `fracktal_readonly`, password from
+  `bash scripts/prod-db-studio.sh --password`.
+- *Logs*: the database's own logs are in Cloud Logging; per-query timing is
+  Query Insights on the instance page; request flow is in the `backend`
+  service's Cloud Run logs.
+
+Needs, per person: `roles/cloudsql.client` on the project and
+`roles/secretmanager.secretAccessor` on `fracktal-ops-db-readonly-password`.
 
 **Production backend (Cloud Run).** Attach the instance and read the URL from
 Secret Manager `fracktal-ops-db-url`, which connects over the unix socket
@@ -633,20 +644,10 @@ release workflow's migration checks, set the `PROD_DATABASE_URL` and
 proxy on that address when the secret targets it. The deploy service account
 needs `roles/cloudsql.client`.
 
-**Developers.** Needs `roles/cloudsql.client` on the project for your Google
-account (plus `secretAccessor` on the dev secrets, or ask for the password).
-Download the proxy from
-<https://cloud.google.com/sql/docs/postgres/sql-proxy#install>, then:
-```
-cloud-sql-proxy --gcloud-auth --address 127.0.0.1 --port 5434 \
-  calm-segment-184114:asia-south1:fracktal-ops-db
-# apps/backend, in another shell:
-DATABASE_URL=postgresql://fracktal_dev:<pw>@127.0.0.1:5434/fracktal_dev
-DIRECT_URL=$DATABASE_URL
-```
-Fully local work still uses `scripts/dev-db.sh` (Docker, `localhost:5433`).
-DB-backed tests treat any `127.0.0.1` URL as local, so run them only against
-`scripts/dev-db.sh` or `fracktal_dev`, never with a production URL.
+**Development and tests.** Anything that writes (running the backend locally,
+DB-backed tests) uses the local `scripts/dev-db.sh` database (Docker,
+`localhost:5433`), never production: DB-backed tests treat any `127.0.0.1`
+URL as local, so a proxied production URL would pass their guard.
 
 **Migration history.** Production recorded four hand-applied migration names
 (`20260824054854_fix_schema`, `20260824111610/…640/…650_fix_crit_schema`) for
