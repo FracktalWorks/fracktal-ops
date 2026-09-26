@@ -123,7 +123,6 @@ KNOWN_ACCEPTANCE_MISSES: set[tuple[str, bool, str]] = {
     # space under a 50-degree overhang cone (1,161 mm3), so it cannot be
     # reproduced by any model that supports only that cone.
     ("sphere_d40", True, "support"),
-    ("l_bracket_overhang", True, "support"),
 }
 
 # Parts outside ESTIMATION-ENGINE.md §7.2's +-5 % uncalibrated part-mass
