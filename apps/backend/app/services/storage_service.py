@@ -143,6 +143,15 @@ class _LocalProvider:
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()
 
+    def delete(self, key: str) -> None:
+        path = self._path(key)
+        try:
+            path.unlink()
+            logger.info(f"Successfully deleted local file {path}")
+        except FileNotFoundError:
+            pass
+
+
 
 class _GcsProvider:
     name = "gcs"
@@ -199,6 +208,15 @@ class _GcsProvider:
 
     def exists(self, key: str) -> bool:
         return bool(self._bucket().blob(key).exists())
+
+    def delete(self, key: str) -> None:
+        try:
+            self._bucket().blob(key).delete()
+            logger.info(f"Successfully deleted {key} from GCS")
+        except Exception as e:
+            if _http_code(e) == 404:
+                return
+            raise
 
     def touch(self, key: str) -> bool:
         """customTime = now. False if the object does not exist (404)."""
@@ -462,6 +480,26 @@ class StorageService:
         if provider_error:
             return None, provider_error, 500
         return None, "File not found in storage.", 404
+
+    def delete(self, key: str) -> bool:
+        """
+        Delete an object from storage. Treats 'already missing' (404) as success.
+        Returns True if deleted or already missing, False if a real provider error occurred.
+        """
+        if not is_safe_key(key):
+            raise StorageKeyError(key)
+        try:
+            provider = self._provider()
+            provider.delete(key)
+            return True
+        except StorageKeyError:
+            raise
+        except StorageConfigError as e:
+            logger.error(str(e))
+            return False
+        except Exception as e:
+            logger.error(f"{provider.label} delete error for {key}: {e}", exc_info=True)
+            return False
 
 
 # Global storage service instance
