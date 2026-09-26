@@ -17,7 +17,7 @@ Tests:
 2. Staff JWT Token Validation & Role Enforcement
 3. Internal Orders List & Status Filtering (GET /api/customers/orders/all)
 4. Order Detail & Part Configuration Breakdown (Material, Process, Infill, Precision, File URL)
-5. 3D Model STL File Asset Reachability (Supabase Storage)
+5. 3D Model STL File Asset Reachability (object storage)
 6. Quote Line Items & Status Transitions (PATCH /api/quotes/{id}/status)
 7. Server-Side Invoice PDF Generation (POST /api/invoices/generate)
 8. Multi-Session Auth Isolation (Customer vs Staff token separation)

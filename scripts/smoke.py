@@ -372,9 +372,15 @@ def main() -> int:
 
         asyncio.run(cleanup())
         if stored_name:
-            from supabase import create_client
-            sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-            sb.storage.from_("models").remove([stored_name])
+            # The upload is content-addressed (quote/<sha256>.stl) and the box is
+            # synthetic, so its object belongs to this smoke run alone.
+            if os.environ.get("STORAGE_BACKEND", "").lower() == "gcs" and os.environ.get("GCS_BUCKET"):
+                from google.cloud import storage
+                storage.Client().bucket(os.environ["GCS_BUCKET"]).blob(stored_name).delete()
+            else:
+                local = os.path.join(os.getcwd(), "uploads", stored_name)
+                if os.path.isfile(local):
+                    os.remove(local)
         check("cleanup: smoke data removed", True)
     except Exception as e:
         check("cleanup: smoke data removed", False, str(e))

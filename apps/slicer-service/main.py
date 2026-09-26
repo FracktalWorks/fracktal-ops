@@ -81,8 +81,8 @@ app = FastAPI(lifespan=lifespan)
 
 # No size cap existed here at all previously — an unbounded stream could
 # fill disk with a temp file of arbitrary size. Matches apps/dfm/main.py's
-# and apps/backend/upload.py's/dfm.py's cap, all of which match Supabase's
-# real bucket file_size_limit (50MB, decimal) — see upload.py's comment.
+# and apps/backend/upload.py's/dfm.py's cap (50MB, decimal; originally
+# Supabase's bucket file_size_limit, kept as the product limit) — see upload.py.
 MAX_UPLOAD_BYTES = 50 * 1000 * 1000  # 50MB
 
 # A "successful" (exit 0) CuraEngine slice with near-zero output is still a
