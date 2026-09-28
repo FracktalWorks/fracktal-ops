@@ -286,7 +286,7 @@ async def calculate_price_endpoint(
     # calling it directly with no await/threadpool offload blocks the whole
     # single-process event loop on the single most latency-sensitive
     # customer-facing endpoint. Offload to Starlette's threadpool instead.
-    # All providers (GCS / Supabase / local) go through this one path, so a
+    # All providers (GCS / local) go through this one path, so a
     # provider swap needs no change here. quote/<x> falls back to order/<x>
     # inside get_file_content, so a promoted file still prices after the
     # quote copy has expired.
@@ -772,7 +772,7 @@ async def calculate_price_endpoint(
         # lifecycle-deleted on day 35 while its quote is valid until day 50,
         # and order creation would find nothing to promote. Runs inside the
         # gather below (so it adds no latency next to the multi-second slicer/
-        # DFM calls); no-op on local/supabase; a failure is logged, never
+        # DFM calls); no-op on local disk; a failure is logged, never
         # raised -- it must not fail pricing.
         try:
             await run_in_threadpool(storage_service.touch, filename)

@@ -1,12 +1,10 @@
 from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
-    SUPABASE_URL: str = ""
-    SUPABASE_KEY: str = ""
     DATABASE_URL: str = ""
     DIRECT_URL: str = ""
-    # Object storage provider: local | supabase | gcs. Empty = legacy auto
-    # (supabase if SUPABASE_URL+SUPABASE_KEY are set, else local disk).
+    # Object storage provider: local | gcs. Empty = local disk (dev/tests);
+    # production sets gcs + GCS_BUCKET.
     STORAGE_BACKEND: str = ""
     GCS_BUCKET: str = ""
 
