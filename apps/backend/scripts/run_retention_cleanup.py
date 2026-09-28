@@ -17,7 +17,17 @@ logging.basicConfig(
 logger = logging.getLogger("cleanup_job")
 
 async def main():
-    parser = argparse.ArgumentParser(description="Run storage retention cleanup.")
+    parser = argparse.ArgumentParser(
+        description="Run storage retention cleanup.",
+        epilog="""
+Note: This script handles database and local storage cleanup for expired files.
+For GCS production deployments, GCS Object Lifecycle manages the actual file deletions,
+and this script only cleans up the corresponding DB rows.
+This script remains intentionally dormant in the primary Cloud Run deployment; 
+it must be invoked manually or scheduled via an external trigger (e.g. Cloud Scheduler) 
+hitting a custom endpoint or executing this script in a task container.
+        """
+    )
     parser.add_argument("--dry-run", action="store_true", help="Do not delete anything, just log what would be deleted.")
     parser.add_argument("--batch-size", type=int, default=500, help="Maximum number of candidate rows to process.")
     args = parser.parse_args()

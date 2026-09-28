@@ -1104,9 +1104,14 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
         if existing.status == body.status:
             return {"message": f"Order status is already '{body.status}'", "order": existing}
 
+        update_data = {"status": typing.cast(typing.Any, body.status)}
+        if body.status == "delivered" and getattr(existing, "deliveredAt", None) is None:
+            from datetime import datetime, timezone
+            update_data["deliveredAt"] = datetime.now(timezone.utc)
+
         order = await db.order.update(
             where={"id": order_id},
-            data={"status": typing.cast(typing.Any, body.status)},
+            data=update_data,
             include={"customer": True},
         )
 

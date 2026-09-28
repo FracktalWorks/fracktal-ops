@@ -2,22 +2,41 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import List, Any
 from app.api.core.db import db
-from app.services.storage_service import storage_service, key_from_file_url, _is_legacy_key
+from app.services.storage_service import storage_service, key_from_file_url
 
 logger = logging.getLogger("uvicorn")
 
 
-class RetentionService:
-    def __init__(self, quote_retention_days: int = 35, order_retention_days: int = 365):
-        self.quote_retention_days = quote_retention_days
-        self.order_retention_days = order_retention_days
+from app.api.routes.app_settings import get_app_setting
 
-    async def _is_file_url_retained(self, file_url: str, now: datetime) -> bool:
+class RetentionService:
+    async def get_quote_retention_days(self) -> int:
+        val = await get_app_setting(
+            "quote_retention_days", 
+            default="35", 
+            description="Days to retain files for quotes. This must stay synced with scripts/gcs/lifecycle.json (daysSinceCustomTime)."
+        )
+        try:
+            return int(val)
+        except ValueError:
+            return 35
+
+    async def get_delivered_order_retention_days(self) -> int:
+        val = await get_app_setting(
+            "delivered_order_retention_days", 
+            default="21", 
+            description="Days to retain files after an order is delivered."
+        )
+        try:
+            return int(val)
+        except ValueError:
+            return 21
+
+    async def _is_file_url_retained(self, file_url: str, now: datetime, quote_days: int, delivered_days: int) -> bool:
         """
         Check if any active business record still needs this fileUrl or its geometryHash.
         """
-        quote_cutoff = now - timedelta(days=self.quote_retention_days)
-        order_cutoff = now - timedelta(days=self.order_retention_days)
+        quote_cutoff = now - timedelta(days=quote_days)
 
         all_files = await db.uploadedfile.find_many(where={"fileUrl": file_url})
         geometry_hashes = set()
@@ -41,20 +60,48 @@ class RetentionService:
                 return True
             if q.orderId:
                 order = await db.order.find_unique(where={"id": q.orderId})
-                if order and order.createdAt > order_cutoff:
-                    return True
+                if order:
+                    if order.status in ("cancelled", "refunded"):
+                        if q.createdAt > quote_cutoff:
+                            return True
+                    else:
+                        if order.status != "delivered":
+                            return True
+                        if order.deliveredAt:
+                            delivered_cutoff = now - timedelta(days=delivered_days)
+                            if order.deliveredAt > delivered_cutoff:
+                                return True
+                        else:
+                            # Delivered but no timestamp? Fallback to updatedAt + delivered_days
+                            delivered_cutoff = now - timedelta(days=delivered_days)
+                            if order.updatedAt > delivered_cutoff:
+                                return True
 
         order_items = await db.orderitem.find_many(where={"folderPath": file_url})
         for oi in order_items:
             order = await db.order.find_unique(where={"id": oi.orderId})
-            if order and order.createdAt > order_cutoff:
-                return True
+            if order:
+                if order.status in ("cancelled", "refunded"):
+                    if oi.createdAt > quote_cutoff:
+                        return True
+                else:
+                    if order.status != "delivered":
+                        return True
+                    if order.deliveredAt:
+                        delivered_cutoff = now - timedelta(days=delivered_days)
+                        if order.deliveredAt > delivered_cutoff:
+                            return True
+                    else:
+                        delivered_cutoff = now - timedelta(days=delivered_days)
+                        if order.updatedAt > delivered_cutoff:
+                            return True
 
         project_items = await db.projectitem.find_many(where={"fileUrl": file_url})
         for pi in project_items:
-            project = await db.project.find_unique(where={"id": pi.projectId})
-            if project and project.createdAt > quote_cutoff:
-                return True
+            # TODO(product): Confirm whether files referenced by saved projects should
+            # ever be deleted purely based on project age, and whether to use createdAt or updatedAt.
+            # For now, we protect files referenced by any project to avoid deleting data customers can see.
+            return True
 
         return False
 
@@ -64,9 +111,15 @@ class RetentionService:
         references to their storage object are expired, the object is deleted from storage,
         and the DB rows are deleted.
         """
-        now = datetime.now(timezone.utc)
-        cutoff = now - timedelta(days=self.quote_retention_days)
+        quote_days = await self.get_quote_retention_days()
+        delivered_days = await self.get_delivered_order_retention_days()
 
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=quote_days)
+
+        # N+1 queries here are intentional for small batch_limit. The current batch limit
+        # keeps this cheap enough to execute sequentially without memory bloat. If
+        # batch_limit is substantially increased later, the query strategy must be redesigned.
         candidates = await db.uploadedfile.find_many(
             where={"uploadedAt": {"lt": cutoff}},
             take=batch_limit,
@@ -91,15 +144,21 @@ class RetentionService:
                 skipped_count += len(files)
                 continue
 
-            if _is_legacy_key(key):
-                logger.debug(f"Skipping legacy key {key}")
-                skipped_count += len(files)
-                continue
-
-            retained = await self._is_file_url_retained(file_url, now)
+            retained = await self._is_file_url_retained(file_url, now, quote_days, delivered_days)
             if retained:
                 logger.debug(f"File {file_url} is still retained")
                 skipped_count += len(files)
+                # If retained, touch it so its uploadedAt moves forward, 
+                # preventing the loop stall problem by paginating past it.
+                if not dry_run:
+                    for f in files:
+                        try:
+                            await db.uploadedfile.update(
+                                where={"id": f.id},
+                                data={"uploadedAt": now}
+                            )
+                        except Exception as e:
+                            logger.error(f"Failed to touch UploadedFile {f.id}: {e}")
                 continue
 
             if dry_run:

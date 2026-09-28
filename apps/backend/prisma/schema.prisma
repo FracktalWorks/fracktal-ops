@@ -404,6 +404,7 @@ model Order {
   // production side"). Null = not sent yet; lets the UI show real state
   // and stops a double-send from staff clicking twice.
   sentToProductionAt DateTime?
+  deliveredAt       DateTime?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
   projectId         String?         @db.Uuid
