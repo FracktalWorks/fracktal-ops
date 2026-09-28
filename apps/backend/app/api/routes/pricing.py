@@ -705,6 +705,8 @@ async def calculate_price_endpoint(
         )
 
     async def _run_estimate() -> dict:
+        if estimate_request is None:
+            raise RuntimeError("estimate_request is required but was not built.")
         try:
             # Contract §2.1: the caller rotates the mesh; the estimator only
             # records the orientation block. CPU-bound -> threadpool.
@@ -853,7 +855,7 @@ async def calculate_price_endpoint(
     is_fallback_estimate = False
     fallback_buffer_pct: Optional[float] = None
     if estimate_resp is None:
-        slicer_result = legacy_result
+        slicer_result = legacy_result or {}
     else:
         # Map the contract §3 response back onto the geometry/slicer dicts every
         # consumer below (calculate_price, the UploadedFile write-back, the
