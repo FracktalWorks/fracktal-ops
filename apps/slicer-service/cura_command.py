@@ -136,8 +136,15 @@ _MIN_WALL_LINE_WIDTH_RATIO = 0.8
 # Everything else is read through the extruder train (which the flattened
 # extruder definition pre-populates with stock defaults, shadowing a global
 # value), so it must be emitted per extruder.
+#
+# layer_height is NOT here although that probe put it here: it only sliced
+# unsupported parts. Support generation reads layer_height through the
+# extruder train, where it stays fdmprinter's 0.1 mm unless emitted there
+# too -- supported parts came out +14% time median vs Fracktory until it was
+# (parity run, 2026-09-28). It's settable_per_extruder=false, so
+# partition_by_scope now emits it in both scopes.
 _GLOBAL_SCOPE_ONLY_KEYS = frozenset({
-    "layer_height", "layer_height_0", "material_bed_temperature",
+    "layer_height_0", "material_bed_temperature",
     "machine_acceleration", "machine_max_acceleration_x",
     "machine_max_acceleration_y", "machine_max_jerk_xy",
 })
@@ -754,8 +761,9 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     #   explicit settable_per_extruder == false  -> Global AND every extruder
     #   everything else (true, or key absent)    -> EVERY extruder's scope
     # An absent key is NOT treated as global (that inference was the bug).
+    # layer_height goes through class_pairs instead (global AND extruder, see
+    # _GLOBAL_SCOPE_ONLY_KEYS): support generation reads it per extruder.
     global_pairs: List[tuple] = [
-        ("layer_height", resolved_layer_h),
         ("layer_height_0", resolved_initial_layer_h),
         ("material_bed_temperature", effective_bed_temp),
     ]
@@ -763,6 +771,7 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     lw = effective_line_width_mm
     spd = machine_class.speeds
     class_pairs: List[tuple] = [
+        ("layer_height", resolved_layer_h),
         # line_width and every child the engine reads (each child keeps its
         # own stock 0.4 default headless, its `= line_width` formula never runs)
         ("line_width", lw), ("wall_line_width", lw), ("wall_line_width_0", lw),

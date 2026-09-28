@@ -412,7 +412,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         cmd = build_cura_command(config)
         scopes = self._scope_map(cmd.args)
 
-        for key in sorted(_GLOBAL_SCOPE_ONLY_KEYS | {"layer_height", "material_bed_temperature"}):
+        for key in sorted(_GLOBAL_SCOPE_ONLY_KEYS | {"material_bed_temperature"}):
             with self.subTest(scene_only_key=key):
                 occurrences = scopes.get(key, [])
                 self.assertTrue(occurrences, f"{key} was not emitted at all")
@@ -422,6 +422,14 @@ class TestCuraCommandGeneration(unittest.TestCase):
                         f"{key} is scene-only: emitted in extruder {scope}'s scope, "
                         f"it must precede the first -eN flag",
                     )
+
+        # layer_height is read globally for layering and per extruder by
+        # support generation, so it must be in the scene scope AND every
+        # extruder's (supported parts were +14% time vs Fracktory without it).
+        lh = scopes.get("layer_height", [])
+        self.assertIn(None, [s for s, _ in lh], "layer_height missing from the scene scope")
+        self.assertIn(0, [s for s, _ in lh], "layer_height missing from extruder 0")
+        self.assertIn(1, [s for s, _ in lh], "layer_height missing from extruder 1")
 
         extruder_keys = [
             "infill_sparse_density", "infill_pattern", "infill_line_distance",
