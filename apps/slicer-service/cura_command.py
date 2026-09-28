@@ -163,6 +163,154 @@ def partition_by_scope(pairs):
     return g, e
 
 
+# Flow children the engine reads directly (each keeps its stock 100 headless;
+# their "= material_flow" formulas never evaluate).
+_FLOW_KEYS = (
+    "material_flow", "wall_material_flow", "wall_0_material_flow", "wall_x_material_flow",
+    "wall_0_material_flow_roofing", "wall_x_material_flow_roofing", "skin_material_flow",
+    "roofing_material_flow", "infill_material_flow", "skirt_brim_material_flow",
+    "support_material_flow", "prime_tower_flow",
+)
+_FIRST_LAYER_FLOW_KEYS = ("material_flow_layer_0", "wall_x_material_flow_layer_0", "wall_0_material_flow_layer_0")
+_SUPPORT_INTERFACE_FLOW_KEYS = (
+    "support_interface_material_flow", "support_roof_material_flow", "support_bottom_material_flow",
+)
+
+# The record extension's keys are record-governed too (see the DRIFT WARNING
+# on _MACHINE_CLASS_GOVERNED_KEYS): a vendored quality literal must not
+# override them.
+_MACHINE_CLASS_GOVERNED_KEYS = _MACHINE_CLASS_GOVERNED_KEYS | frozenset(
+    _FLOW_KEYS + _FIRST_LAYER_FLOW_KEYS + _SUPPORT_INTERFACE_FLOW_KEYS + (
+        "skin_material_flow_layer_0",
+        "retraction_combing", "retraction_hop_enabled", "retraction_hop",
+        "retraction_hop_only_when_collides", "retraction_extra_prime_amount", "z_seam_type",
+        "bridge_settings_enabled", "bridge_wall_speed", "bridge_skin_speed", "bridge_skin_speed_2",
+        "bridge_skin_speed_3", "bridge_wall_material_flow", "bridge_skin_material_flow",
+        "bridge_wall_min_length", "bridge_sparse_infill_max_density",
+        "skin_preshrink", "top_skin_preshrink", "bottom_skin_preshrink",
+        "expand_skins_expand_distance", "top_skin_expand_distance", "bottom_skin_expand_distance",
+        "min_skin_width_for_expansion", "infill_overlap", "infill_overlap_mm", "infill_wipe_dist",
+        "support_line_distance", "support_initial_layer_line_distance",
+        "support_tree_angle", "support_tree_angle_slow", "support_tree_branch_diameter",
+        "support_tree_branch_diameter_angle", "support_tree_max_diameter", "support_tree_tip_diameter",
+        "support_tree_top_rate", "support_tree_branch_reach_limit", "support_tree_rest_preference",
+        "support_interface_height", "support_roof_height", "support_bottom_height",
+        "support_interface_density", "support_roof_density", "support_bottom_density",
+        "support_interface_pattern", "support_roof_pattern", "support_bottom_pattern",
+        "support_roof_line_distance", "support_bottom_line_distance",
+        "support_interface_wall_count", "support_roof_wall_count", "support_bottom_wall_count",
+        "support_interface_offset", "support_roof_offset", "support_bottom_offset",
+        "minimum_interface_area", "minimum_roof_area", "minimum_bottom_area",
+        "support_z_distance", "support_top_distance", "support_bottom_distance", "support_xy_distance",
+        "support_bottom_stair_step_height", "minimum_support_area", "support_brim_line_count",
+        "support_brim_width", "support_use_towers", "support_skip_some_zags", "support_skip_zag_per_mm",
+        "support_zag_skip_count", "support_fan_enable", "support_z_seam_min_distance",
+        "support_infill_sparse_thickness", "gradual_support_infill_step_height",
+    )
+)
+
+
+def _record_extension_pairs(mc, print_speed) -> List[tuple]:
+    """(key, value) pairs for the record's flow/travel/bridge/skin groups.
+    Only fields the record sets are emitted, so a record without them keeps
+    the previous behaviour. Values come from the Fracktory resolve (see the
+    seed JSON's _comment); bridge speeds scale like every other print speed."""
+    pairs: List[tuple] = []
+    f = mc.flow
+    if f.material_flow_percent is not None:
+        pairs += [(k, f.material_flow_percent) for k in _FLOW_KEYS]
+    if f.first_layer_flow_percent is not None:
+        pairs += [(k, f.first_layer_flow_percent) for k in _FIRST_LAYER_FLOW_KEYS]
+    if f.skin_first_layer_flow_percent is not None:
+        pairs.append(("skin_material_flow_layer_0", f.skin_first_layer_flow_percent))
+    if f.support_interface_flow_percent is not None:
+        pairs += [(k, f.support_interface_flow_percent) for k in _SUPPORT_INTERFACE_FLOW_KEYS]
+
+    t = mc.travel
+    if t.combing is not None:
+        pairs.append(("retraction_combing", t.combing))
+    if t.hop_mm is not None:
+        pairs += [("retraction_hop_enabled", "true"), ("retraction_hop", t.hop_mm),
+                  ("retraction_hop_only_when_collides", "true" if t.hop_only_when_collides else "false")]
+    if t.extra_prime_mm is not None:
+        pairs.append(("retraction_extra_prime_amount", t.extra_prime_mm))
+    if t.z_seam_type is not None:
+        pairs.append(("z_seam_type", t.z_seam_type))
+
+    b = mc.bridge
+    if b.enabled:
+        pairs.append(("bridge_settings_enabled", "true"))
+        for key, val, is_speed in (
+            ("bridge_wall_speed", b.wall_speed_mm_s, True),
+            ("bridge_skin_speed", b.skin_speed_mm_s, True),
+            ("bridge_skin_speed_2", b.skin_speed_2_mm_s, True),
+            ("bridge_skin_speed_3", b.skin_speed_3_mm_s, True),
+            ("bridge_wall_material_flow", b.wall_flow_percent, False),
+            ("bridge_skin_material_flow", b.skin_flow_percent, False),
+            ("bridge_wall_min_length", b.wall_min_length_mm, False),
+            ("bridge_sparse_infill_max_density", b.sparse_infill_max_density_percent, False),
+        ):
+            if val is not None:
+                pairs.append((key, print_speed(val) if is_speed else val))
+
+    s = mc.skin
+    if s.preshrink_mm is not None:
+        pairs += [(k, s.preshrink_mm) for k in ("skin_preshrink", "top_skin_preshrink", "bottom_skin_preshrink")]
+    if s.expand_mm is not None:
+        pairs += [(k, s.expand_mm) for k in (
+            "expand_skins_expand_distance", "top_skin_expand_distance", "bottom_skin_expand_distance")]
+    if s.min_width_for_expansion_mm is not None:
+        pairs.append(("min_skin_width_for_expansion", s.min_width_for_expansion_mm))
+    if s.infill_overlap_percent is not None:
+        pairs += [("infill_overlap", s.infill_overlap_percent),
+                  ("infill_overlap_mm", round(s.infill_overlap_percent / 100.0 * mc.line_width_mm, 4))]
+    if s.infill_wipe_distance_mm is not None:
+        pairs.append(("infill_wipe_dist", s.infill_wipe_distance_mm))
+    return pairs
+
+
+# Support interface patterns and their fdmprinter line-distance multipliers.
+_SUPPORT_INTERFACE_PATTERN_MULTIPLIER = {"grid": 2, "triangles": 3}
+
+
+def _support_detail_pairs(sd, lw: float) -> List[tuple]:
+    """Interface/roof/bottom, clearances, support brim/towers/zags. Each
+    child is emitted because its "= parent" formula never evaluates headless.
+    Only fields the record sets are emitted."""
+    pairs: List[tuple] = []
+
+    def add(keys, val):
+        if val is not None:
+            v = ("true" if val else "false") if isinstance(val, bool) else val
+            pairs.extend((k, v) for k in keys)
+
+    add(("support_interface_height", "support_roof_height", "support_bottom_height"), sd.interface_height_mm)
+    add(("support_interface_density", "support_roof_density", "support_bottom_density"), sd.interface_density_percent)
+    add(("support_interface_pattern", "support_roof_pattern", "support_bottom_pattern"), sd.interface_pattern)
+    if sd.interface_density_percent:
+        mult = _SUPPORT_INTERFACE_PATTERN_MULTIPLIER.get(sd.interface_pattern or "", 1)
+        dist = round(lw * 100.0 / sd.interface_density_percent * mult, 4)
+        add(("support_roof_line_distance", "support_bottom_line_distance"), dist)
+    add(("support_interface_wall_count", "support_roof_wall_count", "support_bottom_wall_count"), sd.interface_wall_count)
+    add(("support_interface_offset", "support_roof_offset", "support_bottom_offset"), sd.interface_offset_mm)
+    add(("minimum_interface_area", "minimum_roof_area", "minimum_bottom_area"), sd.minimum_interface_area_mm2)
+    add(("support_z_distance", "support_top_distance", "support_bottom_distance"), sd.z_distance_mm)
+    add(("support_xy_distance",), sd.xy_distance_mm)
+    add(("support_bottom_stair_step_height",), sd.bottom_stair_step_height_mm)
+    add(("minimum_support_area",), sd.minimum_support_area_mm2)
+    add(("support_brim_line_count",), sd.brim_line_count)
+    add(("support_brim_width",), sd.brim_width_mm)
+    add(("support_use_towers",), sd.use_towers)
+    add(("support_skip_some_zags",), sd.skip_some_zags)
+    add(("support_skip_zag_per_mm",), sd.skip_zag_per_mm)
+    add(("support_zag_skip_count",), sd.zag_skip_count)
+    add(("support_fan_enable",), sd.fan_enable)
+    add(("support_z_seam_min_distance",), sd.z_seam_min_distance_mm)
+    add(("support_infill_sparse_thickness",), sd.infill_layer_thickness_mm)
+    add(("gradual_support_infill_step_height",), sd.gradual_infill_step_height_mm)
+    return pairs
+
+
 def calculate_infill_line_distance(
     infill_percent: float,
     nozzle_size_mm: float,
@@ -488,9 +636,14 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         effective_infill_pattern = machine_class.infill_pattern
 
     # 6. Calculate High-Precision Infill Distance
+    #    fdmprinter's formula is infill_line_width * 100 / density * multiplier,
+    #    and infill_line_width is the record's line width (0.42 on a 0.4
+    #    nozzle), not the nozzle -- passing the nozzle made infill 5 % denser
+    #    than Fracktory (6.0 vs 6.3 mm at 20 %): +3.3 % time / +3.1 % material
+    #    on the 2026-09-28 reference part.
     infill_distance = calculate_infill_line_distance(
         infill_percent=float(config.infill_percent),
-        nozzle_size_mm=resolved_nozzle,
+        nozzle_size_mm=effective_line_width_mm,
         infill_pattern=effective_infill_pattern,
     )
 
@@ -620,7 +773,9 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         ("wall_line_count", machine_class.wall_count),
         ("top_layers", machine_class.top_layers),
         ("bottom_layers", machine_class.bottom_layers),
-        ("initial_bottom_layers", machine_class.bottom_layers),
+        ("initial_bottom_layers",
+         machine_class.initial_bottom_layers if machine_class.initial_bottom_layers is not None
+         else machine_class.bottom_layers),
         # speeds.wall (outer) / speeds.innerWall (speed_wall_x AND speed_wall) /
         # speeds.skin / speeds.infill / speeds.firstLayer, plus the roofing
         # variants the engine reads for the visible top surface
@@ -662,6 +817,7 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         ("infill_pattern", effective_infill_pattern),
         ("infill_line_distance", infill_distance),
     ]
+    class_pairs += _record_extension_pairs(machine_class, _print_speed)
 
     if config.support_enabled:
         effective_support_angle = (
@@ -694,10 +850,34 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
             ("support_line_width", lw), ("support_interface_line_width", lw),
             ("support_roof_line_width", lw), ("support_bottom_line_width", lw),
         ]
-        # supportDensityPercent -> support_infill_rate. The Julia 250 seed
-        # leaves this "-" (no override): CuraEngine's stock default applies.
+        # supportDensityPercent -> support_infill_rate, plus the line-distance
+        # children the engine actually reads (their formulas never evaluate
+        # headless). Fracktory's tree supports print NO infill (rate 0);
+        # leaving the stock rate in cost +16 % time / +12 % material on the
+        # 2026-09-28 reference part. Zigzag support multiplier is 1.
         if machine_class.support_density_percent is not None:
-            class_pairs.append(("support_infill_rate", machine_class.support_density_percent))
+            rate = machine_class.support_density_percent
+            dist = 0 if rate <= 0 else round(lw * 100.0 / rate, 3)
+            class_pairs += [
+                ("support_infill_rate", rate),
+                ("support_line_distance", dist),
+                ("support_initial_layer_line_distance", dist),
+            ]
+        t = machine_class.tree_support
+        for key, val in (
+            ("support_tree_angle", t.angle_deg),
+            ("support_tree_angle_slow", t.angle_slow_deg),
+            ("support_tree_branch_diameter", t.branch_diameter_mm),
+            ("support_tree_branch_diameter_angle", t.branch_diameter_angle_deg),
+            ("support_tree_max_diameter", t.max_diameter_mm),
+            ("support_tree_tip_diameter", t.tip_diameter_mm),
+            ("support_tree_top_rate", t.top_rate_percent),
+            ("support_tree_branch_reach_limit", t.branch_reach_limit_mm),
+            ("support_tree_rest_preference", t.rest_preference),
+        ):
+            if val is not None:
+                class_pairs.append((key, val))
+        class_pairs += _support_detail_pairs(machine_class.support_detail, lw)
 
     # Vendored Quality-Profile LITERAL overrides (see "4.7."), already split
     # by their own settable_per_extruder value above; re-partitioned here by

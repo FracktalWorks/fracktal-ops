@@ -239,10 +239,10 @@ class TestCuraCommandGeneration(unittest.TestCase):
         # Infill line distance for 25% infill and 0.40 nozzle, machine-class
         # default pattern "triangles" (FC-1, 2026-09-19 -- no infill_pattern
         # passed, so it's no longer CuraEngine's stock "grid"):
-        # (0.40 * 100) / 25 * 3 = 4.8. Would be 3.2 under the pre-FC-1
-        # hardcoded "grid" default.
-        self.assertEqual(cmd.infill_line_distance, 4.8)
-        self.assertEqual(self._find_setting_value(cmd.args, "infill_line_distance"), "4.8")
+        # (0.42 infill_line_width * 100) / 25 * 3 = 5.04 -- fdmprinter uses the
+        # line width, not the 0.40 nozzle (2026-09-28 Fracktory parity fix).
+        self.assertEqual(cmd.infill_line_distance, 5.04)
+        self.assertEqual(self._find_setting_value(cmd.args, "infill_line_distance"), "5.04")
         self.assertEqual(self._find_setting_value(cmd.args, "infill_sparse_density"), "25.0")
         self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.2")
 
@@ -541,7 +541,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             "skin_line_width": "0.42", "infill_line_width": "0.42",
             "roofing_line_width": "0.42", "skirt_brim_line_width": "0.42",
             "wall_line_count": "2",
-            "top_layers": "4", "bottom_layers": "4", "initial_bottom_layers": "4",
+            "top_layers": "4", "bottom_layers": "4", "initial_bottom_layers": "3",
             "speed_wall_0": "34.0", "speed_wall": "45.0", "speed_wall_x": "45.0",
             "speed_topbottom": "48.0", "speed_infill": "60.0",
             "speed_layer_0": "24.0", "speed_print_layer_0": "24.0", "skirt_brim_speed": "24.0",
@@ -552,7 +552,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             "retraction_amount": "1.2", "retraction_speed": "60.0",
             "retraction_retract_speed": "60.0", "retraction_prime_speed": "45.0",
             "infill_sparse_density": "20.0", "infill_pattern": "triangles",
-            "infill_line_distance": "6.0",
+            "infill_line_distance": "6.3",
             "support_enable": "true", "support_structure": "tree",
             "support_angle": "50.0",
             "support_interface_enable": "true",
@@ -567,9 +567,13 @@ class TestCuraCommandGeneration(unittest.TestCase):
             with self.subTest(scope=0, key=key):
                 self.assertEqual(last_in(key, 0), expected_value)
 
-        # supportDensityPercent is "-" in the seed (unspecified), so
-        # support_infill_rate must NOT be emitted at all.
-        self.assertNotIn("support_infill_rate", scopes)
+        # supportDensityPercent is 0 in the Julia 250 seed (Fracktory prints tree
+        # supports without infill, 2026-09-28): the rate AND the line-distance
+        # children the engine reads must all say "no infill".
+        self.assertEqual(scopes["support_infill_rate"], [(0, "0.0")])
+        self.assertEqual(scopes["support_line_distance"], [(0, "0")])
+        self.assertEqual(scopes["support_initial_layer_line_distance"], [(0, "0")])
+        self.assertEqual(scopes["support_tree_angle"], [(0, "30.0")])
 
     def test_derived_children_absent_without_supports(self):
         """Support-only settings (incl. tree's min_wall_line_width) must not
@@ -599,7 +603,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         )
         cmd = build_cura_command(config)
         self.assertEqual(self._find_setting_value(cmd.args, "infill_pattern"), "zigzag")
-        self.assertEqual(cmd.infill_line_distance, 0.4)
+        self.assertEqual(cmd.infill_line_distance, 0.42)
 
     def test_overrides_reach_every_extruder_on_dual_machine(self):
         """Issue #227: material_overrides / explicit_overrides were emitted
@@ -906,8 +910,8 @@ class TestInfillPatternMultiplier(unittest.TestCase):
         cmd = build_cura_command(config)
         # 6.0 for triangles at 20%/0.40mm -- would be 4.0 (grid) if the
         # pattern weren't actually threaded through.
-        self.assertEqual(cmd.infill_line_distance, 6.0)
-        self.assertIn("infill_line_distance=6.0", cmd.args)
+        self.assertEqual(cmd.infill_line_distance, 6.3)
+        self.assertIn("infill_line_distance=6.3", cmd.args)
         self.assertIn("infill_pattern=triangles", cmd.args)
 
     def test_default_pattern_now_machine_class_driven_when_unspecified(self):
@@ -931,7 +935,7 @@ class TestInfillPatternMultiplier(unittest.TestCase):
         cmd = build_cura_command(config)
         # (0.40 * 100) / 20 * 3 (triangles) = 6.0 -- would be 4.0 (grid) under
         # the pre-FC-1 hardcoded default.
-        self.assertEqual(cmd.infill_line_distance, 6.0)
+        self.assertEqual(cmd.infill_line_distance, 6.3)
         self.assertIn("infill_pattern=triangles", cmd.args)
 
     def test_default_pattern_switches_to_zigzag_above_threshold(self):
@@ -965,7 +969,7 @@ class TestInfillPatternMultiplier(unittest.TestCase):
             infill_pattern="grid",
         )
         cmd = build_cura_command(config)
-        self.assertEqual(cmd.infill_line_distance, 4.0)
+        self.assertEqual(cmd.infill_line_distance, 4.2)
         self.assertIn("infill_pattern=grid", cmd.args)
 
 
