@@ -544,10 +544,27 @@ async def calculate_price_endpoint(
 
     resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
 
-    overhang_threshold = 45.0
-    thin_wall_limit = 2.0
-    trapped_volume_limit = 1000.0
-    powder_escape_limit = 3.0
+    # Send an explicit threshold to the DFM engine ONLY when an admin DfmRule
+    # actually sets one for this process/material combination. If no rule
+    # matches, leave the value as None — dfm_engine.py already filters out
+    # None fields before sending the HTTP form body, so apps/dfm's
+    # resolve_thresholds() precedence fires correctly:
+    #   materialKey → processFamily → global default (45°/2mm)
+    # Hardcoding 45/2 here as a starting value (the pre-fix behaviour) caused
+    # those explicit form fields to beat materialKey in resolve_thresholds,
+    # making the material-specific lookup in material_thresholds.py unreachable
+    # for overhang and thin-wall even after PR #273 wired up materialKey.
+    # (Bridge-span and warp never had a corresponding explicit field, which is
+    # why #273 already worked for those two checks.)
+    overhang_threshold: Optional[float] = None
+    thin_wall_limit: Optional[float] = None
+    # Trapped-volume and powder-escape have no entry in material_thresholds.py
+    # (they are powder-bed-only checks). Their defaults live in dfm_engine.py's
+    # function signature and are kept as None here too: if no admin rule sets
+    # them, dfm_engine.py simply omits the field and apps/dfm uses its own
+    # internal default, which is the same 1000/3.0 that used to be hardcoded.
+    trapped_volume_limit: Optional[float] = None
+    powder_escape_limit: Optional[float] = None
     for rule in resolved_rules:
         if rule["check"] == "overhang" and rule.get("threshold") is not None:
             overhang_threshold = rule["threshold"]
@@ -649,8 +666,6 @@ async def calculate_price_endpoint(
         )
 
     async def _run_estimate() -> dict:
-        if estimate_request is None:
-            raise RuntimeError("estimate_request is not initialized")
         try:
             # Contract §2.1: the caller rotates the mesh; the estimator only
             # records the orientation block. CPU-bound -> threadpool.
@@ -763,15 +778,20 @@ async def calculate_price_endpoint(
                 # Forward the resolved material key so apps/dfm uses
                 # material-specific thin-wall/overhang thresholds
                 # (material_thresholds.py) instead of generic fallbacks.
-                # Same fallback chain as _slicer_material_key(): bare key
-                # (e.g. "pla") → display label → "PLA" as a known-working
-                # default. Groundwork was added 2026-08-20 (dfm_engine.py:62),
-                # this is the first live caller.
+                # Prefer slicerMaterialKey (bare key, e.g. "pla", "tpu") over
+                # display name as a recognizable fallback. Do NOT send a
+                # hardcoded "PLA" default when no material is matched — that
+                # would incorrectly evaluate every unmatched material (SLS
+                # nylon, SLA resin, …) against PLA's physics. None is correct:
+                # apps/dfm falls through to processFamily → global default.
                 material_key=(
                     (match.slicerMaterialKey if match else None)
                     or (match.name if match else None)
-                    or "PLA"
+                    or None
                 ),
+                rotation_x_deg=request.config.rotationXDeg,
+                rotation_y_deg=request.config.rotationYDeg,
+                rotation_z_deg=request.config.rotationZDeg,
             )
             return result, None
         except Exception as e:
