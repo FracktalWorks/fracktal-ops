@@ -23,6 +23,8 @@ import io
 import json
 import socket
 import threading
+import unittest
+from unittest.mock import patch
 import time
 import unittest
 
@@ -102,9 +104,52 @@ class _Base(unittest.TestCase):
         self._saved = (main.slicer, main.sample_store)
         main.result_cache.clear()
         main.sample_store = SampleStore(":memory:")
+        main.sample_store._conn = None # Skip sqlite close
+
+        self.mock_db = {}
+        def mock_post(url, json, timeout=10.0):
+            if "calibration/alerts" in url:
+                class Resp: status_code = 200
+                return Resp()
+            key = (json["machine_key"], json["material_key"], json.get("geometry_hash", ""), json.get("settings_hash", ""))
+            self.mock_db[key] = json
+            class Resp: status_code = 200
+            return Resp()
+            
+        def mock_get(url, timeout=10.0):
+            parts = url.split("/")
+            mat = parts[-1]
+            mac = parts[-2]
+            results = []
+            for k, v in self.mock_db.items():
+                if k[0] == mac and k[1] == mat:
+                    results.append({
+                        "machineKey": v["machine_key"],
+                        "materialKey": v["material_key"],
+                        "modelTimeSeconds": v["model_time_s"],
+                        "actualTimeSeconds": v["actual_time_s"],
+                        "modelMassGrams": v["model_mass_g"],
+                        "actualMassGrams": v["actual_mass_g"],
+                        "heightMm": v["height_mm"],
+                        "volumeMm3": v["volume_mm3"],
+                        "geometryHash": v.get("geometry_hash", ""),
+                        "settingsHash": v.get("settings_hash", ""),
+                        "source": v.get("source", "tier2")
+                    })
+            class Resp:
+                status_code = 200
+                def json(self): return results
+            return Resp()
+            
+        self.patcher_post = patch("httpx.post", side_effect=mock_post)
+        self.patcher_get = patch("httpx.get", side_effect=mock_get)
+        self.patcher_post.start()
+        self.patcher_get.start()
 
     def tearDown(self):
         main.slicer, main.sample_store = self._saved
+        self.patcher_post.stop()
+        self.patcher_get.stop()
 
     def use(self, backend: SlicerBackend):
         main.slicer = backend
