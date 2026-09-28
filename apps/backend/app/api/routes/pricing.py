@@ -9,9 +9,9 @@ from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.services.storage_service import storage_service, key_from_file_url
 from app.services.pricing_engine import (
-    calculate_price, 
-    compute_startup_cost, 
-    build_engine_snapshot, 
+    calculate_price,
+    compute_startup_cost,
+    build_engine_snapshot,
     PRICING_ENGINE_VERSION
 )
 from app.services import config as engine_config
@@ -102,6 +102,8 @@ class DfmMeasurements(BaseModel):
 class PriceRequest(BaseModel):
     uploadedFileId: str
     config: JobConfig
+    # Accepted so existing clients don't 422, but ignored since #187: the
+    # DFM score and rules use this endpoint's own server-side DFM call only.
     dfmMeasurements: Optional[DfmMeasurements] = None
 
 
@@ -753,6 +755,9 @@ async def calculate_price_endpoint(
                 trapped_volume_limit=trapped_volume_limit,
                 powder_escape_limit=powder_escape_limit,
                 process_family=process_family,
+                rotation_x_deg=request.config.rotationXDeg,
+                rotation_y_deg=request.config.rotationYDeg,
+                rotation_z_deg=request.config.rotationZDeg,
             )
             return result, None
         except Exception as e:
@@ -817,22 +822,20 @@ async def calculate_price_endpoint(
             slicer_priced = slicer_measured
         slicer_result = {"geometry": geometry_out, "slicer": slicer_priced}
 
-    # #188: when the server's own DFM call failed or timed out, a
-    # client-supplied score must not stand in for it -- dfm_score stays None
-    # and the verdict is forced to "consult" below, so the order goes to
-    # manual review instead of passing unscreened.
-    #
-    # When the server call SUCCEEDED, the existing precedence is unchanged
-    # (client score first, as documented at the has_measurements block below).
-    # Whether the server's result should win instead is a separate, open
-    # decision: _run_dfm() analyses the file with auto_orient=False, i.e. in
-    # its uploaded orientation, not the customer's chosen rotation.
-    if dfm_error:
-        dfm_score = None
-    elif request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
-        dfm_score = request.dfmMeasurements.score
-    else:
-        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
+    # #187: the score comes from this endpoint's own DFM call only. A
+    # client-supplied dfmMeasurements.score is never used -- it was the
+    # override hole (send score 95, skip the gate). The server call scores
+    # the customer's chosen rotation (rotation_*_deg in _run_dfm), so the
+    # old reason for preferring the client's number (it saw the rotated
+    # part, the server didn't) no longer applies. No usable server result
+    # (#188: failed/timed out, or malformed) leaves dfm_score None, which
+    # forces dfmVerdict="consult" below: manual review, never a silent pass.
+    dfm_score: Optional[int] = None
+    if not dfm_error and dfm_result is not None:
+        try:
+            dfm_score = int(float(dfm_result["printability_score"]) * 100.0)
+        except (KeyError, TypeError, ValueError):
+            logger.error(f"Malformed DFM score for {uploaded_file.originalName}; routing to manual review")
 
     # Server-Side DFM Gate — reads EngineSetting.DFM_MIN_SCORE via the same
     # db_config already resolved above, matching the pattern
@@ -869,7 +872,7 @@ async def calculate_price_endpoint(
         "slicer": slicer_result.get("slicer", {}),
         "config": request.config.model_dump()
     }
-    
+
     # Store the calculated geometry values back to the UploadedFile table.
     # We update unconditionally to capture the latest rotation/configuration changes.
     geometry_data = slicer_result.get("geometry", {})
@@ -919,20 +922,15 @@ async def calculate_price_endpoint(
     dfm_charges = []
     dfm_verdict = None
     dfm_violations = []
-    
-    # has_measurements gate restored 2026-08-17: this had narrowed to only
-    # `request.dfmMeasurements`, so a caller that never explicitly sends
-    # client-side measurements (InternalQuoteBuilder, the internal
-    # re-analyze flow, any future caller) got NO DFM policy evaluation at
-    # all, silently, even though this endpoint's own real server-side DFM
-    # engine call two blocks up (`dfm_result`) had already measured the
-    # part. Also restores merging dfm_result's real overhang/thin-wall/
-    # cavity/build-volume numbers into the measurements used for the
-    # policy check — client-sent values still win when both are present
-    # (a real client measurement is closer to what the customer actually
-    # saw), but real server data is no longer discarded outright.
-    has_measurements = (request.dfmMeasurements is not None) or (dfm_result is not None)
-    if has_measurements:
+
+    # #187: the DFM policy rules are evaluated on this endpoint's own DFM
+    # measurements only; request.dfmMeasurements is no longer read. Besides
+    # being spoofable, the client's `thin_wall` was thin_wall_percentage (a
+    # share of the part, 0-100) while the rule compares a thickness in mm,
+    # so a clean part (0) warned and a thin one passed. dfm_result's
+    # min_wall_thickness_mm is the unit the rule expects. With no usable
+    # server result, no rule runs and dfm_score is None -> "consult" below.
+    if dfm_result is not None and dfm_score is not None:
         manifold_val = True
         overhang_val = 0.0
         thin_wall_val = 999.0
@@ -940,58 +938,51 @@ async def calculate_price_endpoint(
         oversize_val = False
         trapped_volume_val = 0.0
         powder_escape_val = 999.0
-
-        if dfm_result:
+        try:
             if "manifold" in dfm_result:
-                manifold_val = dfm_result["manifold"].get("is_manifold", True)
+                manifold_val = bool(dfm_result["manifold"].get("is_manifold", True))
             if "overhang" in dfm_result:
-                overhang_val = dfm_result["overhang"].get("overhang_percentage", 0.0)
+                overhang_val = float(dfm_result["overhang"].get("overhang_percentage", 0.0))
             if "thin_wall" in dfm_result:
-                thin_wall_val = dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0)
-            if "cavity" in dfm_result and dfm_result["cavity"]:
-                trapped_volume_val = dfm_result["cavity"].get("total_trapped_volume_mm3", 0.0)
-                openings = dfm_result["cavity"].get("narrow_openings") or []
+                thin_wall_val = float(dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0))
+            cavity = dfm_result.get("cavity") or {}
+            if cavity:
+                trapped_volume_val = float(cavity.get("total_trapped_volume_mm3", 0.0))
+                openings = cavity.get("narrow_openings") or []
                 if openings:
-                    powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
-            if "build_volume" in dfm_result and dfm_result["build_volume"]:
-                oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
+                    powder_escape_val = min(float(o.get("estimated_diameter_mm", 999.0)) for o in openings)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            # Malformed measurements: don't guess, and don't 500 the quote.
+            # Dropping the score routes the line to manual review below.
+            logger.error(f"Malformed DFM measurements for {uploaded_file.originalName}; routing to manual review")
+            dfm_score = None
+            score_below_threshold = False
+        else:
+            measurements_dict = {
+                "overhang": overhang_val,
+                "thin_wall": thin_wall_val,
+                "manifold": not manifold_val,  # True means it violates the rule (is not manifold)
+                "support_burn": support_burn_val,
+                "oversize": oversize_val,
+                "trapped_volume": trapped_volume_val,
+                "powder_escape": powder_escape_val,
+            }
+            process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
+            mat_id = match.id if match else None
 
-        if request.dfmMeasurements:
-            manifold_val = request.dfmMeasurements.manifold
-            overhang_val = request.dfmMeasurements.overhang
-            thin_wall_val = request.dfmMeasurements.thin_wall
-            support_burn_val = request.dfmMeasurements.support_burn
-            oversize_val = request.dfmMeasurements.oversize
-            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
-                trapped_volume_val = request.dfmMeasurements.trapped_volume
-            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
-                powder_escape_val = request.dfmMeasurements.powder_escape
+            policy_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
+            dfm_verdict = policy_result["verdict"]
+            dfm_violations = policy_result["violations"]
 
-        measurements_dict = {
-            "overhang": overhang_val,
-            "thin_wall": thin_wall_val,
-            "manifold": not manifold_val,  # True means it violates the rule (is not manifold)
-            "support_burn": support_burn_val,
-            "oversize": oversize_val,
-            "trapped_volume": trapped_volume_val,
-            "powder_escape": powder_escape_val,
-        }
-        process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
-        mat_id = match.id if match else None
-
-        policy_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
-        dfm_verdict = policy_result["verdict"]
-        dfm_violations = policy_result["violations"]
-
-        if policy_result.get("chargeIds"):
-            charges = await db.postprocessingcharge.find_many(
-                where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
-            )
-            dfm_charges = []
-            for c in charges:
-                c_dict = c.model_dump()
-                c_dict["label"] = c.name  # Map name to label for frontend compatibility
-                dfm_charges.append(c_dict)
+            if policy_result.get("chargeIds"):
+                charges = await db.postprocessingcharge.find_many(
+                    where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
+                )
+                dfm_charges = []
+                for c in charges:
+                    c_dict = c.model_dump()
+                    c_dict["label"] = c.name  # Map name to label for frontend compatibility
+                    dfm_charges.append(c_dict)
 
     # Merge the score-based gate into the same verdict severity system dfm_
     # policy.py uses, rather than a separate hardcoded check (see the
@@ -1129,7 +1120,7 @@ async def calculate_price_endpoint(
         quote_data["dfmAnalysisJson"] = Json({"status": "failed", "error": dfm_error})
 
     quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
-    
+
     price_data["quoteLineId"] = quote_line.id
     price_data["dfmVerdict"] = dfm_verdict
     price_data["dfmScore"] = dfm_score
