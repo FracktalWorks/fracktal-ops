@@ -691,7 +691,7 @@ def _log_calibration_sample(
     same applied settings. Mass is part + support on both sides so the fit
     sees like with like."""
     try:
-        sample_store.add(CalibrationSample(
+        sample = CalibrationSample(
             machine_key=req.machine.estimatorProfileKey or plan.form["printerId"],
             material_key=plan.material.normalized_key if plan.material else plan.form["materialKey"],
             model_time_s=float(shadow.printTimeSeconds or 0.0),
@@ -703,9 +703,56 @@ def _log_calibration_sample(
             geometry_hash=geometry_hash,
             settings_hash=plan.settings_hash(),
             source="tier2",
-        ))
+        )
+        sample_store.add(sample)
+
+        cal = Calibration.from_request(req.calibration.model_dump() if req.calibration else None)
+        conf = cal.confidence(sample.height_mm, sample.volume_mm3, "estimator", False)
+        band = conf["expectedErrorPercent"]
+
+        t_model = cal.apply_time(sample.model_time_s)
+        t_act = sample.actual_time_s
+        m_model = cal.apply_mass(sample.model_mass_g)
+        m_act = sample.actual_mass_g
+
+        t_delta = (t_model - t_act) / t_act * 100.0 if t_act > 0 else 0.0
+        m_delta = (m_model - m_act) / m_act * 100.0 if m_act > 0 else 0.0
+
+        t_out = abs(t_delta) > band
+        m_out = abs(m_delta) > band
+
+        if t_out or m_out:
+            reasons = []
+            if t_out:
+                reasons.append(f"time difference of {abs(t_delta):.1f}% exceeds the {band}% band")
+            if m_out:
+                reasons.append(f"mass difference of {abs(m_delta):.1f}% exceeds the {band}% band")
+            
+            import httpx
+            backend_url = os.environ.get("BACKEND_SERVICE_URL", "http://localhost:8001")
+            try:
+                httpx.post(
+                    f"{backend_url}/api/internal/calibration/alerts", 
+                    json={
+                        "machine_key": sample.machine_key,
+                        "material_key": sample.material_key,
+                        "geometry_hash": sample.geometry_hash,
+                        "settings_hash": sample.settings_hash,
+                        "time_delta_percent": t_delta,
+                        "mass_delta_percent": m_delta,
+                        "expected_error_band": band,
+                        "time_is_out": t_out,
+                        "mass_is_out": m_out,
+                        "reason": " and ".join(reasons),
+                        "estimator_version": ENGINE_VERSION,
+                    }, 
+                    timeout=5.0
+                )
+            except Exception as e:
+                logger.error(f"Failed to post disagreement alert: {e}")
+
     except Exception:  # noqa: BLE001 - logging a sample must not fail a slice
-        logger.exception("could not store Tier 2 calibration sample")
+        logger.exception("could not store Tier 2 calibration sample or alert")
 
 
 def _tier2(req: EstimateRequest, mesh, summary: dict, geometry_hash: str):

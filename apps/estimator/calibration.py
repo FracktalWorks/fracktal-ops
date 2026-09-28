@@ -291,66 +291,61 @@ def bias_percent(samples: Iterable[Sample]) -> float:
 
 class SampleStore:
     """
-    A small SQLite-backed sample store, keyed by `(machine, material)`.
-
-    Not part of the wire contract — the contract passes coefficients in with
-    every request. This exists so the fitting half of the loop has somewhere
-    to accumulate samples and so `GET /calibration/{machine}/{material}` can
-    show what a fit *would* be. SQLite because it needs no service, survives
-    a restart, and handles the one-writer/many-reader shape this has.
+    A SampleStore backed by the main Postgres/Prisma backend.
+    Preserves the estimator's statelessness and service boundaries by letting
+    the backend own durable persistence while the estimator owns the fitting math.
     """
 
-    def __init__(self, path: str = ":memory:"):
-        self.path = path
-        if path != ":memory:":
-            os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-        self._conn = sqlite3.connect(path, check_same_thread=False)
-        self._lock = threading.Lock()
-        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(samples)").fetchall()}
-        if cols and "settings_hash" not in cols:
-            # Pre-E11 schema: unique on (machine, material, geometry) only.
-            # Kept under another name rather than dropped.
-            self._conn.execute("ALTER TABLE samples RENAME TO samples_pre_e11")
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS samples (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                machine_key   TEXT NOT NULL,
-                material_key  TEXT NOT NULL,
-                geometry_hash TEXT NOT NULL DEFAULT '',
-                settings_hash TEXT NOT NULL DEFAULT '',
-                payload       TEXT NOT NULL,
-                UNIQUE (machine_key, material_key, geometry_hash, settings_hash)
-            )
-            """
-        )
-        self._conn.commit()
+    def __init__(self, _path: str = ":memory:"):
+        # The path parameter is ignored; backend URL is configured via environment
+        import os
+        self.backend_url = os.environ.get("BACKEND_SERVICE_URL", "http://localhost:8001")
 
     def add(self, sample: Sample) -> None:
-        """Upsert — re-slicing the same geometry at the same settings
-        replaces its sample rather than letting one popular part dominate the
-        fit."""
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO samples (machine_key, material_key, geometry_hash, settings_hash, payload) "
-                "VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(machine_key, material_key, geometry_hash, settings_hash) "
-                "DO UPDATE SET payload = excluded.payload",
-                (sample.machine_key, sample.material_key, sample.geometry_hash,
-                 sample.settings_hash, json.dumps(asdict(sample))),
+        import httpx
+        from dataclasses import asdict
+        import logging
+        try:
+            httpx.post(
+                f"{self.backend_url}/api/internal/calibration/samples",
+                json=asdict(sample),
+                timeout=10.0,
             )
-            self._conn.commit()
+        except Exception as e:
+            logging.getLogger("uvicorn").error(f"Failed to post calibration sample to backend: {e}")
 
     def samples(self, machine_key: str, material_key: str) -> list[Sample]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT payload FROM samples WHERE machine_key = ? AND material_key = ?",
-                (machine_key, material_key),
-            ).fetchall()
-        return [Sample(**json.loads(r[0])) for r in rows]
+        import httpx
+        import logging
+        try:
+            resp = httpx.get(
+                f"{self.backend_url}/api/internal/calibration/samples/{machine_key}/{material_key}",
+                timeout=10.0,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                return [
+                    Sample(
+                        machine_key=r["machineKey"],
+                        material_key=r["materialKey"],
+                        model_time_s=r["modelTimeSeconds"],
+                        actual_time_s=r["actualTimeSeconds"],
+                        model_mass_g=r["modelMassGrams"],
+                        actual_mass_g=r["actualMassGrams"],
+                        height_mm=r["heightMm"],
+                        volume_mm3=r["volumeMm3"],
+                        geometry_hash=r.get("geometryHash", ""),
+                        settings_hash=r.get("settingsHash", ""),
+                        source=r.get("source", "tier2")
+                    )
+                    for r in data
+                ]
+        except Exception as e:
+            logging.getLogger("uvicorn").error(f"Failed to fetch calibration samples from backend: {e}")
+        return []
 
     def fit_for(self, machine_key: str, material_key: str) -> Calibration:
         return fit(self.samples(machine_key, material_key))
 
     def close(self) -> None:
-        self._conn.close()
+        pass

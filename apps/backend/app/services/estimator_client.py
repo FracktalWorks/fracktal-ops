@@ -122,6 +122,7 @@ def build_estimate_request(
     material_id: Optional[str],
     density_g_cm3: float,
     backend: str = "auto",
+    calibration: Optional[dict] = None,
 ) -> dict:
     """
     The contract §2 body for one quote line.
@@ -183,6 +184,15 @@ def build_estimate_request(
 
     body["machine"] = machine
     body["material"] = material
+    if calibration:
+        body["calibration"] = {
+            "timeA": float(calibration.get("timeA", 1.0)),
+            "timeB": float(calibration.get("timeB", 0.0)),
+            "massA": float(calibration.get("massA", 1.0)),
+            "samples": int(calibration.get("samples", 0)),
+            "residualPercent": calibration.get("residualPercent"),
+            "envelope": calibration.get("envelope", {})
+        }
     return body
 
 

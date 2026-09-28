@@ -26,7 +26,7 @@ from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
 from typing import Any, Optional, cast
 from app.api.routes.auth import get_current_user_optional
-
+from app.api.routes.calibration import get_calibration_fit
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -630,6 +630,16 @@ async def calculate_price_endpoint(
             except Exception as e:  # a lookup gap must not fail the quote
                 logger.warning(f"Could not resolve nozzle for machine {resolved_machine.get('id')}: {e}")
 
+        calibration_fit = None
+        if resolved_printer_id and match and getattr(match, "slicerMaterialKey", None):
+            try:
+                calibration_fit = await get_calibration_fit(
+                    machine_key=resolved_printer_id,
+                    material_key=match.slicerMaterialKey
+                )
+            except Exception as e:
+                logger.warning(f"Could not fetch calibration fit: {e}")
+
         estimate_request = estimator_client.build_estimate_request(
             family=effective_family.value if isinstance(effective_family, ProcessFamily) else str(effective_family),
             quantity=request.config.quantity,
@@ -644,6 +654,7 @@ async def calculate_price_endpoint(
             resolved_material=resolved_material,
             material_id=match.id if match else None,
             density_g_cm3=float((resolved_material or {}).get("density") or 1.24),
+            calibration=calibration_fit,
         )
 
     async def _run_estimate() -> dict:
