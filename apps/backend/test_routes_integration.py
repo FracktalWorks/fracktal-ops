@@ -199,9 +199,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         from app.api.routes.auth import get_current_user
         async def mock_get_current_user():
             return {"role": "admin", "id": "admin-id"}
-            
+
         app.dependency_overrides[get_current_user] = mock_get_current_user
-        
+
         try:
             mock_entries = [
                 MagicMock(
@@ -213,17 +213,17 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 )
             ]
             mock_entries[0].configJson = {"infillPercent": "20"}
-            
+
             with patch("app.api.routes.engine_ops.db") as mock_db:
                 mock_db.slicecache.count = AsyncMock(return_value=1)
                 mock_db.query_raw = AsyncMock(return_value=[{"total_hits": 5}])
                 mock_db.slicecache.find_many = AsyncMock(return_value=mock_entries)
-                
+
                 async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
                     res = await client.get("/api/internal/engine/slice-cache/metrics")
                     self.assertEqual(res.status_code, 200)
                     data = res.json()
-                    
+
                     self.assertEqual(data["cachedCount"], 1)
                     self.assertEqual(data["totalHits"], 5)
                     self.assertEqual(data["totalMisses"], 1)
@@ -714,7 +714,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
 
 
-class TestCheckoutShippingWeight(unittest.TestCase):
+class TestCheckoutShippingWeight(unittest.IsolatedAsyncioTestCase):
     """Regression tests for the 2026-09-18 shipping-cost fix: place_order
     (customer.py) now computes real, weight-based delivery cost from the
     order's actual items instead of a hardcoded flat ₹150 -- these pin the
@@ -770,6 +770,385 @@ class TestCheckoutShippingWeight(unittest.TestCase):
         # 95g * 1.2 buffer / 1000 = 0.114kg -- under the ₹40 floor.
         self.assertEqual(delivery_cost, 40.0)
 
+
+
+
+
+
+class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from main import app
+        from httpx import ASGITransport
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+
+    def _setup_mocks(self, mock_db, mock_ref_db, mock_storage, mock_client_cls, fake_dfm):
+        import uuid as uuid_mod
+        from prisma.enums import ProcessFamily
+        file_id = str(uuid_mod.uuid4())
+        uploaded_file = MagicMock(
+            id=file_id,
+            fileUrl="http://example.com/models/part.stl",
+            originalName="part.stl",
+            boundingBoxX=None, boundingBoxY=None, boundingBoxZ=None,
+            geometryHash="hash123",
+        )
+        default_proc = MagicMock(id="proc-fdm-1", family=ProcessFamily.fdm, multiplier=1.0)
+        pla = MagicMock(
+            id="mat-pla-1", family=ProcessFamily.fdm,
+            pricePerGram=2.0, density=1.24, slicerMaterialKey=None,
+            marginPercent=None, pricePerArea=None, startupCostBase=None,
+            machineCostPerHour=None, printTemperatureC=200.0,
+        )
+        pla.name = "PLA"
+        quote_line_mock = MagicMock(id=str(uuid_mod.uuid4()))
+
+        class FakeAsyncClient:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def post(self, *args, **kwargs):
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.json.return_value = {
+                    "geometry": {"volumeMm3": 1000.0},
+                    "slicer": {"printTimeSeconds": 600, "filamentGrams": 10.0},
+                }
+                return resp
+
+        mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+        mock_ref_db.process.find_many = AsyncMock(return_value=[default_proc])
+        mock_ref_db.material.find_many = AsyncMock(return_value=[pla])
+        mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
+        mock_ref_db.parameterset.find_many = AsyncMock(return_value=[])
+        mock_db.quotelineitem.create = AsyncMock(return_value=quote_line_mock)
+        mock_storage.get_file_content = MagicMock(return_value=(b"fake-stl-bytes", None, 200))
+        mock_client_cls.return_value = FakeAsyncClient()
+        return file_id
+
+    async def _run_pricing_calc(self, file_id, fake_dfm, config_rules, client_measurements="DEFAULT", config_overrides=None):
+        def fake_calculate_price(payload):
+            return {
+                "unit_price": 500.0,
+                "total_price": 500.0,
+                "shipping_price": 50.0,
+                "calculatedPrice": 550.0,
+                "minimumApplied": False,
+                "break_down": {
+                    "material_cost": 100.0,
+                    "machineTime_price": 200.0,
+                    "support_cost": 0.0,
+                    "post_processing_cost": 0.0,
+                },
+                "charges": payload.get("dfmCharges", []),
+                "fitReport": payload.get("fitReport")
+            }
+
+        from prisma.enums import ProcessFamily
+        fake_config = {"settings": {"DFM_MIN_SCORE": 30.0}, "dfmRules": {ProcessFamily.fdm.value: config_rules}, "processParams": {}, "charges": []}
+
+        body_payload = {
+            "uploadedFileId": None,
+            "config": {"materialId": "PLA", "infillPercent": 20, "precisionId": "standard", "quantity": 1, **(config_overrides or {})},
+        }
+        if client_measurements == "DEFAULT":
+            body_payload["dfmMeasurements"] = {
+                "score": 99,
+                "manifold": True,
+                "overhang": 0.0,
+                "thin_wall": 99.0,
+                "support_burn": 0.0,
+                "oversize": False
+            }
+        elif client_measurements is not None:
+            body_payload["dfmMeasurements"] = client_measurements
+
+        from httpx import AsyncClient
+        async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+            with patch("app.api.routes.pricing.db") as mock_db, \
+                 patch("app.services.reference_cache.db") as mock_ref_db, \
+                 patch("app.api.routes.pricing.storage_service") as mock_storage, \
+                 patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
+                 patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
+                 patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
+                 patch("app.services.dfm_policy.get_config", new=AsyncMock(return_value=fake_config)):
+
+                real_file_id = self._setup_mocks(mock_db, mock_ref_db, mock_storage, mock_client_cls, fake_dfm)
+                body_payload["uploadedFileId"] = real_file_id
+
+                res = await client.post("/api/pricing/calculate", json=body_payload)
+
+        from app.services import reference_cache
+        for key in ("materials", "processes", "precision_options", "parameter_sets", "machines"):
+            reference_cache.invalidate(key)
+
+        return res
+
+    async def test_server_overhang_violation_wins(self):
+        async def fake_dfm(*args, **kwargs):
+            return {
+                "printability_score": 1.0,
+                "manifold": {"is_manifold": True},
+                "overhang": {"overhang_percentage": 60.0}
+            }
+
+        rules = [
+            {"check": "overhang", "threshold": 45.0, "action": "block", "severity": 4, "processFamily": "fdm"}
+        ]
+        res = await self._run_pricing_calc("test-1", fake_dfm, rules)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["dfmVerdict"], "block")
+
+    async def test_server_thin_wall_violation(self):
+        async def fake_dfm(*args, **kwargs):
+            return {
+                "printability_score": 1.0,
+                "manifold": {"is_manifold": True},
+                "thin_wall": {"min_wall_thickness_mm": 0.5}
+            }
+
+        rules = [
+            {"check": "thin_wall", "threshold": 0.8, "action": "warn", "severity": 1, "processFamily": "fdm"}
+        ]
+        res = await self._run_pricing_calc("test-2", fake_dfm, rules)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["dfmVerdict"], "warn")
+
+    async def test_server_cavity_and_powder_escape_violations(self):
+        async def fake_dfm(*args, **kwargs):
+            return {
+                "printability_score": 1.0,
+                "manifold": {"is_manifold": True},
+                "cavity": {
+                    "total_trapped_volume_mm3": 5000.0,
+                    "narrow_openings": [{"estimated_diameter_mm": 1.5}]
+                }
+            }
+
+        rules = [
+            {"check": "powder_escape", "threshold": 2.0, "action": "surcharge", "severity": 2, "processFamily": "fdm"}
+        ]
+        res = await self._run_pricing_calc("test-3", fake_dfm, rules)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["dfmVerdict"], "surcharge")
+
+    async def test_passing_server_dfm_result(self):
+        async def fake_dfm(*args, **kwargs):
+            return {
+                "printability_score": 0.92,
+                "manifold": {"is_manifold": True},
+                "overhang": {"overhang_percentage": 12.0},
+                "thin_wall": {"min_wall_thickness_mm": 2.0}
+            }
+
+        rules = [
+            {"check": "overhang", "threshold": 45.0, "action": "block", "severity": 4, "processFamily": "fdm"},
+            {"check": "thin_wall", "threshold": 0.8, "action": "block", "severity": 4, "processFamily": "fdm"}
+        ]
+        res = await self._run_pricing_calc("test-pass", fake_dfm, rules, client_measurements=None)
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["dfmVerdict"], "pass")
+        self.assertEqual(body["dfmScore"], 92)
+
+    async def test_no_server_dfm_result_goes_to_manual_review_ignoring_client(self):
+        # With no usable server result, client-supplied numbers must not
+        # stand in -- even "passing" ones. The line goes to manual review.
+        async def fake_dfm(*args, **kwargs):
+            return None
+
+        client_measurements = {
+            "score": 95,
+            "manifold": True,
+            "overhang": 0.0,
+            "thin_wall": 2.0,
+            "support_burn": 0.0,
+            "oversize": False
+        }
+        res = await self._run_pricing_calc("test-fallback", fake_dfm, [], client_measurements=client_measurements)
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["dfmVerdict"], "consult")
+        self.assertIsNone(body["dfmScore"])
+
+    async def test_server_dfm_receives_customer_rotation(self):
+        """
+        Verify that customer-provided rotationXDeg/YDeg/ZDeg are passed
+        through to the server DFM engine so that the server evaluates the
+        part in the correct orientation.
+        """
+        rotation_captured = {}
+        async def fake_dfm(*args, **kwargs):
+            rotation_captured["x"] = kwargs.get("rotation_x_deg", 0.0)
+            rotation_captured["y"] = kwargs.get("rotation_y_deg", 0.0)
+            rotation_captured["z"] = kwargs.get("rotation_z_deg", 0.0)
+            return {
+                "printability_score": 1.0,
+                "manifold": {"is_manifold": True},
+            }
+
+        config_overrides = {
+            "rotationXDeg": 90.0,
+            "rotationYDeg": -45.0,
+            "rotationZDeg": 180.0
+        }
+        res = await self._run_pricing_calc("test-rot", fake_dfm, [], config_overrides=config_overrides)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(rotation_captured["x"], 90.0)
+        self.assertEqual(rotation_captured["y"], -45.0)
+        self.assertEqual(rotation_captured["z"], 180.0)
+
+    async def test_malformed_dfm_measurements_go_to_manual_review(self):
+        # Fail closed without a 500: the quote still returns, but can't pass.
+        async def fake_dfm(*args, **kwargs):
+            return {
+                "printability_score": 1.0,
+                "manifold": {"is_manifold": True},
+                "overhang": {"overhang_percentage": "invalid_string"}
+            }
+
+        res = await self._run_pricing_calc("test-4", fake_dfm, [])
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["dfmVerdict"], "consult")
+        self.assertIsNone(body["dfmScore"])
+
+    async def test_malformed_dfm_score_goes_to_manual_review(self):
+        async def fake_dfm(*args, **kwargs):
+            return {"printability_score": "not-a-number", "manifold": {"is_manifold": True}}
+
+        res = await self._run_pricing_calc("test-5", fake_dfm, [])
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["dfmVerdict"], "consult")
+
+    async def test_client_thin_wall_percentage_no_longer_triggers_thin_wall_rule(self):
+        # The client sends thin_wall as a percentage (0 = no thin walls); the
+        # rule compares mm. Server min_wall_thickness_mm 2.0 must pass.
+        async def fake_dfm(*args, **kwargs):
+            return {
+                "printability_score": 0.9,
+                "manifold": {"is_manifold": True},
+                "thin_wall": {"min_wall_thickness_mm": 2.0},
+            }
+
+        rules = [
+            {"check": "thin_wall", "threshold": 0.4, "action": "warn", "severity": 2, "processFamily": "fdm"}
+        ]
+        client_measurements = {
+            "score": 90, "manifold": True, "overhang": 0.0,
+            "thin_wall": 0.0, "support_burn": 0.0, "oversize": False
+        }
+        res = await self._run_pricing_calc("test-6", fake_dfm, rules, client_measurements=client_measurements)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["dfmVerdict"], "pass")
+
+    async def test_pricing_calculate_dfm_override_vulnerability(self):
+        """
+        Verify that a client cannot spoof a passing DFM score to bypass
+        the server-side DFM analysis when the server-side analysis fails
+        the part.
+        """
+        import uuid as uuid_mod
+        from prisma.enums import ProcessFamily
+        from app.services import reference_cache
+
+        file_id = str(uuid_mod.uuid4())
+
+        uploaded_file = MagicMock(
+            id=file_id,
+            fileUrl="http://example.com/models/part.stl",
+            originalName="part.stl",
+            boundingBoxX=None, boundingBoxY=None, boundingBoxZ=None,
+            geometryHash="hash123",
+        )
+        default_proc = MagicMock(id="proc-fdm-1", family=ProcessFamily.fdm, multiplier=1.0)
+        pla = MagicMock(
+            id="mat-pla-1", family=ProcessFamily.fdm,
+            pricePerGram=2.0, density=1.24, slicerMaterialKey=None,
+            marginPercent=None, pricePerArea=None, startupCostBase=None,
+            machineCostPerHour=None, printTemperatureC=200.0,
+        )
+        pla.name = "PLA"
+        quote_line_mock = MagicMock(id=str(uuid_mod.uuid4()))
+
+        class FakeAsyncClient:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def post(self, *args, **kwargs):
+                resp = MagicMock()
+                resp.status_code = 200
+                resp.json.return_value = {
+                    "geometry": {"volumeMm3": 1000.0},
+                    "slicer": {"printTimeSeconds": 600, "filamentGrams": 10.0},
+                }
+                return resp
+
+        # Mock the server DFM engine returning a FAILING score (10 / 100)
+        async def fake_dfm(*args, **kwargs):
+            return {"printability_score": 0.1, "manifold": {"is_manifold": False}}
+
+        # Threshold is 30. A server score of 10 should block.
+        fake_config = {"settings": {"DFM_MIN_SCORE": 30.0}, "dfmRules": {}, "processParams": {}, "charges": []}
+
+        def fake_calculate_price(payload):
+            return {
+                "unit_price": 500.0,
+                "total_price": 500.0,
+                "shipping_price": 50.0,
+                "calculatedPrice": 550.0,
+                "minimumApplied": False,
+                "break_down": {
+                    "material_cost": 100.0,
+                    "machineTime_price": 200.0,
+                    "support_cost": 0.0,
+                    "post_processing_cost": 0.0,
+                }
+            }
+
+        with patch("app.api.routes.pricing.db") as mock_db, \
+             patch("app.services.reference_cache.db") as mock_ref_db, \
+             patch("app.api.routes.pricing.storage_service") as mock_storage, \
+             patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
+             patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
+             patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
+             patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
+
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+            mock_ref_db.process.find_many = AsyncMock(return_value=[default_proc])
+            mock_ref_db.material.find_many = AsyncMock(return_value=[pla])
+            mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
+            mock_ref_db.parameterset.find_many = AsyncMock(return_value=[])
+            mock_db.quotelineitem.create = AsyncMock(return_value=quote_line_mock)
+            mock_storage.get_file_content = MagicMock(return_value=(b"fake-stl-bytes", None, 200))
+            mock_client_cls.return_value = FakeAsyncClient()
+
+            from httpx import ASGITransport
+            from main import app
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", follow_redirects=True) as client:
+                res = await client.post("/api/pricing/calculate", json={
+                    "uploadedFileId": file_id,
+                    "config": {"materialId": "PLA", "infillPercent": 20, "precisionId": "standard", "quantity": 1},
+                    # SPOOFED DFM: passing score and manifold
+                    "dfmMeasurements": {
+                        "score": 99,
+                        "manifold": True,
+                        "overhang": 0.0,
+                        "thin_wall": 99.0,
+                        "support_burn": 0.0,
+                        "oversize": False
+                    }
+                })
+
+        for key in ("materials", "processes", "precision_options", "parameter_sets", "machines"):
+            reference_cache.invalidate(key)
+
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+
+        # Server DFM returned score 10 (0.1), which is < 30.
+        # It should NOT use the spoofed client score of 99.
+        # Therefore verdict should be block and dfmScore should be 10.
+        self.assertEqual(body["dfmVerdict"], "block")
+        self.assertEqual(body["dfmScore"], 10)
 
 if __name__ == "__main__":
     unittest.main()

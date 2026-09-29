@@ -815,7 +815,7 @@ export default function CustomerHomePage() {
         projectName,
         projectId,
         items: itemsPayload,
-        createNewOrder: !!targetItemId,
+        createNewOrder: false,
       };
 
       const res = await fetch(`${BACKEND}/api/customers/confirm-order`, {

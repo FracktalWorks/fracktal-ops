@@ -39,7 +39,7 @@ gcloud iam service-accounts add-iam-policy-binding "$SA" --project "$P" \
 
 echo "[5/7] project roles (deploy revisions, run builds, push images, read build logs)"
 for role in roles/run.developer roles/cloudbuild.builds.editor roles/artifactregistry.writer \
-            roles/serviceusage.serviceUsageConsumer roles/logging.viewer; do
+            roles/serviceusage.serviceUsageConsumer roles/logging.viewer roles/cloudsql.client; do
   gcloud projects add-iam-policy-binding "$P" --member="serviceAccount:${SA}" --role="$role" --condition=None >/dev/null
   echo "      + $role"
 done
