@@ -24,7 +24,7 @@ from app.services.resolve import resolve_by_id_or_label
 from app.services import reference_cache
 from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
-from typing import Any, Optional, cast
+from typing import Any, Literal, Optional, cast
 from app.api.routes.auth import get_current_user_optional
 
 
@@ -77,7 +77,14 @@ class JobConfig(BaseModel):
     rotationXDeg: float = Field(default=0.0, description="Rotation X in degrees")
     rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
     rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
-    supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
+    supportMode: Optional[Literal["auto", "off"]] = Field(
+        default=None,
+        description="'auto' (default): supports are generated wherever an overhang needs them, "
+                    "as Fracktory does with Generate Support on -- a part that needs none prints "
+                    "and prices exactly as without. 'off': print without supports; staff only, "
+                    "a customer request is always treated as 'auto'.")
+    supportEnabled: Optional[bool] = Field(
+        default=None, description="Deprecated: use supportMode. Staff only; false = 'off'.")
     color: Optional[str] = Field(default=None, description="Color name or hex code")
 
 
@@ -159,6 +166,13 @@ class PriceResponse(BaseModel):
     # field, so it was never actually bypassed — this only fixes a blank
     # score in GetHelpModal's display.
     dfmScore: Optional[int] = None
+    # Automatic supports: what this quote was priced with, and whether the
+    # slice actually needed any (a part without overhangs slices identically
+    # with supports allowed). Support cost is break_down.support_cost.
+    supportMode: Optional[str] = None
+    supportsRequired: Optional[bool] = None
+    supportGrams: Optional[float] = None
+    supportTimeSeconds: Optional[int] = None
     charges: Optional[list] = None
     fitReport: Optional[list] = None
     # The real slice's own geometry + slicer stats — added so /calculate is
@@ -208,6 +222,39 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     resolvedMachine are staff-only regardless of whether the caller happens
     to be logged in as an ordinary customer."""
     return bool(current_user) and current_user.get("role") in ("internal", "admin")
+
+
+# Below this, a slice's support volume is extrusion noise, not a support.
+SUPPORTS_REQUIRED_MIN_MM3 = 1.0
+
+
+def _dfm_supports_likely(dfm_result: Optional[dict]) -> Optional[bool]:
+    """Whether DFM saw any overhang needing support; None when DFM gave no
+    usable answer. Used where no real slice exists (a Tier 1 fallback)."""
+    overhang = (dfm_result or {}).get("overhang") if isinstance(dfm_result, dict) else None
+    if not isinstance(overhang, dict) or overhang.get("overhang_percentage") is None:
+        return None
+    try:
+        return float(overhang["overhang_percentage"]) > 0.0
+    except (TypeError, ValueError):
+        return None
+
+
+def resolve_support_mode(config: "JobConfig", current_user: Optional[dict]) -> str:
+    """The support mode this quote is priced with. Supports are automatic:
+    CuraEngine adds them only where an overhang exceeds the machine record's
+    support angle, the same rule Fracktory applies once Generate Support is
+    ticked, and a part that needs none slices identically. Only staff may
+    turn them off (a part designed to print unsupported); a customer or guest
+    request is always 'auto', whatever it sends, so a customer can't buy a
+    cheaper quote for a print that will fail."""
+    if not _is_staff_caller(current_user):
+        return "auto"
+    if config.supportMode:
+        return config.supportMode
+    if config.supportEnabled is False:
+        return "off"
+    return "auto"
 
 
 def _slicer_material_key(resolved_material: Optional[dict[str, Any]]) -> str:
@@ -265,6 +312,11 @@ async def calculate_price_endpoint(
     file_id = request.uploadedFileId
     if not file_id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing uploadedFileId")
+
+    # Resolved once, written back so every later use (slicer, estimator,
+    # engine snapshot) sees the same server-decided value.
+    request.config.supportMode = resolve_support_mode(request.config, current_user)
+    request.config.supportEnabled = request.config.supportMode != "off"
 
     uploaded_file = None
     if file_id.startswith("http"):
@@ -1044,6 +1096,7 @@ async def calculate_price_endpoint(
             buffer_percent=fallback_buffer_pct,
             line_value=float(price_data.get("total_price") or 0.0),
             threshold=estimator_client.review_threshold(db_config),
+            supports_likely=_dfm_supports_likely(dfm_result),
         ))
 
     # 4. Save QuoteLineItem snapshot
@@ -1141,6 +1194,12 @@ async def calculate_price_endpoint(
     # "estimated, pending confirmation". No existing consumer reads them;
     # the order-time review gate (orders.py) does not depend on the client.
     price_data["estimateSource"] = estimate_resp.get("source") if estimate_resp else "slicer"
+    _sl = slicer_result.get("slicer") or {}
+    _support_mm3 = float(_sl.get("supportVolumeMm3") or 0.0)
+    price_data["supportMode"] = request.config.supportMode
+    price_data["supportsRequired"] = _support_mm3 >= SUPPORTS_REQUIRED_MIN_MM3
+    price_data["supportGrams"] = round(_support_mm3 * float((resolved_material or {}).get("density") or 1.24) / 1000.0, 2)
+    price_data["supportTimeSeconds"] = round(float(_sl.get("supportTimeS") or 0.0))
     price_data["provisional"] = is_fallback_estimate
     # The DFM engine routes fdm / sla / sls / mjf to their own check sets
     # (DFM-Engine #3). Any other family (polyjet, vacuum casting, dmls, ...)

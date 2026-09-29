@@ -134,7 +134,8 @@ const calculateRealPricing = async (file: AnalyzedFile, config: JobItemConfig): 
       rotationXDeg: config.rotationXDeg,
       rotationYDeg: config.rotationYDeg,
       rotationZDeg: config.rotationZDeg,
-      supportEnabled: config.supportEnabled !== false,
+      // Supports are automatic (added only where needed); not a customer choice.
+      supportMode: 'auto',
       // Same gap as rotation/supportEnabled above — color was never sent
       // from this auto-recalculate path either (issue #132).
       color: config.color,

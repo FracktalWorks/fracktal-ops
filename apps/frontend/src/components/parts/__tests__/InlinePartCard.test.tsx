@@ -211,6 +211,36 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     expect(confirmBtn).toBeDisabled();
   });
 
+  it('always prices with automatic supports (no customer toggle)', async () => {
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    await driveToCalculatedResult(props);
+    const config = mockCalculatePrice.mock.calls[0][0].config;
+    expect(config.supportMode).toBe('auto');
+    expect(config.supportEnabled).toBeUndefined();
+  });
+
+  it('shows the automatic support line with its grams and minutes', async () => {
+    mockCalculatePrice.mockResolvedValue(makePricingResponse({
+      support_cost: 42.5, supportMode: 'auto', supportsRequired: true, supportGrams: 12.34, supportTimeSeconds: 1800,
+    }));
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    await driveToCalculatedResult(props);
+    expect(screen.getByText('Supports (added automatically)')).toBeInTheDocument();
+    expect(screen.getByText('12.3 g · 30 min')).toBeInTheDocument();
+    expect(screen.getByText('₹42.50')).toBeInTheDocument();
+  });
+
+  it('says no supports are needed when the slice needed none', async () => {
+    mockCalculatePrice.mockResolvedValue(makePricingResponse({ supportMode: 'auto', supportsRequired: false }));
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    await driveToCalculatedResult(props);
+    expect(screen.getByText('None needed')).toBeInTheDocument();
+  });
+
   it('disables Confirm before any Calculate-time result exists', () => {
     const onPlaceOrder = vi.fn();
     const props = baseProps({ onPlaceOrder });

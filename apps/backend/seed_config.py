@@ -17,7 +17,7 @@ from app.services.process_models import PROCESS_PARAMS
 ENGINE_SETTINGS = {
     "default_margin_percent":        (25.0, "%",          0,    95,   "Margin applied when the material has no override"),
     "minimum_unit_price":            (150.0, "inr",       0,    None, "Price floor per unit (INR)"),
-    "support_cost_factor":           (0.5, "ratio",       0,    2,    "Support material priced at this fraction of part-material rate (FDM)"),
+    "support_cost_factor":           (1.0, "ratio",       0,    2,    "Support filament priced at this fraction of the part-material rate (FDM); 1.0 = same spool price"),
     "shipping_rate_per_kg":          (80.0, "inr_per_kg", 0,    None, "Shipping cost per kg of gross weight"),
     "shipping_minimum":              (40.0, "inr",        0,    None, "Minimum shipping charge per order line"),
     "shipping_weight_buffer":        (1.2, "ratio",       1,    3,    "Packaging overhead multiplier on part mass"),
@@ -26,9 +26,9 @@ ENGINE_SETTINGS = {
     "price_per_area":                (0.01, "inr_per_mm2", 0,   1,    "Surface-finishing labor per mm2 (fallback when material has no override)"),
     "default_rate_per_gram":         (3.5, "inr",         0,    None, "Material rate fallback when material record is missing"),
     "default_density":               (1.24, "g_cm3",      0.5,  25,   "Density fallback (PLA) when material record has none"),
-    "precision_factor_draft":        (0.85, "ratio",      0.1,  5,    "Machine+startup cost multiplier for draft precision"),
-    "precision_factor_standard":     (1.0, "ratio",       0.1,  5,    "Machine+startup cost multiplier for standard precision"),
-    "precision_factor_high":         (1.4, "ratio",       0.1,  5,    "Machine+startup cost multiplier for high precision"),
+    "precision_factor_draft":        (0.85, "ratio",      0.1,  5,    "Startup cost multiplier for draft precision (FDM machine time comes from the real slice; other processes: machine + startup)"),
+    "precision_factor_standard":     (1.0, "ratio",       0.1,  5,    "Startup cost multiplier for standard precision (FDM machine time comes from the real slice; other processes: machine + startup)"),
+    "precision_factor_high":         (1.4, "ratio",       0.1,  5,    "Startup cost multiplier for high precision (FDM machine time comes from the real slice; other processes: machine + startup)"),
     # Admin kill-switch for the manual-confirmation checkout path
     # (bank_transfer/pay_later) -- 1 = offered as before, 0 = checkout
     # only accepts card/upi. See customer.py::place_order's own comment

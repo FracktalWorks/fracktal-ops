@@ -135,6 +135,7 @@ const calculateRealInternalPricing = async (
       quantity: config.quantity,
       machineId: config.machineId,
       processId: config.processId,
+      supportMode: config.supportMode ?? (config.supportType === 'none' ? 'off' : 'auto'),
       // Was missing from this call — the internal quote builder's own
       // re-slice never sent color, so it never reached the QuoteLineItem
       // an internal-flow order snapshots (issue #132).
@@ -160,6 +161,9 @@ const calculateRealInternalPricing = async (
     // every line item instead of using this real number. See
     // PricingBreakdown.shipping_price in api.ts's calculatePrice().
     shippingPrice: result.shipping_price,
+    supportsRequired: result.supportsRequired,
+    supportGrams: result.supportGrams,
+    supportTimeSeconds: result.supportTimeSeconds,
     engineSnapshotJson: result.engineSnapshotJson,
     engineVersion: result.engineVersion,
   };
@@ -229,8 +233,8 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           infillPercent: 20,
           precisionId: '2',
           quantity: 1,
-          supportType: 'normal',
-          supportDensity: 15,
+          supportMode: 'auto',
+          supportType: 'tree',
         };
 
         const slicerOutput = generateMockSlicerOutput(file, config);
