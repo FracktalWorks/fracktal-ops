@@ -20,6 +20,8 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, status
 from starlette.concurrency import run_in_threadpool
 
+from prisma.types import OrderWhereInput
+
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
 from app.services.estimator_client import provisional_review_reason, review_threshold
@@ -46,15 +48,18 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
     (a legacy <uuid>.stl one and a quote/<sha>.stl one) share one hash, and
     find_first(geometryHash) can return the legacy row, which would make the
     promotion a silent no-op and let the lifecycle delete the file bought.
-    No-op on local/supabase providers; a legacy flat key on GCS is logged as a
+    No-op on the local provider; a legacy flat key on GCS is logged as a
     WARNING by StorageService.promote_to_order.
     """
     for quote, _, _ in validated:
         key = ""
         try:
             file_url = quote.folderPath if isinstance(quote.folderPath, str) and quote.folderPath else None
-            if not file_url and quote.geometryHash:
-                uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+            if not file_url and getattr(quote, "uploadedFileId", None):
+                # Direct FK lookup — deterministic, never crosses customer boundaries.
+                # Replaces the old find_first(geometryHash) that was non-deterministic
+                # when two customers uploaded geometry-identical STLs (audit 2026-09-18).
+                uploaded = await db.uploadedfile.find_unique(where={"id": quote.uploadedFileId})
                 if uploaded and uploaded.fileUrl:
                     file_url = uploaded.fileUrl
             key = key_from_file_url(file_url) if isinstance(file_url, str) and file_url else ""
@@ -114,6 +119,9 @@ def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
     return DfmState.NOT_ATTEMPTED
 
 
+# [DATA GOVERNANCE RISK]: Order ownership relies on email matching (no User FK) —
+# see schema.prisma's Customer model comment for the full explanation and
+# the residual risk this creates if email-change support is ever added.
 async def create_order_from_quote_lines(
     quote_ids: typing.List[str],
     *,
@@ -301,7 +309,7 @@ async def create_order_from_quote_lines(
     existing_order = None
     if project_id and reuse_confirmed_order_for_project:
         existing_order = await db.order.find_first(
-            where={"projectId": project_id, "status": initial_status}
+            where=typing.cast(OrderWhereInput, {"projectId": project_id, "status": initial_status})
         )
 
     if existing_order:
@@ -326,9 +334,14 @@ async def create_order_from_quote_lines(
                 where={"id": existing_order.id},
                 data=typing.cast(typing.Any, {"subtotal": {"increment": subtotal}}),
             )
+            if bumped is None:
+                raise ValueError(
+                    f"Order {existing_order.id} was not found during subtotal increment — "
+                    "it may have been deleted concurrently."
+                )
             new_subtotal = bumped.subtotal
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            new_total = round(new_subtotal + new_tax + bumped.deliveryCost, 2)
+            new_total = round(new_subtotal + new_tax + (existing_order.deliveryCost or 0), 2)
             order = await transaction.order.update(
                 where={"id": existing_order.id},
                 data=typing.cast(typing.Any, {
@@ -436,6 +449,9 @@ async def create_order_from_quote_lines(
                 "infillLabel": infill_label,
                 "precisionLabel": precision_label,
                 "quoteLineId": quote.id,
+                # Thread the direct FK forward so OrderItem can also resolve its
+                # source file without a hash lookup (pre-launch audit 2026-09-18).
+                "uploadedFileId": getattr(quote, "uploadedFileId", None),
             }
         )
 

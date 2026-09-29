@@ -18,7 +18,7 @@ Because the **Slicer Service** (which includes CuraEngine) and the **Database** 
 
 | Microservice | Port | Description | Interactive API / URL |
 | :--- | :--- | :--- | :--- |
-| **Backend Server** | `8001` | FastAPI + Prisma ORM + Supabase PostgreSQL | [http://127.0.0.1:8001/docs](http://127.0.0.1:8001/docs) |
+| **Backend Server** | `8001` | FastAPI + Prisma ORM + PostgreSQL (local Docker via `scripts/dev-db.sh`) | [http://127.0.0.1:8001/docs](http://127.0.0.1:8001/docs) |
 | **Slicer Service** | `8002` | Geometry extraction & CuraEngine slicer integration | [http://127.0.0.1:8002/docs](http://127.0.0.1:8002/docs) |
 | **DFM Analysis Service** | `8006` | Design for Manufacturability (manifold, overhang, wall thickness) | [http://127.0.0.1:8006/docs](http://127.0.0.1:8006/docs) |
 | **Frontend Web App** | `8080` / `8081` | React + Vite customer configurator UI | [http://localhost:8080](http://localhost:8080) |

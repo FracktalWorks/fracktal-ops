@@ -241,11 +241,20 @@ class DivergenceDetection(unittest.TestCase):
         self.assertEqual([(d["key"], d["applied"]) for d in plan.blocking],
                          [("support_structure", "tree")])
 
-    def test_support_density_is_reported_unverifiable_not_blocking(self):
+    def test_support_density_mismatch_blocks(self):
+        # The record sets support_infill_rate (Fracktory's tree supports: 0 %),
+        # so a request for 15 % is a real, pricing-relevant divergence.
         plan = t2.resolve(_req(parameters__supportDensityPercent=15, support=True))
-        self.assertEqual(plan.blocking, [])
-        self.assertEqual(plan.divergences[0]["key"], "support_infill_rate")
-        self.assertIsNone(plan.divergences[0]["applied"])
+        self.assertEqual([(d["key"], d["applied"]) for d in plan.blocking],
+                         [("support_infill_rate", 0.0)])
+
+    def test_catalog_machines_use_their_own_record(self):
+        self.assertEqual(t2.machine_class_for("volterra_300_alf"), "volterra_300_alf")
+        self.assertEqual(t2.machine_class_for("twin_dragon_600"), "twin_dragon_600")
+        self.assertEqual(t2.machine_class_for("julia_plus"), "julia_250")
+        plan = t2.resolve(_req(printer="twin_dragon_600"))
+        self.assertEqual(plan.machine_class, "twin_dragon_600")
+        self.assertEqual(plan.applied["speed_infill"], 100.0)
 
     def test_unknown_printer_and_quality_are_request_errors(self):
         with self.assertRaises(t2.Tier2RequestError):

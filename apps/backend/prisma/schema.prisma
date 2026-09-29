@@ -315,6 +315,20 @@ model User {
 // path -- removed 2026-08-18 rather than fixed, since nothing legitimate
 // depended on the relation once the two real readers were reworked to
 // use email matching.
+// [DATA GOVERNANCE RISK]: Because ownership relies entirely on string-
+// matching the email address, if this system ever adds support for a User
+// to change their email address, they will instantly lose access to all
+// their past orders (which are permanently stamped with their old email).
+// Furthermore, if another user subsequently registers with the old email,
+// they would inherit access to those historical orders. This decoupling
+// is intentional to support guest-checkout/walk-in workflows, but it
+// strictly requires email addresses to be immutable identities.
+//
+// REQUIRED POLICY: If email-change is ever built, it MUST NOT simply
+// update the email in place; it must either (a) block the change if the
+// user has Customer-linked history, or (b) explicitly migrate/re-stamp
+// historical Customer records to the new email as part of the same
+// transaction.
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
   name           String
@@ -349,11 +363,17 @@ model UploadedFile {
   isManifold       Boolean?
   analysisStatus   AnalysisStatus    @default(pending)
   uploadedAt       DateTime          @default(now())
+  retentionCheckedAt DateTime?
   dfmShadowResults DfmShadowResult[]
+  // Back-relations for the direct FK on QuoteLineItem and OrderItem.
+  // These replaced the non-deterministic find_first(geometryHash) lookup
+  // that could cross customer boundaries when two customers upload
+  // geometry-identical STLs (pre-launch audit 2026-09-18).
+  quoteLineItems   QuoteLineItem[]  @relation("QuoteLineItemFile")
+  orderItems       OrderItem[]      @relation("OrderItemFile")
 
-  // geometryHash is a real, grep-confirmed lookup key -- orders.py and
-  // customer.py both resolve a QuoteLineItem/OrderItem's original
-  // filename back to its UploadedFile via find_first(where={"geometryHash": ...}).
+  // geometryHash is retained as metadata / estimator-cache key.
+  // Do NOT use it to resolve FK relations — it is not unique across customers.
   @@index([geometryHash])
   @@map("uploaded_files")
 }
@@ -404,6 +424,7 @@ model Order {
   // production side"). Null = not sent yet; lets the UI show real state
   // and stops a double-send from staff clicking twice.
   sentToProductionAt DateTime?
+  deliveredAt       DateTime?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
   projectId         String?         @db.Uuid
@@ -449,6 +470,11 @@ model OrderItem {
   order             Order   @relation(fields: [orderId], references: [id])
   quoteLineId       String? @unique @db.Uuid
   quoteLine         QuoteLineItem? @relation(fields: [quoteLineId], references: [id])
+  // Direct FK to the UploadedFile that was priced. Written at order-creation
+  // time from QuoteLineItem.uploadedFileId. Replaces the non-deterministic
+  // find_first(geometryHash) fallback (pre-launch audit 2026-09-18).
+  uploadedFileId    String?        @db.Uuid
+  uploadedFile      UploadedFile?  @relation("OrderItemFile", fields: [uploadedFileId], references: [id])
 
   // Actuals capture (Task D1)
   actualMachineTimeSeconds Int?
@@ -463,6 +489,7 @@ model OrderItem {
   // include={"items": True} on an Order fetch happens on nearly every
   // order-detail/list/production-handoff read in customer.py/orders.py.
   @@index([orderId])
+  @@index([uploadedFileId])
   @@map("order_items")
 }
 
@@ -517,6 +544,13 @@ model QuoteLineItem {
 
   // Server-Authoritative snapshot fields
   geometryHash       String?
+  // Direct FK to the UploadedFile that was priced. Written at quote-creation
+  // time in pricing.py from the exact UploadedFile row looked up by id.
+  // Replaces the non-deterministic find_first(geometryHash) fallback that
+  // could return another customer's row for geometry-identical STLs
+  // (pre-launch audit 2026-09-18).
+  uploadedFileId     String?        @db.Uuid
+  uploadedFile       UploadedFile?  @relation("QuoteLineItemFile", fields: [uploadedFileId], references: [id])
   slicerJson         Json?
   configJson         Json?
   engineSnapshotJson Json?
@@ -535,6 +569,7 @@ model QuoteLineItem {
   @@index([customerId])
   @@index([orderId])
   @@index([projectId])
+  @@index([uploadedFileId])
   @@map("quote_line_items")
 }
 

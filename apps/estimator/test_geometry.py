@@ -100,6 +100,32 @@ class FeasibilityGate(unittest.TestCase):
         with self.assertRaises(geo.MeshTooComplexError):
             geo.check_feasibility({"triangleCount": 4_000_000, "isWatertight": True})
 
+    def test_oversized_binary_stl_is_rejected_before_load(self):
+        import os
+        import struct
+        import tempfile
+        from unittest.mock import patch
+
+        raw_count = geo.MAX_TRIANGLE_COUNT + 1
+        expected_size = 84 + raw_count * 50
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".stl") as f:
+            f.write(b"\x00" * 80)
+            f.write(struct.pack("<I", raw_count))
+            f.flush()
+            os.truncate(f.name, expected_size)
+            path = f.name
+
+        try:
+            with patch("trimesh.load") as mock_load:
+                with self.assertRaises(geo.MeshTooComplexError) as ctx:
+                    geo.load_mesh(path)
+                
+                self.assertIn("above the 3,000,000-triangle limit", str(ctx.exception))
+                mock_load.assert_not_called()
+        finally:
+            os.unlink(path)
+
 
 class LayerHeights(unittest.TestCase):
     def test_cura_mid_layer_planes(self):

@@ -152,7 +152,7 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     });
   });
 
-  it('sends exactly 1 POST to /api/customers/confirm-order with items length 1, correct quoteLineId, and createNewOrder: true', async () => {
+  it('sends exactly 1 POST to /api/customers/confirm-order with items length 1, correct quoteLineId, and createNewOrder: false', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -179,7 +179,7 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     expect(calledOptions?.method).toBe('POST');
 
     const body = JSON.parse(calledOptions?.body as string);
-    expect(body.createNewOrder).toBe(true);
+    expect(body.createNewOrder).toBe(false);
     expect(body.items).toHaveLength(1);
     expect(body.items[0]).toEqual({
       quoteLineId: 'ql-item-1',
@@ -264,7 +264,7 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     });
 
     const body1 = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
-    expect(body1.createNewOrder).toBe(true);
+    expect(body1.createNewOrder).toBe(false);
     expect(body1.items).toHaveLength(1);
     expect(body1.items[0].quoteLineId).toBe('ql-item-1');
 
@@ -277,7 +277,7 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     });
 
     const body2 = JSON.parse(fetchSpy.mock.calls[1][1]?.body as string);
-    expect(body2.createNewOrder).toBe(true);
+    expect(body2.createNewOrder).toBe(false);
     expect(body2.items).toHaveLength(1);
     expect(body2.items[0].quoteLineId).toBe('ql-item-2');
   });

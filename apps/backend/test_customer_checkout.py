@@ -292,7 +292,11 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
         # userId must be linked directly, not via the email-match lookup
         # list_orders (Task 1) relies on for orders that were never linked
         # at creation.
-        mock_db.order.update.assert_awaited_once_with(where={"id": fake_order.id}, data={"userId": new_user.id})
+        mock_db.order.update.assert_awaited_once_with(
+            where={"id": fake_order.id},
+            data={"user": {"connect": {"id": new_user.id}}},
+            include={"customer": True, "items": True},
+        )
 
     async def test_password_provided_but_account_already_exists(self):
         with patch("app.api.routes.customer.db") as mock_db, \
