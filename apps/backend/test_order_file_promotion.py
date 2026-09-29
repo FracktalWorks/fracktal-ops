@@ -26,12 +26,15 @@ ORDER_KEY = f"order/{sha(CONTENT)}.stl"
 FILE_URL = f"https://api.example.com/api/files/{KEY}"
 
 
-def _quote(geometry_hash=sha(CONTENT), folder_path=FILE_URL):
+def _quote(geometry_hash=sha(CONTENT), folder_path=FILE_URL, uploaded_file_id=None):
     return MagicMock(
         id=str(uuid.uuid4()), expiresAt=None, dfmScore=None, quantity=1,
         calculatedPrice=100.0, calculatedPricePaise=10000,
         geometryHash=geometry_hash, folderPath=folder_path, configJson={}, color=None,
         material=None, process=None,
+        # Concrete str so getattr(quote, "uploadedFileId", None) returns a real
+        # value rather than a truthy MagicMock sub-attribute.
+        uploadedFileId=uploaded_file_id or str(uuid.uuid4()),
     )
 
 
@@ -53,6 +56,10 @@ class TestOrderCreationPromotesFiles(unittest.IsolatedAsyncioTestCase):
         mock_db.order.create = AsyncMock(return_value=MagicMock(id="order-1"))
         mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-1"))
         mock_db.quotelineitem.update = AsyncMock()
+        # find_unique is used by _promote_quote_files' uploadedFileId FK path
+        # (added when the old non-deterministic find_first(geometryHash) fallback
+        # was replaced -- both lookups must be AsyncMock so they can be awaited).
+        mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
         mock_db.uploadedfile.find_first = AsyncMock(return_value=uploaded_file)
         mock_db.uploadedfile.find_many = AsyncMock(return_value=[uploaded_file] if uploaded_file else [])
         return mock_db
@@ -127,6 +134,20 @@ class TestOrderCreationPromotesFiles(unittest.IsolatedAsyncioTestCase):
              patch("app.services.orders.storage_service", self.storage):
             await create_order_from_quote_lines([quote.id])
         self.assertIn(ORDER_KEY, self.gcs.objects)
+
+    async def test_empty_folder_path_resolves_by_uploaded_file_id_never_by_hash(self):
+        """#207: with no folderPath the file comes from the quote's own
+        uploadedFileId FK, never from a geometryHash match (another customer
+        can have uploaded identical geometry)."""
+        quote = _quote(folder_path=None, uploaded_file_id="file-207")
+        uploaded = MagicMock(originalName="bracket.stl", fileUrl=FILE_URL)
+        mock_db = self._db(quote, uploaded)
+        with patch("app.services.orders.db", mock_db),              patch("app.services.orders.storage_service", self.storage):
+            await create_order_from_quote_lines([quote.id])
+        self.assertIn(ORDER_KEY, self.gcs.objects)
+        mock_db.uploadedfile.find_unique.assert_awaited_with(where={"id": "file-207"})
+        for call in mock_db.uploadedfile.find_first.await_args_list:
+            self.assertNotIn("geometryHash", str(call))
 
     async def test_legacy_flat_key_on_gcs_logs_a_warning_instead_of_silently_returning(self):
         legacy_url = "https://api.example.com/api/files/8a5c-legacy.stl"

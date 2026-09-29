@@ -357,9 +357,14 @@ async def place_order(
                 )
 
         # ── 4. Update existing confirmed order or create new ──────────────────
-        if body.orderId:
+        if body.orderId and existing_order:
             # Update confirmed order → order_placed
-            subtotal     = existing_order.subtotal
+            # Guard against a null subtotal: a freshly-confirmed order created by
+            # confirm_order before checkout has no subtotal written yet (the DB column
+            # allows null); multiplying None by DEFAULT_GST_RATE raises a TypeError
+            # that crashes the whole checkout before `order` is ever assigned, making
+            # every subsequent order.id / order.orderNumber reference blow up too.
+            subtotal     = existing_order.subtotal or 0.0
             tax_amount   = round(subtotal * DEFAULT_GST_RATE, 2)
             total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
@@ -505,7 +510,26 @@ async def place_order(
                 # needed for this path, unlike list_orders' guest-order
                 # lookup (that's for orders that were NEVER linked at
                 # creation; this one always is, immediately).
-                order = await db.order.update(where={"id": order.id}, data={"userId": new_user.id})
+                # Include customer + items so the reassigned `order` stays
+                # complete: without include, order.orderNumber is still present
+                # (it's a scalar) but order.items becomes None, breaking the
+                # invoice-fetch check at line 556 that guards on
+                # `getattr(order, "items", None) is not None`.
+                linked_order = await db.order.update(
+                    where={"id": order.id},
+                    data={"user": {"connect": {"id": new_user.id}}},
+                    include={"customer": True, "items": True},
+                )
+                if not linked_order:
+                    # Extremely unlikely (the row was just created), but
+                    # db.order.update() is typed Optional[Order] and we
+                    # must keep `order` narrowed to non-None for everything
+                    # below (steps 5 & 6 use order.id / order.orderNumber).
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="Failed to link order to new account.",
+                    )
+                order = linked_order
                 account_created = True
                 new_account_user = new_user
 
@@ -756,7 +780,12 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
 
         quotes_out = []
         for item in items:
-            d = _serialize_line_item(item, for_customer=True)
+            # _serialize_line_item has no return annotation; Pyrefly infers
+            # `dict[str, <Prisma-type>] | None` (early `return None` branch).
+            # Annotating as Dict[str, Any] + wrapping in dict() gives us a
+            # plain mutable copy with a wide value type, clearing all six
+            # write-site errors below without touching any logic.
+            d: typing.Dict[str, typing.Any] = dict(_serialize_line_item(item, for_customer=True) or {})
             if file_names.get(item.id):
                 d["fileName"] = file_names[item.id]
             if getattr(item, "order", None) and getattr(item.order, "items", None):
@@ -1109,6 +1138,14 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
             data={"status": typing.cast(typing.Any, body.status)},
             include={"customer": True},
         )
+        # db.order.update() is typed Optional[Order]; guard here so every
+        # subsequent use of order.orderNumber / order.id / order.customer
+        # is seen as non-None by the type checker (Pyrefly CRIT fix).
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{order_id}' not found.",
+            )
 
         if order.customer and order.customer.email:
             try:
@@ -1242,9 +1279,12 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             if quote and quote.folderPath:
                 # folderPath == the fileUrl of the exact upload that was priced.
                 file_url = quote.folderPath
-            elif quote and quote.geometryHash:
-                # Fallback only: rows sharing a hash can include a dead legacy URL.
-                uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+            elif quote and getattr(quote, "uploadedFileId", None):
+                # Direct FK lookup — deterministic, never crosses customer boundaries.
+                # Replaces the old find_first(geometryHash) fallback that was
+                # non-deterministic when two customers uploaded geometry-identical
+                # STLs (pre-launch audit 2026-09-18).
+                uploaded = await db.uploadedfile.find_unique(where={"id": quote.uploadedFileId})
                 if uploaded:
                     file_url = uploaded.fileUrl
 
