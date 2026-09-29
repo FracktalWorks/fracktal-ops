@@ -191,12 +191,13 @@ async def analyze_file(
         mesh = load_mesh(temp_path)
         geometry_data = analyze_geometry_from_mesh(mesh)
 
-        # Pre-gate (FC-2 / issues #219, #232, #203): reject meshes that would:
-        # 1. Hit CuraEngine's pathological non-watertight contour-stitch phase (50-83s)
-        # 2. Exceed the hard triangle ceiling
-        # 3. Exhaust the CPU budget generating fragmented supports on complex organic surfaces
-        # This acts BEFORE ever invoking the CuraEngine subprocess, returning a fast,
-        # clear 4xx instead of a 50-180s stall that blocks this shared container.
+        # Pre-gate (FC-2 / issues #219, #203): reject a mesh that would hit
+        # CuraEngine's pathological non-watertight contour-stitch phase
+        # (50-83 s, docs/FDM-COSTING-RESEARCH.md §3.1) or exceed the hard
+        # triangle ceiling, BEFORE the CuraEngine subprocess runs -- a fast,
+        # clear 4xx instead of a stall on this shared --concurrency=2 container.
+        # With supports on it also logs an overhang-complexity metric (#232,
+        # shadow mode: never rejects -- see check_slicing_feasibility).
         try:
             check_slicing_feasibility(
                 geometry_data,

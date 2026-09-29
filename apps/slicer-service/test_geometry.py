@@ -912,11 +912,12 @@ class TestCheckSlicingFeasibility(unittest.TestCase):
         
         # Verify telemetry was logged
         mock_logger.info.assert_called_once()
-        args, kwargs = mock_logger.info.call_args
-        self.assertEqual(args[0], "support_complexity_shadow_metric")
-        self.assertIn("extra", kwargs)
-        self.assertIn("boundary_edge_count", kwargs["extra"])
-        self.assertGreater(kwargs["extra"]["boundary_edge_count"], 10000)
+        args, _kwargs = mock_logger.info.call_args
+        self.assertTrue(args[0].startswith("support_complexity_shadow_metric"))
+        # Values are formatted into the message (the log format drops `extra`).
+        # args: fmt, triangles, overhang_faces, boundary_edges, rx, ry, rz
+        self.assertGreater(args[3], 10000)
+        self.assertIn("boundary_edges=%d", args[0])
         
     def test_smooth_watertight_mesh_passes(self):
         # A 20k triangle smooth sphere should pass even with supports enabled

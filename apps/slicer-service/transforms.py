@@ -3,7 +3,11 @@ import math
 def rotation_matrix_3x3(rx_deg: float, ry_deg: float, rz_deg: float) -> list[list[float]]:
     """
     Composes a 3x3 rotation matrix as Rz * Ry * Rx (rotate about X first,
-    then Y, then Z).
+    then Y, then Z) -- MUST match apps/dfm/checks/orientation.py's
+    _rotation_matrix() composition order exactly (DFM-Engine's
+    HOW_IT_WORKS.md §3.9). A different order gives a different pose for the
+    same (rx, ry, rz) whenever more than one axis is non-zero, so DFM's
+    recommended orientation would silently not be what gets sliced.
     """
     rx, ry, rz = math.radians(rx_deg), math.radians(ry_deg), math.radians(rz_deg)
 

@@ -8,6 +8,8 @@ from typing import BinaryIO, Optional, Union
 
 import trimesh
 
+from transforms import rotation_matrix_3x3
+
 # M83 = relative extrusion mode. Matched as its own G-code word (not a
 # substring of some other Mxxx code) with an optional trailing comment.
 _RELATIVE_EXTRUSION_RE = re.compile(r'^M83(\s|;|$)', re.IGNORECASE)
@@ -55,14 +57,12 @@ class MeshTooComplexError(ValueError):
     Raised when a mesh should be rejected due to excessive complexity —
     either at the pre-load stage (to prevent parent-process OOM during
     trimesh.load), or before CuraEngine invocation because it is non-watertight
-    and large enough to risk the O(n^3) contour-stitch phase, or because
-    it requires excessively fragmented organic support generation.
+    and large enough to risk the O(n^3) contour-stitch phase.
     Subclasses ValueError so callers treating ValueError as a 4xx client error
     remain compatible, while allowing distinct 422 mapping.
     """
 
 
-from transforms import rotation_matrix_3x3
 def _scan_ascii_stream(stream: BinaryIO, max_triangles: int) -> int:
     """
     Stream line-by-line through an ASCII STL without reading the entire file
@@ -345,19 +345,14 @@ def check_slicing_feasibility(
             boundary_mask = overhang_mask[adj[:, 0]] != overhang_mask[adj[:, 1]]
             boundary_edges = int(np.count_nonzero(boundary_mask))
             
+        # Values go in the message: the service's plain log format drops
+        # `extra` fields, which would leave the telemetry empty in Cloud Run.
+        # Compare against the request's slice duration to judge the metric.
         _logger.info(
-            "support_complexity_shadow_metric",
-            extra={
-                "triangle_count": int(triangle_count),
-                "support_enabled": support_enabled,
-                "rotation": {
-                    "x": rotation_x_deg,
-                    "y": rotation_y_deg,
-                    "z": rotation_z_deg,
-                },
-                "overhang_face_count": overhang_face_count,
-                "boundary_edge_count": boundary_edges,
-            },
+            "support_complexity_shadow_metric triangles=%d overhang_faces=%d "
+            "boundary_edges=%d rotation=(%g,%g,%g)",
+            int(triangle_count), overhang_face_count, boundary_edges,
+            rotation_x_deg, rotation_y_deg, rotation_z_deg,
         )
 
 
