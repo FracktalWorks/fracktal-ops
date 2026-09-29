@@ -306,10 +306,12 @@ class FallbackModelsTier2Plan(_Base):
         self.assertAlmostEqual(j["estimate"]["printTimeSeconds"], e["printTimeSeconds"], places=3)
         self.assertAlmostEqual(j["estimate"]["partVolumeMm3"], e["partVolumeMm3"], places=3)
 
-        # And materially different from Tier 1 on the raw sparse request.
+        # #285: a Tier 1-only call on the same sparse request now models the
+        # same job (it used to price 0 walls / 0 skin).
         raw = self.post(body(backend="estimator")).json()["estimate"]
-        self.assertEqual(raw["volumeByFeature"]["wall"], 0.0)
-        self.assertGreater(j["estimate"]["partVolumeMm3"], raw["partVolumeMm3"] * 1.2)
+        self.assertGreater(raw["volumeByFeature"]["wall"], 0.0)
+        self.assertAlmostEqual(raw["partVolumeMm3"], j["estimate"]["partVolumeMm3"], places=3)
+        self.assertAlmostEqual(raw["printTimeSeconds"], j["estimate"]["printTimeSeconds"], places=3)
 
     def test_unresolvable_plan_falls_back_on_the_raw_request_with_a_warning(self):
         self.use(SlicerBackend(f"http://127.0.0.1:{_free_port()}"))

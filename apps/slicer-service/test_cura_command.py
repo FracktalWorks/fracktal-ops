@@ -239,10 +239,10 @@ class TestCuraCommandGeneration(unittest.TestCase):
         # Infill line distance for 25% infill and 0.40 nozzle, machine-class
         # default pattern "triangles" (FC-1, 2026-09-19 -- no infill_pattern
         # passed, so it's no longer CuraEngine's stock "grid"):
-        # (0.40 * 100) / 25 * 3 = 4.8. Would be 3.2 under the pre-FC-1
-        # hardcoded "grid" default.
-        self.assertEqual(cmd.infill_line_distance, 4.8)
-        self.assertEqual(self._find_setting_value(cmd.args, "infill_line_distance"), "4.8")
+        # (0.42 infill_line_width * 100) / 25 * 3 = 5.04 -- fdmprinter uses the
+        # line width, not the 0.40 nozzle (2026-09-28 Fracktory parity fix).
+        self.assertEqual(cmd.infill_line_distance, 5.04)
+        self.assertEqual(self._find_setting_value(cmd.args, "infill_line_distance"), "5.04")
         self.assertEqual(self._find_setting_value(cmd.args, "infill_sparse_density"), "25.0")
         self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.2")
 
@@ -263,8 +263,9 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertIn("-e0", cmd.args)
         self.assertIn("-e1", cmd.args)
 
-        # High quality derives 0.25 nozzle, 0.15 layer height
-        self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
+        # High: 0.15 layer height on the machine-class record's 0.4 nozzle
+        # (Fracktory's own High; the nozzle matrix alone picked 0.25)
+        self.assertEqual(cmd.resolved_nozzle_mm, 0.4)
         self.assertEqual(cmd.resolved_layer_height_mm, 0.15)
         self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.15")
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "100.0")
@@ -292,7 +293,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertIn("base_fracktal_dual_extruder_1.def.json", cmd.extruder_setup.extruders[1].definition_path)
         self.assertTrue(len(cmd.temp_files) >= 3)
         self.assertTrue(all(os.path.isfile(f) for f in cmd.temp_files))
-        self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
+        self.assertEqual(cmd.resolved_nozzle_mm, 0.4)  # the record's nozzle
         self.assertEqual(cmd.resolved_layer_height_mm, 0.10)
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "90.0")
 
@@ -412,7 +413,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         cmd = build_cura_command(config)
         scopes = self._scope_map(cmd.args)
 
-        for key in sorted(_GLOBAL_SCOPE_ONLY_KEYS | {"layer_height", "material_bed_temperature"}):
+        for key in sorted(_GLOBAL_SCOPE_ONLY_KEYS | {"material_bed_temperature"}):
             with self.subTest(scene_only_key=key):
                 occurrences = scopes.get(key, [])
                 self.assertTrue(occurrences, f"{key} was not emitted at all")
@@ -422,6 +423,14 @@ class TestCuraCommandGeneration(unittest.TestCase):
                         f"{key} is scene-only: emitted in extruder {scope}'s scope, "
                         f"it must precede the first -eN flag",
                     )
+
+        # layer_height is read globally for layering and per extruder by
+        # support generation, so it must be in the scene scope AND every
+        # extruder's (supported parts were +14% time vs Fracktory without it).
+        lh = scopes.get("layer_height", [])
+        self.assertIn(None, [s for s, _ in lh], "layer_height missing from the scene scope")
+        self.assertIn(0, [s for s, _ in lh], "layer_height missing from extruder 0")
+        self.assertIn(1, [s for s, _ in lh], "layer_height missing from extruder 1")
 
         extruder_keys = [
             "infill_sparse_density", "infill_pattern", "infill_line_distance",
@@ -541,7 +550,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             "skin_line_width": "0.42", "infill_line_width": "0.42",
             "roofing_line_width": "0.42", "skirt_brim_line_width": "0.42",
             "wall_line_count": "2",
-            "top_layers": "4", "bottom_layers": "4", "initial_bottom_layers": "4",
+            "top_layers": "4", "bottom_layers": "4", "initial_bottom_layers": "3",
             "speed_wall_0": "34.0", "speed_wall": "45.0", "speed_wall_x": "45.0",
             "speed_topbottom": "48.0", "speed_infill": "60.0",
             "speed_layer_0": "24.0", "speed_print_layer_0": "24.0", "skirt_brim_speed": "24.0",
@@ -552,7 +561,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
             "retraction_amount": "1.2", "retraction_speed": "60.0",
             "retraction_retract_speed": "60.0", "retraction_prime_speed": "45.0",
             "infill_sparse_density": "20.0", "infill_pattern": "triangles",
-            "infill_line_distance": "6.0",
+            "infill_line_distance": "6.3",
             "support_enable": "true", "support_structure": "tree",
             "support_angle": "50.0",
             "support_interface_enable": "true",
@@ -567,9 +576,13 @@ class TestCuraCommandGeneration(unittest.TestCase):
             with self.subTest(scope=0, key=key):
                 self.assertEqual(last_in(key, 0), expected_value)
 
-        # supportDensityPercent is "-" in the seed (unspecified), so
-        # support_infill_rate must NOT be emitted at all.
-        self.assertNotIn("support_infill_rate", scopes)
+        # supportDensityPercent is 0 in the Julia 250 seed (Fracktory prints tree
+        # supports without infill, 2026-09-28): the rate AND the line-distance
+        # children the engine reads must all say "no infill".
+        self.assertEqual(scopes["support_infill_rate"], [(0, "0.0")])
+        self.assertEqual(scopes["support_line_distance"], [(0, "0")])
+        self.assertEqual(scopes["support_initial_layer_line_distance"], [(0, "0")])
+        self.assertEqual(scopes["support_tree_angle"], [(0, "30.0")])
 
     def test_derived_children_absent_without_supports(self):
         """Support-only settings (incl. tree's min_wall_line_width) must not
@@ -599,7 +612,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         )
         cmd = build_cura_command(config)
         self.assertEqual(self._find_setting_value(cmd.args, "infill_pattern"), "zigzag")
-        self.assertEqual(cmd.infill_line_distance, 0.4)
+        self.assertEqual(cmd.infill_line_distance, 0.42)
 
     def test_overrides_reach_every_extruder_on_dual_machine(self):
         """Issue #227: material_overrides / explicit_overrides were emitted
@@ -643,45 +656,85 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual(last0("speed_layer_0"), "12.0")
         self.assertEqual(last0("speed_travel"), "120.0")    # travel not scaled
 
-    def test_line_width_falls_back_to_resolved_nozzle_when_placeholder(self):
-        """Regression test for PR #228 review bug #1: julia_250's High/Ultra
-        seed JSON discloses "lineWidthMm" in its own placeholderFields list
-        (copied verbatim from Normal's 0.42mm, not re-derived for the real
-        nozzle those tiers select), but the first version of this rewrite
-        emitted it unconditionally anyway. High/Ultra both actually resolve
-        to a 0.25mm nozzle (see test_idex_printer_command_generation /
-        test_dual_printer_command_generation) -- 0.42mm through a 0.25mm
-        nozzle is 168% of nozzle diameter, physically implausible, and it
-        feeds straight into filament volume/mass/time. line_width (and its
-        wall/skin/infill children) must fall back to nozzle*1.05 (round to
-        2dp) -- the SAME formula that actually produced Normal's own real
-        0.42mm from its 0.4mm nozzle (see FDM-COSTING-RESEARCH.md's
-        Decision block) -- giving 0.26mm for the 0.25mm nozzle, not the
-        disclosed-placeholder 0.42mm and not a bare 1:1 nozzle match either."""
+    def test_line_width_follows_nozzle(self):
+        """High/Ultra run on the record's 0.4 nozzle with its 0.42 line width
+        (Fracktory's generated record). An explicitly requested other nozzle
+        gets nozzle*1.05 -- the record's 0.42 through a 0.25 nozzle would be
+        168 % of the nozzle (PR #228 review bug #1)."""
+        keys = ("line_width", "wall_line_width", "wall_line_width_0",
+                "wall_line_width_x", "skin_line_width", "infill_line_width")
         for tier in ("high", "ultra"):
-            with self.subTest(tier=tier):
-                config = SlicerJobConfig(
-                    stl_path="/tmp/test.stl",
-                    gcode_path="/tmp/test.gcode",
-                    printer_id="Julia 250",
-                    material_key="PLA",
-                    quality_tier=tier,
-                )
-                cmd = build_cura_command(config)
-                self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
-                for key in (
-                    "line_width", "wall_line_width", "wall_line_width_0",
-                    "wall_line_width_x", "skin_line_width", "infill_line_width",
-                ):
-                    with self.subTest(tier=tier, key=key):
-                        value = self._find_setting_value(cmd.args, key)
-                        self.assertEqual(
-                            value, "0.26",
-                            f"{key} must follow round(resolved nozzle * 1.05, 2), "
-                            f"not the disclosed-placeholder 0.42mm seed value "
-                            f"and not a bare 1:1 nozzle match",
-                        )
-                        self.assertNotEqual(value, "0.42")
+            for nozzle, want_nozzle, want_lw in ((None, 0.4, "0.42"), (0.25, 0.25, "0.26")):
+                with self.subTest(tier=tier, nozzle=nozzle):
+                    cmd = build_cura_command(SlicerJobConfig(
+                        stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+                        printer_id="Julia 250", material_key="PLA",
+                        quality_tier=tier, nozzle_size_mm=nozzle,
+                    ))
+                    self.assertEqual(cmd.resolved_nozzle_mm, want_nozzle)
+                    for key in keys:
+                        self.assertEqual(self._find_setting_value(cmd.args, key), want_lw, key)
+
+    def test_mesh_loads_on_extruder_0_on_multi_extruder_machines(self):
+        """CuraEngine attaches -l's mesh to the last extruder block; on a
+        dual machine that was extruder 1 (part on T1, supports on T0, a tool
+        change every supported layer). -e0 must directly precede -l."""
+        for printer, n in (("Twin Dragon 600", 2), ("Julia 250", 1)):
+            with self.subTest(printer=printer):
+                cmd = build_cura_command(SlicerJobConfig(
+                    stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+                    printer_id=printer, material_key="PLA", quality_tier="normal",
+                    support_enabled=True,
+                ))
+                i = cmd.args.index("-l")
+                self.assertEqual(len(cmd.extruder_setup.extruders), n)
+                self.assertEqual(cmd.args[i - 1] == "-e0", n > 1)
+
+    def test_material_flow_reaches_every_per_feature_flow(self):
+        """TPU's XML sets material_flow 105; the engine reads the children,
+        which the record pins at 95 -- they must follow the material."""
+        cmd = build_cura_command(SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250", material_key="tpu85a", quality_tier="normal",
+            material_overrides={"material_flow": "105", "material_flow_layer_0": "105"},
+        ))
+        for key in ("wall_material_flow", "wall_0_material_flow", "infill_material_flow", "skin_material_flow"):
+            self.assertEqual(self._find_setting_value(cmd.args, key), "105.0", key)
+        self.assertEqual(self._find_setting_value(cmd.args, "support_interface_material_flow"), "99.75")
+        self.assertEqual(self._find_setting_value(cmd.args, "wall_0_material_flow_layer_0"), "105.0")
+        # PLA (no material flow) keeps the record's 95
+        pla = build_cura_command(SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250", material_key="PLA", quality_tier="normal"))
+        self.assertEqual(self._find_setting_value(pla.args, "infill_material_flow"), "95.0")
+
+    def test_tpu_material_file_settings_reach_the_slice(self):
+        """TPU's XML gives retraction as standard keys (0.5 mm, 30 mm/s) and
+        flow as a Cura key; all must reach the engine the way Fracktory maps
+        them. PLA keeps the record's values."""
+        from materials import load_material
+        tpu = load_material("tpu85a", printer_id="julia_250")
+        self.assertEqual(tpu.extra_settings.get("retraction_amount"), "0.5")
+        self.assertEqual(tpu.extra_settings.get("retraction_retract_speed"), "30")
+        self.assertEqual(tpu.extra_settings.get("retraction_prime_speed"), "10")   # cura:setting wins
+        cmd = build_cura_command(SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode", printer_id="Julia 250",
+            material_key="tpu85a", quality_tier="normal", material_overrides=tpu.extra_settings))
+        self.assertEqual(self._find_setting_value(cmd.args, "retraction_amount"), "0.5")
+        self.assertEqual(self._find_setting_value(cmd.args, "wall_material_flow"), "105.0")
+        pla = load_material("pla", printer_id="julia_250")
+        self.assertNotIn("retraction_amount", pla.extra_settings)
+
+    def test_catalog_machines_load_their_own_records(self):
+        from machine_classes import load_machine_class
+        for printer, infill_speed in (("julia_250", 60), ("volterra_300_alf", 60), ("twin_dragon_600", 100)):
+            for tier in ("normal", "high", "ultra"):
+                with self.subTest(printer=printer, tier=tier):
+                    mc = load_machine_class(printer_id=printer, quality_tier=tier)
+                    self.assertEqual(mc.machine_class, printer)
+                    self.assertEqual(mc.placeholder_fields, ())
+                    self.assertEqual(mc.speeds.infill_mm_s, infill_speed)
+                    self.assertEqual(mc.nozzle_diameter_mm, 0.4)
 
     def test_line_width_uses_seed_value_when_not_a_placeholder(self):
         """Companion to the above: Normal tier's lineWidthMm (0.42mm) is
@@ -805,9 +858,10 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual({s for s, _ in occurrences}, {0, 1})
         for scope, value in occurrences:
             self.assertEqual(value, "30")
-        # ... and it took effect: outer wall 34 * (30/60) = 17 in both trains.
+        # ... and it took effect on Twin Dragon 600's own record: outer wall
+        # 56 * (30/100 infill speed) = 16.8 in both trains.
         for extruder in (0, 1):
-            self.assertEqual([v for s, v in scopes["speed_wall_0"] if s == extruder][-1], "17.0")
+            self.assertEqual([v for s, v in scopes["speed_wall_0"] if s == extruder][-1], "16.8")
 
     def test_machine_definition_path_points_to_definition_subfolder(self):
         config = SlicerJobConfig(
@@ -906,8 +960,8 @@ class TestInfillPatternMultiplier(unittest.TestCase):
         cmd = build_cura_command(config)
         # 6.0 for triangles at 20%/0.40mm -- would be 4.0 (grid) if the
         # pattern weren't actually threaded through.
-        self.assertEqual(cmd.infill_line_distance, 6.0)
-        self.assertIn("infill_line_distance=6.0", cmd.args)
+        self.assertEqual(cmd.infill_line_distance, 6.3)
+        self.assertIn("infill_line_distance=6.3", cmd.args)
         self.assertIn("infill_pattern=triangles", cmd.args)
 
     def test_default_pattern_now_machine_class_driven_when_unspecified(self):
@@ -931,7 +985,7 @@ class TestInfillPatternMultiplier(unittest.TestCase):
         cmd = build_cura_command(config)
         # (0.40 * 100) / 20 * 3 (triangles) = 6.0 -- would be 4.0 (grid) under
         # the pre-FC-1 hardcoded default.
-        self.assertEqual(cmd.infill_line_distance, 6.0)
+        self.assertEqual(cmd.infill_line_distance, 6.3)
         self.assertIn("infill_pattern=triangles", cmd.args)
 
     def test_default_pattern_switches_to_zigzag_above_threshold(self):
@@ -965,7 +1019,7 @@ class TestInfillPatternMultiplier(unittest.TestCase):
             infill_pattern="grid",
         )
         cmd = build_cura_command(config)
-        self.assertEqual(cmd.infill_line_distance, 4.0)
+        self.assertEqual(cmd.infill_line_distance, 4.2)
         self.assertIn("infill_pattern=grid", cmd.args)
 
 

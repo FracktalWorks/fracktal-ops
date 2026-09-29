@@ -22,6 +22,7 @@ continuous accuracy signal") — see `_tier2()`.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ import tempfile
 import time
 from typing import Optional
 
+import shapely
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, BackgroundTasks
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -55,7 +57,7 @@ from models import (
     ProfilesResponse,
     SettingsEchoOut,
 )
-from sections import SIMPLIFY_TOLERANCE_MM, compute_layer_profile, layer_heights
+from sections import SIMPLIFY_TOLERANCE_MM, compute_layer_profile, layer_heights, to_multipolygon
 from settings import build_fdm_settings
 import tier2_settings as tier2
 from slicer_backend import SlicerUnavailable, default_backend
@@ -315,7 +317,29 @@ def _run_estimator(req: EstimateRequest, mesh, summary: dict) -> tuple[EstimateO
             "stitching ladder — treat the estimate as provisional"
         )
 
-    fr = estimate_fdm(lp, s, mesh_volume_mm3=summary["volumeMm3"])
+    try:
+        fr = estimate_fdm(lp, s, mesh_volume_mm3=summary["volumeMm3"])
+    except shapely.errors.GEOSException as exc:
+        # #286: a stitched section can be topologically invalid (a hole
+        # touching its shell, a self-touching ring) and GEOS then refuses a
+        # wall offset or support intersection. Repair every layer once and
+        # retry; if that still fails, answer a clear 422, never a bare 500.
+        logger.warning("Tier 1 hit invalid section geometry (%s); repairing with make_valid", exc)
+        repaired = dataclasses.replace(
+            lp, polygons=[to_multipolygon(shapely.make_valid(p)) for p in lp.polygons]
+        )
+        try:
+            fr = estimate_fdm(repaired, s, mesh_volume_mm3=summary["volumeMm3"])
+        except shapely.errors.GEOSException as exc2:
+            logger.exception("Tier 1 geometry still invalid after make_valid")
+            raise HTTPException(
+                status_code=422,
+                detail=f"mesh cross-sections are topologically invalid and could not be repaired: {exc2}",
+            ) from exc2
+        warnings.append(
+            "invalid section geometry was repaired (make_valid) before estimating "
+            "— treat the estimate as provisional"
+        )
     warnings.extend(fr.warnings)
 
     cal = Calibration.from_request(
@@ -525,9 +549,12 @@ def _estimate_from_path(req: EstimateRequest, path: str, started: float, bg_acti
             logger.warning("Tier 2 unavailable (%s), falling back to Tier 1: %s", exc.reason, exc)
 
     if estimate_out is None:
-        tier1_req, fallback_note = (
-            _fallback_request(req) if (fallback is not None and req.process == "fdm") else (req, None)
-        )
+        if req.process != "fdm":
+            tier1_req, fallback_note = req, None
+        elif fallback is not None:
+            tier1_req, fallback_note = _fallback_request(req)
+        else:
+            tier1_req, fallback_note = _tier1_request(req)
         estimate_out, warnings = _run_estimator(tier1_req, mesh, summary)
         if fallback_note:
             warnings = list(warnings) + [fallback_note]
@@ -685,6 +712,40 @@ def _fallback_request(req: EstimateRequest) -> tuple[EstimateRequest, Optional[s
     except Exception as exc:  # noqa: BLE001 - never fail the fallback itself
         logger.exception("could not build the plan-settings fallback request")
         return req, f"fallback modelled on the request as sent ({exc})"
+
+
+def _tier1_request(req: EstimateRequest) -> tuple[EstimateRequest, Optional[str]]:
+    """
+    The request a Tier 1-only (`backend=estimator`) FDM call runs (#285).
+
+    Same gap `_fallback_request` closes, on the path it didn't cover: the
+    backend never sends wallCount/topLayers/speeds, and Tier 1 on the raw
+    request models 0 walls and 0 skin (measured on 20 real parts: -50 %
+    time, -54 % material vs the production slicer). Every setting the
+    caller left unset comes from the FC-1 machine-class record the Tier 2
+    plan resolves; explicit request values still win, because unlike the
+    fallback path nothing here has checked them against the record.
+    """
+    try:
+        plan = tier2.resolve(req)
+        at_plan = _request_at_plan(req, plan, keep_calibration=True)
+    except Exception as exc:  # noqa: BLE001 - an unresolvable plan must not fail Tier 1
+        return req, (
+            f"no machine-class record resolved ({exc}); unset walls/skin/speeds "
+            "fall back to 0 or stock values and the estimate is unreliable"
+        )
+    body = at_plan.model_dump(exclude_none=True)
+    explicit_params = req.parameters.model_dump(exclude_none=True)
+    explicit_machine = req.machine.model_dump(exclude_none=True)
+    explicit_speeds = explicit_machine.pop("speeds", None) or {}
+    body["parameters"].update(explicit_params)
+    speeds = dict(body["machine"].get("speeds") or {})
+    speeds.update(explicit_speeds)
+    body["machine"].update(explicit_machine)
+    body["machine"]["speeds"] = speeds
+    return EstimateRequest.model_validate(body), (
+        f"unset settings taken from the {plan.machine_class}/{plan.quality_tier} machine-class record"
+    )
 
 
 def _log_calibration_sample(

@@ -76,35 +76,11 @@ PLA_DEFAULT = MaterialProfile(
     print_temperature_c=None, bed_temperature_c=None, source="default",
 )
 
-# Fallback CuraEngine support_angle (degrees — the overhang angle threshold
-# above which support is generated) per material, injected into
-# extra_settings only when the real vendored XML doesn't already carry one
-# (none do today — checked). Engineering estimates (typical FDM guidance
-# per material family), not lab-measured — same honest caveat as
-# apps/dfm/material_thresholds.py's analogous table, which this
-# deliberately does NOT import (apps/dfm is a separate repo/submodule;
-# this is an independent, slicing-physics angle, not DFM's detection
-# threshold, even though the underlying material behavior driving both is
-# the same). Before this, every material generated support at CuraEngine's
-# single generic default regardless of how well it actually bridges.
-_SUPPORT_ANGLE_FALLBACK_DEG: dict[str, float] = {
-    "pla": 55,             # cools fast, bridges well — most tolerant of overhang
-    "petg": 50,
-    "abs": 45,              # needs an enclosure, sags more without support
-    "asa": 45,
-    "hips": 48,
-    "nylon": 45,
-    "cf-nylon": 40,         # engineering material, less forgiving
-    "pc": 40,
-    "tpu": 45,              # flexible — support is hard to remove regardless
-    "tpu85a": 45,
-    "tpu95a": 45,
-    "pva": 50,              # support/breakaway material itself
-    "breakaway": 50,
-    "aquatek-bvoh": 50,
-    "cpe": 48,
-}
-_DEFAULT_SUPPORT_ANGLE_DEG = 50  # CuraEngine's own stock default
+# No per-material support_angle is injected here. An earlier hand-written
+# table (PLA 55, ABS 45, CF-Nylon 40, ...) was applied as a material
+# override and so beat the FC-1 machine-class record; Fracktory 5.9.13's
+# own material files set no support angle (every material prints at the
+# record's 50 deg). Removed 2026-09-28 -- the record is the one source.
 
 
 def normalize_key(raw: str) -> str:
@@ -163,7 +139,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
     as a fallback for keys/aliases that don't map to an exact filename.
     """
     if not raw_key:
-        return _with_support_angle_fallback(PLA_DEFAULT)
+        return PLA_DEFAULT
 
     key = normalize_key(raw_key)
     aliased_key = _KEY_ALIASES.get(key, key)
@@ -191,7 +167,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
             path = os.path.join(sdir, fname)
             if os.path.isfile(path):
                 try:
-                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname, printer_id))
+                    return _parse_fdm_material(path, key, fname, printer_id)
                 except Exception:
                     continue  # malformed file — try the next candidate
 
@@ -223,7 +199,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
                 label_text = _normalize_text(label_el.text if label_el is not None else None)
 
                 if lookup_key == label_text:
-                    return _with_support_angle_fallback(_parse_fdm_material(path, key, fname, printer_id))
+                    return _parse_fdm_material(path, key, fname, printer_id)
                 if lookup_key == mat_text:
                     is_generic = fname.lower().startswith("generic")
                     if is_generic:
@@ -236,25 +212,10 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
 
     chosen = best_branded_match or best_generic_match
     if chosen:
-        return _with_support_angle_fallback(_parse_fdm_material(chosen[0], key, chosen[1], printer_id))
+        return _parse_fdm_material(chosen[0], key, chosen[1], printer_id)
 
     # Fallback if nothing matches
     raise ValueError(f"Invalid material id: '{raw_key}'. No matching XML configuration found.")
-
-
-def _with_support_angle_fallback(profile: MaterialProfile) -> MaterialProfile:
-    """Returns a copy of profile with a fallback support_angle injected into
-    extra_settings, keyed by the profile's own resolved key, only if the
-    real XML didn't already supply one (material overrides quality — see
-    slicer.py's own precedence comment — so a real vendor-supplied value
-    always wins over this). Returns a COPY, never mutates in place —
-    PLA_DEFAULT is a shared module-level singleton reused on every
-    unmatched lookup, so mutating its extra_settings dict directly would
-    leak state across unrelated requests."""
-    if "support_angle" in profile.extra_settings:
-        return profile
-    angle = _SUPPORT_ANGLE_FALLBACK_DEG.get(profile.key, _DEFAULT_SUPPORT_ANGLE_DEG)
-    return replace(profile, extra_settings={**profile.extra_settings, "support_angle": str(angle)})
 
 
 def _parse_fdm_material(path: str, key: str, fname: str, printer_id: str | None = None) -> MaterialProfile:
@@ -271,12 +232,23 @@ def _parse_fdm_material(path: str, key: str, fname: str, printer_id: str | None 
 
     print_temp = None
     bed_temp = None
+    # Standard (non-Cura) keys Fracktory maps onto engine settings
+    # (Cura's XmlMaterialProfile __material_settings_setting_map). TPU sets
+    # "retraction amount" 0.5 this way; without it the record's 1.2 mm
+    # applied (+4.6 % time on a TPU part vs Fracktory, 2026-09-29). The
+    # engine reads the retract-speed child, not the parent.
+    mapped_settings: dict[str, str] = {}
     for setting in root.findall("m:settings/m:setting", _NS):
         skey = setting.get("key", "")
         if skey == "print temperature" and setting.text:
             print_temp = float(setting.text.strip())
         elif skey == "heated bed temperature" and setting.text:
             bed_temp = float(setting.text.strip())
+        elif skey == "retraction amount" and setting.text:
+            mapped_settings["retraction_amount"] = setting.text.strip()
+        elif skey == "retraction speed" and setting.text:
+            mapped_settings["retraction_speed"] = setting.text.strip()
+            mapped_settings["retraction_retract_speed"] = setting.text.strip()
 
     # <cura:setting> entries are raw CuraEngine setting names (speed_print,
     # cool_fan_speed, brim_line_count, ...) — a different XML namespace than
@@ -284,7 +256,7 @@ def _parse_fdm_material(path: str, key: str, fname: str, printer_id: str | None 
     # direct children of <settings> are read here — <machine> override
     # blocks (nested one level deeper) are handled separately below by
     # _apply_machine_override, not lost.
-    extra_settings: dict[str, str] = {}
+    extra_settings: dict[str, str] = dict(mapped_settings)  # cura:setting below wins
     for setting in root.findall("m:settings/cura:setting", _NS):
         skey = setting.get("key", "")
         if skey and setting.text:

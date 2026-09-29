@@ -48,9 +48,11 @@ import json
 import logging
 import math
 import os
+import time
 from typing import Any, Optional
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from app.api.core.request_context import outbound_request_id_header
 from app.services.circuit_breaker import ESTIMATOR_SERVICE_BREAKER, CircuitOpenError
@@ -207,6 +209,36 @@ def rotate_mesh_for_estimate(content: bytes, rx: float, ry: float, rz: float) ->
     return _apply_rotation_and_export(content, rx, ry, rz)
 
 
+# ── auth ────────────────────────────────────────────────────────────────────
+#
+# The estimator runs as a private Cloud Run service (--no-allow-unauthenticated,
+# GCP-CLOUD-RUN-DEPLOY.md §12): every call needs a Google identity token whose
+# audience is the service URL, minted from the metadata server of the backend's
+# own service account (which needs roles/run.invoker on the estimator). Local
+# http:// URLs (dev, tests) get no token. Tokens live ~1 h; cached for 50 min.
+_ID_TOKEN_CACHE: dict = {"token": None, "audience": None, "expires": 0.0}
+_ID_TOKEN_TTL_S = 50 * 60
+
+
+def _fetch_id_token(audience: str) -> str:
+    import google.auth.transport.requests
+    import google.oauth2.id_token
+    return google.oauth2.id_token.fetch_id_token(google.auth.transport.requests.Request(), audience)
+
+
+async def _auth_headers() -> dict:
+    url = estimator_url()
+    if not url.startswith("https://"):
+        return {}
+    audience = os.environ.get("ESTIMATOR_OIDC_AUDIENCE", "").strip() or url.rstrip("/")
+    now = time.monotonic()
+    cache = _ID_TOKEN_CACHE
+    if not (cache["token"] and cache["audience"] == audience and cache["expires"] > now):
+        token = await run_in_threadpool(_fetch_id_token, audience)
+        cache.update(token=token, audience=audience, expires=now + _ID_TOKEN_TTL_S)
+    return {"Authorization": f"Bearer {cache['token']}"}
+
+
 # ── call ────────────────────────────────────────────────────────────────────
 
 async def call_estimate(content: bytes, filename: str, body: dict) -> dict:
@@ -221,13 +253,14 @@ async def call_estimate(content: bytes, filename: str, body: dict) -> dict:
     # run Tier 1; give it that plus headroom before giving up on it.
     timeout_s = body.get("timeoutMs", tier2_timeout_ms()) / 1000.0 + 60.0
     try:
+        headers = {**outbound_request_id_header(), **(await _auth_headers())}
         async with httpx.AsyncClient() as client:
             resp = await client.post(
                 f"{estimator_url()}/estimate",
                 files={"file": (filename or "part.stl", content, "application/octet-stream")},
                 data={"payload": json.dumps(body)},
                 timeout=timeout_s,
-                headers=outbound_request_id_header(),
+                headers=headers,
             )
     except Exception as e:  # connection refused, timeout, ...
         ESTIMATOR_SERVICE_BREAKER.record_failure()
@@ -364,6 +397,7 @@ def estimate_snapshot(
     buffer_percent: Optional[float],
     line_value: float,
     threshold: float,
+    supports_likely: Optional[bool] = None,
 ) -> dict:
     """
     The keys merged into `QuoteLineItem.engineSnapshotJson` (additive to
@@ -400,17 +434,34 @@ def estimate_snapshot(
         fb["marginBufferPercent"] = buffer_percent
         fb["lineValue"] = round(float(line_value), 2)
         fb["reviewThreshold"] = threshold
-        fb["reviewRequired"] = _needs_review(line_value, threshold, fb)
+        # Supports are automatic (always allowed), so what matters is whether
+        # this part needs any: DFM's overhang result says so; unknown (no DFM
+        # answer) counts as needed.
+        fb["supportsLikely"] = supports_likely
+        fb["reviewRequired"] = _needs_review(
+            line_value, threshold, fb,
+            _supports_requested(request_body) and supports_likely is not False)
         snap["fallback"] = fb
     return snap
 
 
-def _needs_review(line_value: float, threshold: float, fallback: dict) -> bool:
-    # Contract §4 item 3, plus one judgment call: a non-retryable fallback
+def _supports_requested(request_body: Any) -> bool:
+    params = (request_body or {}).get("parameters") or {} if isinstance(request_body, dict) else {}
+    return bool(params.get("supportEnabled"))
+
+
+def _needs_review(line_value: float, threshold: float, fallback: dict, supports: bool = False) -> bool:
+    # Contract §4 item 3, plus two judgment calls: a non-retryable fallback
     # (a configuration error — unknown printer/material, verification
     # unavailable) can never be promoted by the reconcile job, so it always
-    # needs a human, whatever its value.
-    return float(line_value) > float(threshold) or not bool(fallback.get("retryable", True))
+    # needs a human, whatever its value. And a supported part is never priced
+    # from the estimate alone (FDM-COSTING-RESEARCH.md: "price supports from
+    # the Tier 2 slice or a bounded surcharge, never from the estimate");
+    # measured 2026-09-29, Tier 1's support material was 0 % of the slicer's
+    # on 6 of 6 tree-supported parts.
+    return (float(line_value) > float(threshold)
+            or not bool(fallback.get("retryable", True))
+            or supports)
 
 
 def as_snapshot_dict(snapshot: Any) -> dict:
@@ -445,6 +496,9 @@ def provisional_review_reason(snapshot: Any, threshold: float) -> Optional[str]:
         return f"it is a provisional fallback estimate worth {value:.2f}, above the manual-review threshold {float(threshold):.2f}"
     if not fb.get("retryable", True):
         return f"it is a provisional fallback estimate that cannot be re-sliced automatically ({fb.get('reason')}: {fb.get('detail')})"
+    if (_supports_requested((snapshot.get("estimate") or {}).get("request"))
+            and fb.get("supportsLikely") is not False):
+        return "it is a provisional fallback estimate for a part with supports, which the estimator can't price"
     return None
 
 

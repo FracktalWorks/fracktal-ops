@@ -176,6 +176,15 @@ beforeEach(() => {
 });
 
 describe('InlinePartCard — Confirm gating (Task 1)', () => {
+  it('does not show the red banner based on the stale upload-time badge before dfmV2Report loads', () => {
+    // localDfm score is 0.2 (failing) in baseProps(), but dfmV2Report is null initially
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    
+    // The banner should NOT be present because dfmV2Report isn't loaded yet
+    expect(screen.queryByText(/too low to auto-quote/i)).not.toBeInTheDocument();
+  });
+
   it('does not block Confirm on the stale upload-time DFM badge once the real Calculate-time verdict passes', async () => {
     const props = baseProps();
     render(<InlinePartCard {...props} />);
@@ -200,6 +209,36 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
 
     const confirmBtn = screen.getByRole('button', { name: /confirm/i });
     expect(confirmBtn).toBeDisabled();
+  });
+
+  it('always prices with automatic supports (no customer toggle)', async () => {
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    await driveToCalculatedResult(props);
+    const config = mockCalculatePrice.mock.calls[0][0].config;
+    expect(config.supportMode).toBe('auto');
+    expect(config.supportEnabled).toBeUndefined();
+  });
+
+  it('shows the automatic support line with its grams and minutes', async () => {
+    mockCalculatePrice.mockResolvedValue(makePricingResponse({
+      support_cost: 42.5, supportMode: 'auto', supportsRequired: true, supportGrams: 12.34, supportTimeSeconds: 1800,
+    }));
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    await driveToCalculatedResult(props);
+    expect(screen.getByText('Supports (added automatically)')).toBeInTheDocument();
+    expect(screen.getByText('12.3 g · 30 min')).toBeInTheDocument();
+    expect(screen.getByText('₹42.50')).toBeInTheDocument();
+  });
+
+  it('says no supports are needed when the slice needed none', async () => {
+    mockCalculatePrice.mockResolvedValue(makePricingResponse({ supportMode: 'auto', supportsRequired: false }));
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    await driveToCalculatedResult(props);
+    expect(screen.getByText('None needed')).toBeInTheDocument();
   });
 
   it('disables Confirm before any Calculate-time result exists', () => {
@@ -227,7 +266,7 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     expect(onPlaceOrder).toHaveBeenCalledTimes(1);
   });
 
-  it('triggers confirm order request with createNewOrder: true when confirming a single part', async () => {
+  it('triggers confirm order request with createNewOrder: false when confirming a single part', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true,
       json: async () => ({ id: 'order-123', orderNumber: 'ORD-123' }),
@@ -239,7 +278,7 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           items: [{ quoteLineId: 'quote-line-1', quantity: 1 }],
-          createNewOrder: true,
+          createNewOrder: false,
         }),
       });
     });
@@ -258,11 +297,11 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
       '/api/customers/confirm-order',
       expect.objectContaining({
         method: 'POST',
-        body: expect.stringContaining('"createNewOrder":true'),
+        body: expect.stringContaining('"createNewOrder":false'),
       })
     );
     const body = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
-    expect(body.createNewOrder).toBe(true);
+    expect(body.createNewOrder).toBe(false);
     expect(body.items).toHaveLength(1);
     expect(body.items[0].quoteLineId).toBe('quote-line-1');
   });

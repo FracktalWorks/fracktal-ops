@@ -12,9 +12,9 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
         /** Upload Files */
-        post: operations["upload_files_api_files_upload_post"];
+        put: operations["upload_files_api_files_upload_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -30,11 +30,28 @@ export interface paths {
         };
         /**
          * Get File
-         * @description Fetch a file using StorageService (Supabase storage or local disk fallback).
+         * @description Fetch a file using StorageService (GCS or local disk).
          */
         get: operations["get_file_api_files__filename__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/files/rotate-and-save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate And Save */
+        post: operations["rotate_and_save_api_files_rotate_and_save_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -428,6 +445,46 @@ export interface paths {
          * @description Save a new project snapshot (called when user clicks Calculate).
          */
         post: operations["create_project_api_projects__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Session
+         * @description Redeem a one-time resume token and return the project.
+         */
+        post: operations["resume_session_api_projects_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/resume-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Resume Link
+         * @description Email a one-time link that reopens this project on another device.
+         */
+        post: operations["send_resume_link_api_projects__project_id__resume_link_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1297,6 +1354,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/internal/estimates/reconcile-provisional": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reconcile Provisional */
+        post: operations["reconcile_provisional_api_internal_estimates_reconcile_provisional_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/orders/{order_id}/payment-intent": {
         parameters: {
             query?: never;
@@ -1338,6 +1412,23 @@ export interface paths {
          *     over the exact raw payload.
          */
         post: operations["payment_webhook_api_webhooks_payment__provider__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Health */
+        get: operations["health_health_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1424,14 +1515,20 @@ export interface components {
              * @default true
              */
             autoOrient: boolean;
+            /**
+             * Processfamily
+             * @description e.g. 'fdm', 'sla', 'sls', 'mjf' — routes to the correct per-process DFM checks
+             * @default fdm
+             */
+            processFamily: string;
         };
         /** Body_analyze_slicer_api_slicer_analyze_post */
         Body_analyze_slicer_api_slicer_analyze_post: {
             /** File */
             file: string;
         };
-        /** Body_upload_files_api_files_upload_post */
-        Body_upload_files_api_files_upload_post: {
+        /** Body_upload_files_api_files_upload_put */
+        Body_upload_files_api_files_upload_put: {
             /** Files */
             files: string[];
         };
@@ -1609,6 +1706,8 @@ export interface components {
              * @default 9999
              */
             powder_escape: number;
+            /** Score */
+            score?: number | null;
         };
         /** DfmRuleCreate */
         DfmRuleCreate: {
@@ -1726,11 +1825,15 @@ export interface components {
              */
             rotationZDeg: number;
             /**
-             * Supportenabled
-             * @description Whether supports are enabled
-             * @default false
+             * Supportmode
+             * @description 'auto' (default): supports are generated wherever an overhang needs them, as Fracktory does with Generate Support on -- a part that needs none prints and prices exactly as without. 'off': print without supports; staff only, a customer request is always treated as 'auto'.
              */
-            supportEnabled: boolean;
+            supportMode?: ("auto" | "off") | null;
+            /**
+             * Supportenabled
+             * @description Deprecated: use supportMode. Staff only; false = 'off'.
+             */
+            supportEnabled?: boolean | null;
             /**
              * Color
              * @description Color name or hex code
@@ -2044,6 +2147,14 @@ export interface components {
             dfmVerdict?: string | null;
             /** Dfmscore */
             dfmScore?: number | null;
+            /** Supportmode */
+            supportMode?: string | null;
+            /** Supportsrequired */
+            supportsRequired?: boolean | null;
+            /** Supportgrams */
+            supportGrams?: number | null;
+            /** Supporttimeseconds */
+            supportTimeSeconds?: number | null;
             /** Charges */
             charges?: unknown[] | null;
             /** Fitreport */
@@ -2060,6 +2171,14 @@ export interface components {
             resolvedMachine?: {
                 [key: string]: unknown;
             } | null;
+            /** Estimatesource */
+            estimateSource?: string | null;
+            /** Provisional */
+            provisional?: boolean | null;
+            /** Fdm Approximation Note */
+            fdm_approximation_note?: string | null;
+            /** Process Family */
+            process_family?: string | null;
         };
         /** ProcessCreate */
         ProcessCreate: {
@@ -2265,11 +2384,17 @@ export interface components {
             taxAmountPaise?: number | null;
             /**
              * Shippingprice
-             * @default 150
+             * @default 0
              */
             shippingPrice: number;
             /** Shippingpricepaise */
             shippingPricePaise?: number | null;
+            /** Enginesnapshotjson */
+            engineSnapshotJson?: {
+                [key: string]: unknown;
+            } | null;
+            /** Engineversion */
+            engineVersion?: string | null;
             /** Internalnotes */
             internalNotes?: string | null;
             /** Createdat */
@@ -2355,6 +2480,15 @@ export interface components {
             /** Internalnotes */
             internalNotes?: string | null;
         };
+        /** ReconcileRequest */
+        ReconcileRequest: {
+            /**
+             * Limit
+             * @description Max provisional lines to re-slice this run
+             * @default 25
+             */
+            limit: number;
+        };
         /** RegisterRequest */
         RegisterRequest: {
             /** Name */
@@ -2393,6 +2527,53 @@ export interface components {
             company?: string | null;
             /** Role */
             role: string;
+        };
+        /** ResumeLinkRequest */
+        ResumeLinkRequest: {
+            /**
+             * Email
+             * Format: email
+             */
+            email: string;
+        };
+        /** ResumeSessionRequest */
+        ResumeSessionRequest: {
+            /** Token */
+            token: string;
+        };
+        /** RotateAndSaveRequest */
+        RotateAndSaveRequest: {
+            /** Uploadedfileid */
+            uploadedFileId: string;
+            /**
+             * Rotationxdeg
+             * @description Rotation about X axis in degrees
+             * @default 0
+             */
+            rotationXDeg: number;
+            /**
+             * Rotationydeg
+             * @description Rotation about Y axis in degrees
+             * @default 0
+             */
+            rotationYDeg: number;
+            /**
+             * Rotationzdeg
+             * @description Rotation about Z axis in degrees
+             * @default 0
+             */
+            rotationZDeg: number;
+        };
+        /** RotateAndSaveResponse */
+        RotateAndSaveResponse: {
+            /** Uploadedfileid */
+            uploadedFileId: string;
+            /** Originalfileid */
+            originalFileId: string;
+            /** Storedfilename */
+            storedFilename: string;
+            /** Appliedrotation */
+            appliedRotation: number[];
         };
         /** StaffRegisterRequest */
         StaffRegisterRequest: {
@@ -2466,7 +2647,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    upload_files_api_files_upload_post: {
+    upload_files_api_files_upload_put: {
         parameters: {
             query?: never;
             header?: never;
@@ -2475,7 +2656,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_upload_files_api_files_upload_post"];
+                "multipart/form-data": components["schemas"]["Body_upload_files_api_files_upload_put"];
             };
         };
         responses: {
@@ -2517,6 +2698,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rotate_and_save_api_files_rotate_and_save_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateAndSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotateAndSaveResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3231,6 +3445,74 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_session_api_projects_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResumeSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_resume_link_api_projects__project_id__resume_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResumeLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4873,6 +5155,41 @@ export interface operations {
             };
         };
     };
+    reconcile_provisional_api_internal_estimates_reconcile_provisional_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReconcileRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_order_payment_intent_api_orders__order_id__payment_intent_post: {
         parameters: {
             query?: never;
@@ -4931,6 +5248,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    health_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

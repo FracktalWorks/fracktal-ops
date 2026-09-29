@@ -9,9 +9,9 @@ from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.services.storage_service import storage_service, key_from_file_url
 from app.services.pricing_engine import (
-    calculate_price, 
-    compute_startup_cost, 
-    build_engine_snapshot, 
+    calculate_price,
+    compute_startup_cost,
+    build_engine_snapshot,
     PRICING_ENGINE_VERSION
 )
 from app.services import config as engine_config
@@ -24,7 +24,7 @@ from app.services.resolve import resolve_by_id_or_label
 from app.services import reference_cache
 from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
-from typing import Any, Optional, cast
+from typing import Any, Literal, Optional, cast
 from app.api.routes.auth import get_current_user_optional
 from app.api.routes.calibration import get_calibration_fit
 
@@ -77,7 +77,14 @@ class JobConfig(BaseModel):
     rotationXDeg: float = Field(default=0.0, description="Rotation X in degrees")
     rotationYDeg: float = Field(default=0.0, description="Rotation Y in degrees")
     rotationZDeg: float = Field(default=0.0, description="Rotation Z in degrees")
-    supportEnabled: bool = Field(default=False, description="Whether supports are enabled")
+    supportMode: Optional[Literal["auto", "off"]] = Field(
+        default=None,
+        description="'auto' (default): supports are generated wherever an overhang needs them, "
+                    "as Fracktory does with Generate Support on -- a part that needs none prints "
+                    "and prices exactly as without. 'off': print without supports; staff only, "
+                    "a customer request is always treated as 'auto'.")
+    supportEnabled: Optional[bool] = Field(
+        default=None, description="Deprecated: use supportMode. Staff only; false = 'off'.")
     color: Optional[str] = Field(default=None, description="Color name or hex code")
 
 
@@ -102,6 +109,8 @@ class DfmMeasurements(BaseModel):
 class PriceRequest(BaseModel):
     uploadedFileId: str
     config: JobConfig
+    # Accepted so existing clients don't 422, but ignored since #187: the
+    # DFM score and rules use this endpoint's own server-side DFM call only.
     dfmMeasurements: Optional[DfmMeasurements] = None
 
 
@@ -157,6 +166,13 @@ class PriceResponse(BaseModel):
     # field, so it was never actually bypassed — this only fixes a blank
     # score in GetHelpModal's display.
     dfmScore: Optional[int] = None
+    # Automatic supports: what this quote was priced with, and whether the
+    # slice actually needed any (a part without overhangs slices identically
+    # with supports allowed). Support cost is break_down.support_cost.
+    supportMode: Optional[str] = None
+    supportsRequired: Optional[bool] = None
+    supportGrams: Optional[float] = None
+    supportTimeSeconds: Optional[int] = None
     charges: Optional[list] = None
     fitReport: Optional[list] = None
     # The real slice's own geometry + slicer stats — added so /calculate is
@@ -206,6 +222,39 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     resolvedMachine are staff-only regardless of whether the caller happens
     to be logged in as an ordinary customer."""
     return bool(current_user) and current_user.get("role") in ("internal", "admin")
+
+
+# Below this, a slice's support volume is extrusion noise, not a support.
+SUPPORTS_REQUIRED_MIN_MM3 = 1.0
+
+
+def _dfm_supports_likely(dfm_result: Optional[dict]) -> Optional[bool]:
+    """Whether DFM saw any overhang needing support; None when DFM gave no
+    usable answer. Used where no real slice exists (a Tier 1 fallback)."""
+    overhang = (dfm_result or {}).get("overhang") if isinstance(dfm_result, dict) else None
+    if not isinstance(overhang, dict) or overhang.get("overhang_percentage") is None:
+        return None
+    try:
+        return float(overhang["overhang_percentage"]) > 0.0
+    except (TypeError, ValueError):
+        return None
+
+
+def resolve_support_mode(config: "JobConfig", current_user: Optional[dict]) -> Literal["auto", "off"]:
+    """The support mode this quote is priced with. Supports are automatic:
+    CuraEngine adds them only where an overhang exceeds the machine record's
+    support angle, the same rule Fracktory applies once Generate Support is
+    ticked, and a part that needs none slices identically. Only staff may
+    turn them off (a part designed to print unsupported); a customer or guest
+    request is always 'auto', whatever it sends, so a customer can't buy a
+    cheaper quote for a print that will fail."""
+    if not _is_staff_caller(current_user):
+        return "auto"
+    if config.supportMode:
+        return config.supportMode
+    if config.supportEnabled is False:
+        return "off"
+    return "auto"
 
 
 def _slicer_material_key(resolved_material: Optional[dict[str, Any]]) -> str:
@@ -264,6 +313,11 @@ async def calculate_price_endpoint(
     if not file_id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing uploadedFileId")
 
+    # Resolved once, written back so every later use (slicer, estimator,
+    # engine snapshot) sees the same server-decided value.
+    request.config.supportMode = resolve_support_mode(request.config, current_user)
+    request.config.supportEnabled = request.config.supportMode != "off"
+
     uploaded_file = None
     if file_id.startswith("http"):
         uploaded_file = await db.uploadedfile.find_first(where={"fileUrl": file_id})
@@ -284,7 +338,7 @@ async def calculate_price_endpoint(
     # calling it directly with no await/threadpool offload blocks the whole
     # single-process event loop on the single most latency-sensitive
     # customer-facing endpoint. Offload to Starlette's threadpool instead.
-    # All providers (GCS / Supabase / local) go through this one path, so a
+    # All providers (GCS / local) go through this one path, so a
     # provider swap needs no change here. quote/<x> falls back to order/<x>
     # inside get_file_content, so a promoted file still prices after the
     # quote copy has expired.
@@ -542,8 +596,12 @@ async def calculate_price_endpoint(
 
     resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
 
-    overhang_threshold = 45.0
-    thin_wall_limit = 2.0
+    # #270: overhang/thin-wall are sent only when an admin DfmRule sets them.
+    # An explicit value beats materialKey in DFM-Engine's resolve_thresholds,
+    # so the old 45 deg / 2.0 mm literals made every material score on generic
+    # thresholds. None -> DFM-Engine resolves material -> process -> global.
+    overhang_threshold: Optional[float] = None
+    thin_wall_limit: Optional[float] = None
     trapped_volume_limit = 1000.0
     powder_escape_limit = 3.0
     for rule in resolved_rules:
@@ -657,7 +715,7 @@ async def calculate_price_endpoint(
             calibration=calibration_fit,
         )
 
-    async def _run_estimate() -> dict:
+    async def _run_estimate() -> Optional[dict]:
         try:
             # Contract §2.1: the caller rotates the mesh; the estimator only
             # records the orientation block. CPU-bound -> threadpool.
@@ -673,6 +731,12 @@ async def calculate_price_endpoint(
             logger.error(
                 f"Estimate failed for {uploaded_file.originalName} (HTTP {e.status_code}): {e.detail}"
             )
+            if e.status_code >= 500:
+                # The estimator itself is unavailable (down, timed out, circuit
+                # open, auth misconfigured): price from slicer-service directly,
+                # as before FC-5, instead of failing the quote. A 4xx is about
+                # the part/request and is still the customer's answer.
+                return None
             raise HTTPException(e.status_code, e.detail)
 
     # Legacy path: used only while ESTIMATOR_SERVICE_URL is unset (estimator not
@@ -764,6 +828,13 @@ async def calculate_price_endpoint(
                 trapped_volume_limit=trapped_volume_limit,
                 powder_escape_limit=powder_escape_limit,
                 process_family=process_family,
+                # #270: score against the chosen material's DFM thresholds
+                # (docs/contracts/dfm.md: materialKey must be sent). None for
+                # an unmatched material -> process defaults, never PLA's.
+                material_key=((match.slicerMaterialKey or match.name) if match else None),
+                rotation_x_deg=request.config.rotationXDeg,
+                rotation_y_deg=request.config.rotationYDeg,
+                rotation_z_deg=request.config.rotationZDeg,
             )
             return result, None
         except Exception as e:
@@ -778,18 +849,22 @@ async def calculate_price_endpoint(
         # lifecycle-deleted on day 35 while its quote is valid until day 50,
         # and order creation would find nothing to promote. Runs inside the
         # gather below (so it adds no latency next to the multi-second slicer/
-        # DFM calls); no-op on local/supabase; a failure is logged, never
+        # DFM calls); no-op on local disk; a failure is logged, never
         # raised -- it must not fail pricing.
         try:
             await run_in_threadpool(storage_service.touch, filename)
         except Exception as e:
             logger.warning(f"Could not refresh retention clock for {filename}: {e}")
 
-    estimate_resp: Optional[dict]
+    estimate_resp: Optional[dict] = None
+    legacy_result: Optional[dict] = None
     if estimator_client.is_configured():
         estimate_resp, (dfm_result, dfm_error), _ = await asyncio.gather(
             _run_estimate(), _run_dfm(), _refresh_retention()
         )
+        if estimate_resp is None:
+            logger.warning(f"Estimator unavailable for {uploaded_file.originalName}; pricing from slicer-service directly")
+            legacy_result = await _run_legacy_slicer()
     else:
         legacy_result, (dfm_result, dfm_error), _ = await asyncio.gather(
             _run_legacy_slicer(), _run_dfm(), _refresh_retention()
@@ -799,7 +874,7 @@ async def calculate_price_endpoint(
     is_fallback_estimate = False
     fallback_buffer_pct: Optional[float] = None
     if estimate_resp is None:
-        slicer_result = legacy_result
+        slicer_result = legacy_result or {}
     else:
         # Map the contract §3 response back onto the geometry/slicer dicts every
         # consumer below (calculate_price, the UploadedFile write-back, the
@@ -828,22 +903,20 @@ async def calculate_price_endpoint(
             slicer_priced = slicer_measured
         slicer_result = {"geometry": geometry_out, "slicer": slicer_priced}
 
-    # #188: when the server's own DFM call failed or timed out, a
-    # client-supplied score must not stand in for it -- dfm_score stays None
-    # and the verdict is forced to "consult" below, so the order goes to
-    # manual review instead of passing unscreened.
-    #
-    # When the server call SUCCEEDED, the existing precedence is unchanged
-    # (client score first, as documented at the has_measurements block below).
-    # Whether the server's result should win instead is a separate, open
-    # decision: _run_dfm() analyses the file with auto_orient=False, i.e. in
-    # its uploaded orientation, not the customer's chosen rotation.
-    if dfm_error:
-        dfm_score = None
-    elif request.dfmMeasurements and getattr(request.dfmMeasurements, "score", None) is not None:
-        dfm_score = request.dfmMeasurements.score
-    else:
-        dfm_score = int(dfm_result.get("printability_score", 0.0) * 100.0) if (dfm_result and "printability_score" in dfm_result) else None
+    # #187: the score comes from this endpoint's own DFM call only. A
+    # client-supplied dfmMeasurements.score is never used -- it was the
+    # override hole (send score 95, skip the gate). The server call scores
+    # the customer's chosen rotation (rotation_*_deg in _run_dfm), so the
+    # old reason for preferring the client's number (it saw the rotated
+    # part, the server didn't) no longer applies. No usable server result
+    # (#188: failed/timed out, or malformed) leaves dfm_score None, which
+    # forces dfmVerdict="consult" below: manual review, never a silent pass.
+    dfm_score: Optional[int] = None
+    if not dfm_error and dfm_result is not None:
+        try:
+            dfm_score = int(float(dfm_result["printability_score"]) * 100.0)
+        except (KeyError, TypeError, ValueError):
+            logger.error(f"Malformed DFM score for {uploaded_file.originalName}; routing to manual review")
 
     # Server-Side DFM Gate — reads EngineSetting.DFM_MIN_SCORE via the same
     # db_config already resolved above, matching the pattern
@@ -880,7 +953,7 @@ async def calculate_price_endpoint(
         "slicer": slicer_result.get("slicer", {}),
         "config": request.config.model_dump()
     }
-    
+
     # Store the calculated geometry values back to the UploadedFile table.
     # We update unconditionally to capture the latest rotation/configuration changes.
     geometry_data = slicer_result.get("geometry", {})
@@ -930,20 +1003,15 @@ async def calculate_price_endpoint(
     dfm_charges = []
     dfm_verdict = None
     dfm_violations = []
-    
-    # has_measurements gate restored 2026-08-17: this had narrowed to only
-    # `request.dfmMeasurements`, so a caller that never explicitly sends
-    # client-side measurements (InternalQuoteBuilder, the internal
-    # re-analyze flow, any future caller) got NO DFM policy evaluation at
-    # all, silently, even though this endpoint's own real server-side DFM
-    # engine call two blocks up (`dfm_result`) had already measured the
-    # part. Also restores merging dfm_result's real overhang/thin-wall/
-    # cavity/build-volume numbers into the measurements used for the
-    # policy check — client-sent values still win when both are present
-    # (a real client measurement is closer to what the customer actually
-    # saw), but real server data is no longer discarded outright.
-    has_measurements = (request.dfmMeasurements is not None) or (dfm_result is not None)
-    if has_measurements:
+
+    # #187: the DFM policy rules are evaluated on this endpoint's own DFM
+    # measurements only; request.dfmMeasurements is no longer read. Besides
+    # being spoofable, the client's `thin_wall` was thin_wall_percentage (a
+    # share of the part, 0-100) while the rule compares a thickness in mm,
+    # so a clean part (0) warned and a thin one passed. dfm_result's
+    # min_wall_thickness_mm is the unit the rule expects. With no usable
+    # server result, no rule runs and dfm_score is None -> "consult" below.
+    if dfm_result is not None and dfm_score is not None:
         manifold_val = True
         overhang_val = 0.0
         thin_wall_val = 999.0
@@ -951,58 +1019,51 @@ async def calculate_price_endpoint(
         oversize_val = False
         trapped_volume_val = 0.0
         powder_escape_val = 999.0
-
-        if dfm_result:
+        try:
             if "manifold" in dfm_result:
-                manifold_val = dfm_result["manifold"].get("is_manifold", True)
+                manifold_val = bool(dfm_result["manifold"].get("is_manifold", True))
             if "overhang" in dfm_result:
-                overhang_val = dfm_result["overhang"].get("overhang_percentage", 0.0)
+                overhang_val = float(dfm_result["overhang"].get("overhang_percentage", 0.0))
             if "thin_wall" in dfm_result:
-                thin_wall_val = dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0)
-            if "cavity" in dfm_result and dfm_result["cavity"]:
-                trapped_volume_val = dfm_result["cavity"].get("total_trapped_volume_mm3", 0.0)
-                openings = dfm_result["cavity"].get("narrow_openings") or []
+                thin_wall_val = float(dfm_result["thin_wall"].get("min_wall_thickness_mm", 999.0))
+            cavity = dfm_result.get("cavity") or {}
+            if cavity:
+                trapped_volume_val = float(cavity.get("total_trapped_volume_mm3", 0.0))
+                openings = cavity.get("narrow_openings") or []
                 if openings:
-                    powder_escape_val = min(o.get("estimated_diameter_mm", 999.0) for o in openings)
-            if "build_volume" in dfm_result and dfm_result["build_volume"]:
-                oversize_val = not dfm_result["build_volume"].get("fits_in_build_volume", True)
+                    powder_escape_val = min(float(o.get("estimated_diameter_mm", 999.0)) for o in openings)
+        except (ValueError, TypeError, AttributeError, KeyError):
+            # Malformed measurements: don't guess, and don't 500 the quote.
+            # Dropping the score routes the line to manual review below.
+            logger.error(f"Malformed DFM measurements for {uploaded_file.originalName}; routing to manual review")
+            dfm_score = None
+            score_below_threshold = False
+        else:
+            measurements_dict = {
+                "overhang": overhang_val,
+                "thin_wall": thin_wall_val,
+                "manifold": not manifold_val,  # True means it violates the rule (is not manifold)
+                "support_burn": support_burn_val,
+                "oversize": oversize_val,
+                "trapped_volume": trapped_volume_val,
+                "powder_escape": powder_escape_val,
+            }
+            process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
+            mat_id = match.id if match else None
 
-        if request.dfmMeasurements:
-            manifold_val = request.dfmMeasurements.manifold
-            overhang_val = request.dfmMeasurements.overhang
-            thin_wall_val = request.dfmMeasurements.thin_wall
-            support_burn_val = request.dfmMeasurements.support_burn
-            oversize_val = request.dfmMeasurements.oversize
-            if getattr(request.dfmMeasurements, "trapped_volume", None) is not None:
-                trapped_volume_val = request.dfmMeasurements.trapped_volume
-            if getattr(request.dfmMeasurements, "powder_escape", None) is not None:
-                powder_escape_val = request.dfmMeasurements.powder_escape
+            policy_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
+            dfm_verdict = policy_result["verdict"]
+            dfm_violations = policy_result["violations"]
 
-        measurements_dict = {
-            "overhang": overhang_val,
-            "thin_wall": thin_wall_val,
-            "manifold": not manifold_val,  # True means it violates the rule (is not manifold)
-            "support_burn": support_burn_val,
-            "oversize": oversize_val,
-            "trapped_volume": trapped_volume_val,
-            "powder_escape": powder_escape_val,
-        }
-        process_family = effective_family.value if isinstance(effective_family, ProcessFamily) else effective_family
-        mat_id = match.id if match else None
-
-        policy_result = await evaluate_dfm_policy(process_family, mat_id, measurements_dict)
-        dfm_verdict = policy_result["verdict"]
-        dfm_violations = policy_result["violations"]
-
-        if policy_result.get("chargeIds"):
-            charges = await db.postprocessingcharge.find_many(
-                where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
-            )
-            dfm_charges = []
-            for c in charges:
-                c_dict = c.model_dump()
-                c_dict["label"] = c.name  # Map name to label for frontend compatibility
-                dfm_charges.append(c_dict)
+            if policy_result.get("chargeIds"):
+                charges = await db.postprocessingcharge.find_many(
+                    where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
+                )
+                dfm_charges = []
+                for c in charges:
+                    c_dict = c.model_dump()
+                    c_dict["label"] = c.name  # Map name to label for frontend compatibility
+                    dfm_charges.append(c_dict)
 
     # Merge the score-based gate into the same verdict severity system dfm_
     # policy.py uses, rather than a separate hardcoded check (see the
@@ -1049,13 +1110,14 @@ async def calculate_price_endpoint(
     # so orders.py's result.total_price read is unaffected. Queryable as
     # "engineSnapshotJson"->>'estimateSource' (see routes/estimates.py).
     engine_snapshot = build_engine_snapshot(payload, price_data)
-    if estimate_resp is not None:
+    if estimate_resp is not None and estimate_request is not None:
         engine_snapshot.update(estimator_client.estimate_snapshot(
             estimate_resp,
             estimate_request,
             buffer_percent=fallback_buffer_pct,
             line_value=float(price_data.get("total_price") or 0.0),
             threshold=estimator_client.review_threshold(db_config),
+            supports_likely=_dfm_supports_likely(dfm_result),
         ))
 
     # 4. Save QuoteLineItem snapshot
@@ -1116,6 +1178,11 @@ async def calculate_price_endpoint(
         "infillVolumeMm3": float((slicer_result.get("slicer") or {}).get("infillVolumeMm3", 0)),
         "shellVolumeMm3": float((slicer_result.get("slicer") or {}).get("shellVolumeMm3", 0)),
         "geometryHash": uploaded_file.geometryHash,
+        # Direct FK to the exact UploadedFile row that was priced. Replaces the
+        # non-deterministic find_first(geometryHash) fallback in orders.py and
+        # customer.py that could return another customer's row when two customers
+        # upload geometry-identical STLs (pre-launch audit 2026-09-18).
+        "uploadedFileId": uploaded_file.id,
         "slicerJson": Json(slicer_result.get("slicer") or {}),
         # fileName snapshots the name of the EXACT UploadedFile row this caller
         # priced (looked up by id), so it is scoped to this quote line. Later
@@ -1140,7 +1207,7 @@ async def calculate_price_endpoint(
         quote_data["dfmAnalysisJson"] = Json({"status": "failed", "error": dfm_error})
 
     quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
-    
+
     price_data["quoteLineId"] = quote_line.id
     price_data["dfmVerdict"] = dfm_verdict
     price_data["dfmScore"] = dfm_score
@@ -1153,6 +1220,12 @@ async def calculate_price_endpoint(
     # "estimated, pending confirmation". No existing consumer reads them;
     # the order-time review gate (orders.py) does not depend on the client.
     price_data["estimateSource"] = estimate_resp.get("source") if estimate_resp else "slicer"
+    _sl = slicer_result.get("slicer") or {}
+    _support_mm3 = float(_sl.get("supportVolumeMm3") or 0.0)
+    price_data["supportMode"] = request.config.supportMode
+    price_data["supportsRequired"] = _support_mm3 >= SUPPORTS_REQUIRED_MIN_MM3
+    price_data["supportGrams"] = round(_support_mm3 * float((resolved_material or {}).get("density") or 1.24) / 1000.0, 2)
+    price_data["supportTimeSeconds"] = round(float(_sl.get("supportTimeS") or 0.0))
     price_data["provisional"] = is_fallback_estimate
     # The DFM engine routes fdm / sla / sls / mjf to their own check sets
     # (DFM-Engine #3). Any other family (polyjet, vacuum casting, dmls, ...)

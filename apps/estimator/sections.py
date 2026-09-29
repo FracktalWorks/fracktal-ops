@@ -373,7 +373,25 @@ def intersect_cached(a, b, fp_a: bytes | None = None, fp_b: bytes | None = None)
         fp_b if fp_b is not None else fingerprint(b)
     ):
         return a
-    return to_multipolygon(a.intersection(b))
+    return to_multipolygon(robust_overlay("intersection", a, b))
+
+
+def robust_overlay(op: str, a, b):
+    """`a.<op>(b)` (difference / intersection / union) that survives GEOS
+    TopologyExceptions (#286). Stitched sections and their inward offsets can
+    be invalid (a hole touching its shell after a buffer), and GEOS refuses
+    the overlay. Retry once on make_valid inputs, then once on a 1 um grid,
+    which clears the near-coincident vertices behind "unable to assign free
+    hole to a shell". A third failure propagates to the caller."""
+    try:
+        return getattr(a, op)(b)
+    except shapely.errors.GEOSException:
+        a, b = shapely.make_valid(a), shapely.make_valid(b)
+    try:
+        return getattr(a, op)(b)
+    except shapely.errors.GEOSException:
+        grid = 1e-3
+        return getattr(shapely.set_precision(a, grid), op)(shapely.set_precision(b, grid))
 
 
 def to_multipolygon(geom) -> MultiPolygon:
