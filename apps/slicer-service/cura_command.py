@@ -104,6 +104,7 @@ _MACHINE_CLASS_GOVERNED_KEYS = frozenset({
     "speed_travel", "speed_travel_layer_0",
     "cool_min_layer_time", "cool_min_speed",
     "brim_line_count", "skirt_brim_extruder_nr", "retraction_amount", "retraction_speed",
+    "retraction_combing_max_distance",
     "speed_support", "speed_support_interface", "support_infill_rate",
     "support_z_seam_away_from_model",
     # Derived children (real-binary check, 2026-09-21): the engine reads
@@ -243,6 +244,8 @@ def _record_extension_pairs(mc, print_speed) -> List[tuple]:
         pairs.append(("retraction_extra_prime_amount", t.extra_prime_mm))
     if t.z_seam_type is not None:
         pairs.append(("z_seam_type", t.z_seam_type))
+    if t.combing_max_distance_mm is not None:
+        pairs.append(("retraction_combing_max_distance", t.combing_max_distance_mm))
 
     b = mc.bridge
     if b.enabled:
@@ -273,6 +276,44 @@ def _record_extension_pairs(mc, print_speed) -> List[tuple]:
                   ("infill_overlap_mm", round(s.infill_overlap_percent / 100.0 * mc.line_width_mm, 4))]
     if s.infill_wipe_distance_mm is not None:
         pairs.append(("infill_wipe_dist", s.infill_wipe_distance_mm))
+    return pairs
+
+
+def _material_flow_cascade(material_overrides: dict, mc) -> List[tuple]:
+    """A material that sets its own flow (TPU 85A/95A: material_flow 105 in
+    the XML) only sets the PARENT key; the engine reads the per-feature
+    children, which the record pins at PLA's 95 %. Fracktory's formulas
+    cascade it: every child = material_flow, and interface/bridge flows keep
+    their ratio to it. Measured 2026-09-29: TPU material was 11-15 % low vs
+    Fracktory until this. Emitted after the material overrides, before any
+    explicit caller override (which still wins)."""
+    def _num(key):
+        try:
+            return float(str(material_overrides[key]).strip().strip('"'))
+        except (KeyError, ValueError):
+            return None
+
+    pairs: List[tuple] = []
+    f = mc.flow
+    flow = _num("material_flow")
+    if flow is not None:
+        base = f.material_flow_percent or 100.0
+        ratio = flow / base
+        pairs += [(k, flow) for k in _FLOW_KEYS if k != "material_flow"]
+        if f.support_interface_flow_percent is not None:
+            pairs += [(k, round(f.support_interface_flow_percent * ratio, 4)) for k in _SUPPORT_INTERFACE_FLOW_KEYS]
+        b = mc.bridge
+        if b.enabled:
+            for key, val in (("bridge_wall_material_flow", b.wall_flow_percent),
+                             ("bridge_skin_material_flow", b.skin_flow_percent)):
+                if val is not None:
+                    pairs.append((key, round(val * ratio, 4)))
+    flow0 = _num("material_flow_layer_0")
+    if flow0 is not None:
+        base0 = f.first_layer_flow_percent or 100.0
+        pairs += [(k, flow0) for k in _FIRST_LAYER_FLOW_KEYS if k != "material_flow_layer_0"]
+        if f.skin_first_layer_flow_percent is not None:
+            pairs.append(("skin_material_flow_layer_0", round(f.skin_first_layer_flow_percent * flow0 / base0, 4)))
     return pairs
 
 
@@ -922,7 +963,9 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     # emitted in every extruder's scope, after the machine-class values so
     # they still win (a later -s in the same scope overrides an earlier one).
     override_pairs: List[tuple] = (
-        list(config.material_overrides.items()) + list(config.explicit_overrides.items())
+        list(config.material_overrides.items())
+        + _material_flow_cascade(config.material_overrides, machine_class)
+        + list(config.explicit_overrides.items())
     )
 
     g_cls, e_cls = partition_by_scope(class_pairs)

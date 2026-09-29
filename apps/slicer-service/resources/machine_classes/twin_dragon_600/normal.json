@@ -46,7 +46,8 @@
     "hopMm": 0.2,
     "hopOnlyWhenCollides": true,
     "extraPrimeMm": 0.05,
-    "zSeamType": "shortest"
+    "zSeamType": "shortest",
+    "combingMaxDistanceMm": 2
   },
   "bridge": {
     "enabled": true,

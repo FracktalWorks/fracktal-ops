@@ -115,6 +115,7 @@ def build_record(machine: str, tier: str) -> dict:
             "hopOnlyWhenCollides": bool(r["retraction_hop_only_when_collides"]),
             "extraPrimeMm": _num(r["retraction_extra_prime_amount"]),
             "zSeamType": r["z_seam_type"],
+            "combingMaxDistanceMm": _num(r["retraction_combing_max_distance"]),
         },
         "bridge": {
             "enabled": bool(r["bridge_settings_enabled"]),

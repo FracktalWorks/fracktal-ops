@@ -143,6 +143,9 @@ class TravelSettings:
     hop_only_when_collides: bool = False
     extra_prime_mm: Optional[float] = None
     z_seam_type: Optional[str] = None
+    # Only matters when combing is on (TPU's material file turns it on):
+    # travels longer than this retract (and re-prime) instead of combing.
+    combing_max_distance_mm: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -369,6 +372,7 @@ def _travel_from_dict(d: Optional[dict]) -> TravelSettings:
         hop_only_when_collides=bool(d.get("hopOnlyWhenCollides", False)),
         extra_prime_mm=_opt_float(d, "extraPrimeMm"),
         z_seam_type=d.get("zSeamType"),
+        combing_max_distance_mm=_opt_float(d, "combingMaxDistanceMm"),
     )
 
 
