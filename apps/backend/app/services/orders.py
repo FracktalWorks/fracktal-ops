@@ -20,6 +20,8 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, status
 from starlette.concurrency import run_in_threadpool
 
+from prisma.types import OrderWhereInput
+
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
 from app.services.estimator_client import provisional_review_reason, review_threshold
@@ -307,7 +309,7 @@ async def create_order_from_quote_lines(
     existing_order = None
     if project_id and reuse_confirmed_order_for_project:
         existing_order = await db.order.find_first(
-            where={"projectId": project_id, "status": initial_status}
+            where=typing.cast(OrderWhereInput, {"projectId": project_id, "status": initial_status})
         )
 
     if existing_order:
@@ -332,9 +334,14 @@ async def create_order_from_quote_lines(
                 where={"id": existing_order.id},
                 data=typing.cast(typing.Any, {"subtotal": {"increment": subtotal}}),
             )
+            if bumped is None:
+                raise ValueError(
+                    f"Order {existing_order.id} was not found during subtotal increment — "
+                    "it may have been deleted concurrently."
+                )
             new_subtotal = bumped.subtotal
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            new_total = round(new_subtotal + new_tax + bumped.deliveryCost, 2)
+            new_total = round(new_subtotal + new_tax + (existing_order.deliveryCost or 0), 2)
             order = await transaction.order.update(
                 where={"id": existing_order.id},
                 data=typing.cast(typing.Any, {

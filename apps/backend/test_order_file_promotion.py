@@ -26,12 +26,15 @@ ORDER_KEY = f"order/{sha(CONTENT)}.stl"
 FILE_URL = f"https://api.example.com/api/files/{KEY}"
 
 
-def _quote(geometry_hash=sha(CONTENT), folder_path=FILE_URL):
+def _quote(geometry_hash=sha(CONTENT), folder_path=FILE_URL, uploaded_file_id=None):
     return MagicMock(
         id=str(uuid.uuid4()), expiresAt=None, dfmScore=None, quantity=1,
         calculatedPrice=100.0, calculatedPricePaise=10000,
         geometryHash=geometry_hash, folderPath=folder_path, configJson={}, color=None,
         material=None, process=None,
+        # Concrete str so getattr(quote, "uploadedFileId", None) returns a real
+        # value rather than a truthy MagicMock sub-attribute.
+        uploadedFileId=uploaded_file_id or str(uuid.uuid4()),
     )
 
 
@@ -53,6 +56,10 @@ class TestOrderCreationPromotesFiles(unittest.IsolatedAsyncioTestCase):
         mock_db.order.create = AsyncMock(return_value=MagicMock(id="order-1"))
         mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-1"))
         mock_db.quotelineitem.update = AsyncMock()
+        # find_unique is used by _promote_quote_files' uploadedFileId FK path
+        # (added when the old non-deterministic find_first(geometryHash) fallback
+        # was replaced -- both lookups must be AsyncMock so they can be awaited).
+        mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
         mock_db.uploadedfile.find_first = AsyncMock(return_value=uploaded_file)
         mock_db.uploadedfile.find_many = AsyncMock(return_value=[uploaded_file] if uploaded_file else [])
         return mock_db

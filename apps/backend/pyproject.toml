@@ -30,3 +30,10 @@ dependencies = [
 snapshot = [
     "psycopg[binary]>=3.2",
 ]
+
+[dependency-groups]
+dev = [
+    "anyio>=4.13.0",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+]
