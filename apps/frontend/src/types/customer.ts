@@ -89,6 +89,7 @@ export interface JobItemConfig {
   rotationXDeg?: number;
   rotationYDeg?: number;
   rotationZDeg?: number;
+  /** @deprecated Supports are automatic; kept so saved configs still parse. */
   supportEnabled?: boolean;
 }
 

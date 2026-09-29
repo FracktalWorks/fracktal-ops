@@ -115,9 +115,16 @@ def _apply_rotation_and_export(content: bytes, rx: float, ry: float, rz: float) 
             "Re-export the STL and try again."
         )
 
-    if len(mesh.faces) > MAX_TRIANGLE_COUNT:
+    faces = getattr(mesh, "faces", [])
+    if len(faces) == 0:
+        raise ValueError(
+            "The STL file has no valid faces (empty or corrupted mesh). "
+            "Re-export the STL and try again."
+        )
+
+    if len(faces) > MAX_TRIANGLE_COUNT:
         raise MeshTooComplexError(
-            f"This mesh has {len(mesh.faces):,} triangles, above the "
+            f"This mesh has {len(faces):,} triangles, above the "
             f"{MAX_TRIANGLE_COUNT:,}-triangle limit — please simplify/decimate the mesh, "
             "or contact support if this is a legitimate part that needs to be quoted."
         )

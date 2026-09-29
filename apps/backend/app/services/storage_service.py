@@ -1,34 +1,25 @@
 """
 Object storage for customer model files (STL/STEP/...).
 
-Providers (selected by env ``STORAGE_BACKEND`` = local | supabase | gcs):
+Providers (selected by env ``STORAGE_BACKEND`` = local | gcs):
 
-* ``local``    -- disk under ``uploads/`` (dev only; ephemeral on Cloud Run).
-* ``supabase`` -- Supabase Storage bucket ``models`` (the historical prod backend).
-* ``gcs``      -- Google Cloud Storage, bucket from ``GCS_BUCKET``, Application
-                  Default Credentials. Opt-in ONLY -- never auto-selected.
+* ``local`` -- disk under ``uploads/`` (dev and tests; ephemeral on Cloud Run).
+               Also what an unset STORAGE_BACKEND means.
+* ``gcs``   -- Google Cloud Storage, bucket from ``GCS_BUCKET``, Application
+               Default Credentials. Production.
 
-``STORAGE_BACKEND`` unset keeps exactly the pre-GCS behavior: Supabase when
-SUPABASE_URL + SUPABASE_KEY are configured, else local disk.
-
-Key layout when STORAGE_BACKEND is gcs or local (content-addressed, see
-``store_deduped``; unset/supabase keep the legacy ``<uuid><ext>`` flat keys):
+Key layout (content-addressed, see ``store_deduped``):
 
     quote/<sha256hex><ext>   uploaded for a quote; the bucket lifecycle rule
                              expires it ``daysSinceCustomTime > 35``
     order/<sha256hex><ext>   copied here by ``promote_to_order`` when an order
                              is created, expires ``daysSinceCustomTime > 365``
 
-Legacy flat keys (``<uuid>.stl``, written before this change) are never touched
-by the lifecycle rules (they match neither prefix). Under STORAGE_BACKEND=gcs
-those files still live in Supabase, so reads of a legacy key that misses in GCS
-fall back to a READ-ONLY Supabase download when SUPABASE_URL + SUPABASE_KEY are
-configured (nothing is ever written to or deleted from Supabase); without
-Supabase configured such a key is a plain 404. Keep the Supabase project until
-old quotes/orders age out or the objects are migrated.
+Any other key (e.g. a flat ``<uuid>.stl`` written before content addressing)
+is read as-is and never touched by the lifecycle rules.
 
 Retention primitives (``touch`` / ``promote_to_order``) only do real work on
-``gcs`` -- on ``local``/``supabase`` they are harmless no-ops.
+``gcs`` -- on ``local`` they are harmless no-ops.
 """
 
 import hashlib
@@ -36,7 +27,6 @@ import logging
 import os
 import re
 import tempfile
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -97,11 +87,6 @@ def content_key(content: bytes, ext: str) -> str:
     return f"{QUOTE_PREFIX}{hashlib.sha256(content).hexdigest()}{ext}"
 
 
-def _is_legacy_key(key: str) -> bool:
-    """A pre-cutover flat key (``<uuid>.stl``): no prefix, not a bare content name."""
-    return "/" not in key and not _BARE_CONTENT_NAME.match(key)
-
-
 def order_key_for(quote_key: str) -> str:
     return ORDER_PREFIX + quote_key[len(QUOTE_PREFIX):]
 
@@ -158,56 +143,14 @@ class _LocalProvider:
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()
 
-
-class _SupabaseProvider:
-    name = "supabase"
-    label = "Supabase storage upload failed"
-    supports_retention = False
-
-    def __init__(self, client: Any, bucket_name: str):
-        self.client = client
-        self.bucket_name = bucket_name
-
-    def _bucket(self):
-        return self.client.storage.from_(self.bucket_name)
-
-    def put(self, key: str, content: bytes, content_type: str, overwrite: bool = True) -> None:
-        self._bucket().upload(
-            path=key,
-            file=content,
-            file_options={"content-type": content_type, "upsert": "true"},
-        )
-        logger.info(f"Successfully uploaded {key} to Supabase storage bucket '{self.bucket_name}'")
-
-    @staticmethod
-    def _is_not_found(e: BaseException) -> bool:
-        """Supabase reports a missing object as a StorageApiError with status
-        404 -- or 400 (private buckets / older storage servers). Everything
-        else (5xx, auth, connection/timeouts) is a real provider error."""
-        status = str(getattr(e, "status", ""))
-        msg = str(e).lower()
-        return status in ("400", "404") or "not_found" in msg or "not found" in msg
-
-    def get(self, key: str) -> Optional[bytes]:
-        """bytes, or None if the object does not exist. Any other failure
-        raises, so callers can tell a real outage (500) from a missing file (404)."""
+    def delete(self, key: str) -> None:
+        path = self._path(key)
         try:
-            res = self._bucket().download(key)
-        except Exception as e:
-            if self._is_not_found(e):
-                logger.debug(f"File {key} not found in Supabase storage.")
-                return None
-            raise
-        return res if res else None
+            path.unlink()
+            logger.info(f"Successfully deleted local file {path}")
+        except FileNotFoundError:
+            pass
 
-    def exists(self, key: str) -> bool:
-        try:
-            return bool(self._bucket().exists(key))
-        except Exception as e:
-            # Existence is only a dedupe optimisation here: on doubt, re-upload
-            # (put uses upsert, so writing identical bytes again is idempotent).
-            logger.warning(f"Supabase exists() check failed for {key}: {e}")
-            return False
 
 
 class _GcsProvider:
@@ -266,6 +209,15 @@ class _GcsProvider:
     def exists(self, key: str) -> bool:
         return bool(self._bucket().blob(key).exists())
 
+    def delete(self, key: str) -> None:
+        try:
+            self._bucket().blob(key).delete()
+            logger.info(f"Successfully deleted {key} from GCS")
+        except Exception as e:
+            if _http_code(e) == 404:
+                return
+            raise
+
     def touch(self, key: str) -> bool:
         """customTime = now. False if the object does not exist (404)."""
         blob = self._bucket().blob(key)
@@ -312,21 +264,17 @@ class StorageService:
     Unified file storage abstraction -- see the module docstring.
 
     ``backend`` / ``gcs_bucket`` default to the STORAGE_BACKEND / GCS_BUCKET
-    settings (read at call time). Pass ``backend=""`` to force the unset
-    (auto) behavior regardless of the environment, ``gcs_client`` to inject a
-    client (tests).
+    settings (read at call time). Pass ``gcs_client`` to inject a client (tests).
     """
 
     def __init__(
         self,
         upload_dir: str = "uploads",
-        bucket_name: str = "models",
         backend: Optional[str] = None,
         gcs_bucket: Optional[str] = None,
         gcs_client: Any = None,
     ):
         self.upload_dir = Path(upload_dir).resolve()
-        self.bucket_name = bucket_name
         self._backend_override = backend
         self._gcs_bucket_override = gcs_bucket
         self._gcs_client = gcs_client
@@ -335,22 +283,15 @@ class StorageService:
 
     # -- provider selection -------------------------------------------------
 
-    def _get_supabase_client(self):
-        try:
-            from app.api.core.supabase import supabase
-            return supabase
-        except Exception:
-            return None
-
     def _configured_backend(self) -> str:
         raw = self._backend_override if self._backend_override is not None else settings.STORAGE_BACKEND
         return (raw or "").strip().lower()
 
     def _provider(self):
         backend = self._configured_backend()
-        if backend not in ("", "local", "supabase", "gcs"):
+        if backend not in ("", "local", "gcs"):
             raise StorageConfigError(
-                f"Unknown STORAGE_BACKEND '{backend}' (expected local, supabase or gcs)."
+                f"Unknown STORAGE_BACKEND '{backend}' (expected local or gcs)."
             )
         if backend == "gcs":
             bucket = self._gcs_bucket_override or settings.GCS_BUCKET
@@ -359,14 +300,7 @@ class StorageService:
             if self._gcs_provider is None or self._gcs_provider.bucket_name != bucket:
                 self._gcs_provider = _GcsProvider(bucket, self._gcs_client)
             return self._gcs_provider
-        if backend == "local":
-            return _LocalProvider(self.upload_dir)
-        client = self._get_supabase_client()
-        if backend == "supabase" and not client:
-            raise StorageConfigError("STORAGE_BACKEND=supabase but SUPABASE_URL/SUPABASE_KEY are not configured.")
-        if client:
-            return _SupabaseProvider(client, self.bucket_name)
-        return _LocalProvider(self.upload_dir)  # unset + nothing configured
+        return _LocalProvider(self.upload_dir)
 
     # -- writes ---------------------------------------------------------------
 
@@ -374,9 +308,8 @@ class StorageService:
         """
         Store ``content`` under the exact key ``filename`` (overwrites).
 
-        If a cloud provider is selected/configured but the upload fails, returns
-        (False, error) to fail loudly rather than silently writing to ephemeral
-        local disk.
+        If GCS is selected but the upload fails, returns (False, error) to fail
+        loudly rather than silently writing to ephemeral local disk.
         """
         if not is_safe_key(filename):
             return False, "Security error: invalid path traversal detected."
@@ -417,17 +350,7 @@ class StorageService:
         Race: two concurrent first-time uploads of the same bytes can both see
         "absent"; the GCS write uses if_generation_match=0 so the loser is a
         no-op, and local writes are atomic renames of identical bytes.
-
-        Content addressing applies ONLY when STORAGE_BACKEND is explicitly
-        ``gcs`` or ``local``. With it unset (the legacy production default) or
-        ``supabase``, this is exactly the pre-change flow: a fresh
-        ``<uuid><ext>`` flat key written with ``store_file`` -- no existence
-        check, no key-layout change, no extra request.
         """
-        if self._configured_backend() not in ("gcs", "local"):
-            legacy_key = f"{uuid.uuid4()}{ext}"
-            ok, err = self.store_file(legacy_key, content, content_type)
-            return (True, legacy_key, None) if ok else (False, None, err)
         try:
             key = content_key(content, ext)
         except ValueError as e:
@@ -476,7 +399,7 @@ class StorageService:
     def touch(self, key: str) -> bool:
         """
         Restart ``key``'s retention clock (GCS: customTime = now). No-op on
-        local/supabase. Returns False if the object no longer exists; raises on
+        local. Returns False if the object no longer exists; raises on
         unexpected storage errors (caller decides whether that is fatal).
         """
         if not is_safe_key(key):
@@ -498,8 +421,8 @@ class StorageService:
             return key
         if not key.startswith(QUOTE_PREFIX):
             if not key.startswith(ORDER_PREFIX):
-                # A legacy flat key on GCS (file still in Supabase): nothing to copy
-                # and the lifecycle never touches it -- but say so, never silently.
+                # A legacy flat key: nothing to copy and the lifecycle never
+                # touches it -- but say so, never silently.
                 logger.warning(
                     f"promote_to_order: '{key}' is a legacy flat key, not quote/<x>; "
                     f"nothing promoted (STORAGE_BACKEND={provider.name})."
@@ -536,41 +459,47 @@ class StorageService:
             logger.error(str(e))
             return None, str(e), 500
 
-        # Supabase deployments historically fall back to local disk on a miss.
-        readers = [provider]
-        if provider.name == "supabase":
-            readers.append(_LocalProvider(self.upload_dir))
-
         provider_error: Optional[str] = None
         for cand in self._read_candidates(filename):
-            cand_readers = readers
-            if provider.name == "gcs" and _is_legacy_key(cand):
-                # Files uploaded before the GCS cutover still live in Supabase.
-                # READ-ONLY fallback (download only -- nothing is ever written to
-                # or deleted from Supabase); absent creds -> plain 404 below.
-                sb_client = self._get_supabase_client()
-                if sb_client:
-                    cand_readers = readers + [_SupabaseProvider(sb_client, self.bucket_name)]
-            for reader in cand_readers:
-                try:
-                    data = reader.get(cand)
-                except StorageKeyError:
-                    return None, "Invalid filename.", 400
-                except Exception as e:
-                    if reader.name == "local":
-                        return None, f"Failed to read local file: {str(e)}", 500
-                    # A real provider failure (outage, auth, 5xx) is NOT "missing":
-                    # remember it, keep trying the remaining readers/keys, and if
-                    # nothing serves the file report 500 rather than a fake 404.
-                    logger.error(f"{reader.name} download error for {cand}: {e}", exc_info=True)
-                    provider_error = provider_error or str(e)
-                    continue
-                if data is not None:
-                    return data, None, 200
+            try:
+                data = provider.get(cand)
+            except StorageKeyError:
+                return None, "Invalid filename.", 400
+            except Exception as e:
+                if provider.name == "local":
+                    return None, f"Failed to read local file: {str(e)}", 500
+                # A real provider failure (outage, auth, 5xx) is NOT "missing":
+                # remember it, keep trying the remaining keys, and if nothing
+                # serves the file report 500 rather than a fake 404.
+                logger.error(f"{provider.name} download error for {cand}: {e}", exc_info=True)
+                provider_error = provider_error or str(e)
+                continue
+            if data is not None:
+                return data, None, 200
 
         if provider_error:
             return None, provider_error, 500
         return None, "File not found in storage.", 404
+
+    def delete(self, key: str) -> bool:
+        """
+        Delete an object from storage. Treats 'already missing' (404) as success.
+        Returns True if deleted or already missing, False if a real provider error occurred.
+        """
+        if not is_safe_key(key):
+            raise StorageKeyError(key)
+        try:
+            provider = self._provider()
+            provider.delete(key)
+            return True
+        except StorageKeyError:
+            raise
+        except StorageConfigError as e:
+            logger.error(str(e))
+            return False
+        except Exception as e:
+            logger.error(f"{provider.label} delete error for {key}: {e}", exc_info=True)
+            return False
 
 
 # Global storage service instance

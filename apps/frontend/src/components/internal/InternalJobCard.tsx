@@ -269,19 +269,26 @@ export function InternalJobCard({
           {/* Support settings */}
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="text-xs font-medium text-foreground">Support Type</label>
+              <label className="text-xs font-medium text-foreground">Supports</label>
               <select
-                value={item.config.supportType || 'normal'}
-                onChange={(e) =>
-                  onUpdateConfig({ supportType: e.target.value as any })
-                }
+                value={item.config.supportMode ?? (item.config.supportType === 'none' ? 'off' : 'auto')}
+                onChange={(e) => {
+                  const mode = e.target.value as 'auto' | 'off';
+                  // Tree supports come from the machine record (Fracktory's own).
+                  onUpdateConfig({ supportMode: mode, supportType: mode === 'off' ? 'none' : 'tree' });
+                }}
                 className="input-field mt-1 text-sm"
               >
-                <option value="none">None</option>
-                <option value="normal">Normal</option>
-                <option value="tree">Tree</option>
-                <option value="organic">Organic</option>
+                <option value="auto">Automatic (where overhangs need them)</option>
+                <option value="off">Off (print without supports)</option>
               </select>
+              <p className="mt-1 text-[10px] text-muted-foreground">
+                {item.pricing?.supportsRequired === false
+                  ? 'This part needs no supports.'
+                  : item.pricing?.supportGrams
+                    ? `Supports: ${item.pricing.supportGrams.toFixed(1)} g, ${Math.round((item.pricing.supportTimeSeconds ?? 0) / 60)} min`
+                    : 'Re-price to see what supports add.'}
+              </p>
             </div>
             {/* Support Density removed, we use the Slicer API's supportVolumeMm3 */}
           </div>

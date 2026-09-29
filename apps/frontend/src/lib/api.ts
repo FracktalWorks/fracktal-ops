@@ -293,7 +293,9 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
     infillPercent = 20,
     layerHeight = 0.2,
     qualityType = 'normal',
-    supportEnabled = false,
+    // Supports are automatic (added only where an overhang needs them), so the
+    // preview matches the priced slice. A part without overhangs is unaffected.
+    supportEnabled = true,
   } = params;
 
   const formData = new FormData();
@@ -354,6 +356,11 @@ export interface CalculateConfig {
   rotationXDeg?: number;
   rotationYDeg?: number;
   rotationZDeg?: number;
+  /** Supports are automatic ('auto'): generated only where an overhang needs
+   * them. 'off' is honoured for staff only — the backend prices a customer
+   * request as 'auto' whatever it sends. */
+  supportMode?: 'auto' | 'off';
+  /** @deprecated use supportMode */
   supportEnabled?: boolean;
   /** Selected color — was missing entirely, so it never reached the
    * QuoteLineItem/OrderItem the internal order view reads (issue #132). */
@@ -412,6 +419,12 @@ export const calculatePrice = async (request: CalculateRequest): Promise<Pricing
     shipping_price: d.shipping_price,
     calculatedPrice: d.calculatedPrice,
     minimumApplied: d.minimumApplied,
+    // Automatic supports: whether this slice needed any, and what they add
+    // (their cost is support_cost above).
+    supportMode: (d.supportMode as PricingBreakdown['supportMode']) ?? undefined,
+    supportsRequired: d.supportsRequired ?? undefined,
+    supportGrams: d.supportGrams ?? undefined,
+    supportTimeSeconds: d.supportTimeSeconds ?? undefined,
     // charges/fitReport/resolvedMachine: PriceResponse declares these as
     // bare `Optional[list]`/`Optional[dict]` on the backend (pricing.py),
     // not the typed shapes PricingBreakdown expects — the item shapes below

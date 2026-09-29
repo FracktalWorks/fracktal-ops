@@ -34,8 +34,8 @@ separately-deployed dependency:
 └────────────────────────┘                    │  FracktalWorks/        │
                                                │  DFM-Engine            │
 ┌────────────────────────┐                    └─────────────────────────┘
-│  Postgres (Supabase)   │
-│  + Supabase storage    │
+│  Postgres (Cloud SQL)  │
+│  + GCS file storage    │
 └────────────────────────┘
 ```
 
@@ -168,7 +168,7 @@ pinned SHA everyone else's clone will pick up. Full detail: `CLAUDE.md`'s
 | Backend | FastAPI, Prisma (async ORM) → PostgreSQL, JWT auth |
 | Slicing | Vendored CuraEngine binary, real material/quality profiles |
 | DFM | trimesh-based geometry analysis (separate repo/service) |
-| Storage | Supabase (Postgres + object storage) |
+| Storage | Cloud SQL (Postgres 17) + Google Cloud Storage |
 | Deploy | Railway, one GitHub Actions workflow per service |
 
 ---

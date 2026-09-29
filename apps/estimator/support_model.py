@@ -45,7 +45,7 @@ import math
 import shapely
 from shapely.geometry import MultiPolygon
 
-from sections import to_multipolygon
+from sections import robust_overlay, to_multipolygon
 from settings import FdmSettings
 
 _EMPTY = MultiPolygon()
@@ -117,7 +117,7 @@ def compute_support(
             continue
         below = layer_polygons[i - 1]
         grown = below if below.is_empty else below.buffer(step, join_style=2)
-        basic[i] = to_multipolygon(p if grown.is_empty else p.difference(grown))
+        basic[i] = to_multipolygon(p if grown.is_empty else robust_overlay("difference", p, grown))
 
     # --- pass 2: top-down accumulation ----------------------------------
     #
@@ -145,18 +145,18 @@ def compute_support(
                 acc = to_multipolygon(acc.buffer(branch_offset, join_style=2))
                 # Clip descending branches against the model so they route around it
                 if not model.is_empty:
-                    acc = to_multipolygon(acc.difference(model.buffer(xy, join_style=2)))
+                    acc = to_multipolygon(robust_overlay("difference", acc, model.buffer(xy, join_style=2)))
                     
             if not basic[i].is_empty:
                 tip_radius = settings.support_tree_tip_diameter / 2.0
                 tips = to_multipolygon(basic[i].buffer(tip_radius, join_style=2))
-                acc = to_multipolygon(tips if acc.is_empty else acc.union(tips))
+                acc = to_multipolygon(tips if acc.is_empty else robust_overlay("union", acc, tips))
                 
-            clipped = acc if model.is_empty else to_multipolygon(acc.difference(model.buffer(xy, join_style=2)))
+            clipped = acc if model.is_empty else to_multipolygon(robust_overlay("difference", acc, model.buffer(xy, join_style=2)))
             regions[i] = _drop_slivers(clipped, settings.min_support_area)
         else:
             if not basic[i].is_empty:
-                acc = to_multipolygon(basic[i] if acc.is_empty else acc.union(basic[i]))
+                acc = to_multipolygon(basic[i] if acc.is_empty else robust_overlay("union", acc, basic[i]))
                 if join > 0:
                     acc = to_multipolygon(
                         acc.buffer(join, join_style=2).buffer(-join, join_style=2)
@@ -165,7 +165,7 @@ def compute_support(
             if acc.is_empty:
                 continue
             model = layer_polygons[i]
-            clipped = acc if model.is_empty else to_multipolygon(acc.difference(model.buffer(xy, join_style=2)))
+            clipped = acc if model.is_empty else to_multipolygon(robust_overlay("difference", acc, model.buffer(xy, join_style=2)))
             regions[i] = _drop_slivers(clipped, settings.min_support_area)
 
     # --- pass 3: interface split ----------------------------------------
@@ -190,7 +190,7 @@ def compute_support(
             if roof_window:
                 roof = to_multipolygon(shapely.union_all(roof_window))
                 if not roof.is_empty:
-                    parts.append(regions[i].intersection(roof.buffer(xy, join_style=2)))
+                    parts.append(robust_overlay("intersection", regions[i], roof.buffer(xy, join_style=2)))
             # Floor: support sitting within `iface_layers` above the model.
             floor_window = [
                 layer_polygons[j] for j in range(max(i - iface_layers, 0), i)
@@ -199,7 +199,7 @@ def compute_support(
             if floor_window:
                 floor = to_multipolygon(shapely.union_all(floor_window))
                 if not floor.is_empty:
-                    parts.append(regions[i].intersection(floor.buffer(xy, join_style=2)))
+                    parts.append(robust_overlay("intersection", regions[i], floor.buffer(xy, join_style=2)))
             if parts:
                 interface[i] = to_multipolygon(shapely.union_all(parts))
 

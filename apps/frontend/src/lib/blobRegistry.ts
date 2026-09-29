@@ -31,7 +31,6 @@ export function isBlobUrlAlive(url: string | null | undefined): boolean {
  * Resolve any model URL to a safe loading source.
  * - Live blob URLs are returned as-is.
  * - Stale blob URLs fall back to the provided fallbackUrl.
- * - Direct Supabase URLs (which fail with 400 Bad Request on private buckets) are rewritten to use the backend file proxy.
  * - Backend file-proxy URLs (`.../api/files/<name>`) are rewritten onto the CURRENT VITE_BACKEND_URL host,
  *   regardless of which host they were originally stored against. upload.py bakes an absolute URL into
  *   UploadedFile.fileUrl (and from there into QuoteLineItem/OrderItem.folderPath) at upload time using
@@ -55,7 +54,6 @@ export function getCleanModelUrl(
   }
 
   if (
-    url.includes('supabase.co') ||
     url.includes('/api/files/') ||
     url.startsWith('uploads/') ||
     (!url.startsWith('http') && url.toLowerCase().endsWith('.stl'))

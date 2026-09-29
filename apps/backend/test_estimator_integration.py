@@ -23,6 +23,7 @@ engine, so margin-buffer assertions are on real downstream numbers.
 """
 
 import copy
+from typing import Optional
 import json
 import os
 import unittest
@@ -170,7 +171,8 @@ class _RouteBase(unittest.IsolatedAsyncioTestCase):
         for key in ("materials", "processes", "precision_options", "parameter_sets", "machines", "machine_materials"):
             reference_cache.invalidate(key)
 
-    async def calculate(self, estimator: _FakeEstimator, *, material=None, config=None, settings=None, estimator_url="http://estimator.test"):
+    async def calculate(self, estimator: _FakeEstimator, *, material=None, config=None, settings=None, estimator_url="http://estimator.test",
+                        dfm_overhang_pct: Optional[float] = 0.0):
         from prisma.enums import ProcessFamily
         file_id = str(uuid.uuid4())
         uploaded_file = MagicMock(
@@ -182,7 +184,12 @@ class _RouteBase(unittest.IsolatedAsyncioTestCase):
         fake_config["settings"].update(settings or {})
 
         async def no_dfm(*a, **k):
-            raise RuntimeError("DFM not under test")
+            # None = DFM unavailable; otherwise a clean part with this much
+            # overhang (decides whether an automatic-support fallback needs review).
+            if dfm_overhang_pct is None:
+                raise RuntimeError("DFM not under test")
+            return {"printability_score": 1.0, "manifold": {"is_manifold": True},
+                    "overhang": {"overhang_percentage": dfm_overhang_pct}}
 
         with patch("app.api.routes.pricing.db") as mock_db, \
              patch("app.services.reference_cache.db") as ref_db, \
@@ -277,6 +284,12 @@ class TestFallbackObligations(unittest.TestCase):
         # a reconcile flag blocks regardless of value; string-encoded snapshots are read too
         flagged = {"provisional": True, "fallback": {"lineValue": 10.0}, "reconciliationFlag": {"summary": "time 40%"}}
         self.assertIn("disagreed", ec.provisional_review_reason(json.dumps(flagged), 5000.0))
+        # supports on -> always a human, whatever the value (Tier 1 can't price supports)
+        sup = {"provisional": True, "fallback": {"lineValue": 10.0, "retryable": True},
+               "estimate": {"request": {"parameters": {"supportEnabled": True}}}}
+        self.assertIn("supports", ec.provisional_review_reason(sup, 5000.0))
+        sup["estimate"]["request"]["parameters"]["supportEnabled"] = False
+        self.assertIsNone(ec.provisional_review_reason(sup, 5000.0))
 
     def test_compare_real_fallback_to_real_slice_is_in_band(self):
         original = {"printTimeSeconds": 1084.36878379665, "partVolumeMm3": 3506.781709207685,
@@ -301,7 +314,8 @@ class TestCalculateOverEstimator(_RouteBase):
         self.assertEqual(sent["backend"], "auto")
         self.assertEqual(sent["process"], "fdm")
         self.assertEqual(sent["scale"], {"unit": "mm", "factor": 1.0})
-        self.assertEqual(sent["parameters"], {"layerHeightMm": 0.2, "infillPercent": 20.0, "supportEnabled": False})
+        # Supports are automatic: always allowed, generated only where needed.
+        self.assertEqual(sent["parameters"], {"layerHeightMm": 0.2, "infillPercent": 20.0, "supportEnabled": True})
 
         # Same price the pure engine gives for the real captured slice.
         expected = calculate_price({
@@ -323,6 +337,18 @@ class TestCalculateOverEstimator(_RouteBase):
         self.assertNotIn("fallback", snap)
         self.assertEqual(snap["result"]["total_price"], body["total_price"])  # #230/#233 keys intact
         self.assertEqual(snap["estimate"]["request"], sent)
+
+    async def test_fallback_review_follows_dfm_overhangs(self):
+        """Automatic supports + a Tier 1 fallback: review when DFM sees an
+        overhang (the estimator can't price tree supports) or DFM gave no
+        answer; no review for a part without overhangs."""
+        for pct, want in ((0.0, False), (12.5, True), (None, True)):
+            res, created, _ = await self.calculate(_FakeEstimator(payload=REAL_ESTIMATE_FALLBACK), dfm_overhang_pct=pct)
+            self.assertEqual(res.status_code, 200, res.text)
+            fb = created["engineSnapshotJson"].data["fallback"]
+            self.assertEqual(fb["reviewRequired"], want, pct)
+            reason = ec.provisional_review_reason(created["engineSnapshotJson"].data, 5000.0)
+            self.assertEqual(reason is not None, want, (pct, reason))
 
     async def test_fallback_applies_the_margin_buffer_to_the_cost_math(self):
         res_fb, created_fb, _ = await self.calculate(_FakeEstimator(payload=REAL_ESTIMATE_FALLBACK))
@@ -403,7 +429,7 @@ class TestCalculateOverEstimator(_RouteBase):
         self.assertEqual(call["payload"]["orientation"]["rotationXDeg"], 90.0)
         self.assertNotEqual(call["file"][1], REAL_STL)  # rotated + re-grounded bytes
 
-    async def test_estimator_422_passes_through_and_outage_is_503(self):
+    async def test_estimator_422_passes_through_and_outage_falls_back_to_the_slicer(self):
         res, created, _ = await self.calculate(_FakeEstimator(status_code=422, payload={"detail": "mesh unusable"}))
         self.assertEqual(res.status_code, 422)
         self.assertIn("mesh unusable", res.text)
@@ -413,9 +439,22 @@ class TestCalculateOverEstimator(_RouteBase):
             async def post(self, *a, **k):
                 raise ConnectionError("refused")
 
-        res, created, _ = await self.calculate(Down())
-        self.assertEqual(res.status_code, 503)
-        self.assertIsNone(created)
+        # Estimator down, slicer up: the quote is priced from slicer-service
+        # directly (as before FC-5) instead of failing. One fake serves both
+        # (pricing.py and estimator_client share the httpx module).
+        slicer = _FakeSlicer(REAL_CUBE20_ANALYZE)
+
+        class DownEstimatorUpSlicer(_FakeEstimator):
+            async def post(self, url, *a, **k):
+                if str(url).endswith("/estimate"):
+                    raise ConnectionError("refused")
+                return await slicer.post(url, *a, **k)
+
+        res, created, _ = await self.calculate(DownEstimatorUpSlicer())
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(len(slicer.posts), 1)
+        self.assertEqual(res.json()["estimateSource"], "slicer")
+        self.assertIsNotNone(created)
 
 
 # ── order-time review gate ───────────────────────────────────────────────────
@@ -646,3 +685,31 @@ class TestReconcileProvisional(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEstimatorAuth(unittest.IsolatedAsyncioTestCase):
+    """The estimator is a private Cloud Run service: https URLs get a cached
+    identity token for that audience; local http URLs get none."""
+
+    def setUp(self):
+        ec._ID_TOKEN_CACHE.update(token=None, audience=None, expires=0.0)
+
+    async def test_https_url_sends_a_cached_identity_token(self):
+        calls = []
+        def fake_fetch(aud):
+            calls.append(aud)
+            return "tok-1"
+        with patch.dict(os.environ, {"ESTIMATOR_SERVICE_URL": "https://estimator-x.a.run.app/"}),              patch.object(ec, "_fetch_id_token", side_effect=fake_fetch):
+            self.assertEqual(await ec._auth_headers(), {"Authorization": "Bearer tok-1"})
+            self.assertEqual(await ec._auth_headers(), {"Authorization": "Bearer tok-1"})
+        self.assertEqual(calls, ["https://estimator-x.a.run.app"])  # audience = URL, fetched once
+
+    async def test_local_http_url_sends_no_token(self):
+        with patch.dict(os.environ, {"ESTIMATOR_SERVICE_URL": "http://localhost:8003"}),              patch.object(ec, "_fetch_id_token", side_effect=AssertionError("must not fetch")):
+            self.assertEqual(await ec._auth_headers(), {})
+
+    async def test_token_failure_is_an_estimator_error_not_a_crash(self):
+        with patch.dict(os.environ, {"ESTIMATOR_SERVICE_URL": "https://estimator-x.a.run.app"}),              patch.object(ec, "_fetch_id_token", side_effect=RuntimeError("no metadata server")):
+            with self.assertRaises(ec.EstimatorError) as ctx:
+                await ec.call_estimate(b"solid x", "p.stl", {"timeoutMs": 1000})
+            self.assertEqual(ctx.exception.status_code, 503)

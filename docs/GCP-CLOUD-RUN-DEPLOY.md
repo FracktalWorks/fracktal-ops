@@ -432,25 +432,24 @@ exists. Read that doc's §6 caveats before treating any number there as a
 forecast — the only real requests measured so far were trivially small
 test files, not representative customer STLs.
 
-## 10. Object storage on GCS (opt-in, added 2026-09-21)
+## 10. Object storage on GCS (production since 2026-09-26)
 
-Customer STL files used to live only in Supabase Storage, whose quota was
-exceeded (uploads failed with 402) — measured: 674 objects / 3.5 GB but only
-56 distinct files by SHA-256. `apps/backend/app/services/storage_service.py`
-now has three providers behind one interface, chosen by `STORAGE_BACKEND`
-(`local` | `supabase` | `gcs`). **Unset = the old behavior** (Supabase if its
-creds are set, else local disk); GCS is never auto-selected.
+Customer STL files used to live in Supabase Storage, whose quota was exceeded
+(uploads failed with 402). Production now stores them in
+`gs://calm-segment-184114-uploads` (`asia-south1`). Supabase support was
+removed from the code on 2026-09-26: `apps/backend/app/services/storage_service.py`
+has two providers, chosen by `STORAGE_BACKEND`: `gcs` (production) or `local`
+(disk under `uploads/`; also what unset means, for dev and tests). Any other
+value, including a stale `supabase`, fails loudly.
 
-- **Keys are content-addressed only when `STORAGE_BACKEND` is `gcs` (or
-  explicitly `local`)**: `quote/<sha256hex><ext>` (ext lowercased). Unset or
-  `supabase` keeps the legacy `<uuid><ext>` flat keys with no dedupe and no
-  extra existence-check request. Re-uploading identical bytes writes nothing,
-  just refreshes the object's `customTime`; `UploadedFile` still gets one row
-  per upload, all sharing the same `fileUrl` (`/api/files/quote/<sha>.stl`).
-  Old flat `<uuid>.stl` keys are never touched by the lifecycle rules, but
-  under `gcs` they are only readable through the read-only Supabase fallback
-  described in the checklist below — they do NOT live in the bucket.
-- **Retention** (GCS only; no-ops on the other providers): `touch` sets
+- **Keys are content-addressed**: `quote/<sha256hex><ext>` (ext lowercased).
+  Re-uploading identical bytes writes nothing, just refreshes the object's
+  `customTime`; `UploadedFile` still gets one row per upload, all sharing the
+  same `fileUrl` (`/api/files/quote/<sha>.stl`). Any other key (an old flat
+  `<uuid>.stl`) is read as-is from the bucket and never touched by the
+  lifecycle rules. The production database held no references to
+  Supabase-era files at the cutover, so none were copied.
+- **Retention** (GCS only; no-ops on local disk): `touch` sets
   `customTime = now` on every re-reference (pricing a quote, staff-creating a
   quote, a dedupe hit; falls back to `order/<x>` if only that copy remains);
   `promote_to_order` server-side copies `quote/<x>` → `order/<x>` when an
@@ -460,12 +459,18 @@ creds are set, else local disk); GCS is never auto-selected.
 - **Lifecycle** (`scripts/gcs/lifecycle.json`, applied by
   `scripts/gcs/apply-lifecycle.sh`): delete `quote/` when `daysSinceCustomTime`
   is **at least 35** (GCS: "at least N days after customTime"; quotes are
-  valid 30 days), `order/` when at least 365. **Do not apply it
+  valid 30 days). The `order/` prefix retention (previously 365 days) is now handled
+  by the DB cleanup job (`apps/backend/scripts/run_retention_cleanup.py`).
+- **Database Cleanup** (`apps/backend/scripts/run_retention_cleanup.py`):
+  Runs periodically to delete orphaned DB rows (and local disk storage) for 
+  files deleted by the GCS lifecycle or past the delivered-order retention policy
+  (default 21 days after delivery). This job remains dormant (run manually or via
+  a separate external scheduler like Cloud Scheduler) and is not automatically
+  deployed by the main Cloud Run pipeline. **Do not apply the GCS lifecycle
   until promotion is deployed and verified** — the script's header has the
   checklist and refuses to run without `PROMOTION_VERIFIED=yes`.
 
-Enabling on Cloud Run (bucket in `asia-south1`; nothing here is run
-automatically):
+Setting it up on Cloud Run (already done for production):
 
 ```
 gcloud storage buckets create gs://<bucket> --location=asia-south1 \
@@ -478,24 +483,19 @@ gcloud run services update backend --region=asia-south1 \
 
 `--update-env-vars` (NOT `--set-env-vars`) — `--set-env-vars` replaces
 every env var on the service (DATABASE_URL, JWT_SECRET_KEY, …) and the
-backend would crash at its JWT startup guard.
+backend would crash at its JWT startup guard. In PowerShell, quote any
+comma-separated value (`"--update-env-vars=A=1,B=2"`): unquoted, PowerShell
+splits it into separate arguments and gcloud applies only the first.
 
-**Pre-enable checklist (do not skip):**
-
-1. Files uploaded before the cutover are still in Supabase under flat
-   `<uuid>.stl` keys, and existing quotes/orders point at them. Under
-   `STORAGE_BACKEND=gcs` the backend reads those keys **read-only from
-   Supabase** as a fallback (download only — it never writes to or deletes
-   from Supabase), which needs `SUPABASE_URL` + `SUPABASE_KEY` to stay set.
-   **Keep the Supabase project (and those two env vars) until every old
-   quote has expired and old orders' files are migrated or no longer
-   needed**; with them unset a legacy key is simply a 404.
-2. New uploads go to GCS only, so Supabase's exceeded quota (402) stops
-   mattering for new files; old objects are not migrated or deduped by this
-   change.
-3. Apply the lifecycle only after promotion is verified (above).
+Still open: apply the lifecycle once promotion is verified in production
+(above).
 
 ## 11. Database cutover — Supabase to Cloud SQL
+
+**Done 2026-09-26**: the production backend reads and writes Cloud SQL
+(revision `backend-00014-sun`; release checks and a real upload verified). The
+steps below are kept as the record and for rebuilding a database. The old
+Supabase project is untouched; no code uses it any more.
 
 The production database moves from Supabase to Cloud SQL (Postgres 17,
 `asia-south1`) as a **fresh database built from this repo's migrations**.
@@ -636,9 +636,13 @@ Secret Manager `fracktal-ops-db-url`, which connects over the unix socket
 ```
 gcloud run services update backend --region asia-south1 \
   --add-cloudsql-instances calm-segment-184114:asia-south1:fracktal-ops-db \
-  --remove-env-vars DATABASE_URL,DIRECT_URL \
+  --remove-env-vars DATABASE_URL,DIRECT_URL
+gcloud run services update backend --region asia-south1 \
   --update-secrets DATABASE_URL=fracktal-ops-db-url:latest,DIRECT_URL=fracktal-ops-db-url:latest
 ```
+Two separate commands: gcloud refuses to turn a plain env var into a secret
+reference in one step. Add `--no-traffic --tag <name>` to both to check the new
+revision on its tag URL before moving traffic.
 The runtime service account has `secretAccessor` on that one secret. For the
 release workflow's migration checks, set the `PROD_DATABASE_URL` and
 `PROD_DIRECT_URL` repository secrets to
@@ -680,6 +684,12 @@ gcloud run deploy estimator --image=... --region=$REGION \
 
 Order: slicer-service redeploy (§4) → estimator → then set the backend's
 `ESTIMATOR_SERVICE_URL` (a new backend revision). Rollback = unset the variable.
+
+Auth: the backend attaches a Google identity token (audience = the estimator
+URL, override with `ESTIMATOR_OIDC_AUDIENCE`) to every call to an `https://`
+estimator, so its service account needs `roles/run.invoker` on `estimator`.
+If the estimator is unavailable (5xx, timeout, circuit open, auth failure),
+`/pricing/calculate` prices from slicer-service directly instead of failing.
 `SLICER_SERVICE_URL` on the estimator is what enables Tier 2; empty means every
 `backend=auto` request answers from Tier 1 with a `fallback` block (the backend
 then prices it provisionally with the margin buffer and flags large lines for
