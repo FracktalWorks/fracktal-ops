@@ -390,17 +390,28 @@ def estimate_snapshot(
         fb["marginBufferPercent"] = buffer_percent
         fb["lineValue"] = round(float(line_value), 2)
         fb["reviewThreshold"] = threshold
-        fb["reviewRequired"] = _needs_review(line_value, threshold, fb)
+        fb["reviewRequired"] = _needs_review(line_value, threshold, fb, _supports_requested(request_body))
         snap["fallback"] = fb
     return snap
 
 
-def _needs_review(line_value: float, threshold: float, fallback: dict) -> bool:
-    # Contract §4 item 3, plus one judgment call: a non-retryable fallback
+def _supports_requested(request_body: Any) -> bool:
+    params = (request_body or {}).get("parameters") or {} if isinstance(request_body, dict) else {}
+    return bool(params.get("supportEnabled"))
+
+
+def _needs_review(line_value: float, threshold: float, fallback: dict, supports: bool = False) -> bool:
+    # Contract §4 item 3, plus two judgment calls: a non-retryable fallback
     # (a configuration error — unknown printer/material, verification
     # unavailable) can never be promoted by the reconcile job, so it always
-    # needs a human, whatever its value.
-    return float(line_value) > float(threshold) or not bool(fallback.get("retryable", True))
+    # needs a human, whatever its value. And a supported part is never priced
+    # from the estimate alone (FDM-COSTING-RESEARCH.md: "price supports from
+    # the Tier 2 slice or a bounded surcharge, never from the estimate");
+    # measured 2026-09-29, Tier 1's support material was 0 % of the slicer's
+    # on 6 of 6 tree-supported parts.
+    return (float(line_value) > float(threshold)
+            or not bool(fallback.get("retryable", True))
+            or supports)
 
 
 def as_snapshot_dict(snapshot: Any) -> dict:
@@ -435,6 +446,8 @@ def provisional_review_reason(snapshot: Any, threshold: float) -> Optional[str]:
         return f"it is a provisional fallback estimate worth {value:.2f}, above the manual-review threshold {float(threshold):.2f}"
     if not fb.get("retryable", True):
         return f"it is a provisional fallback estimate that cannot be re-sliced automatically ({fb.get('reason')}: {fb.get('detail')})"
+    if _supports_requested((snapshot.get("estimate") or {}).get("request")):
+        return "it is a provisional fallback estimate for a part with supports, which the estimator can't price"
     return None
 
 

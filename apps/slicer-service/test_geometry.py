@@ -887,7 +887,7 @@ class TestSlicerApiPreloadGate(unittest.TestCase):
             if os.path.exists(tmp):
                 os.remove(tmp)
 
-class TestCheckSlicingFeasibility(unittest.TestCase):
+class TestSupportComplexityShadowMetric(unittest.TestCase):
     def test_small_watertight_mesh_passes(self):
         mesh = trimesh.creation.box(extents=[10, 10, 10])
         geometry = {"triangleCount": len(mesh.faces), "isManifold": True}

@@ -101,24 +101,19 @@ NOZZLE_MATRIX: tuple[tuple[float, frozenset, float, float, float], ...] = (
     (1.00, frozenset({"low"}), 0.30, 0.75, 0.50),
 )
 
-# slicer-service/machine_classes.py MACHINE_CLASS_MAP: every printer model is
-# pointed at the one real seed today.
+# slicer-service/machine_classes.py MACHINE_CLASS_MAP: the catalog machines
+# have their own records; every other printer model borrows julia_250's.
 DEFAULT_MACHINE_CLASS = "julia_250"
+OWN_MACHINE_CLASSES = frozenset({"julia_250", "volterra_300_alf", "twin_dragon_600"})
 SUPPORT_INTERFACE_SPEED_RATIO = 0.7
 
-# slicer-service/materials.py _KEY_ALIASES and _SUPPORT_ANGLE_FALLBACK_DEG.
+# slicer-service/materials.py _KEY_ALIASES.
 MATERIAL_KEY_ALIASES: dict[str, str] = {
     "polypropylene": "pp",
     "tpu": "tpu85a",
     "pa6": "cf-nylon",
     "fr/pa6": "cf-nylon",
 }
-SUPPORT_ANGLE_FALLBACK_DEG: dict[str, float] = {
-    "pla": 55, "petg": 50, "abs": 45, "asa": 45, "hips": 48, "nylon": 45,
-    "cf-nylon": 40, "pc": 40, "tpu": 45, "tpu85a": 45, "tpu95a": 45,
-    "pva": 50, "breakaway": 50, "aquatek-bvoh": 50, "cpe": 48,
-}
-DEFAULT_SUPPORT_ANGLE_DEG = 50.0
 
 # slicer-service/materials.py _MATERIAL_SEARCH_DIRS (relative to resources/),
 # in its order.
@@ -234,10 +229,7 @@ def resolve_material(raw_key: str) -> ResolvedMaterial:
     real service. Both accepted shapes are handled here:
 
       - a bare key (`pla`, `CF Nylon`, `tpu`) is sent as its normalised bare
-        key. The bare form is preferred on purpose: slicer-service keys its
-        per-material support-angle fallback on the normalised key, and the
-        full stem normalises to `fracktal-pla-175`, which misses that table
-        and silently gets the generic 50 deg instead of PLA's 55 deg.
+        key (slicer-service's _KEY_ALIASES are keyed on it).
       - a full stem (`fracktal_cf-nylon_175`) or the broken half-prefixed
         shape (`fracktal_cf-nylon`) is reduced to its bare key first.
 
@@ -360,8 +352,8 @@ def select_nozzle(tier: str, layer_h: float) -> tuple[float, float]:
     return nozzle, chosen[4]
 
 
-def machine_class_for(_printer_id: str) -> str:
-    return DEFAULT_MACHINE_CLASS
+def machine_class_for(printer_id: str) -> str:
+    return printer_id if printer_id in OWN_MACHINE_CLASSES else DEFAULT_MACHINE_CLASS
 
 
 @lru_cache(maxsize=32)
@@ -518,11 +510,17 @@ def resolve(req) -> Tier2Plan:
     mat = resolve_material(req.material.slicerMaterialKey or "")
     layer_h = round(float(params["layerHeightMm"]), 3)
     tier = quality_tier_for(req.machine.qualityProfileKey, layer_h)
-    auto_nozzle, initial_h = select_nozzle(tier, layer_h)
-    nozzle = float(req.machine.nozzleDiameterMm) if req.machine.nozzleDiameterMm else auto_nozzle
-
+    select_nozzle(tier, layer_h)  # validates the layer height, as the slicer does
     mclass = machine_class_for(printer_id)
     seed = load_seed(mclass, tier)
+    # cura_command.build_cura_command: with no explicit nozzle the record's
+    # nozzle and first-layer height apply.
+    if req.machine.nozzleDiameterMm:
+        nozzle = float(req.machine.nozzleDiameterMm)
+        _, initial_h = select_nozzle(tier, layer_h)
+    else:
+        nozzle = float(seed["nozzleDiameterMm"])
+        initial_h = round(float(seed["initialLayerHeightMm"]), 3)
     seed_src = f"machine-class seed {mclass}/{os.path.basename(seed['_path'])}"
     spd = seed["speeds"]
 
@@ -551,6 +549,7 @@ def resolve(req) -> Tier2Plan:
     line_width = (
         round(nozzle * 1.05, 2)
         if "lineWidthMm" in (seed.get("placeholderFields") or [])
+        or abs(nozzle - float(seed["nozzleDiameterMm"])) > 1e-6
         else float(seed["lineWidthMm"])
     )
     pattern = (
@@ -611,14 +610,6 @@ def resolve(req) -> Tier2Plan:
             sources["support_infill_rate"] = "printer definition chain (not reproduced here)"
         applied["support_pattern"] = None
         sources["support_pattern"] = "printer definition chain (not reproduced here)"
-        # materials._with_support_angle_fallback injects this into the
-        # material overrides whenever the XML has none; it then overrides the
-        # seed's support_angle like any material setting.
-        if "support_angle" not in overrides:
-            applied["support_angle"] = float(
-                SUPPORT_ANGLE_FALLBACK_DEG.get(mat.normalized_key, DEFAULT_SUPPORT_ANGLE_DEG)
-            )
-            sources["support_angle"] = f"slicer-service support-angle fallback for '{mat.normalized_key}'"
 
     # Material <cura:setting> overrides are emitted last in every extruder's
     # scope, so they win over the machine-class values for the same key.
