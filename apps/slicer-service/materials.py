@@ -232,12 +232,23 @@ def _parse_fdm_material(path: str, key: str, fname: str, printer_id: str | None 
 
     print_temp = None
     bed_temp = None
+    # Standard (non-Cura) keys Fracktory maps onto engine settings
+    # (Cura's XmlMaterialProfile __material_settings_setting_map). TPU sets
+    # "retraction amount" 0.5 this way; without it the record's 1.2 mm
+    # applied (+4.6 % time on a TPU part vs Fracktory, 2026-09-29). The
+    # engine reads the retract-speed child, not the parent.
+    mapped_settings: dict[str, str] = {}
     for setting in root.findall("m:settings/m:setting", _NS):
         skey = setting.get("key", "")
         if skey == "print temperature" and setting.text:
             print_temp = float(setting.text.strip())
         elif skey == "heated bed temperature" and setting.text:
             bed_temp = float(setting.text.strip())
+        elif skey == "retraction amount" and setting.text:
+            mapped_settings["retraction_amount"] = setting.text.strip()
+        elif skey == "retraction speed" and setting.text:
+            mapped_settings["retraction_speed"] = setting.text.strip()
+            mapped_settings["retraction_retract_speed"] = setting.text.strip()
 
     # <cura:setting> entries are raw CuraEngine setting names (speed_print,
     # cool_fan_speed, brim_line_count, ...) — a different XML namespace than
@@ -245,7 +256,7 @@ def _parse_fdm_material(path: str, key: str, fname: str, printer_id: str | None 
     # direct children of <settings> are read here — <machine> override
     # blocks (nested one level deeper) are handled separately below by
     # _apply_machine_override, not lost.
-    extra_settings: dict[str, str] = {}
+    extra_settings: dict[str, str] = dict(mapped_settings)  # cura:setting below wins
     for setting in root.findall("m:settings/cura:setting", _NS):
         skey = setting.get("key", "")
         if skey and setting.text:

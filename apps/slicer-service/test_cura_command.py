@@ -690,6 +690,41 @@ class TestCuraCommandGeneration(unittest.TestCase):
                 self.assertEqual(len(cmd.extruder_setup.extruders), n)
                 self.assertEqual(cmd.args[i - 1] == "-e0", n > 1)
 
+    def test_material_flow_reaches_every_per_feature_flow(self):
+        """TPU's XML sets material_flow 105; the engine reads the children,
+        which the record pins at 95 -- they must follow the material."""
+        cmd = build_cura_command(SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250", material_key="tpu85a", quality_tier="normal",
+            material_overrides={"material_flow": "105", "material_flow_layer_0": "105"},
+        ))
+        for key in ("wall_material_flow", "wall_0_material_flow", "infill_material_flow", "skin_material_flow"):
+            self.assertEqual(self._find_setting_value(cmd.args, key), "105.0", key)
+        self.assertEqual(self._find_setting_value(cmd.args, "support_interface_material_flow"), "99.75")
+        self.assertEqual(self._find_setting_value(cmd.args, "wall_0_material_flow_layer_0"), "105.0")
+        # PLA (no material flow) keeps the record's 95
+        pla = build_cura_command(SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+            printer_id="Julia 250", material_key="PLA", quality_tier="normal"))
+        self.assertEqual(self._find_setting_value(pla.args, "infill_material_flow"), "95.0")
+
+    def test_tpu_material_file_settings_reach_the_slice(self):
+        """TPU's XML gives retraction as standard keys (0.5 mm, 30 mm/s) and
+        flow as a Cura key; all must reach the engine the way Fracktory maps
+        them. PLA keeps the record's values."""
+        from materials import load_material
+        tpu = load_material("tpu85a", printer_id="julia_250")
+        self.assertEqual(tpu.extra_settings.get("retraction_amount"), "0.5")
+        self.assertEqual(tpu.extra_settings.get("retraction_retract_speed"), "30")
+        self.assertEqual(tpu.extra_settings.get("retraction_prime_speed"), "10")   # cura:setting wins
+        cmd = build_cura_command(SlicerJobConfig(
+            stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode", printer_id="Julia 250",
+            material_key="tpu85a", quality_tier="normal", material_overrides=tpu.extra_settings))
+        self.assertEqual(self._find_setting_value(cmd.args, "retraction_amount"), "0.5")
+        self.assertEqual(self._find_setting_value(cmd.args, "wall_material_flow"), "105.0")
+        pla = load_material("pla", printer_id="julia_250")
+        self.assertNotIn("retraction_amount", pla.extra_settings)
+
     def test_catalog_machines_load_their_own_records(self):
         from machine_classes import load_machine_class
         for printer, infill_speed in (("julia_250", 60), ("volterra_300_alf", 60), ("twin_dragon_600", 100)):

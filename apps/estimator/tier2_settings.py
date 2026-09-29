@@ -293,6 +293,15 @@ def material_overrides(path: str) -> dict[str, str]:
     ns = {"m": "http://www.ultimaker.com/material", "cura": "http://www.ultimaker.com/cura"}
     root = ET.parse(path).getroot()
     out: dict[str, str] = {}
+    # slicer-service/materials.py maps these standard keys too (TPU's
+    # retraction); a <cura:setting> for the same key still wins.
+    for el in root.findall("m:settings/m:setting", ns):
+        k, v = el.get("key", ""), (el.text or "").strip()
+        if k == "retraction amount" and v:
+            out["retraction_amount"] = v
+        elif k == "retraction speed" and v:
+            out["retraction_speed"] = v
+            out["retraction_retract_speed"] = v
     for el in root.findall("m:settings/cura:setting", ns):
         k = el.get("key", "")
         if k and el.text:
