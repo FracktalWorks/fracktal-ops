@@ -295,7 +295,10 @@ class Support(unittest.TestCase):
 
     def test_tree_support_warns_that_it_is_not_modelled(self):
         res, _, _ = run("l_bracket_overhang", supportEnabled=True, supportType="tree")
-        self.assertTrue(any("tree" in w for w in res.warnings))
+        self.assertGreater(res.volume_support_mm3, 0)
+        self.assertGreater(res.time_support_s, 0)
+        warning_found = any("tree" in w.lower() and "approx" in w.lower() for w in res.warnings)
+        self.assertTrue(warning_found, "Missing 'tree' and 'approx' warning string for safe fallback")
 
 
 if __name__ == "__main__":
