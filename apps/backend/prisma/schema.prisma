@@ -487,6 +487,7 @@ model OrderItem {
   // include={"items": True} on an Order fetch happens on nearly every
   // order-detail/list/production-handoff read in customer.py/orders.py.
   @@index([orderId])
+  @@index([uploadedFileId])
   @@map("order_items")
 }
 

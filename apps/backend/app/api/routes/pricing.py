@@ -705,8 +705,6 @@ async def calculate_price_endpoint(
         )
 
     async def _run_estimate() -> dict:
-        if estimate_request is None:
-            raise RuntimeError("estimate_request is required but was not built.")
         try:
             # Contract §2.1: the caller rotates the mesh; the estimator only
             # records the orientation block. CPU-bound -> threadpool.

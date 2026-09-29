@@ -135,6 +135,20 @@ class TestOrderCreationPromotesFiles(unittest.IsolatedAsyncioTestCase):
             await create_order_from_quote_lines([quote.id])
         self.assertIn(ORDER_KEY, self.gcs.objects)
 
+    async def test_empty_folder_path_resolves_by_uploaded_file_id_never_by_hash(self):
+        """#207: with no folderPath the file comes from the quote's own
+        uploadedFileId FK, never from a geometryHash match (another customer
+        can have uploaded identical geometry)."""
+        quote = _quote(folder_path=None, uploaded_file_id="file-207")
+        uploaded = MagicMock(originalName="bracket.stl", fileUrl=FILE_URL)
+        mock_db = self._db(quote, uploaded)
+        with patch("app.services.orders.db", mock_db),              patch("app.services.orders.storage_service", self.storage):
+            await create_order_from_quote_lines([quote.id])
+        self.assertIn(ORDER_KEY, self.gcs.objects)
+        mock_db.uploadedfile.find_unique.assert_awaited_with(where={"id": "file-207"})
+        for call in mock_db.uploadedfile.find_first.await_args_list:
+            self.assertNotIn("geometryHash", str(call))
+
     async def test_legacy_flat_key_on_gcs_logs_a_warning_instead_of_silently_returning(self):
         legacy_url = "https://api.example.com/api/files/8a5c-legacy.stl"
         quote = _quote(folder_path=legacy_url)
