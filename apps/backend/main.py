@@ -70,6 +70,7 @@ from app.api.routes import slicer
 from app.api.routes import estimates
 from app.api.routes import payments
 from app.api.routes import rotate
+from app.api.routes import calibration
 
 logger = logging.getLogger("uvicorn")
 install_request_id_logging()
@@ -143,6 +144,7 @@ app.include_router(slicer.router,         prefix="/api/slicer",          tags=["
 app.include_router(estimates.router,      prefix="/api/internal/estimates", tags=["estimates"])
 app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])
 app.include_router(payments.webhook_router, prefix="/api/webhooks",       tags=["payments"])
+app.include_router(calibration.router,      prefix="/api",                tags=["calibration"])
 
 def main():
     print("Hello from Backend")

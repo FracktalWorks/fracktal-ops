@@ -838,3 +838,57 @@ enum PaymentStatus {
   failed
   refunded
 }
+
+model CalibrationSample {
+  id                   String   @id @default(uuid()) @db.Uuid
+  machineKey           String
+  materialKey          String
+  process              String
+  geometryHash         String
+  settingsHash         String
+  orientation          String?
+  scale                Float?
+  
+  modelTimeSeconds     Float
+  actualTimeSeconds    Float
+  modelMassGrams       Float
+  actualMassGrams      Float
+  
+  heightMm             Float
+  volumeMm3            Float
+  supportVolumeMm3     Float?
+  
+  estimatorParameters  Json
+  
+  estimatorVersion     String?
+  slicerVersion        String?
+  source               String   @default("tier2")
+  requestId            String?
+  createdAt            DateTime @default(now())
+
+  // To prevent invalid aggregation and overwriting
+  @@unique([machineKey, materialKey, geometryHash, settingsHash])
+  @@map("calibration_samples")
+}
+
+model DisagreementAlert {
+  id                   String   @id @default(uuid()) @db.Uuid
+  machineKey           String
+  materialKey          String
+  geometryHash         String
+  settingsHash         String
+  
+  timeDeltaPercent     Float
+  massDeltaPercent     Float
+  expectedErrorBand    Float
+  
+  timeIsOut            Boolean
+  massIsOut            Boolean
+  reason               String
+  
+  estimatorVersion     String?
+  slicerVersion        String?
+  createdAt            DateTime @default(now())
+
+  @@map("disagreement_alerts")
+}

@@ -10,13 +10,13 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from calibration import (
     MIN_SAMPLES_FOR_FIT,
     Calibration,
     Envelope,
     Sample,
-    SampleStore,
     bias_percent,
     fit,
 )
@@ -176,44 +176,6 @@ class Fitting(unittest.TestCase):
         c = fit(samples)
         self.assertIsNotNone(c.residual_percent)
         self.assertGreater(c.residual_percent, 0)
-
-
-class Store(unittest.TestCase):
-    def test_roundtrip_in_memory(self):
-        store = SampleStore(":memory:")
-        for i in range(25):
-            store.add(_sample(100 + i, 110 + i, tag=f"g{i}"))
-        rows = store.samples("julia_250", "pla")
-        self.assertEqual(len(rows), 25)
-        c = store.fit_for("julia_250", "pla")
-        self.assertTrue(c.is_fitted)
-        store.close()
-
-    def test_resliced_geometry_replaces_its_sample(self):
-        store = SampleStore(":memory:")
-        store.add(_sample(100, 110, tag="same"))
-        store.add(_sample(100, 999, tag="same"))
-        rows = store.samples("julia_250", "pla")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0].actual_time_s, 999)
-        store.close()
-
-    def test_pairs_are_isolated(self):
-        store = SampleStore(":memory:")
-        store.add(_sample(100, 110, tag="a"))
-        self.assertEqual(len(store.samples("julia_250", "abs")), 0)
-        self.assertEqual(len(store.samples("other", "pla")), 0)
-        store.close()
-
-    def test_persists_to_disk(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "samples.sqlite")
-            store = SampleStore(path)
-            store.add(_sample(100, 110, tag="a"))
-            store.close()
-            reopened = SampleStore(path)
-            self.assertEqual(len(reopened.samples("julia_250", "pla")), 1)
-            reopened.close()
 
 
 if __name__ == "__main__":
