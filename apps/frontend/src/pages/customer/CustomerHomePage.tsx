@@ -1574,7 +1574,6 @@ export default function CustomerHomePage() {
                             precisionOptionId={item.config.precisionOptionId ?? null}
                             precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
                             quantity={item.config.quantity}
-                            supportEnabled={item.config.supportEnabled !== false}
                             processes={processes}
                             applicationCategoryId={item.config.applicationCategoryId ?? null}
                             subApplicationId={item.config.subApplicationId ?? null}

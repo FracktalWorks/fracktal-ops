@@ -354,6 +354,7 @@ def estimate_snapshot(
     buffer_percent: Optional[float],
     line_value: float,
     threshold: float,
+    supports_likely: Optional[bool] = None,
 ) -> dict:
     """
     The keys merged into `QuoteLineItem.engineSnapshotJson` (additive to
@@ -390,7 +391,13 @@ def estimate_snapshot(
         fb["marginBufferPercent"] = buffer_percent
         fb["lineValue"] = round(float(line_value), 2)
         fb["reviewThreshold"] = threshold
-        fb["reviewRequired"] = _needs_review(line_value, threshold, fb, _supports_requested(request_body))
+        # Supports are automatic (always allowed), so what matters is whether
+        # this part needs any: DFM's overhang result says so; unknown (no DFM
+        # answer) counts as needed.
+        fb["supportsLikely"] = supports_likely
+        fb["reviewRequired"] = _needs_review(
+            line_value, threshold, fb,
+            _supports_requested(request_body) and supports_likely is not False)
         snap["fallback"] = fb
     return snap
 
@@ -446,7 +453,8 @@ def provisional_review_reason(snapshot: Any, threshold: float) -> Optional[str]:
         return f"it is a provisional fallback estimate worth {value:.2f}, above the manual-review threshold {float(threshold):.2f}"
     if not fb.get("retryable", True):
         return f"it is a provisional fallback estimate that cannot be re-sliced automatically ({fb.get('reason')}: {fb.get('detail')})"
-    if _supports_requested((snapshot.get("estimate") or {}).get("request")):
+    if (_supports_requested((snapshot.get("estimate") or {}).get("request"))
+            and fb.get("supportsLikely") is not False):
         return "it is a provisional fallback estimate for a part with supports, which the estimator can't price"
     return None
 

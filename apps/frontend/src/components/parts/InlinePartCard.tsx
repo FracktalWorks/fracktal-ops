@@ -95,7 +95,6 @@ export interface InlinePartCardProps {
   precisionOptionId?: string | null;
   precisionOptions?: PrecisionOption[];
   quantity: number;
-  supportEnabled?: boolean;
 
   // Process / application (from store)
   processes: Array<{ id: string; name: string }>;
@@ -131,7 +130,6 @@ export interface InlinePartCardProps {
     rotationXDeg?: number;
     rotationYDeg?: number;
     rotationZDeg?: number;
-    supportEnabled?: boolean;
   }, options?: {
     /** Skip the caller's own store-level price recalculation for this
      * config write — set by the orientation apply/revert handlers below,
@@ -217,7 +215,6 @@ export function InlinePartCard({
   precisionOptionId,
   precisionOptions,
   quantity,
-  supportEnabled = true,
   processes,
   applicationCategoryId,
   subApplicationId,
@@ -989,7 +986,10 @@ export function InlinePartCard({
           rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,
           rotationYDeg: appliedOrientation ? appliedOrientation[1] : undefined,
           rotationZDeg: appliedOrientation ? appliedOrientation[2] : undefined,
-          supportEnabled,
+          // Supports are automatic, as in Fracktory with Generate Support on:
+          // the slice adds them only where an overhang needs them, so a part
+          // without overhangs prices exactly as before. Not a customer choice.
+          supportMode: 'auto',
           // Was missing from this call entirely — the customer's selected
           // color never reached the QuoteLineItem/OrderItem the internal
           // order view reads, so it always showed up as unset there
@@ -1686,7 +1686,7 @@ export function InlinePartCard({
                         <div className="flex items-center gap-1.5">
                           {isDensitySelected && (
                             <span className="text-xs font-semibold text-primary">
-                              {infillPercent}% {supportEnabled ? '(Supports)' : '(No Supports)'}
+                              {infillPercent}%
                             </span>
                           )}
                           <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'density' && "rotate-180 text-primary")} />
@@ -1739,21 +1739,12 @@ export function InlinePartCard({
                                 />
                               </div>
                             )}
-                            {/* Toggle for Support Material */}
-                            <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/40 select-none">
+                            {/* Supports are automatic -- no customer toggle. */}
+                            <div className="flex items-start gap-2 mt-3 pt-3 border-t border-border/40 select-none">
                               <div className="flex flex-col">
-                                <span className="text-[11px] font-semibold text-foreground">Support Structures</span>
-                                <span className="text-[9px] text-muted-foreground">Generate removable support material for overhangs</span>
+                                <span className="text-[11px] font-semibold text-foreground">Support Structures: Automatic</span>
+                                <span className="text-[9px] text-muted-foreground">Added only where overhangs need them; shown in the price breakdown</span>
                               </div>
-                              <input
-                                type="checkbox"
-                                checked={supportEnabled}
-                                onChange={(e) => {
-                                  onConfigChange({ supportEnabled: e.target.checked }, { skipRecalc: true });
-                                  setCalcResult(null);
-                                }}
-                                className="h-3.5 w-3.5 rounded border-border bg-secondary text-primary focus:ring-primary accent-primary cursor-pointer"
-                              />
                             </div>
                           </div>
                           {renderWizardControls('density')}
@@ -2036,10 +2027,23 @@ export function InlinePartCard({
                         <span>Base Material</span>
                         <span className="font-mono text-foreground">₹{calcResult.material_cost.toFixed(2)}</span>
                       </div>
-                      {calcResult.support_cost > 0 && (
+                      {calcResult.support_cost > 0 ? (
                         <div className="flex justify-between text-muted-foreground">
-                          <span>Support Penalty</span>
+                          <span>
+                            Supports (added automatically)
+                            {/* grams/minutes only from a real FDM slice; SLA/DLP price supports from their process model */}
+                            {!!calcResult.supportGrams && calcResult.supportTimeSeconds != null && (
+                              <span className="block text-[10px]">
+                                {calcResult.supportGrams.toFixed(1)} g · {Math.round(calcResult.supportTimeSeconds / 60)} min
+                              </span>
+                            )}
+                          </span>
                           <span className="font-mono text-foreground">₹{calcResult.support_cost.toFixed(2)}</span>
+                        </div>
+                      ) : calcResult.supportsRequired === false && (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Supports</span>
+                          <span className="text-foreground">None needed</span>
                         </div>
                       )}
                       {calcResult.machineTime_price > 0 && (
