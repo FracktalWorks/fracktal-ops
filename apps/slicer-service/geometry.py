@@ -8,6 +8,8 @@ from typing import BinaryIO, Optional, Union
 
 import trimesh
 
+from transforms import rotation_matrix_3x3
+
 # M83 = relative extrusion mode. Matched as its own G-code word (not a
 # substring of some other Mxxx code) with an optional trailing comment.
 _RELATIVE_EXTRUSION_RE = re.compile(r'^M83(\s|;|$)', re.IGNORECASE)
@@ -273,7 +275,14 @@ def analyze_geometry(stl_path: str) -> dict:
     return analyze_geometry_from_mesh(mesh)
 
 
-def check_slicing_feasibility(geometry: dict) -> None:
+def check_slicing_feasibility(
+    geometry: dict,
+    support_enabled: bool = False,
+    mesh: Optional["trimesh.Trimesh"] = None,
+    rotation_x_deg: float = 0.0,
+    rotation_y_deg: float = 0.0,
+    rotation_z_deg: float = 0.0,
+) -> None:
     """
     Pre-gate checked BEFORE the CuraEngine subprocess is ever invoked.
     Takes the same dict analyze_geometry()/analyze_geometry_from_mesh()
@@ -308,6 +317,42 @@ def check_slicing_feasibility(geometry: dict) -> None:
             "to slice or fail outright. Please repair the mesh (close the "
             "holes/gaps in your CAD tool or a mesh-repair tool) and "
             "re-upload, or contact support."
+        )
+
+    # Overhang/support complexity check (Issue #232)
+    # Kept in shadow mode to collect telemetry on organic mesh slicing performance.
+    # We no longer reject the request based on this metric, but log it instead to 
+    # track predicted complexity vs. actual CuraEngine runtime.
+    if support_enabled and mesh is not None and getattr(mesh, "face_normals", None) is not None:
+        import numpy as np
+        import logging
+        _logger = logging.getLogger("slicer_service.geometry")
+
+        normals = mesh.face_normals
+        
+        # Orient normals to effective slice orientation
+        if rotation_x_deg or rotation_y_deg or rotation_z_deg:
+            matrix = rotation_matrix_3x3(rotation_x_deg, rotation_y_deg, rotation_z_deg)
+            normals = normals.dot(np.array(matrix).T)
+
+        # Z < -0.5 corresponds to >60 degrees from horizontal (30 deg from vertical)
+        overhang_mask = normals[:, 2] < -0.5
+        
+        overhang_face_count = int(np.count_nonzero(overhang_mask))
+        boundary_edges = 0
+        if overhang_face_count > 1000:
+            adj = mesh.face_adjacency
+            boundary_mask = overhang_mask[adj[:, 0]] != overhang_mask[adj[:, 1]]
+            boundary_edges = int(np.count_nonzero(boundary_mask))
+            
+        # Values go in the message: the service's plain log format drops
+        # `extra` fields, which would leave the telemetry empty in Cloud Run.
+        # Compare against the request's slice duration to judge the metric.
+        _logger.info(
+            "support_complexity_shadow_metric triangles=%d overhang_faces=%d "
+            "boundary_edges=%d rotation=(%g,%g,%g)",
+            int(triangle_count), overhang_face_count, boundary_edges,
+            rotation_x_deg, rotation_y_deg, rotation_z_deg,
         )
 
 

@@ -24,6 +24,11 @@ export interface InternalJobItemConfig {
   // Internal-only fields
   machineId?: string;
   processId?: string;
+  /** Supports: 'auto' (default) = generated wherever an overhang needs them;
+   *  'off' = print without supports (staff-only choice; priced accordingly). */
+  supportMode?: 'auto' | 'off';
+  /** Stored on the quote line for production: what's printed ('tree' from the
+   *  machine record, or 'none' when supports are off). Derived from supportMode. */
   supportType?: 'none' | 'normal' | 'tree' | 'organic';
   supportDensity?: number;
   wallThickness?: number;
@@ -66,6 +71,10 @@ export interface InternalPricing {
    *  added 2026-09-18 so InternalQuoteBuilder.tsx can use the real
    *  per-part number instead of a hardcoded flat rate. */
   shippingPrice?: number;
+  /** Automatic supports: whether this slice needed any, and what they add. */
+  supportsRequired?: boolean;
+  supportGrams?: number;
+  supportTimeSeconds?: number;
   engineSnapshotJson?: unknown;
   engineVersion?: string;
 }

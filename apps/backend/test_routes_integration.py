@@ -803,10 +803,13 @@ class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
         pla.name = "PLA"
         quote_line_mock = MagicMock(id=str(uuid_mod.uuid4()))
 
+        slicer_calls = self.slicer_calls = []
+
         class FakeAsyncClient:
             async def __aenter__(self): return self
             async def __aexit__(self, *args): return False
             async def post(self, *args, **kwargs):
+                slicer_calls.append(kwargs.get("data") or {})
                 resp = MagicMock()
                 resp.status_code = 200
                 resp.json.return_value = {
@@ -996,6 +999,35 @@ class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rotation_captured["x"], 90.0)
         self.assertEqual(rotation_captured["y"], -45.0)
         self.assertEqual(rotation_captured["z"], 180.0)
+
+    async def test_dfm_gets_material_key_and_no_generic_thresholds(self):
+        """#270: with no admin DfmRule, overhang/thin-wall are omitted so
+        DFM-Engine resolves the material's own thresholds from materialKey."""
+        seen = []
+
+        async def fake_dfm(*args, **kwargs):
+            seen.append({"overhang": args[3], "thin_wall": args[4],
+                         "material_key": kwargs.get("material_key")})
+            return {"printability_score": 1.0, "manifold": {"is_manifold": True}}
+
+        res = await self._run_pricing_calc("test-270a", fake_dfm, [])
+        self.assertEqual(res.status_code, 200)
+        # The mocked Material has no slicerMaterialKey, so its name is sent.
+        self.assertEqual(seen[-1], {"overhang": None, "thin_wall": None, "material_key": "PLA"})
+
+    async def test_customer_cannot_switch_supports_off(self):
+        """Supports are automatic: a guest/customer 'off' is priced as 'auto',
+        so the slice allows supports wherever an overhang needs them."""
+        async def fake_dfm(*args, **kwargs):
+            return {"printability_score": 1.0, "manifold": {"is_manifold": True}}
+
+        for overrides in ({"supportEnabled": False}, {"supportMode": "off"}, {}):
+            res = await self._run_pricing_calc("test-sup", fake_dfm, [], config_overrides=overrides)
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(self.slicer_calls[-1].get("supportEnabled"), "true", overrides)
+            body = res.json()
+            self.assertEqual(body["supportMode"], "auto")
+            self.assertFalse(body["supportsRequired"])   # mocked slice has no support volume
 
     async def test_malformed_dfm_measurements_go_to_manual_review(self):
         # Fail closed without a 500: the quote still returns, but can't pass.

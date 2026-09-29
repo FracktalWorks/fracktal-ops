@@ -315,6 +315,20 @@ model User {
 // path -- removed 2026-08-18 rather than fixed, since nothing legitimate
 // depended on the relation once the two real readers were reworked to
 // use email matching.
+// [DATA GOVERNANCE RISK]: Because ownership relies entirely on string-
+// matching the email address, if this system ever adds support for a User
+// to change their email address, they will instantly lose access to all
+// their past orders (which are permanently stamped with their old email).
+// Furthermore, if another user subsequently registers with the old email,
+// they would inherit access to those historical orders. This decoupling
+// is intentional to support guest-checkout/walk-in workflows, but it
+// strictly requires email addresses to be immutable identities.
+//
+// REQUIRED POLICY: If email-change is ever built, it MUST NOT simply
+// update the email in place; it must either (a) block the change if the
+// user has Customer-linked history, or (b) explicitly migrate/re-stamp
+// historical Customer records to the new email as part of the same
+// transaction.
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
   name           String
