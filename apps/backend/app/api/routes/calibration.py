@@ -85,6 +85,7 @@ async def add_sample(sample: CalibrationSampleIn):
                     "source": sample.source,
                 }
             }
+        )
         # Invalidate cache
         cache_key = f"{sample.machine_key}:{sample.material_key}"
         if cache_key in _calibration_cache:
@@ -152,7 +153,7 @@ CACHE_TTL = 300  # 5 minutes
 async def get_calibration_fit_internal(machine_key: str, material_key: str):
     return await get_calibration_fit(machine_key, material_key)
 
-@router.get("/admin/calibration/{machine_key}/{material_key}", dependencies=[Depends(require_role(["admin", "internal"]))])
+@router.get("/internal/calibration/report/{machine_key}/{material_key}", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def get_calibration_fit(machine_key: str, material_key: str):
     cache_key = f"{machine_key}:{material_key}"
     now = time.monotonic()
@@ -233,7 +234,7 @@ async def get_calibration_fit(machine_key: str, material_key: str):
     _calibration_cache_expiry[cache_key] = now + CACHE_TTL
     return result
 
-@router.get("/admin/calibration/alerts", dependencies=[Depends(require_role(["admin", "internal"]))])
+@router.get("/internal/calibration/alerts", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def get_calibration_alerts(limit: int = 100):
     alerts = await db.disagreementalert.find_many(
         order={"createdAt": "desc"},
