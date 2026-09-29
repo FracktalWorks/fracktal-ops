@@ -53,12 +53,19 @@ async def analyze_with_dfm_engine(
     content: bytes,
     filename: str,
     content_type: str = "application/octet-stream",
-    overhang_threshold: float = 45.0,
-    thin_wall_limit: float = 2.0,
+    # None = let apps/dfm resolve from materialKey → processFamily → global
+    # default (45°/2mm). An explicit value is only passed when an admin DfmRule
+    # actually sets one for this process/material, so the material-specific
+    # lookup in material_thresholds.py is not bypassed for every other part.
+    overhang_threshold: Optional[float] = None,
+    thin_wall_limit: Optional[float] = None,
     auto_orient: bool = True,
     timeout: float = 120.0,
-    trapped_volume_limit: float = 1000.0,
-    powder_escape_limit: float = 3.0,
+    # Powder-bed checks: no entry in material_thresholds.py, so defaults live
+    # here as None and apps/dfm falls back to its own internal defaults when
+    # these fields are omitted.
+    trapped_volume_limit: Optional[float] = None,
+    powder_escape_limit: Optional[float] = None,
     material_key: Optional[str] = None,
     process_family: Optional[str] = None,
     rotation_x_deg: float = 0.0,
@@ -70,12 +77,20 @@ async def analyze_with_dfm_engine(
     with a fully-formed message on failure — callers decide whether that's
     fatal or best-effort.
 
-    material_key (added 2026-08-20, groundwork only — no live caller passes
-    it yet): forwarded as apps/dfm's own `materialKey` form field, which
-    resolves material-specific thin-wall/overhang thresholds there (see
-    apps/dfm/material_thresholds.py) instead of the generic defaults. Every
-    existing caller omits it and is unaffected — apps/dfm treats a missing
-    materialKey exactly as before.
+    material_key (added 2026-08-20, first live caller wired via PR #273):
+    forwarded as apps/dfm's own `materialKey` form field, which resolves
+    material-specific thin-wall/overhang thresholds in material_thresholds.py
+    instead of the generic defaults. This only works when overhang_threshold
+    and thin_wall_limit are NOT sent as explicit fields — if they are present
+    in the form body, apps/dfm's resolve_thresholds() gives them precedence
+    over materialKey. pricing.py now leaves both as None unless an admin
+    DfmRule explicitly sets a value for this process/material combination,
+    which is the correct semantics: admin rules override materials, not
+    vice-versa.
+
+    upload.py omits overhang_threshold and thin_wall_limit entirely (they
+    keep their None defaults), so it also benefits from materialKey resolution
+    going forward.
 
     A `clearance_limit` param used to live here too, sent as a
     `clearanceLimit` form field — removed 2026-08-20. apps/dfm/main.py's
@@ -91,8 +106,12 @@ async def analyze_with_dfm_engine(
     dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8006")
     files = {"file": (filename, content, content_type)}
     data = {
-        "overhangThreshold": str(overhang_threshold),
-        "thinWallLimit": str(thin_wall_limit),
+        # Only include overhangThreshold/thinWallLimit when explicitly set by
+        # an admin DfmRule. When None, the field is omitted from the form body
+        # and apps/dfm resolves from materialKey → processFamily → global
+        # default — the fix for the #273 partial-fix described in the bug report.
+        "overhangThreshold": str(overhang_threshold) if overhang_threshold is not None else None,
+        "thinWallLimit": str(thin_wall_limit) if thin_wall_limit is not None else None,
         "autoOrient": str(auto_orient),
         "powderEscapeLimit": str(powder_escape_limit) if powder_escape_limit is not None else None,
         "materialKey": material_key,
