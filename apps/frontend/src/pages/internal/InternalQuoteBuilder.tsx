@@ -635,39 +635,55 @@ export default function InternalQuoteBuilder() {
     if (orderId) invalidateOrders();
 
     if (status === 'sent') {
-      const createdIds: string[] = (data.items || []).map((it: any) => it.id).filter(Boolean);
-      // Fire the real per-item send (email + statusActorId) for every line
-      // just created. Best-effort per item — one failing send shouldn't
-      // stop the rest, but every failure is surfaced, not swallowed, since
-      // this is the exact call that was previously skipped entirely.
+      const items = data.items || [];
+      const groupIds = Array.from(new Set(items.map((it: any) => it.quoteGroupId).filter(Boolean)));
+      
       const sendFailures: string[] = [];
-      // /send can 200 with the status flipped to "sent" but no email
-      // actually delivered, if no customer/order/project had a resolvable
-      // address (see quotes.py's emailSent/recipientEmail fields, added
-      // 2026-08-19 — "no sender destination" was previously silent here).
       const noRecipient: string[] = [];
-      for (const id of createdIds) {
-        try {
-          const sendRes = await fetch(`${BACKEND}/api/quotes/${id}/send`, {
-            method: 'POST',
-            headers: getAuthHeaders(),
-          });
-          if (!sendRes.ok) {
-            sendFailures.push(id);
-            continue;
+      
+      if (groupIds.length > 0) {
+        for (const groupId of groupIds as string[]) {
+          try {
+            const sendRes = await fetch(`${BACKEND}/api/quotes/groups/${groupId}/send`, {
+              method: 'POST',
+              headers: getAuthHeaders(),
+            });
+            if (!sendRes.ok) {
+              sendFailures.push(groupId);
+              continue;
+            }
+            const sendData = await sendRes.json().catch(() => null);
+            if (sendData && sendData.emailSent === false) noRecipient.push(groupId);
+          } catch {
+            sendFailures.push(groupId);
           }
-          const sendData = await sendRes.json().catch(() => null);
-          if (sendData && sendData.emailSent === false) noRecipient.push(id);
-        } catch {
-          sendFailures.push(id);
+        }
+      } else {
+        const createdIds: string[] = items.map((it: any) => it.id).filter(Boolean);
+        for (const id of createdIds) {
+          try {
+            const sendRes = await fetch(`${BACKEND}/api/quotes/${id}/send`, {
+              method: 'POST',
+              headers: getAuthHeaders(),
+            });
+            if (!sendRes.ok) {
+              sendFailures.push(id);
+              continue;
+            }
+            const sendData = await sendRes.json().catch(() => null);
+            if (sendData && sendData.emailSent === false) noRecipient.push(id);
+          } catch {
+            sendFailures.push(id);
+          }
         }
       }
+      const totalSends = groupIds.length > 0 ? groupIds.length : items.length;
       if (sendFailures.length > 0) {
-        console.error(`Quote saved, but ${sendFailures.length}/${createdIds.length} item(s) failed to send:`, sendFailures);
-        alert(`Saved, but ${sendFailures.length} of ${createdIds.length} part(s) failed to send to the customer. Check the quote list and resend those.`);
+        console.error(`Quote saved, but ${sendFailures.length}/${totalSends} item(s) failed to send:`, sendFailures);
+        alert(`Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. Check the quote list and resend those.`);
       } else if (noRecipient.length > 0) {
         alert(
-          `Saved and marked sent, but ${noRecipient.length} of ${createdIds.length} part(s) have no customer email on file — ` +
+          `Saved and marked sent, but ${noRecipient.length} of ${totalSends} part(s) have no customer email on file — ` +
           'nothing was actually emailed. Set a customer for this quote and resend.'
         );
       }

@@ -200,6 +200,7 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
 
 class QuoteLineItemCreate(BaseModel):
     id: Optional[str] = None
+    quoteGroupId: Optional[str] = None
     customerId: Optional[str] = None
     orderId: Optional[str] = None
     projectId: Optional[str] = None
@@ -261,6 +262,7 @@ class QuoteLineItemStatusUpdate(BaseModel):
     overrideReason: Optional[str] = None
 
 class QuoteLineItemUpdate(BaseModel):
+    quoteGroupId: Optional[str] = None
     customerId: Optional[str] = None
     orderId: Optional[str] = None
     projectId: Optional[str] = None
@@ -297,6 +299,7 @@ class QuoteLineItemUpdate(BaseModel):
 
 class QuoteLineItemResponse(BaseModel):
     id: str
+    quoteGroupId: Optional[str] = None
     customerId: Optional[str] = None
     orderId: Optional[str] = None
     projectId: Optional[str] = None
@@ -341,6 +344,65 @@ class QuoteLineItemResponse(BaseModel):
     material: Optional[Any] = None
     process: Optional[Any] = None
     machine: Optional[Any] = None
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/quotes/groups/{group_id}
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/groups/{group_id}", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
+async def get_quote_group(
+    group_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    try:
+        items = await db.quotelineitem.find_many(
+            where={"quoteGroupId": group_id},
+            include={
+                "customer": True,
+                "order": True,
+                "project": True,
+                "material": True,
+                "machine": True,
+                "process": True,
+            },
+        )
+        if not items:
+            # Fallback for old quotes that don't have a quoteGroupId
+            single_item = await db.quotelineitem.find_unique(
+                where={"id": group_id},
+                include={
+                    "customer": True,
+                    "order": True,
+                    "project": True,
+                    "material": True,
+                    "machine": True,
+                    "process": True,
+                },
+            )
+            if not single_item:
+                raise HTTPException(status_code=404, detail="Quote group not found")
+            items = [single_item]
+
+        user_role = current_user.get("role") if current_user else None
+        if user_role == "customer":
+            # Just check owner on the first item
+            await _assert_quote_owner(items[0], current_user)
+
+        serialized_items = [_serialize_line_item(item, for_customer=(user_role == "customer")) for item in items]
+        
+        return {
+            "id": group_id,
+            "items": serialized_items,
+            "status": items[0].status,
+            "subtotal": sum(i["calculatedPrice"] for i in serialized_items),
+            "taxAmount": sum(i["taxAmount"] for i in serialized_items),
+            "shippingPrice": max((i["shippingPrice"] for i in serialized_items), default=0.0),
+            "createdAt": items[0].createdAt.isoformat() if hasattr(items[0].createdAt, "isoformat") else items[0].createdAt,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items
@@ -391,7 +453,7 @@ async def list_quote_line_items(
         rows = await db.query_raw(
             f'''
             SELECT
-                q.id, q."orderId", q."calculatedPrice", q."taxAmount",
+                q.id, q."quoteGroupId", q."orderId", q."calculatedPrice", q."taxAmount",
                 q."shippingPrice", q."createdAt", q.quantity,
                 c.name as "customerName", c.company as "customerCompany", c.email as "customerEmail",
                 o.id as "orderIdJoined", o."orderNumber" as "orderNumber",
@@ -413,6 +475,7 @@ async def list_quote_line_items(
         for r in rows:
             result.append({
                 "id": r["id"],
+                "quoteGroupId": r["quoteGroupId"],
                 "orderId": r["orderId"],
                 "calculatedPrice": r["calculatedPrice"],
                 "taxAmount": r["taxAmount"],
@@ -583,65 +646,82 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
 async def create_quote_line_items(body: List[QuoteLineItemCreate]):
     try:
         created = []
-        for item in body:
-            data: typing.Dict[str, typing.Any] = {
-                "quantity": item.quantity,
-                "status": item.status,
-                "supportType": item.supportType,
-                "supportDensity": item.supportDensity,
-                "printTimeSeconds": item.printTimeSeconds,
-                "filamentGrams": item.filamentGrams,
-                "layers": item.layers,
-                "supportVolumeMm3": item.supportVolumeMm3,
-                "infillVolumeMm3": item.infillVolumeMm3,
-                "shellVolumeMm3": item.shellVolumeMm3,
-                "folderPath": item.folderPath,
-                "materialCost": item.materialCost,
-                "machineTimeCost": item.machineTimeCost,
-                "supportCost": item.supportCost,
-                "laborCost": item.laborCost,
-                "calculatedPrice": item.calculatedPrice,
-                "taxAmount": item.taxAmount,
-                "shippingPrice": item.shippingPrice,
-                "internalNotes": item.internalNotes,
-                "color": item.color,
-            }
-            if item.engineSnapshotJson is not None:
-                data["engineSnapshotJson"] = Json(json.dumps(item.engineSnapshotJson))
-                data["engineVersion"] = item.engineVersion
-            if item.id:
-                data["id"] = item.id
-            if item.createdAt:
-                data["createdAt"] = item.createdAt
-                
-            if item.customerId and is_valid_uuid(item.customerId):
-                data["customer"] = {"connect": {"id": item.customerId}}
-            if item.orderId and is_valid_uuid(item.orderId):
-                data["order"] = {"connect": {"id": item.orderId}}
-            if item.projectId and is_valid_uuid(item.projectId):
-                data["project"] = {"connect": {"id": item.projectId}}
-            if item.materialId and is_valid_uuid(item.materialId):
-                data["material"] = {"connect": {"id": item.materialId}}
-            if item.processId and is_valid_uuid(item.processId):
-                data["process"] = {"connect": {"id": item.processId}}
-            if item.machineId and is_valid_uuid(item.machineId):
-                data["machine"] = {"connect": {"id": item.machineId}}
-                
-            new_item = await db.quotelineitem.create(
-                data=typing.cast(typing.Any, data),
-                include={"customer": True, "material": True}
-            )
-            created.append(_serialize_line_item(new_item))
+        if not body:
+            return {"items": []}
 
-            # A staff-built quote re-references its file: restart the GCS
-            # retention clock (customTime) so the file outlives the 35-day
-            # lifecycle rule while the quote is live. Best-effort -- never
-            # fails the request; no-op on local disk.
-            if item.folderPath:
-                try:
-                    await run_in_threadpool(storage_service.touch, key_from_file_url(item.folderPath))
-                except Exception as touch_err:
-                    logger.warning(f"Could not refresh retention clock for staff quote file {item.folderPath}: {touch_err}")
+        # Generate one quote group ID for the whole batch
+        group_id = str(uuid.uuid4())
+        
+        # Calculate group totals to avoid tax rounding drift
+        subtotal = sum((item.calculatedPrice or 0.0) * (item.quantity or 1) for item in body)
+        group_tax = round(subtotal * DEFAULT_GST_RATE, 2)
+        tax_remaining = group_tax
+
+        async with db.tx() as tx:
+            for i, item in enumerate(body):
+                data: typing.Dict[str, typing.Any] = {
+                    "quoteGroupId": group_id,
+                    "quantity": item.quantity,
+                    "status": item.status,
+                    "supportType": item.supportType,
+                    "supportDensity": item.supportDensity,
+                    "printTimeSeconds": item.printTimeSeconds,
+                    "filamentGrams": item.filamentGrams,
+                    "layers": item.layers,
+                    "supportVolumeMm3": item.supportVolumeMm3,
+                    "infillVolumeMm3": item.infillVolumeMm3,
+                    "shellVolumeMm3": item.shellVolumeMm3,
+                    "folderPath": item.folderPath,
+                    "materialCost": item.materialCost,
+                    "machineTimeCost": item.machineTimeCost,
+                    "supportCost": item.supportCost,
+                    "laborCost": item.laborCost,
+                    "calculatedPrice": item.calculatedPrice,
+                    "shippingPrice": item.shippingPrice,
+                    "internalNotes": item.internalNotes,
+                    "color": item.color,
+                }
+                
+                # Distribute tax deterministically
+                if i == len(body) - 1:
+                    item_tax = round(tax_remaining, 2)
+                else:
+                    item_tax = round((item.calculatedPrice or 0.0) * (item.quantity or 1) * DEFAULT_GST_RATE, 2)
+                    tax_remaining -= item_tax
+                data["taxAmount"] = item_tax
+
+                if item.engineSnapshotJson is not None:
+                    data["engineSnapshotJson"] = Json(json.dumps(item.engineSnapshotJson))
+                    data["engineVersion"] = item.engineVersion
+                if item.id:
+                    data["id"] = item.id
+                if item.createdAt:
+                    data["createdAt"] = item.createdAt
+                    
+                if item.customerId and is_valid_uuid(item.customerId):
+                    data["customer"] = {"connect": {"id": item.customerId}}
+                if item.orderId and is_valid_uuid(item.orderId):
+                    data["order"] = {"connect": {"id": item.orderId}}
+                if item.projectId and is_valid_uuid(item.projectId):
+                    data["project"] = {"connect": {"id": item.projectId}}
+                if item.materialId and is_valid_uuid(item.materialId):
+                    data["material"] = {"connect": {"id": item.materialId}}
+                if item.processId and is_valid_uuid(item.processId):
+                    data["process"] = {"connect": {"id": item.processId}}
+                if item.machineId and is_valid_uuid(item.machineId):
+                    data["machine"] = {"connect": {"id": item.machineId}}
+                    
+                new_item = await tx.quotelineitem.create(
+                    data=typing.cast(typing.Any, data),
+                    include={"customer": True, "material": True}
+                )
+                created.append(_serialize_line_item(new_item))
+
+                if item.folderPath:
+                    try:
+                        await run_in_threadpool(storage_service.touch, key_from_file_url(item.folderPath))
+                    except Exception as touch_err:
+                        logger.warning(f"Could not refresh retention clock for staff quote file {item.folderPath}: {touch_err}")
 
         # Sync order totals if any quote items were associated with an order
         order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
@@ -865,6 +945,199 @@ async def send_quote_line_item(
         raise HTTPException(status_code=500, detail=str(e))
 
 # ──────────────────────────────────────────────────────────────────────────────
+# POST /api/quotes/groups/{group_id}/send
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/groups/{group_id}/send", dependencies=[Depends(require_role(["internal", "admin"]))])
+async def send_quote_group(
+    group_id: str,
+    request: Any = None,
+    current_user: dict = Depends(get_current_user)
+):
+    try:
+        items = await db.quotelineitem.find_many(where={"quoteGroupId": group_id})
+        if not items:
+            raise HTTPException(status_code=404, detail="Group not found")
+            
+        actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
+        now = datetime.utcnow()
+        
+        async with db.tx() as tx:
+            updated_items = []
+            for item in items:
+                if item.status != "draft" and item.status != "sent":
+                    raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
+                
+                upd = await tx.quotelineitem.update(
+                    where={"id": item.id},
+                    data={
+                        "status": QuoteStatus.sent,
+                        "statusUpdatedAt": now,
+                        "statusActorId": actor_id
+                    },
+                    include={
+                        "customer": True,
+                        "order": {"include": {"customer": True}},
+                        "project": True,
+                        "material": True, "machine": True, "process": True
+                    }
+                )
+                updated_items.append(upd)
+                
+        # Send one email for the entire group
+        first_item = updated_items[0]
+        recipient_email = None
+        recipient_name = "there"
+        if first_item.customer and first_item.customer.email:
+            recipient_email = first_item.customer.email
+            recipient_name = first_item.customer.name or recipient_name
+        elif first_item.order and first_item.order.customer and first_item.order.customer.email:
+            recipient_email = first_item.order.customer.email
+            recipient_name = first_item.order.customer.name or recipient_name
+        elif first_item.project and first_item.project.customerEmail:
+            recipient_email = first_item.project.customerEmail
+            recipient_name = first_item.project.name or recipient_name
+            
+        email_sent = False
+        if recipient_email:
+            try:
+                import os
+                from app.services.email import send_email_async
+                from app.services.email_identity import support_identity
+                frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
+                _from_addr, _from_name, _reply_to = await support_identity()
+                
+                # We link the group ID in the email so the frontend can load the whole group
+                # If they visit /quote/<group_id>, the frontend will fetch it.
+                group_total = sum(i.calculatedPrice for i in updated_items)
+                await send_email_async(
+                    to=recipient_email,
+                    subject="Your Fracktal Works quote is ready",
+                    body=(
+                        f"Hi {recipient_name},\n\n"
+                        f"A new quote is ready for you: Rs.{group_total:.2f}.\n\n"
+                        f"View it here: {frontend_url}/quote/{group_id}\n\n"
+                        "— Fracktal Works"
+                    ),
+                    from_address=_from_addr,
+                    from_name=_from_name,
+                    reply_to=_reply_to,
+                )
+                email_sent = True
+            except Exception as e:
+                logger.error(f"Quote group {group_id} sent, but notification email failed: {e}")
+                
+        return {"items": [_serialize_line_item(item) for item in updated_items], "emailSent": email_sent}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PATCH /api/quotes/groups/{group_id}/status
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.patch("/groups/{group_id}/status", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
+async def update_quote_group_status(
+    group_id: str, 
+    payload: QuoteLineItemStatusUpdate,
+    current_user: dict = Depends(get_current_user)
+):
+    try:
+        items = await db.quotelineitem.find_many(where={"quoteGroupId": group_id})
+        if not items:
+            raise HTTPException(status_code=404, detail="Quote group not found")
+            
+        user_role = current_user.get("role") if current_user else None
+        if user_role == "customer":
+            # Just check owner on the first item, as they should all belong to the same project/order
+            await _assert_quote_owner(items[0], current_user)
+            
+        target_status = payload.status
+        if target_status not in ["accepted", "rejected"]:
+            raise HTTPException(status_code=400, detail="Invalid status. Must be accepted or rejected")
+            
+        actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
+        now = datetime.utcnow()
+
+        # Check if all items are already in target status
+        if all(item.status == target_status for item in items):
+            return {"items": [_serialize_line_item(item, for_customer=(user_role == "customer")) for item in items]}
+            
+        for item in items:
+            if item.status != "sent":
+                raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
+
+        if target_status == "accepted":
+            # Check if any item has an order ID
+            order_ids = set(item.orderId for item in items if item.orderId)
+            
+            if len(order_ids) > 1:
+                raise HTTPException(status_code=400, detail="Quote group spans multiple orders, which is not supported.")
+                
+            if order_ids:
+                order_id = order_ids.pop()
+                async with db.tx() as tx:
+                    for item in items:
+                        await tx.quotelineitem.update(
+                            where={"id": item.id},
+                            data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now},
+                        )
+                try:
+                    await _sync_order_pricing_from_quotes(order_id, new_status="confirmed")
+                except Exception as sync_err:
+                    logger.warning(f"Failed to sync order {order_id} on group accept: {sync_err}")
+            else:
+                from app.services.orders import create_order_from_quote_lines
+                
+                user_id = current_user.get("id") if user_role == "customer" and current_user else None
+                allow_override = bool(payload.overrideReason)
+                if allow_override and user_role not in ("internal", "admin"):
+                    raise HTTPException(status_code=403, detail="Only internal staff can override DFM checks.")
+
+                item_ids = [item.id for item in items]
+                
+                await create_order_from_quote_lines(
+                    item_ids,
+                    project_id=items[0].projectId,
+                    user_id=user_id,
+                    allow_dfm_override=allow_override,
+                    dfm_override_reason=payload.overrideReason,
+                    payment_method="card",
+                    initial_status="pending_payment",
+                )
+                async with db.tx() as tx:
+                    for item in items:
+                        await tx.quotelineitem.update(
+                            where={"id": item.id},
+                            data=typing.cast(typing.Any, {"statusActorId": actor_id, "statusUpdatedAt": now}),
+                        )
+        else:
+            async with db.tx() as tx:
+                for item in items:
+                    await tx.quotelineitem.update(
+                        where={"id": item.id},
+                        data=typing.cast(typing.Any, {
+                            "status": target_status,
+                            "statusActorId": actor_id,
+                            "statusUpdatedAt": now
+                        }),
+                    )
+
+        updated = await db.quotelineitem.find_many(
+            where={"quoteGroupId": group_id},
+            include={
+                "customer": True, "order": True, "project": True,
+                "material": True, "machine": True, "process": True
+            }
+        )
+        return {"items": [_serialize_line_item(item, for_customer=(user_role == "customer")) for item in updated]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# ──────────────────────────────────────────────────────────────────────────────
 # PATCH /api/quotes/{item_id}/status
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -878,6 +1151,12 @@ async def update_quote_status(
         item = await db.quotelineitem.find_unique(where={"id": item_id})
         if not item:
             raise HTTPException(status_code=404, detail="Item not found")
+            
+        if item.quoteGroupId:
+            raise HTTPException(
+                status_code=400, 
+                detail="This line item belongs to a quote group. Please use the group-level status endpoint to accept or reject the entire quote."
+            )
         
         user_role = current_user.get("role") if current_user else None
         if user_role == "customer":

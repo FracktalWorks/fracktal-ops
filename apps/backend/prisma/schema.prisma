@@ -566,10 +566,12 @@ model QuoteLineItem {
   // params on GET /api/quotes/ (quotes.py's list_quote_line_items) —
   // an admin/internal filter that was doing a full table scan on every
   // one of the three.
+  quoteGroupId     String?     @db.Uuid
   @@index([customerId])
   @@index([orderId])
   @@index([projectId])
   @@index([uploadedFileId])
+  @@index([quoteGroupId])
   @@map("quote_line_items")
 }
 

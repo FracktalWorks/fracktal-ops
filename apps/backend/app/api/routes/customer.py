@@ -778,20 +778,29 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         # an unambiguous name for its own fileUrl, in one bounded query.
         file_names = await resolve_file_names(db, items)
 
-        quotes_out = []
+        # Group quotes by quoteGroupId or id if missing
+        grouped_items: typing.Dict[str, typing.List[typing.Any]] = {}
         for item in items:
+            gid = getattr(item, "quoteGroupId", None) or item.id
+            if gid not in grouped_items:
+                grouped_items[gid] = []
+            grouped_items[gid].append(item)
+
+        quotes_out = []
+        for gid, group in grouped_items.items():
+            first_item = group[0]
             # _serialize_line_item has no return annotation; Pyrefly infers
             # `dict[str, <Prisma-type>] | None` (early `return None` branch).
             # Annotating as Dict[str, Any] + wrapping in dict() gives us a
             # plain mutable copy with a wide value type, clearing all six
             # write-site errors below without touching any logic.
-            d: typing.Dict[str, typing.Any] = dict(_serialize_line_item(item, for_customer=True) or {})
-            if file_names.get(item.id):
-                d["fileName"] = file_names[item.id]
-            if getattr(item, "order", None) and getattr(item.order, "items", None):
-                matched = next((it for it in item.order.items if getattr(it, "quoteLineId", None) == item.id), None)
-                if not matched and item.order.items:
-                    matched = item.order.items[0]
+            d: typing.Dict[str, typing.Any] = dict(_serialize_line_item(first_item, for_customer=True) or {})
+            if file_names.get(first_item.id):
+                d["fileName"] = file_names[first_item.id]
+            if getattr(first_item, "order", None) and getattr(first_item.order, "items", None):
+                matched = next((it for it in first_item.order.items if getattr(it, "quoteLineId", None) == first_item.id), None)
+                if not matched and first_item.order.items:
+                    matched = first_item.order.items[0]
                 if matched:
                     if not d.get("fileName") and matched.fileName:
                         d["fileName"] = matched.fileName
@@ -803,8 +812,20 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                         d["process"] = {"name": matched.processName}
             if not d.get("process"):
                 d["process"] = {"name": "FDM"}
+                
+            # Override with group aggregates
+            d["id"] = gid
+            d["calculatedPrice"] = sum(getattr(i, "calculatedPrice", 0) * getattr(i, "quantity", 1) for i in group)
+            d["quantity"] = 1
+            d["taxAmount"] = sum(getattr(i, "taxAmount", 0) for i in group)
+            d["shippingPrice"] = max((getattr(i, "shippingPrice", 0) for i in group), default=0.0)
+            if len(group) > 1:
+                d["fileName"] = f"Project ({len(group)} files)"
+                
             quotes_out.append(d)
 
+        # Sort the output again just in case grouping altered the order (dict iteration order)
+        quotes_out.sort(key=lambda x: x.get("createdAt", ""), reverse=True)
         return {"quotes": quotes_out}
     except Exception as e:
         logger.error(f"Failed to fetch customer quotes: {e}")
