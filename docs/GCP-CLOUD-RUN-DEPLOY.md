@@ -459,7 +459,14 @@ value, including a stale `supabase`, fails loudly.
 - **Lifecycle** (`scripts/gcs/lifecycle.json`, applied by
   `scripts/gcs/apply-lifecycle.sh`): delete `quote/` when `daysSinceCustomTime`
   is **at least 35** (GCS: "at least N days after customTime"; quotes are
-  valid 30 days), `order/` when at least 365. **Do not apply it
+  valid 30 days). The `order/` prefix retention (previously 365 days) is now handled
+  by the DB cleanup job (`apps/backend/scripts/run_retention_cleanup.py`).
+- **Database Cleanup** (`apps/backend/scripts/run_retention_cleanup.py`):
+  Runs periodically to delete orphaned DB rows (and local disk storage) for 
+  files deleted by the GCS lifecycle or past the delivered-order retention policy
+  (default 21 days after delivery). This job remains dormant (run manually or via
+  a separate external scheduler like Cloud Scheduler) and is not automatically
+  deployed by the main Cloud Run pipeline. **Do not apply the GCS lifecycle
   until promotion is deployed and verified** — the script's header has the
   checklist and refuses to run without `PROMOTION_VERIFIED=yes`.
 
