@@ -277,6 +277,12 @@ class TestFallbackObligations(unittest.TestCase):
         # a reconcile flag blocks regardless of value; string-encoded snapshots are read too
         flagged = {"provisional": True, "fallback": {"lineValue": 10.0}, "reconciliationFlag": {"summary": "time 40%"}}
         self.assertIn("disagreed", ec.provisional_review_reason(json.dumps(flagged), 5000.0))
+        # supports on -> always a human, whatever the value (Tier 1 can't price supports)
+        sup = {"provisional": True, "fallback": {"lineValue": 10.0, "retryable": True},
+               "estimate": {"request": {"parameters": {"supportEnabled": True}}}}
+        self.assertIn("supports", ec.provisional_review_reason(sup, 5000.0))
+        sup["estimate"]["request"]["parameters"]["supportEnabled"] = False
+        self.assertIsNone(ec.provisional_review_reason(sup, 5000.0))
 
     def test_compare_real_fallback_to_real_slice_is_in_band(self):
         original = {"printTimeSeconds": 1084.36878379665, "partVolumeMm3": 3506.781709207685,
