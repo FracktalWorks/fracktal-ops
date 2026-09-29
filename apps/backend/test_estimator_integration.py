@@ -429,7 +429,7 @@ class TestCalculateOverEstimator(_RouteBase):
         self.assertEqual(call["payload"]["orientation"]["rotationXDeg"], 90.0)
         self.assertNotEqual(call["file"][1], REAL_STL)  # rotated + re-grounded bytes
 
-    async def test_estimator_422_passes_through_and_outage_is_503(self):
+    async def test_estimator_422_passes_through_and_outage_falls_back_to_the_slicer(self):
         res, created, _ = await self.calculate(_FakeEstimator(status_code=422, payload={"detail": "mesh unusable"}))
         self.assertEqual(res.status_code, 422)
         self.assertIn("mesh unusable", res.text)
@@ -439,9 +439,22 @@ class TestCalculateOverEstimator(_RouteBase):
             async def post(self, *a, **k):
                 raise ConnectionError("refused")
 
-        res, created, _ = await self.calculate(Down())
-        self.assertEqual(res.status_code, 503)
-        self.assertIsNone(created)
+        # Estimator down, slicer up: the quote is priced from slicer-service
+        # directly (as before FC-5) instead of failing. One fake serves both
+        # (pricing.py and estimator_client share the httpx module).
+        slicer = _FakeSlicer(REAL_CUBE20_ANALYZE)
+
+        class DownEstimatorUpSlicer(_FakeEstimator):
+            async def post(self, url, *a, **k):
+                if str(url).endswith("/estimate"):
+                    raise ConnectionError("refused")
+                return await slicer.post(url, *a, **k)
+
+        res, created, _ = await self.calculate(DownEstimatorUpSlicer())
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(len(slicer.posts), 1)
+        self.assertEqual(res.json()["estimateSource"], "slicer")
+        self.assertIsNotNone(created)
 
 
 # ── order-time review gate ───────────────────────────────────────────────────
@@ -672,3 +685,31 @@ class TestReconcileProvisional(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEstimatorAuth(unittest.IsolatedAsyncioTestCase):
+    """The estimator is a private Cloud Run service: https URLs get a cached
+    identity token for that audience; local http URLs get none."""
+
+    def setUp(self):
+        ec._ID_TOKEN_CACHE.update(token=None, audience=None, expires=0.0)
+
+    async def test_https_url_sends_a_cached_identity_token(self):
+        calls = []
+        def fake_fetch(aud):
+            calls.append(aud)
+            return "tok-1"
+        with patch.dict(os.environ, {"ESTIMATOR_SERVICE_URL": "https://estimator-x.a.run.app/"}),              patch.object(ec, "_fetch_id_token", side_effect=fake_fetch):
+            self.assertEqual(await ec._auth_headers(), {"Authorization": "Bearer tok-1"})
+            self.assertEqual(await ec._auth_headers(), {"Authorization": "Bearer tok-1"})
+        self.assertEqual(calls, ["https://estimator-x.a.run.app"])  # audience = URL, fetched once
+
+    async def test_local_http_url_sends_no_token(self):
+        with patch.dict(os.environ, {"ESTIMATOR_SERVICE_URL": "http://localhost:8003"}),              patch.object(ec, "_fetch_id_token", side_effect=AssertionError("must not fetch")):
+            self.assertEqual(await ec._auth_headers(), {})
+
+    async def test_token_failure_is_an_estimator_error_not_a_crash(self):
+        with patch.dict(os.environ, {"ESTIMATOR_SERVICE_URL": "https://estimator-x.a.run.app"}),              patch.object(ec, "_fetch_id_token", side_effect=RuntimeError("no metadata server")):
+            with self.assertRaises(ec.EstimatorError) as ctx:
+                await ec.call_estimate(b"solid x", "p.stl", {"timeoutMs": 1000})
+            self.assertEqual(ctx.exception.status_code, 503)

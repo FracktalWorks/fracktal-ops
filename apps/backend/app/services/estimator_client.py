@@ -48,9 +48,11 @@ import json
 import logging
 import math
 import os
+import time
 from typing import Any, Optional
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from app.api.core.request_context import outbound_request_id_header
 from app.services.circuit_breaker import ESTIMATOR_SERVICE_BREAKER, CircuitOpenError
@@ -197,6 +199,36 @@ def rotate_mesh_for_estimate(content: bytes, rx: float, ry: float, rz: float) ->
     return _apply_rotation_and_export(content, rx, ry, rz)
 
 
+# ── auth ────────────────────────────────────────────────────────────────────
+#
+# The estimator runs as a private Cloud Run service (--no-allow-unauthenticated,
+# GCP-CLOUD-RUN-DEPLOY.md §12): every call needs a Google identity token whose
+# audience is the service URL, minted from the metadata server of the backend's
+# own service account (which needs roles/run.invoker on the estimator). Local
+# http:// URLs (dev, tests) get no token. Tokens live ~1 h; cached for 50 min.
+_ID_TOKEN_CACHE: dict = {"token": None, "audience": None, "expires": 0.0}
+_ID_TOKEN_TTL_S = 50 * 60
+
+
+def _fetch_id_token(audience: str) -> str:
+    import google.auth.transport.requests
+    import google.oauth2.id_token
+    return google.oauth2.id_token.fetch_id_token(google.auth.transport.requests.Request(), audience)
+
+
+async def _auth_headers() -> dict:
+    url = estimator_url()
+    if not url.startswith("https://"):
+        return {}
+    audience = os.environ.get("ESTIMATOR_OIDC_AUDIENCE", "").strip() or url.rstrip("/")
+    now = time.monotonic()
+    cache = _ID_TOKEN_CACHE
+    if not (cache["token"] and cache["audience"] == audience and cache["expires"] > now):
+        token = await run_in_threadpool(_fetch_id_token, audience)
+        cache.update(token=token, audience=audience, expires=now + _ID_TOKEN_TTL_S)
+    return {"Authorization": f"Bearer {cache['token']}"}
+
+
 # ── call ────────────────────────────────────────────────────────────────────
 
 async def call_estimate(content: bytes, filename: str, body: dict) -> dict:
@@ -211,13 +243,14 @@ async def call_estimate(content: bytes, filename: str, body: dict) -> dict:
     # run Tier 1; give it that plus headroom before giving up on it.
     timeout_s = body.get("timeoutMs", tier2_timeout_ms()) / 1000.0 + 60.0
     try:
+        headers = {**outbound_request_id_header(), **(await _auth_headers())}
         async with httpx.AsyncClient() as client:
             resp = await client.post(
                 f"{estimator_url()}/estimate",
                 files={"file": (filename or "part.stl", content, "application/octet-stream")},
                 data={"payload": json.dumps(body)},
                 timeout=timeout_s,
-                headers=outbound_request_id_header(),
+                headers=headers,
             )
     except Exception as e:  # connection refused, timeout, ...
         ESTIMATOR_SERVICE_BREAKER.record_failure()

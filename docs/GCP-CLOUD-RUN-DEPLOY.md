@@ -684,6 +684,12 @@ gcloud run deploy estimator --image=... --region=$REGION \
 
 Order: slicer-service redeploy (§4) → estimator → then set the backend's
 `ESTIMATOR_SERVICE_URL` (a new backend revision). Rollback = unset the variable.
+
+Auth: the backend attaches a Google identity token (audience = the estimator
+URL, override with `ESTIMATOR_OIDC_AUDIENCE`) to every call to an `https://`
+estimator, so its service account needs `roles/run.invoker` on `estimator`.
+If the estimator is unavailable (5xx, timeout, circuit open, auth failure),
+`/pricing/calculate` prices from slicer-service directly instead of failing.
 `SLICER_SERVICE_URL` on the estimator is what enables Tier 2; empty means every
 `backend=auto` request answers from Tier 1 with a `fallback` block (the backend
 then prices it provisionally with the margin buffer and flags large lines for
