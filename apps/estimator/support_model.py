@@ -100,9 +100,10 @@ def compute_support(
 
     if settings.support_type == "tree":
         profile.warnings.append(
-            "supportType='tree' currently uses the normal-support layer recursion as an approximation. "
-            "Exact tree-branch geometry is not yet modeled. "
-            "The result is provisional and must be reviewed."
+            "supportType='tree' is not modelled: this support figure comes from the "
+            "normal-support recursion, an approximation, not a tree-support estimate (measured "
+            "2026-09-29 vs the FC-1 slicer on 14 supported parts: median error 57-91 %, "
+            "either direction). Price supports from the slice, never from this number."
         )
 
     step = settings.support_offset_per_layer
