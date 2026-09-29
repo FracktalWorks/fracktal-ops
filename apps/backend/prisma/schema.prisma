@@ -328,8 +328,7 @@ model User {
 // update the email in place; it must either (a) block the change if the
 // user has Customer-linked history, or (b) explicitly migrate/re-stamp
 // historical Customer records to the new email as part of the same
-// transaction. A guardrail endpoint (PATCH /me/email in auth.py) exists
-// to enforce this.
+// transaction.
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
   name           String

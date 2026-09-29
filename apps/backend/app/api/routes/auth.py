@@ -517,22 +517,3 @@ async def staff_register(body: StaffRegisterRequest):
 @router.get("/me", status_code=status.HTTP_200_OK, response_model=CurrentUserOut)
 async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user
-
-
-# ──────────────────────────────────────────────
-# PATCH /me/email — Guardrail for email updates
-# ──────────────────────────────────────────────
-# Added 2026-09-25 as a deliberate guardrail (Issue #214).
-# Do not implement this without reading the Customer model comment in
-# schema.prisma. Order ownership is decoupled from User and tied by email;
-# updating an email in-place will orphan the user's past orders and leak
-# them to whoever claims the old email next. A real implementation MUST
-# migrate historical Customer rows to the new email inside a transaction.
-
-@router.patch("/me/email", status_code=status.HTTP_403_FORBIDDEN)
-async def update_email(current_user: dict = Depends(get_current_user)):
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Email updates are blocked for data governance reasons. See schema.prisma's Customer model comment for required migration policy."
-    )
-
