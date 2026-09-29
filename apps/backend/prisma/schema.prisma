@@ -349,6 +349,7 @@ model UploadedFile {
   isManifold       Boolean?
   analysisStatus   AnalysisStatus    @default(pending)
   uploadedAt       DateTime          @default(now())
+  retentionCheckedAt DateTime?
   dfmShadowResults DfmShadowResult[]
 
   // geometryHash is a real, grep-confirmed lookup key -- orders.py and

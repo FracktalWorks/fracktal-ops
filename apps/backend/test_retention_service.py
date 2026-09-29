@@ -279,3 +279,82 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["skipped"], 0)
         self.mock_storage.delete.assert_called_once_with("quote/sha256_delivered_old.stl")
         self.mock_db.uploadedfile.delete.assert_called_once_with(where={"id": file_id})
+
+    async def test_pagination_over_retained_files_does_not_mutate_uploaded_at(self):
+        now = datetime.now(timezone.utc)
+        old_date = now - timedelta(days=40)
+        
+        retained_rows = []
+        for i in range(150):
+            retained_rows.append(MockModel(
+                id=f"retained-{i}",
+                fileUrl=f"https://host/api/files/quote/retained-{i}.stl",
+                uploadedAt=old_date,
+                geometryHash=f"hash-{i}"
+            ))
+            
+        expired_row = MockModel(
+            id="expired-1",
+            fileUrl="https://host/api/files/quote/expired.stl",
+            uploadedAt=old_date,
+            geometryHash="expired-hash"
+        )
+        
+        all_rows = retained_rows + [expired_row]
+        
+        async def mock_find_many(**kwargs):
+            if "take" in kwargs:
+                return all_rows[:100] if not hasattr(self, 'second_run') else all_rows[100:]
+            elif "fileUrl" in kwargs.get("where", {}):
+                file_url = kwargs["where"]["fileUrl"]
+                return [r for r in all_rows if r.fileUrl == file_url]
+            return []
+            
+        self.mock_db.uploadedfile.find_many.side_effect = mock_find_many
+        
+        async def mock_quote_find_many(**kwargs):
+            if "geometryHash" in kwargs.get("where", {}):
+                gh = kwargs["where"]["geometryHash"]
+                if gh.startswith("hash-"):
+                    return [MockModel(
+                        id=str(uuid.uuid4()),
+                        expiresAt=now + timedelta(days=5),
+                        createdAt=old_date,
+                        orderId=None
+                    )]
+            return []
+            
+        self.mock_db.quotelineitem.find_many.side_effect = mock_quote_find_many
+        self.mock_db.orderitem.find_many.return_value = []
+        self.mock_db.projectitem.find_many.return_value = []
+        
+        self.mock_db.dfmshadowresult.delete_many = AsyncMock()
+        self.mock_db.uploadedfile.update = AsyncMock()
+        self.mock_db.uploadedfile.delete = AsyncMock()
+        self.mock_storage.delete.return_value = True
+        
+        res1 = await retention_service.cleanup_unreferenced_files(batch_limit=100)
+        self.assertEqual(res1["processed"], 100)
+        self.assertEqual(res1["skipped"], 100)
+        self.assertEqual(res1["deleted"], 0)
+        
+        for call in self.mock_db.uploadedfile.update.call_args_list:
+            update_data = call.kwargs["data"]
+            self.assertIn("retentionCheckedAt", update_data)
+            self.assertNotIn("uploadedAt", update_data, "uploadedAt must never be mutated")
+            
+        self.second_run = True
+        self.mock_db.uploadedfile.update.reset_mock()
+        
+        res2 = await retention_service.cleanup_unreferenced_files(batch_limit=100)
+        self.assertEqual(res2["processed"], 51)
+        self.assertEqual(res2["skipped"], 50)
+        self.assertEqual(res2["deleted"], 1)
+        
+        self.mock_storage.delete.assert_called_once_with("quote/expired.stl")
+        self.mock_db.uploadedfile.delete.assert_called_once_with(where={"id": "expired-1"})
+        
+        for call in self.mock_db.uploadedfile.update.call_args_list:
+            update_data = call.kwargs["data"]
+            self.assertIn("retentionCheckedAt", update_data)
+            self.assertNotIn("uploadedAt", update_data, "uploadedAt must never be mutated")

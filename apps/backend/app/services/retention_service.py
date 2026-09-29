@@ -123,7 +123,11 @@ class RetentionService:
         candidates = await db.uploadedfile.find_many(
             where={"uploadedAt": {"lt": cutoff}},
             take=batch_limit,
-            order={"uploadedAt": "asc"}
+            order=[
+                {"retentionCheckedAt": {"sort": "asc", "nulls": "first"}},
+                {"uploadedAt": "asc"},
+                {"id": "asc"}
+            ]
         )
 
         deleted_count = 0
@@ -148,14 +152,14 @@ class RetentionService:
             if retained:
                 logger.debug(f"File {file_url} is still retained")
                 skipped_count += len(files)
-                # If retained, touch it so its uploadedAt moves forward, 
-                # preventing the loop stall problem by paginating past it.
+                # If retained, touch it so its retentionCheckedAt moves forward, 
+                # preventing the loop stall problem by paginating past it without mutating uploadedAt.
                 if not dry_run:
                     for f in files:
                         try:
                             await db.uploadedfile.update(
                                 where={"id": f.id},
-                                data={"uploadedAt": now}
+                                data={"retentionCheckedAt": now}
                             )
                         except Exception as e:
                             logger.error(f"Failed to touch UploadedFile {f.id}: {e}")

@@ -20,16 +20,21 @@ async def main():
     parser = argparse.ArgumentParser(
         description="Run storage retention cleanup.",
         epilog="""
-Note: This script handles database and local storage cleanup for expired files.
-For GCS production deployments, GCS Object Lifecycle manages the actual file deletions,
-and this script only cleans up the corresponding DB rows.
-This script remains intentionally dormant in the primary Cloud Run deployment; 
-it must be invoked manually or scheduled via an external trigger (e.g. Cloud Scheduler) 
-hitting a custom endpoint or executing this script in a task container.
+Note: This script directly calls storage_service.delete to delete the storage object
+before deleting its corresponding database metadata. Missing storage objects are
+treated idempotently as successfully deleted, and storage failures leave database
+metadata intact for retry.
+
+While quote objects may also be covered by the GCS lifecycle rule as a safety net,
+order/ objects are not handled by the GCS lifecycle rule and are exclusively
+deleted by this cleanup job.
+
+This script is intended to run as a Cloud Run Job triggered externally, such as
+through Cloud Scheduler.
         """
     )
     parser.add_argument("--dry-run", action="store_true", help="Do not delete anything, just log what would be deleted.")
-    parser.add_argument("--batch-size", type=int, default=500, help="Maximum number of candidate rows to process.")
+    parser.add_argument("--batch-size", type=int, default=100, help="Maximum number of candidate rows to process. Intentionally conservative to prevent excessive N+1 queries.")
     args = parser.parse_args()
 
     await db.connect()
