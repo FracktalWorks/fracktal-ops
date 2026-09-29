@@ -294,7 +294,7 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
         # at creation.
         mock_db.order.update.assert_awaited_once_with(
             where={"id": fake_order.id},
-            data={"userId": new_user.id},
+            data={"user": {"connect": {"id": new_user.id}}},
             include={"customer": True, "items": True},
         )
 
