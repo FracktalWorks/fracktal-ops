@@ -124,11 +124,11 @@ class TestSupportBenchmark(TestCase):
                     
         self.assertFalse(failures, "Acceptance threshold violated:\n" + "\n".join(failures))
 
-    def test_production_tree_support_safe_fallback(self):
+    def test_production_tree_support_exact_modeling(self):
         """
         Verifies that requesting tree supports (the FC-1 production default)
-        completes successfully as a safe fallback approximation, emits a warning, 
-        and returns a numeric estimate suitable for the provisional-review flow.
+        completes successfully using exact tree modeling, emits a warning indicating this, 
+        and returns a numeric estimate.
         """
         params = dict(BENCHMARK_PARAMETERS)
         params["supportEnabled"] = True
@@ -144,8 +144,8 @@ class TestSupportBenchmark(TestCase):
         
         self.assertGreater(res.volume_support_mm3, 0)
         self.assertGreater(res.time_support_s, 0)
-        warning_found = any("tree" in w.lower() and "approx" in w.lower() for w in res.warnings)
-        self.assertTrue(warning_found, "Missing 'tree' and 'approx' warning string for safe fallback")
+        warning_found = any("tree" in w.lower() and "exact" in w.lower() for w in res.warnings)
+        self.assertTrue(warning_found, "Missing 'tree' and 'exact' warning string for exact tree modeling")
 
 if __name__ == '__main__':
     unittest.main()

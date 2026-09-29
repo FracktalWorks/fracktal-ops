@@ -704,7 +704,7 @@ async def calculate_price_endpoint(
             density_g_cm3=float((resolved_material or {}).get("density") or 1.24),
         )
 
-    async def _run_estimate() -> dict:
+    async def _run_estimate() -> Optional[dict]:
         try:
             # Contract §2.1: the caller rotates the mesh; the estimator only
             # records the orientation block. CPU-bound -> threadpool.
@@ -720,6 +720,12 @@ async def calculate_price_endpoint(
             logger.error(
                 f"Estimate failed for {uploaded_file.originalName} (HTTP {e.status_code}): {e.detail}"
             )
+            if e.status_code >= 500:
+                # The estimator itself is unavailable (down, timed out, circuit
+                # open, auth misconfigured): price from slicer-service directly,
+                # as before FC-5, instead of failing the quote. A 4xx is about
+                # the part/request and is still the customer's answer.
+                return None
             raise HTTPException(e.status_code, e.detail)
 
     # Legacy path: used only while ESTIMATOR_SERVICE_URL is unset (estimator not
@@ -845,6 +851,9 @@ async def calculate_price_endpoint(
         estimate_resp, (dfm_result, dfm_error), _ = await asyncio.gather(
             _run_estimate(), _run_dfm(), _refresh_retention()
         )
+        if estimate_resp is None:
+            logger.warning(f"Estimator unavailable for {uploaded_file.originalName}; pricing from slicer-service directly")
+            legacy_result = await _run_legacy_slicer()
     else:
         legacy_result, (dfm_result, dfm_error), _ = await asyncio.gather(
             _run_legacy_slicer(), _run_dfm(), _refresh_retention()
