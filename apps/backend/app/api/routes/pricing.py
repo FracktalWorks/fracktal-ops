@@ -544,8 +544,12 @@ async def calculate_price_endpoint(
 
     resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
 
-    overhang_threshold = 45.0
-    thin_wall_limit = 2.0
+    # #270: overhang/thin-wall are sent only when an admin DfmRule sets them.
+    # An explicit value beats materialKey in DFM-Engine's resolve_thresholds,
+    # so the old 45 deg / 2.0 mm literals made every material score on generic
+    # thresholds. None -> DFM-Engine resolves material -> process -> global.
+    overhang_threshold: Optional[float] = None
+    thin_wall_limit: Optional[float] = None
     trapped_volume_limit = 1000.0
     powder_escape_limit = 3.0
     for rule in resolved_rules:
@@ -755,6 +759,10 @@ async def calculate_price_endpoint(
                 trapped_volume_limit=trapped_volume_limit,
                 powder_escape_limit=powder_escape_limit,
                 process_family=process_family,
+                # #270: score against the chosen material's DFM thresholds
+                # (docs/contracts/dfm.md: materialKey must be sent). None for
+                # an unmatched material -> process defaults, never PLA's.
+                material_key=((match.slicerMaterialKey or match.name) if match else None),
                 rotation_x_deg=request.config.rotationXDeg,
                 rotation_y_deg=request.config.rotationYDeg,
                 rotation_z_deg=request.config.rotationZDeg,

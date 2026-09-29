@@ -997,6 +997,21 @@ class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rotation_captured["y"], -45.0)
         self.assertEqual(rotation_captured["z"], 180.0)
 
+    async def test_dfm_gets_material_key_and_no_generic_thresholds(self):
+        """#270: with no admin DfmRule, overhang/thin-wall are omitted so
+        DFM-Engine resolves the material's own thresholds from materialKey."""
+        seen = []
+
+        async def fake_dfm(*args, **kwargs):
+            seen.append({"overhang": args[3], "thin_wall": args[4],
+                         "material_key": kwargs.get("material_key")})
+            return {"printability_score": 1.0, "manifold": {"is_manifold": True}}
+
+        res = await self._run_pricing_calc("test-270a", fake_dfm, [])
+        self.assertEqual(res.status_code, 200)
+        # The mocked Material has no slicerMaterialKey, so its name is sent.
+        self.assertEqual(seen[-1], {"overhang": None, "thin_wall": None, "material_key": "PLA"})
+
     async def test_malformed_dfm_measurements_go_to_manual_review(self):
         # Fail closed without a 500: the quote still returns, but can't pass.
         async def fake_dfm(*args, **kwargs):

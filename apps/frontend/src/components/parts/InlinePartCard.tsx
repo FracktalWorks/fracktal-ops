@@ -361,6 +361,12 @@ export function InlinePartCard({
     ? dfmV2Report.score
     : (localDfm?.printability_score != null ? Math.round(localDfm.printability_score * 100) : undefined);
   const isDfmFail = dfmScore !== undefined && dfmScore < 30;
+  // Gate the pre-Calculate red banner on the material-aware dfmV2Report score
+  // only — NOT on the stale upload-time localDfm badge (computed once before
+  // any material is selected, against generic 45°/2mm thresholds, never
+  // refreshed). If dfmV2Report isn't loaded yet (pre-material-selection),
+  // this stays false and no premature warning is shown.
+  const isDfmPreCalcFail = dfmV2Report !== null && dfmV2Report !== undefined && dfmV2Report.score < 30 && !calcResult;
 
   // ── C1 DFM Orientation UX State ──────────────────────────────────────────
   const [orientationMode, setOrientationMode] = useState<'auto' | 'manual'>(DEFAULT_ORIENTATION_MODE);
@@ -2133,7 +2139,7 @@ export function InlinePartCard({
               )}
 
               {/* DFM Verdict Banners */}
-              {isDfmFail && !calcResult && (
+              {isDfmPreCalcFail && (
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
                   <p className="text-xs text-red-400">

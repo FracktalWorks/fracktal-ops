@@ -184,6 +184,17 @@ class EndToEnd(unittest.TestCase):
         self.assertIsInstance(body["materialKeys"], list)
         self.assertFalse(body["slicerHealthy"])  # no SLICER_SERVICE_URL in tests
 
+    def test_geometry_failure_returns_422(self):
+        # A completely corrupted mesh that cannot be loaded by trimesh
+        b = valid_body()
+        r = self.client.post(
+            "/estimate",
+            files={"file": ("bad.stl", b"not a real stl", "model/stl")},
+            data={"payload": json.dumps(b)},
+        )
+        self.assertEqual(r.status_code, 422, f"Expected 422 but got {r.status_code}. Response: {r.json()}")
+        self.assertIn("geometry (empty or corrupted", r.json()["detail"])
+
     def test_missing_scale_returns_400_not_422(self):
         body = valid_body()
         del body["scale"]

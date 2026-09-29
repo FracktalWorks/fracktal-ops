@@ -96,7 +96,7 @@ RUN ln -sf /app/resources/profiles /app/profiles
 
 # ── Application source ───────────────────────────────────────────────────────
 # Core service modules
-COPY main.py models.py geometry.py materials.py ./
+COPY main.py models.py geometry.py materials.py transforms.py ./
 
 # Task 1: Printer whitelist validation & .def.json / .inst.cfg path resolution
 COPY profiles.py ./
