@@ -191,15 +191,22 @@ async def analyze_file(
         mesh = load_mesh(temp_path)
         geometry_data = analyze_geometry_from_mesh(mesh)
 
-        # Pre-gate (FC-2 / issue #219, mesh-complexity half of #203): reject
-        # a mesh that would hit CuraEngine's pathological non-watertight
-        # contour-stitch phase (measured 50-83s in docs/FDM-COSTING-RESEARCH.md
-        # §3.1) or exceed the hard triangle ceiling, BEFORE ever invoking the
-        # CuraEngine subprocess — a fast, clear 4xx instead of a 50+ second
-        # stitch that can stall this shared --concurrency=2 container for a
-        # sibling customer's unrelated request.
+        # Pre-gate (FC-2 / issues #219, #203): reject a mesh that would hit
+        # CuraEngine's pathological non-watertight contour-stitch phase
+        # (50-83 s, docs/FDM-COSTING-RESEARCH.md §3.1) or exceed the hard
+        # triangle ceiling, BEFORE the CuraEngine subprocess runs -- a fast,
+        # clear 4xx instead of a stall on this shared --concurrency=2 container.
+        # With supports on it also logs an overhang-complexity metric (#232,
+        # shadow mode: never rejects -- see check_slicing_feasibility).
         try:
-            check_slicing_feasibility(geometry_data)
+            check_slicing_feasibility(
+                geometry_data,
+                support_enabled=supportEnabled,
+                mesh=mesh,
+                rotation_x_deg=float(rotationXDeg or 0.0),
+                rotation_y_deg=float(rotationYDeg or 0.0),
+                rotation_z_deg=float(rotationZDeg or 0.0),
+            )
         except MeshTooComplexError as e:
             raise HTTPException(status_code=422, detail=str(e))
 
