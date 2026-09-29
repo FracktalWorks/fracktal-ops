@@ -263,8 +263,9 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertIn("-e0", cmd.args)
         self.assertIn("-e1", cmd.args)
 
-        # High quality derives 0.25 nozzle, 0.15 layer height
-        self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
+        # High: 0.15 layer height on the machine-class record's 0.4 nozzle
+        # (Fracktory's own High; the nozzle matrix alone picked 0.25)
+        self.assertEqual(cmd.resolved_nozzle_mm, 0.4)
         self.assertEqual(cmd.resolved_layer_height_mm, 0.15)
         self.assertEqual(self._find_setting_value(cmd.args, "layer_height"), "0.15")
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "100.0")
@@ -292,7 +293,7 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertIn("base_fracktal_dual_extruder_1.def.json", cmd.extruder_setup.extruders[1].definition_path)
         self.assertTrue(len(cmd.temp_files) >= 3)
         self.assertTrue(all(os.path.isfile(f) for f in cmd.temp_files))
-        self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
+        self.assertEqual(cmd.resolved_nozzle_mm, 0.4)  # the record's nozzle
         self.assertEqual(cmd.resolved_layer_height_mm, 0.10)
         self.assertEqual(self._find_setting_value(cmd.args, "material_bed_temperature"), "90.0")
 
@@ -655,45 +656,35 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual(last0("speed_layer_0"), "12.0")
         self.assertEqual(last0("speed_travel"), "120.0")    # travel not scaled
 
-    def test_line_width_falls_back_to_resolved_nozzle_when_placeholder(self):
-        """Regression test for PR #228 review bug #1: julia_250's High/Ultra
-        seed JSON discloses "lineWidthMm" in its own placeholderFields list
-        (copied verbatim from Normal's 0.42mm, not re-derived for the real
-        nozzle those tiers select), but the first version of this rewrite
-        emitted it unconditionally anyway. High/Ultra both actually resolve
-        to a 0.25mm nozzle (see test_idex_printer_command_generation /
-        test_dual_printer_command_generation) -- 0.42mm through a 0.25mm
-        nozzle is 168% of nozzle diameter, physically implausible, and it
-        feeds straight into filament volume/mass/time. line_width (and its
-        wall/skin/infill children) must fall back to nozzle*1.05 (round to
-        2dp) -- the SAME formula that actually produced Normal's own real
-        0.42mm from its 0.4mm nozzle (see FDM-COSTING-RESEARCH.md's
-        Decision block) -- giving 0.26mm for the 0.25mm nozzle, not the
-        disclosed-placeholder 0.42mm and not a bare 1:1 nozzle match either."""
+    def test_line_width_follows_nozzle(self):
+        """High/Ultra run on the record's 0.4 nozzle with its 0.42 line width
+        (Fracktory's generated record). An explicitly requested other nozzle
+        gets nozzle*1.05 -- the record's 0.42 through a 0.25 nozzle would be
+        168 % of the nozzle (PR #228 review bug #1)."""
+        keys = ("line_width", "wall_line_width", "wall_line_width_0",
+                "wall_line_width_x", "skin_line_width", "infill_line_width")
         for tier in ("high", "ultra"):
-            with self.subTest(tier=tier):
-                config = SlicerJobConfig(
-                    stl_path="/tmp/test.stl",
-                    gcode_path="/tmp/test.gcode",
-                    printer_id="Julia 250",
-                    material_key="PLA",
-                    quality_tier=tier,
-                )
-                cmd = build_cura_command(config)
-                self.assertEqual(cmd.resolved_nozzle_mm, 0.25)
-                for key in (
-                    "line_width", "wall_line_width", "wall_line_width_0",
-                    "wall_line_width_x", "skin_line_width", "infill_line_width",
-                ):
-                    with self.subTest(tier=tier, key=key):
-                        value = self._find_setting_value(cmd.args, key)
-                        self.assertEqual(
-                            value, "0.26",
-                            f"{key} must follow round(resolved nozzle * 1.05, 2), "
-                            f"not the disclosed-placeholder 0.42mm seed value "
-                            f"and not a bare 1:1 nozzle match",
-                        )
-                        self.assertNotEqual(value, "0.42")
+            for nozzle, want_nozzle, want_lw in ((None, 0.4, "0.42"), (0.25, 0.25, "0.26")):
+                with self.subTest(tier=tier, nozzle=nozzle):
+                    cmd = build_cura_command(SlicerJobConfig(
+                        stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+                        printer_id="Julia 250", material_key="PLA",
+                        quality_tier=tier, nozzle_size_mm=nozzle,
+                    ))
+                    self.assertEqual(cmd.resolved_nozzle_mm, want_nozzle)
+                    for key in keys:
+                        self.assertEqual(self._find_setting_value(cmd.args, key), want_lw, key)
+
+    def test_catalog_machines_load_their_own_records(self):
+        from machine_classes import load_machine_class
+        for printer, infill_speed in (("julia_250", 60), ("volterra_300_alf", 60), ("twin_dragon_600", 100)):
+            for tier in ("normal", "high", "ultra"):
+                with self.subTest(printer=printer, tier=tier):
+                    mc = load_machine_class(printer_id=printer, quality_tier=tier)
+                    self.assertEqual(mc.machine_class, printer)
+                    self.assertEqual(mc.placeholder_fields, ())
+                    self.assertEqual(mc.speeds.infill_mm_s, infill_speed)
+                    self.assertEqual(mc.nozzle_diameter_mm, 0.4)
 
     def test_line_width_uses_seed_value_when_not_a_placeholder(self):
         """Companion to the above: Normal tier's lineWidthMm (0.42mm) is
@@ -817,9 +808,10 @@ class TestCuraCommandGeneration(unittest.TestCase):
         self.assertEqual({s for s, _ in occurrences}, {0, 1})
         for scope, value in occurrences:
             self.assertEqual(value, "30")
-        # ... and it took effect: outer wall 34 * (30/60) = 17 in both trains.
+        # ... and it took effect on Twin Dragon 600's own record: outer wall
+        # 56 * (30/100 infill speed) = 16.8 in both trains.
         for extruder in (0, 1):
-            self.assertEqual([v for s, v in scopes["speed_wall_0"] if s == extruder][-1], "17.0")
+            self.assertEqual([v for s, v in scopes["speed_wall_0"] if s == extruder][-1], "16.8")
 
     def test_machine_definition_path_points_to_definition_subfolder(self):
         config = SlicerJobConfig(

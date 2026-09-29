@@ -103,7 +103,7 @@ _MACHINE_CLASS_GOVERNED_KEYS = frozenset({
     "machine_nozzle_size", "material_print_temperature",
     "speed_travel", "speed_travel_layer_0",
     "cool_min_layer_time", "cool_min_speed",
-    "brim_line_count", "retraction_amount", "retraction_speed",
+    "brim_line_count", "skirt_brim_extruder_nr", "retraction_amount", "retraction_speed",
     "speed_support", "speed_support_interface", "support_infill_rate",
     "support_z_seam_away_from_model",
     # Derived children (real-binary check, 2026-09-21): the engine reads
@@ -414,12 +414,24 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     if not config.gcode_path:
         raise ValueError("gcode_path must be provided")
 
-    # 2. Resolve Extruder Setup & Nozzle Auto-Selection
+    # 2. Resolve Extruder Setup & Nozzle
+    #    With no explicit nozzle, the machine-class record's nozzle is used:
+    #    the records are generated from Fracktory for the nozzle the machine
+    #    actually runs (0.4 mm on every catalog machine, every tier). The
+    #    nozzle matrix alone picked 0.25 mm for High/Ultra, which Volterra
+    #    300 ALF and Twin Dragon 600 don't even have a variant for, and which
+    #    Fracktory's own High/Ultra don't use by default.
+    machine_class: MachineClassSettings = load_machine_class(
+        printer_id=config.printer_id,
+        quality_tier=config.quality_tier,
+        material_class="default",
+    )
+    nozzle_from_record = config.nozzle_size_mm is None
     setup = resolve_extruder_setup(
         printer_id=config.printer_id,
         quality_tier=config.quality_tier,
         layer_height_mm=config.layer_height_mm,
-        nozzle_size_mm=config.nozzle_size_mm,
+        nozzle_size_mm=(machine_class.nozzle_diameter_mm if nozzle_from_record else config.nozzle_size_mm),
     )
 
     primary_extruder = setup.extruders[0]
@@ -435,11 +447,12 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         if config.layer_height_mm is not None
         else nozzle_sel.layer_height_mm
     )
-    resolved_initial_layer_h = (
-        round(float(config.initial_layer_height_mm), 3)
-        if config.initial_layer_height_mm is not None
-        else nozzle_sel.initial_layer_height_mm
-    )
+    if config.initial_layer_height_mm is not None:
+        resolved_initial_layer_h = round(float(config.initial_layer_height_mm), 3)
+    elif nozzle_from_record:
+        resolved_initial_layer_h = round(float(machine_class.initial_layer_height_mm), 3)
+    else:
+        resolved_initial_layer_h = nozzle_sel.initial_layer_height_mm
 
     # 4. Resolve Fracktal Material & Quality Profile
     #    (c.f. FC-1, 2026-09-19: mat_quality.global_settings/
@@ -472,11 +485,7 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     #      open gap as the "materialKey never reaches the live slice"
     #      backlog item), so every seed file's single "default" entry
     #      (today: PLA's numbers, speedMultiplier=1.0) is always used.
-    machine_class: MachineClassSettings = load_machine_class(
-        printer_id=config.printer_id,
-        quality_tier=config.quality_tier,
-        material_class="default",
-    )
+    #      (loaded in step 2, before nozzle resolution)
     material_mult = machine_class.material_class("default")
     speed_mult = material_mult.speed_multiplier
 
@@ -503,7 +512,12 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
     #      produced Normal's own real value (nozzle * 1.05, rounded to
     #      2dp) rather than either the placeholder or a bare 1:1 nozzle
     #      match -- 0.26mm for the 0.25mm nozzle, not 0.25mm.
-    line_width_is_placeholder = "lineWidthMm" in machine_class.placeholder_fields
+    #      The record's line width is also only valid for the record's own
+    #      nozzle: an explicitly requested different nozzle gets the formula.
+    line_width_is_placeholder = (
+        "lineWidthMm" in machine_class.placeholder_fields
+        or abs(resolved_nozzle - machine_class.nozzle_diameter_mm) > 1e-6
+    )
     effective_line_width_mm = (
         round(resolved_nozzle * 1.05, 2)
         if line_width_is_placeholder
@@ -813,6 +827,11 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
         # adhesionType / brimLineCount
         ("adhesion_type", machine_class.adhesion_type),
         ("brim_line_count", machine_class.brim_line_count),
+        # Brim/skirt on extruder 0, where the part prints. Stock is -1 ("=
+        # adhesion_extruder_nr", a formula that never evaluates headless); on
+        # the dual-extruder Twin Dragon 600 that printed no brim at all,
+        # -8 % material / -5 % time vs Fracktory (parity run 2026-09-29).
+        ("skirt_brim_extruder_nr", 0),
         # retractionMm / retractionSpeedMmS. The engine reads the retract/prime
         # CHILDREN (stock 25 mm/s); retraction_speed itself is never read.
         ("retraction_amount", machine_class.retraction_mm),

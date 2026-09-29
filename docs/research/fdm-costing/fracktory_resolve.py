@@ -35,6 +35,12 @@ import time
 import types
 import xml.etree.ElementTree as ET
 
+if sys.version_info[:2] != (3, 11):
+    # Newer Pythons break UM.Settings.SettingFunction without raising: formulas
+    # quietly evaluate to None/0 (e.g. initial_bottom_layers 0, no
+    # speed_support). Run it from apps/estimator: `uv run python ...`.
+    raise SystemExit(f"fracktory_resolve needs Python 3.11, not {sys.version.split()[0]}")
+
 APP = r"C:/Program Files/Fracktory 5.9.13"
 RES = APP + "/share/cura/resources"
 sys.path.insert(0, APP)
@@ -198,16 +204,18 @@ class Stack:
         return self.props.get(key, {}).get(prop)
 
 
-def main():
-    stl = sys.argv[1]
-    kw = dict(a.split("=", 1) for a in sys.argv[2:])
-    machine = kw.get("machine", "julia_250")
-    quality = kw.get("quality", "normal")
-    infill = kw.get("infill", "20")
-    support = kw.get("support", "0") in ("1", "true", "True")
-    material = kw.get("material", "fracktal_pla_175")
-    nozzle = kw.get("variant", "0.4")
+def fmt(v):
+    if isinstance(v, bool):
+        return "True" if v else "False"
+    return str(v)
 
+
+def resolve(machine="julia_250", quality="normal", infill="20", support=False,
+            material="fracktal_pla_175", nozzle="0.4") -> dict:
+    """Every setting Fracktory resolves for this job. Returns
+    {"resolved": all values, "diff": values differing from stock fdmprinter,
+    "failed": formulas that raised, "mat_props": material XML properties,
+    "quality_file": the per-material quality file used (None if absent)}."""
     gchain = load_def(machine, "definitions")
     gdef = gchain[-1]
     trains = {}
@@ -262,16 +270,28 @@ def main():
             continue
         resolved[k] = st.value(k)
 
-    def fmt(v):
-        if isinstance(v, bool):
-            return "True" if v else "False"
-        if isinstance(v, float) and v.is_integer():
-            return str(v)
-        return str(v)
-
     diff = {k: v for k, v in resolved.items()
             if (engine_default.get(k) is None or fmt(v) != fmt(engine_default.get(k))) and v is not None and not k.startswith("machine_start_gcode")
             and not k.startswith("machine_end_gcode") and k not in ("machine_extruder_start_code", "machine_extruder_end_code")}
+    return {"resolved": resolved, "diff": diff, "failed": st.failed, "mat_props": mat_props,
+            "quality_file": qfile}
+
+
+def main():
+    stl = sys.argv[1]
+    kw = dict(a.split("=", 1) for a in sys.argv[2:])
+    machine = kw.get("machine", "julia_250")
+    quality = kw.get("quality", "normal")
+    infill = kw.get("infill", "20")
+    support = kw.get("support", "0") in ("1", "true", "True")
+    material = kw.get("material", "fracktal_pla_175")
+    nozzle = kw.get("variant", "0.4")
+    r = resolve(machine, quality, infill, support, material, nozzle)
+    resolved, diff, mat_props = r["resolved"], r["diff"], r["mat_props"]
+
+    class st:  # noqa: N801 -- keeps the report below unchanged
+        failed = r["failed"]
+
     if kw.get("dump"):
         json.dump({k: fmt(v) for k, v in diff.items()}, open(kw["dump"], "w"), indent=0)
     env = dict(os.environ, CURA_ENGINE_SEARCH_PATH=f"{RES}/definitions;{RES}/extruders")

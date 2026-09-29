@@ -27,11 +27,11 @@ check: almost every field must be emitted in extruder scope, because the
 flattened extruder definition's stock defaults shadow a global `-s`).
 
 Seed data lives in `resources/machine_classes/{machine_class}/{quality_tier}.json`.
-Today only `julia_250` (Normal/High/Ultra) has real seed data — see
-`MACHINE_CLASS_MAP` below for how every other printer model is resolved to
-it as a placeholder, exactly the same "borrow another profile's numbers"
-shim already established for quality-speed families elsewhere in this
-service (see the `slicer-service` skill's printer-definitions table).
+`julia_250`, `volterra_300_alf` and `twin_dragon_600` (the three catalog
+machines) have real Normal/High/Ultra records, generated from a Fracktory
+5.9.13 resolve by `docs/research/fdm-costing/generate_machine_class.py`.
+Every other printer model borrows julia_250's record -- see
+`MACHINE_CLASS_MAP` below.
 """
 
 from __future__ import annotations
@@ -57,18 +57,14 @@ SUPPORT_INTERFACE_SPEED_RATIO = 0.7
 _DEFAULT_MACHINE_CLASS = "julia_250"
 
 # ---------------------------------------------------------------------------
-# Printer model -> machine class. Only julia_250 has a real seed today (FC-1
-# scope). Every other printer model is temporarily pointed at it so
-# cura_command.py has *something* to load for every printer this service
-# already supports — an explicit placeholder, not a claim that a Twin Dragon
-# 600 actually behaves like a Julia 250. Matches CLAUDE.md backlog item #20
-# ("real per-variant quality profiles ... all currently borrow julia_extended
-# (or pro_dual) speeds via the shim map") — same shape of gap, new mechanism.
-# Expand this map (and add real seed JSON) machine class by machine class as
-# real settings dumps become available; don't treat this as a completed table.
+# Printer model -> machine class. The three catalog machines (seed_catalog.py:
+# Julia 250, Volterra 300 ALF, Twin Dragon 600) have their own records,
+# generated from Fracktory. Every other model is an explicit placeholder on
+# julia_250's record, not a claim that it behaves like one; generate a real
+# record (generate_machine_class.py <model>) before selling time on it.
 # ---------------------------------------------------------------------------
 MACHINE_CLASS_MAP: dict[str, str] = {
-    "volterra_300_alf": _DEFAULT_MACHINE_CLASS,
+    "volterra_300_alf": "volterra_300_alf",
     "snowflake": _DEFAULT_MACHINE_CLASS,
     "julia_200": _DEFAULT_MACHINE_CLASS,
     "julia_250": _DEFAULT_MACHINE_CLASS,
@@ -82,7 +78,7 @@ MACHINE_CLASS_MAP: dict[str, str] = {
     "dragon_700": _DEFAULT_MACHINE_CLASS,
     "twin_dragon_300": _DEFAULT_MACHINE_CLASS,
     "twin_dragon_400": _DEFAULT_MACHINE_CLASS,
-    "twin_dragon_600": _DEFAULT_MACHINE_CLASS,
+    "twin_dragon_600": "twin_dragon_600",
     "twin_dragon_600x300": _DEFAULT_MACHINE_CLASS,
     "volterra_dual": _DEFAULT_MACHINE_CLASS,
     "julia_pro_dual": _DEFAULT_MACHINE_CLASS,
@@ -190,7 +186,9 @@ class TreeSupportSettings:
     tip_diameter_mm: Optional[float] = None
     top_rate_percent: Optional[float] = None
     branch_reach_limit_mm: Optional[float] = None
-    rest_preference: Optional[int] = None
+    # Enum in fdmprinter (buildplate/graceful); Fracktory's own base profile
+    # sends a literal 0 for Julia, which the engine reads as buildplate.
+    rest_preference: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -412,7 +410,7 @@ def _tree_from_dict(d: Optional[dict]) -> TreeSupportSettings:
         tip_diameter_mm=_opt_float(d, "tipDiameterMm"),
         top_rate_percent=_opt_float(d, "topRatePercent"),
         branch_reach_limit_mm=_opt_float(d, "branchReachLimitMm"),
-        rest_preference=(int(rest) if rest is not None else None),
+        rest_preference=(str(rest) if rest is not None else None),
     )
 
 
