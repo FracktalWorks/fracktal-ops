@@ -240,7 +240,7 @@ def _dfm_supports_likely(dfm_result: Optional[dict]) -> Optional[bool]:
         return None
 
 
-def resolve_support_mode(config: "JobConfig", current_user: Optional[dict]) -> str:
+def resolve_support_mode(config: "JobConfig", current_user: Optional[dict]) -> Literal["auto", "off"]:
     """The support mode this quote is priced with. Supports are automatic:
     CuraEngine adds them only where an overhang exceeds the machine record's
     support angle, the same rule Fracktory applies once Generate Support is
@@ -841,7 +841,8 @@ async def calculate_price_endpoint(
         except Exception as e:
             logger.warning(f"Could not refresh retention clock for {filename}: {e}")
 
-    estimate_resp: Optional[dict]
+    estimate_resp: Optional[dict] = None
+    legacy_result: Optional[dict] = None
     if estimator_client.is_configured():
         estimate_resp, (dfm_result, dfm_error), _ = await asyncio.gather(
             _run_estimate(), _run_dfm(), _refresh_retention()
@@ -1091,7 +1092,7 @@ async def calculate_price_endpoint(
     # so orders.py's result.total_price read is unaffected. Queryable as
     # "engineSnapshotJson"->>'estimateSource' (see routes/estimates.py).
     engine_snapshot = build_engine_snapshot(payload, price_data)
-    if estimate_resp is not None:
+    if estimate_resp is not None and estimate_request is not None:
         engine_snapshot.update(estimator_client.estimate_snapshot(
             estimate_resp,
             estimate_request,
