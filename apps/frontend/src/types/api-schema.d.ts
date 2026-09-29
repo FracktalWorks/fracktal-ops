@@ -30,7 +30,7 @@ export interface paths {
         };
         /**
          * Get File
-         * @description Fetch a file using StorageService (Supabase storage or local disk fallback).
+         * @description Fetch a file using StorageService (GCS or local disk).
          */
         get: operations["get_file_api_files__filename__get"];
         put?: never;

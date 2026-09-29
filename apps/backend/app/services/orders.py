@@ -46,7 +46,7 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
     (a legacy <uuid>.stl one and a quote/<sha>.stl one) share one hash, and
     find_first(geometryHash) can return the legacy row, which would make the
     promotion a silent no-op and let the lifecycle delete the file bought.
-    No-op on local/supabase providers; a legacy flat key on GCS is logged as a
+    No-op on the local provider; a legacy flat key on GCS is logged as a
     WARNING by StorageService.promote_to_order.
     """
     for quote, _, _ in validated:

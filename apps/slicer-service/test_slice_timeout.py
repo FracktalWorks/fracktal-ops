@@ -108,5 +108,30 @@ class TestDeadlineMatchesTheDeployRunbook(unittest.TestCase):
         )
 
 
+class TestCuraEngineMemoryLimit(unittest.TestCase):
+    """The CuraEngine child's RLIMIT_AS cap (issue #226). It was raised from
+    350MB to 3GB on 2026-09-09 after a real customer part aborted with
+    std::bad_alloc on Cloud Run, then silently reverted to 2GB by an
+    unrelated merge on 2026-09-10 -- nothing pinned it. Pin both ends: high
+    enough for the 09-09 incident, and below the container's own memory so
+    the cap still fails the child before the container is OOM-killed."""
+
+    def test_limit_is_at_least_the_2026_09_09_value(self):
+        from slicer import _CURA_ENGINE_MEMORY_LIMIT_BYTES
+        self.assertGreaterEqual(_CURA_ENGINE_MEMORY_LIMIT_BYTES, 3 * 1024 ** 3)
+
+    def test_limit_stays_below_the_documented_container_memory(self):
+        from slicer import _CURA_ENGINE_MEMORY_LIMIT_BYTES
+        if not os.path.exists(DEPLOY_DOC):
+            self.skipTest("deploy doc not present")
+        with open(DEPLOY_DOC, encoding="utf-8") as f:
+            doc = f.read()
+        block = re.search(r"gcloud run deploy slicer-service\b.*?(?:\n\n|\Z)", doc, re.S)
+        self.assertIsNotNone(block, "no slicer-service deploy block in the deploy doc")
+        flag = re.search(r"--memory=(\d+)Gi", block.group(0))
+        self.assertIsNotNone(flag, "the slicer-service deploy block has no --memory=<n>Gi flag")
+        self.assertLess(_CURA_ENGINE_MEMORY_LIMIT_BYTES, int(flag.group(1)) * 1024 ** 3)
+
+
 if __name__ == "__main__":
     unittest.main()

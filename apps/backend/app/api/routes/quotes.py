@@ -631,7 +631,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
             # A staff-built quote re-references its file: restart the GCS
             # retention clock (customTime) so the file outlives the 35-day
             # lifecycle rule while the quote is live. Best-effort -- never
-            # fails the request; no-op on local/supabase.
+            # fails the request; no-op on local disk.
             if item.folderPath:
                 try:
                     await run_in_threadpool(storage_service.touch, key_from_file_url(item.folderPath))

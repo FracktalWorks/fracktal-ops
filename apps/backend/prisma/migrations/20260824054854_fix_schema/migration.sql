@@ -1,0 +1,10 @@
+-- Deliberate no-op. This migration name was applied by hand directly
+-- against the old Supabase production database on 2026-08-24, adding
+-- orphaned "intentCategory" columns to order_items/quote_line_items for
+-- an abandoned feature (see draft PR #153, "Feat/intent") that was never
+-- finished or merged. schema.prisma has never declared these columns, so
+-- no application code reads or writes them. This placeholder exists only
+-- so 'prisma migrate resolve --applied' can mark the name as applied
+-- (matching the old DB's real _prisma_migrations history) on a fresh
+-- database WITHOUT recreating the dead columns -- 2026-09-22 Cloud SQL
+-- cutover. See docs/GCP-CLOUD-RUN-DEPLOY.md's Database cutover section.

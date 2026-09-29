@@ -719,9 +719,20 @@ have to source, not more code:
   layers, triangles infill, tree supports 3995 vs 7290 mm³ normal); infill
   10/20/50/100 % and normal/high/ultra respond monotonically; dual-extruder
   `twin_dragon_600`/`volterra_dual`/`julia_pro_dual` slice cleanly.
-  **Still open:** (a) `sourceVerifiedAt` — the seed values are still the
-  formula-derived starting point, never diffed against a Fracktory app
-  settings dump (a human sign-off); (b) price impact vs pre-FC-1 (18
+  **(a) done 2026-09-25** — `sourceVerifiedAt` diffed against the real
+  installed Fracktory 5.9.13 app (`docs/PROGRESS.md`'s 2026-09-25 entry
+  has the full diff). One real bug found (`speeds.supportMmS` 48→42, all
+  3 tiers) and High/Ultra's `initialLayerHeightMm`/`topLayers`/
+  `bottomLayers` corrected against the app's real values; every other
+  previously-placeholder field confirmed tier-independent and verified.
+  `nozzleDiameterMm`/`lineWidthMm` stay flagged placeholder at High/Ultra
+  on purpose — those tiers really do resolve to a 0.25mm nozzle by
+  default (`nozzle_selector.py`), not the 0.4mm variant this diff
+  checked, and the existing nozzle-resolved fallback in `cura_command.py`
+  is already correct for that case. `materialClasses.default.printTempC`
+  has an open plain-PLA-vs-PLA+ naming ambiguity, left for a product call
+  rather than changed unilaterally — see the JSON's own comment.
+  **Still open:** (b) price impact vs pre-FC-1 (18
   no-support parts, julia_250/normal/PLA/20 %): print time median −20 %
   (−45…−2 %), material median −6.5 % (−33…+13 %); support-carrying parts
   (4 that finish inside 60 s): time −12…−29 %, material 0…−31 %. FC-1 *as

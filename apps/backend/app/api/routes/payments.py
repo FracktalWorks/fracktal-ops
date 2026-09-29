@@ -46,6 +46,13 @@ async def create_order_payment_intent(
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if not is_staff and (not current_user or current_user.get("id") != order.userId):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to pay this order.")
+    # After the ownership check, so a non-owner gets 403 and learns nothing
+    # about the order's payment state.
+    if order.status != "pending_payment":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Order is no longer pending payment."
+        )
 
     return await payments_service.create_payment_intent(order_id)
 
