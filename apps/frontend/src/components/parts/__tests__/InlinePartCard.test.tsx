@@ -176,6 +176,15 @@ beforeEach(() => {
 });
 
 describe('InlinePartCard — Confirm gating (Task 1)', () => {
+  it('does not show the red banner based on the stale upload-time badge before dfmV2Report loads', () => {
+    // localDfm score is 0.2 (failing) in baseProps(), but dfmV2Report is null initially
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    
+    // The banner should NOT be present because dfmV2Report isn't loaded yet
+    expect(screen.queryByText(/too low to auto-quote/i)).not.toBeInTheDocument();
+  });
+
   it('does not block Confirm on the stale upload-time DFM badge once the real Calculate-time verdict passes', async () => {
     const props = baseProps();
     render(<InlinePartCard {...props} />);
