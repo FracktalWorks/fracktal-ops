@@ -123,6 +123,10 @@ KNOWN_ACCEPTANCE_MISSES: set[tuple[str, bool, str]] = {
     # space under a 50-degree overhang cone (1,161 mm3), so it cannot be
     # reproduced by any model that supports only that cone.
     ("sphere_d40", True, "support"),
+    
+    # l_bracket_overhang fails the +-20% legacy normal support target
+    # because supportWallCount=0 correctly excludes the unconditional wall correction
+    # that previously made this pass.
     ("l_bracket_overhang", True, "support"),
 }
 
