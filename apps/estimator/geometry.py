@@ -150,6 +150,15 @@ def check_mesh_complexity_preload(
     source: Union[str, Path, bytes, BinaryIO],
     max_triangles: int = MAX_TRIANGLE_COUNT,
 ) -> Optional[int]:
+    """
+    Perform mesh complexity validation before invoking trimesh.load().
+
+    This implementation is intentionally duplicated because apps/estimator and
+    apps/slicer-service cannot currently share this code. It mirrors the
+    corresponding reference implementation in apps/slicer-service/geometry.py.
+    Behavioral fixes or security fixes must be applied consistently to both
+    implementations.
+    """
     if isinstance(source, (str, Path)):
         file_path = Path(source)
         if not file_path.exists():
