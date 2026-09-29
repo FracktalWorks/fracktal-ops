@@ -985,6 +985,14 @@ def build_cura_command(config: SlicerJobConfig) -> GeneratedCuraCommand:
             cmd += [pos_flag, "-s", f"{k}={v}"]
 
     # --- Input Model & Output G-code ---
+    # CuraEngine attaches `-l`'s mesh to the LAST extruder block given. On a
+    # dual/IDEX machine that is extruder 1, so the part printed on T1 while
+    # supports (support_extruder_nr = 0) printed on T0: a tool change every
+    # supported layer plus a prime tower (Twin Dragon 600, 2026-09-29: 131
+    # changes, +3 % time on a supported part). Fracktory puts a
+    # single-material part on extruder 0; re-select it before loading.
+    if len(setup.extruders) > 1:
+        cmd += ["-e0"]
     cmd += [
         "-l", config.stl_path,
         "-o", config.gcode_path,

@@ -675,6 +675,21 @@ class TestCuraCommandGeneration(unittest.TestCase):
                     for key in keys:
                         self.assertEqual(self._find_setting_value(cmd.args, key), want_lw, key)
 
+    def test_mesh_loads_on_extruder_0_on_multi_extruder_machines(self):
+        """CuraEngine attaches -l's mesh to the last extruder block; on a
+        dual machine that was extruder 1 (part on T1, supports on T0, a tool
+        change every supported layer). -e0 must directly precede -l."""
+        for printer, n in (("Twin Dragon 600", 2), ("Julia 250", 1)):
+            with self.subTest(printer=printer):
+                cmd = build_cura_command(SlicerJobConfig(
+                    stl_path="/tmp/test.stl", gcode_path="/tmp/test.gcode",
+                    printer_id=printer, material_key="PLA", quality_tier="normal",
+                    support_enabled=True,
+                ))
+                i = cmd.args.index("-l")
+                self.assertEqual(len(cmd.extruder_setup.extruders), n)
+                self.assertEqual(cmd.args[i - 1] == "-e0", n > 1)
+
     def test_catalog_machines_load_their_own_records(self):
         from machine_classes import load_machine_class
         for printer, infill_speed in (("julia_250", 60), ("volterra_300_alf", 60), ("twin_dragon_600", 100)):
