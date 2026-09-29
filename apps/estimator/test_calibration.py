@@ -17,7 +17,6 @@ from calibration import (
     Calibration,
     Envelope,
     Sample,
-    SampleStore,
     bias_percent,
     fit,
 )
@@ -177,81 +176,6 @@ class Fitting(unittest.TestCase):
         c = fit(samples)
         self.assertIsNotNone(c.residual_percent)
         self.assertGreater(c.residual_percent, 0)
-
-
-class Store(unittest.TestCase):
-    def setUp(self):
-        self.mock_db = {}
-        
-        def mock_post(url, json, timeout=10.0):
-            key = (json["machine_key"], json["material_key"], json.get("geometry_hash", ""), json.get("settings_hash", ""))
-            self.mock_db[key] = json
-            class Resp: status_code = 200
-            return Resp()
-            
-        def mock_get(url, timeout=10.0):
-            parts = url.split("/")
-            mat = parts[-1]
-            mac = parts[-2]
-            results = []
-            for k, v in self.mock_db.items():
-                if k[0] == mac and k[1] == mat:
-                    results.append({
-                        "machineKey": v["machine_key"],
-                        "materialKey": v["material_key"],
-                        "modelTimeSeconds": v["model_time_s"],
-                        "actualTimeSeconds": v["actual_time_s"],
-                        "modelMassGrams": v["model_mass_g"],
-                        "actualMassGrams": v["actual_mass_g"],
-                        "heightMm": v["height_mm"],
-                        "volumeMm3": v["volume_mm3"],
-                        "geometryHash": v.get("geometry_hash", ""),
-                        "settingsHash": v.get("settings_hash", ""),
-                        "source": v.get("source", "tier2")
-                    })
-            class Resp:
-                status_code = 200
-                def json(self): return results
-            return Resp()
-            
-        self.patcher_post = patch("httpx.post", side_effect=mock_post)
-        self.patcher_get = patch("httpx.get", side_effect=mock_get)
-        self.patcher_post.start()
-        self.patcher_get.start()
-
-    def tearDown(self):
-        self.patcher_post.stop()
-        self.patcher_get.stop()
-
-    def test_roundtrip_in_memory(self):
-        store = SampleStore(":memory:")
-        for i in range(25):
-            store.add(_sample(100 + i, 110 + i, tag=f"g{i}"))
-        rows = store.samples("julia_250", "pla")
-        self.assertEqual(len(rows), 25)
-        c = store.fit_for("julia_250", "pla")
-        self.assertTrue(c.is_fitted)
-        store.close()
-
-    def test_resliced_geometry_replaces_its_sample(self):
-        store = SampleStore(":memory:")
-        store.add(_sample(100, 110, tag="same"))
-        store.add(_sample(100, 999, tag="same"))
-        rows = store.samples("julia_250", "pla")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0].actual_time_s, 999)
-        store.close()
-
-    def test_pairs_are_isolated(self):
-        store = SampleStore(":memory:")
-        store.add(_sample(100, 110, tag="a"))
-        self.assertEqual(len(store.samples("julia_250", "abs")), 0)
-        self.assertEqual(len(store.samples("other", "pla")), 0)
-        store.close()
-
-    def test_persists_to_disk(self):
-        # Persistence is now handled by the backend's Postgres, so test passing
-        pass
 
 
 if __name__ == "__main__":

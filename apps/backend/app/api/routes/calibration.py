@@ -1,10 +1,10 @@
 import logging
 from typing import Any, List, Optional
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.api.core.db import db
-from app.api.routes.auth import require_role
+from app.api.routes.auth import require_role, require_internal_key
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -18,8 +18,8 @@ class CalibrationSampleIn(BaseModel):
     actual_mass_g: float
     height_mm: float
     volume_mm3: float
-    geometry_hash: str = ""
-    settings_hash: str = ""
+    geometry_hash: str
+    settings_hash: str
     source: str = "tier2"
     estimator_parameters: dict = Field(default_factory=dict)
     estimator_version: Optional[str] = None
@@ -41,7 +41,7 @@ class DisagreementAlertIn(BaseModel):
     estimator_version: Optional[str] = None
     slicer_version: Optional[str] = None
 
-@router.post("/internal/calibration/samples", include_in_schema=False)
+@router.post("/internal/calibration/samples", include_in_schema=False, dependencies=[Depends(require_internal_key)])
 async def add_sample(sample: CalibrationSampleIn):
     from prisma import Json
     try:
@@ -85,13 +85,16 @@ async def add_sample(sample: CalibrationSampleIn):
                     "source": sample.source,
                 }
             }
-        )
+        # Invalidate cache
+        cache_key = f"{sample.machine_key}:{sample.material_key}"
+        if cache_key in _calibration_cache:
+            del _calibration_cache[cache_key]
         return {"status": "ok"}
     except Exception as e:
-        logger.error(f"Error saving calibration sample: {e}")
-        return {"error": str(e)}
+        logger.error(f"Error saving calibration sample: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal Server Error")
 
-@router.post("/internal/calibration/alerts", include_in_schema=False)
+@router.post("/internal/calibration/alerts", include_in_schema=False, dependencies=[Depends(require_internal_key)])
 async def add_alert(alert: DisagreementAlertIn):
     try:
         await db.disagreementalert.create(
@@ -112,10 +115,10 @@ async def add_alert(alert: DisagreementAlertIn):
         )
         return {"status": "ok"}
     except Exception as e:
-        logger.error(f"Error saving disagreement alert: {e}")
-        return {"error": str(e)}
+        logger.error(f"Error saving disagreement alert: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal Server Error")
 
-@router.get("/internal/calibration/samples/{machine_key}/{material_key}", include_in_schema=False)
+@router.get("/internal/calibration/samples/{machine_key}/{material_key}", include_in_schema=False, dependencies=[Depends(require_internal_key)])
 async def get_samples_internal(machine_key: str, material_key: str):
     samples = await db.calibrationsample.find_many(
         where={
@@ -140,8 +143,22 @@ async def get_samples_internal(machine_key: str, material_key: str):
         for s in samples
     ]
 
+import time
+_calibration_cache = {}
+_calibration_cache_expiry = {}
+CACHE_TTL = 300  # 5 minutes
+
+@router.get("/internal/calibration/fit/{machine_key}/{material_key}", include_in_schema=False, dependencies=[Depends(require_internal_key)])
+async def get_calibration_fit_internal(machine_key: str, material_key: str):
+    return await get_calibration_fit(machine_key, material_key)
+
 @router.get("/admin/calibration/{machine_key}/{material_key}", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def get_calibration_fit(machine_key: str, material_key: str):
+    cache_key = f"{machine_key}:{material_key}"
+    now = time.monotonic()
+    if cache_key in _calibration_cache and now < _calibration_cache_expiry.get(cache_key, 0):
+        return _calibration_cache[cache_key]
+
     samples = await db.calibrationsample.find_many(
         where={
             "machineKey": machine_key,
@@ -197,7 +214,7 @@ async def get_calibration_fit(machine_key: str, material_key: str):
     max_height = max((s.heightMm for s in samples), default=None)
     max_volume = max((s.volumeMm3 for s in samples), default=None)
 
-    return {
+    result = {
         "machineKey": machine_key,
         "materialKey": material_key,
         "samples": n,
@@ -212,6 +229,9 @@ async def get_calibration_fit(machine_key: str, material_key: str):
             "maxVolumeMm3": max_volume
         }
     }
+    _calibration_cache[cache_key] = result
+    _calibration_cache_expiry[cache_key] = now + CACHE_TTL
+    return result
 
 @router.get("/admin/calibration/alerts", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def get_calibration_alerts(limit: int = 100):

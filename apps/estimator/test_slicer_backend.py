@@ -34,7 +34,6 @@ from fastapi.testclient import TestClient
 
 import corpus
 import main
-from calibration import SampleStore
 from slicer_backend import SlicerBackend, SlicerUnavailable
 
 # Captured from the real slicer-service (see module docstring).
@@ -101,10 +100,10 @@ class _Base(unittest.TestCase):
         cls.cube = corpus.build("cube_20").export(file_type="stl")
 
     def setUp(self):
-        self._saved = (main.slicer, main.sample_store)
+        self._saved = main.slicer
         main.result_cache.clear()
-        main.sample_store = SampleStore(":memory:")
-        main.sample_store._conn = None # Skip sqlite close
+        self.mock_submit = patch("main.async_submit_sample").start()
+        self.mock_submit_alert = patch("main.async_submit_alert").start()
 
         self.mock_db = {}
         def mock_post(url, json, timeout=10.0):
@@ -147,9 +146,10 @@ class _Base(unittest.TestCase):
         self.patcher_get.start()
 
     def tearDown(self):
-        main.slicer, main.sample_store = self._saved
+        main.slicer = self._saved
         self.patcher_post.stop()
         self.patcher_get.stop()
+        patch.stopall()
 
     def use(self, backend: SlicerBackend):
         main.slicer = backend
@@ -413,9 +413,8 @@ class HealthyTier2(_Base):
     def test_calibration_sample_logged_from_real_slice(self):
         self.mock(payload=REAL_CUBE20_ANALYZE)
         self.post(body())
-        samples = main.sample_store.samples("julia_advanced", "pla")
-        self.assertEqual(len(samples), 1)
-        s = samples[0]
+        self.assertEqual(self.mock_submit.call_count, 1)
+        s = self.mock_submit.call_args[0][0]
         self.assertEqual(s.source, "tier2")
         self.assertEqual(s.actual_time_s, 1142.0)
         self.assertAlmostEqual(s.actual_mass_g, 3425.0 * 1.24 / 1000)
@@ -424,8 +423,6 @@ class HealthyTier2(_Base):
         # Tier 1 at the applied settings, uncalibrated: in the research band.
         self.assertLess(abs(s.model_time_s - s.actual_time_s) / s.actual_time_s, 0.25)
         self.assertLess(abs(s.model_mass_g - s.actual_mass_g) / s.actual_mass_g, 0.10)
-        fit = self.client.get("/calibration/julia_advanced/pla").json()
-        self.assertEqual(fit["samples"], 1)
 
     def test_different_settings_are_different_samples(self):
         self.mock(payload=REAL_CUBE20_ANALYZE)
@@ -434,12 +431,12 @@ class HealthyTier2(_Base):
         # Same mesh, 25 % infill: its own sample (the observed infill is
         # still the canned 20 % number, inside the verification band).
         self.post(body(parameters__infillPercent=25))
-        self.assertEqual(len(main.sample_store.samples("julia_advanced", "pla")), 2)
+        self.assertEqual(self.mock_submit.call_count, 2)
 
     def test_no_sample_on_fallback(self):
         self.use(SlicerBackend(f"http://127.0.0.1:{_free_port()}"))
         self.post(body())
-        self.assertEqual(main.sample_store.samples("julia_advanced", "pla"), [])
+        self.mock_submit.assert_not_called()
 
 
 class SettingsVerification409(_Base):
@@ -464,7 +461,7 @@ class SettingsVerification409(_Base):
         self.assertEqual(r.status_code, 409, r.text)
         d = r.json()["settingsEcho"]["divergences"]
         self.assertEqual([x["key"] for x in d], ["layer_count"])
-        self.assertEqual(main.sample_store.samples("julia_advanced", "pla"), [])
+        self.mock_submit.assert_not_called()
 
     def test_injected_infill_disagreement_is_unverified_not_409(self):
         """B0-shaped output (80 %-worth of infill for a 20 % request) is

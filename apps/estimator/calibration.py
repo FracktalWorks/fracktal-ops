@@ -289,63 +289,47 @@ def bias_percent(samples: Iterable[Sample]) -> float:
 # ----------------------------------------------------------------------- store
 
 
-class SampleStore:
-    """
-    A SampleStore backed by the main Postgres/Prisma backend.
-    Preserves the estimator's statelessness and service boundaries by letting
-    the backend own durable persistence while the estimator owns the fitting math.
-    """
+async def _get_client():
+    import httpx
+    backend_url = os.environ.get("BACKEND_SERVICE_URL", "http://localhost:8001")
+    internal_key = os.environ.get("ESTIMATOR_INTERNAL_KEY", "")
+    return httpx.AsyncClient(
+        base_url=backend_url,
+        headers={"X-Internal-Key": internal_key},
+        timeout=10.0,
+    )
 
-    def __init__(self, _path: str = ":memory:"):
-        # The path parameter is ignored; backend URL is configured via environment
-        import os
-        self.backend_url = os.environ.get("BACKEND_SERVICE_URL", "http://localhost:8001")
-
-    def add(self, sample: Sample) -> None:
-        import httpx
-        from dataclasses import asdict
-        import logging
-        try:
-            httpx.post(
-                f"{self.backend_url}/api/internal/calibration/samples",
-                json=asdict(sample),
-                timeout=10.0,
+async def async_submit_sample(sample: Sample) -> None:
+    from dataclasses import asdict
+    import logging
+    try:
+        async with await _get_client() as client:
+            await client.post(
+                "/api/internal/calibration/samples",
+                json=asdict(sample)
             )
-        except Exception as e:
-            logging.getLogger("uvicorn").error(f"Failed to post calibration sample to backend: {e}")
+    except Exception as e:
+        logging.getLogger("uvicorn").error(f"Failed to post calibration sample to backend: {e}")
 
-    def samples(self, machine_key: str, material_key: str) -> list[Sample]:
-        import httpx
-        import logging
-        try:
-            resp = httpx.get(
-                f"{self.backend_url}/api/internal/calibration/samples/{machine_key}/{material_key}",
-                timeout=10.0,
+async def async_submit_alert(alert_payload: dict) -> None:
+    import logging
+    try:
+        async with await _get_client() as client:
+            await client.post(
+                "/api/internal/calibration/alerts",
+                json=alert_payload
             )
+    except Exception as e:
+        logging.getLogger("uvicorn").error(f"Failed to post disagreement alert to backend: {e}")
+
+async def get_calibration_fit_async(machine_key: str, material_key: str) -> Calibration:
+    import logging
+    try:
+        async with await _get_client() as client:
+            resp = await client.get(f"/api/internal/calibration/fit/{machine_key}/{material_key}")
             if resp.status_code == 200:
                 data = resp.json()
-                return [
-                    Sample(
-                        machine_key=r["machineKey"],
-                        material_key=r["materialKey"],
-                        model_time_s=r["modelTimeSeconds"],
-                        actual_time_s=r["actualTimeSeconds"],
-                        model_mass_g=r["modelMassGrams"],
-                        actual_mass_g=r["actualMassGrams"],
-                        height_mm=r["heightMm"],
-                        volume_mm3=r["volumeMm3"],
-                        geometry_hash=r.get("geometryHash", ""),
-                        settings_hash=r.get("settingsHash", ""),
-                        source=r.get("source", "tier2")
-                    )
-                    for r in data
-                ]
-        except Exception as e:
-            logging.getLogger("uvicorn").error(f"Failed to fetch calibration samples from backend: {e}")
-        return []
-
-    def fit_for(self, machine_key: str, material_key: str) -> Calibration:
-        return fit(self.samples(machine_key, material_key))
-
-    def close(self) -> None:
-        pass
+                return Calibration.from_request(data)
+    except Exception as e:
+        logging.getLogger("uvicorn").error(f"Failed to fetch calibration fit from backend: {e}")
+    return Calibration()

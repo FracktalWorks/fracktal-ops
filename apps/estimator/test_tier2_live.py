@@ -23,7 +23,6 @@ from fastapi.testclient import TestClient
 import corpus
 import main
 import tier2_settings as t2
-from calibration import SampleStore
 from slicer_backend import SlicerBackend
 
 LIVE = os.environ.get("ESTIMATOR_LIVE_SLICER_URL")
