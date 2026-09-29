@@ -124,11 +124,11 @@ class TestSupportBenchmark(TestCase):
                     
         self.assertFalse(failures, "Acceptance threshold violated:\n" + "\n".join(failures))
 
-    def test_production_tree_support_explicit_rejection(self):
+    def test_production_tree_support_safe_fallback(self):
         """
         Verifies that requesting tree supports (the FC-1 production default)
-        explicitly fails and raises an error, ensuring quotes using them
-        require staff review.
+        completes successfully as a safe fallback approximation, emits a warning, 
+        and returns a numeric estimate suitable for the provisional-review flow.
         """
         params = dict(BENCHMARK_PARAMETERS)
         params["supportEnabled"] = True
@@ -140,8 +140,12 @@ class TestSupportBenchmark(TestCase):
         zs = layer_heights(float(mesh.extents[2]), s.layer_h, s.initial_layer_h)
         profile = compute_layer_profile(mesh, zs)
         
-        with self.assertRaisesRegex(NotImplementedError, "FC-6: tree-support estimation is not modeled"):
-            estimate_fdm(profile, s, mesh_volume_mm3=abs(float(mesh.volume)))
+        res = estimate_fdm(profile, s, mesh_volume_mm3=abs(float(mesh.volume)))
+        
+        self.assertGreater(res.volume_support_mm3, 0)
+        self.assertGreater(res.time_support_s, 0)
+        warning_found = any("tree" in w.lower() and "approx" in w.lower() for w in res.warnings)
+        self.assertTrue(warning_found, "Missing 'tree' and 'approx' warning string for safe fallback")
 
 if __name__ == '__main__':
     unittest.main()

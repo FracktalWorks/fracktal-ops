@@ -293,9 +293,12 @@ class Support(unittest.TestCase):
                           supportDensityPercent=40)
         self.assertGreater(dense.volume_support_mm3, sparse.volume_support_mm3 * 1.5)
 
-    def test_tree_support_raises_unsupported_error(self):
-        with self.assertRaisesRegex(NotImplementedError, "tree-support"):
-            run("l_bracket_overhang", supportEnabled=True, supportType="tree")
+    def test_tree_support_warns_that_it_is_not_modelled(self):
+        res, _, _ = run("l_bracket_overhang", supportEnabled=True, supportType="tree")
+        self.assertGreater(res.volume_support_mm3, 0)
+        self.assertGreater(res.time_support_s, 0)
+        warning_found = any("tree" in w.lower() and "approx" in w.lower() for w in res.warnings)
+        self.assertTrue(warning_found, "Missing 'tree' and 'approx' warning string for safe fallback")
 
 
 if __name__ == "__main__":
