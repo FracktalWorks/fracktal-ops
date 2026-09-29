@@ -53,8 +53,11 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
         key = ""
         try:
             file_url = quote.folderPath if isinstance(quote.folderPath, str) and quote.folderPath else None
-            if not file_url and quote.geometryHash:
-                uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+            if not file_url and getattr(quote, "uploadedFileId", None):
+                # Direct FK lookup — deterministic, never crosses customer boundaries.
+                # Replaces the old find_first(geometryHash) that was non-deterministic
+                # when two customers uploaded geometry-identical STLs (audit 2026-09-18).
+                uploaded = await db.uploadedfile.find_unique(where={"id": quote.uploadedFileId})
                 if uploaded and uploaded.fileUrl:
                     file_url = uploaded.fileUrl
             key = key_from_file_url(file_url) if isinstance(file_url, str) and file_url else ""
@@ -439,6 +442,9 @@ async def create_order_from_quote_lines(
                 "infillLabel": infill_label,
                 "precisionLabel": precision_label,
                 "quoteLineId": quote.id,
+                # Thread the direct FK forward so OrderItem can also resolve its
+                # source file without a hash lookup (pre-launch audit 2026-09-18).
+                "uploadedFileId": getattr(quote, "uploadedFileId", None),
             }
         )
 

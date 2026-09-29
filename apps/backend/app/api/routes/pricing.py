@@ -1159,6 +1159,11 @@ async def calculate_price_endpoint(
         "infillVolumeMm3": float((slicer_result.get("slicer") or {}).get("infillVolumeMm3", 0)),
         "shellVolumeMm3": float((slicer_result.get("slicer") or {}).get("shellVolumeMm3", 0)),
         "geometryHash": uploaded_file.geometryHash,
+        # Direct FK to the exact UploadedFile row that was priced. Replaces the
+        # non-deterministic find_first(geometryHash) fallback in orders.py and
+        # customer.py that could return another customer's row when two customers
+        # upload geometry-identical STLs (pre-launch audit 2026-09-18).
+        "uploadedFileId": uploaded_file.id,
         "slicerJson": Json(slicer_result.get("slicer") or {}),
         # fileName snapshots the name of the EXACT UploadedFile row this caller
         # priced (looked up by id), so it is scoped to this quote line. Later

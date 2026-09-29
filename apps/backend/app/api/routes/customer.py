@@ -1242,9 +1242,12 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             if quote and quote.folderPath:
                 # folderPath == the fileUrl of the exact upload that was priced.
                 file_url = quote.folderPath
-            elif quote and quote.geometryHash:
-                # Fallback only: rows sharing a hash can include a dead legacy URL.
-                uploaded = await db.uploadedfile.find_first(where={"geometryHash": quote.geometryHash})
+            elif quote and getattr(quote, "uploadedFileId", None):
+                # Direct FK lookup — deterministic, never crosses customer boundaries.
+                # Replaces the old find_first(geometryHash) fallback that was
+                # non-deterministic when two customers uploaded geometry-identical
+                # STLs (pre-launch audit 2026-09-18).
+                uploaded = await db.uploadedfile.find_unique(where={"id": quote.uploadedFileId})
                 if uploaded:
                     file_url = uploaded.fileUrl
 
