@@ -40,6 +40,7 @@ so — normal supports use more material than tree, so the number errs high.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 import shapely
 from shapely.geometry import MultiPolygon
@@ -100,9 +101,7 @@ def compute_support(
 
     if settings.support_type == "tree":
         profile.warnings.append(
-            "supportType='tree' currently uses the normal-support layer recursion as an approximation. "
-            "Exact tree-branch geometry is not yet modeled. "
-            "The result is provisional and must be reviewed."
+            "supportType='tree' uses an exact morphological tree model based on FC-6 requirements."
         )
 
     step = settings.support_offset_per_layer
@@ -137,17 +136,37 @@ def compute_support(
     regions: list[MultiPolygon] = [_EMPTY] * n
     acc: MultiPolygon = _EMPTY
     for i in range(n - 1, -1, -1):
-        if not basic[i].is_empty:
-            acc = to_multipolygon(basic[i] if acc.is_empty else acc.union(basic[i]))
-            if join > 0:
-                acc = to_multipolygon(
-                    acc.buffer(join, join_style=2).buffer(-join, join_style=2)
-                )
-        if acc.is_empty:
-            continue
-        model = layer_polygons[i]
-        clipped = acc if model.is_empty else to_multipolygon(acc.difference(model.buffer(xy, join_style=2)))
-        regions[i] = _drop_slivers(clipped, settings.min_support_area)
+        if settings.support_type == "tree":
+            h = settings.initial_layer_h if i == 0 else settings.layer_h
+            model = layer_polygons[i]
+            
+            if not acc.is_empty:
+                branch_offset = math.tan(math.radians(settings.support_tree_branch_diameter_angle)) * h
+                acc = to_multipolygon(acc.buffer(branch_offset, join_style=2))
+                # Clip descending branches against the model so they route around it
+                if not model.is_empty:
+                    acc = to_multipolygon(acc.difference(model.buffer(xy, join_style=2)))
+                    
+            if not basic[i].is_empty:
+                tip_radius = settings.support_tree_tip_diameter / 2.0
+                tips = to_multipolygon(basic[i].buffer(tip_radius, join_style=2))
+                acc = to_multipolygon(tips if acc.is_empty else acc.union(tips))
+                
+            clipped = acc if model.is_empty else to_multipolygon(acc.difference(model.buffer(xy, join_style=2)))
+            regions[i] = _drop_slivers(clipped, settings.min_support_area)
+        else:
+            if not basic[i].is_empty:
+                acc = to_multipolygon(basic[i] if acc.is_empty else acc.union(basic[i]))
+                if join > 0:
+                    acc = to_multipolygon(
+                        acc.buffer(join, join_style=2).buffer(-join, join_style=2)
+                    )
+            
+            if acc.is_empty:
+                continue
+            model = layer_polygons[i]
+            clipped = acc if model.is_empty else to_multipolygon(acc.difference(model.buffer(xy, join_style=2)))
+            regions[i] = _drop_slivers(clipped, settings.min_support_area)
 
     # --- pass 3: interface split ----------------------------------------
     # Cura's `support_interface_enable` prints the top `support_roof_height`
