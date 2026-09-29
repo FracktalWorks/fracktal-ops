@@ -17,6 +17,9 @@ from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
 import typing
+from prisma import Json
+from prisma.enums import QuoteStatus
+import json
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -69,7 +72,10 @@ async def _assert_quote_owner(item, current_user):
     """
     jwt_sub = None
     try:
-        jwt_sub = str(current_user.get("id") or current_user.get("sub")) if current_user else None
+        if current_user:
+            raw_sub = current_user.get("id") or current_user.get("sub")
+            if raw_sub:
+                jwt_sub = str(raw_sub)
     except Exception:
         jwt_sub = None
 
@@ -123,12 +129,14 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
     if not quote_lines:
         return
 
+    order_items = order.items or []
+
     # An order can have multiple historical quotes/re-quotes over time.
     # Group by folderPath (or pick the latest N lines matching order items)
     # so we only price the active, latest revision of each part.
     seen_keys: typing.Set[str] = set()
     active_quote_lines: typing.List[typing.Any] = []
-    num_expected = max(1, len(order.items) if order.items else 1)
+    num_expected = max(1, len(order_items) if order_items else 1)
     for ql in quote_lines:
         key = ql.folderPath if ql.folderPath else f"quote_{len(active_quote_lines)}"
         if key not in seen_keys:
@@ -162,17 +170,17 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
     for ql in active_quote_lines:
         line_total = round((ql.calculatedPrice or 0.0) * (ql.quantity or 1), 2)
         matched_item = None
-        for oi in order.items:
+        for oi in order_items:
             if oi.quoteLineId == ql.id:
                 matched_item = oi
                 break
-        if not matched_item and order.items:
-            for oi in order.items:
+        if not matched_item and order_items:
+            for oi in order_items:
                 if ql.folderPath and oi.folderPath and ql.folderPath == oi.folderPath:
                     matched_item = oi
                     break
-        if not matched_item and len(order.items) == 1 and len(quote_lines) == 1:
-            matched_item = order.items[0]
+        if not matched_item and len(order_items) == 1 and len(quote_lines) == 1:
+            matched_item = order_items[0]
 
         if matched_item:
             await db.orderitem.update(
@@ -426,8 +434,7 @@ async def list_quote_line_items(
         return {"quotes": result, "total": total}
 
     except Exception as e:
-        import logging
-        logging.getLogger("uvicorn").error(f"Failed to fetch quote line items: {e}")
+        logger.error(f"Failed to fetch quote line items: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to fetch quote line items: {str(e)}",
@@ -473,7 +480,7 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             if item.status == "draft":
                 raise HTTPException(status_code=404, detail="Item not found")
 
-        d = _serialize_line_item(item, for_customer=is_customer)
+        d = _serialize_line_item_required(item, for_customer=is_customer)
 
         # Enrich line item with fileName, dimensions, volume, infill, precision, process
         # Name safety: UploadedFile rows from different customers share one
@@ -485,13 +492,14 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
         process_name = d.get("process", {}).get("name") if isinstance(d.get("process"), dict) else None
 
         # Check linked order / order items
-        if getattr(item, "order", None) and getattr(item.order, "items", None):
-            matched = next((it for it in item.order.items if getattr(it, "quoteLineId", None) == item.id), None)
+        order_items = (item.order.items if item.order else None) or []
+        if order_items:
+            matched = next((it for it in order_items if getattr(it, "quoteLineId", None) == item.id), None)
             if not matched and item.folderPath:
                 fname = item.folderPath.split("/")[-1]
-                matched = next((it for it in item.order.items if it.folderPath and it.folderPath.endswith(fname)), None)
-            if not matched and item.order.items:
-                matched = item.order.items[0]
+                matched = next((it for it in order_items if it.folderPath and it.folderPath.endswith(fname)), None)
+            if not matched and order_items:
+                matched = order_items[0]
             if matched:
                 if matched.fileName and not file_name:
                     file_name = matched.fileName
@@ -576,7 +584,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
     try:
         created = []
         for item in body:
-            data = {
+            data: typing.Dict[str, typing.Any] = {
                 "quantity": item.quantity,
                 "status": item.status,
                 "supportType": item.supportType,
@@ -599,8 +607,6 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 "color": item.color,
             }
             if item.engineSnapshotJson is not None:
-                from prisma import Json
-                import json
                 data["engineSnapshotJson"] = Json(json.dumps(item.engineSnapshotJson))
                 data["engineVersion"] = item.engineVersion
             if item.id:
@@ -621,7 +627,6 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
             if item.machineId and is_valid_uuid(item.machineId):
                 data["machine"] = {"connect": {"id": item.machineId}}
                 
-            import typing
             new_item = await db.quotelineitem.create(
                 data=typing.cast(typing.Any, data),
                 include={"customer": True, "material": True}
@@ -659,7 +664,20 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
     try:
         update_data = body.model_dump(exclude_unset=True)
         if not update_data:
-            return await get_quote_line_item(item_id)
+            current = await db.quotelineitem.find_unique(
+                where={"id": item_id},
+                include={
+                    "customer": True,
+                    "order": {"include": {"items": True}},
+                    "project": True,
+                    "material": True,
+                    "machine": True,
+                    "process": True,
+                },
+            )
+            if not current:
+                raise HTTPException(status_code=404, detail="Item not found")
+            return _serialize_line_item_required(current, for_customer=False)
 
         touches_price = bool(_PRICE_AFFECTING_FIELDS & update_data.keys())
         if touches_price:
@@ -690,11 +708,9 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
 
             # Invalidate any stored pricing engine snapshot since manual price
             # edits break the link between the snapshotted config and the new price.
-            from prisma import Json
             update_data["engineSnapshotJson"] = Json(None)
             update_data["engineVersion"] = None
 
-        import typing
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}
         for key in ["customerId", "orderId", "projectId", "materialId", "processId", "machineId"]:
@@ -705,7 +721,6 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                 else:
                     connections[key.replace("Id", "")] = {"disconnect": True}
                     
-        import typing
         data: typing.Any = {**update_data, **connections}
         
         updated = await db.quotelineitem.update(
@@ -720,6 +735,9 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                 "process": True,
             },
         )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Item not found")
+
         if updated.orderId:
             try:
                 await _sync_order_pricing_from_quotes(updated.orderId)
@@ -755,7 +773,7 @@ async def send_quote_line_item(
         updated = await db.quotelineitem.update(
             where={"id": item_id},
             data={
-                "status": "sent",
+                "status": QuoteStatus.sent,
                 "statusUpdatedAt": datetime.utcnow(),
                 "statusActorId": actor_id
             },
@@ -766,6 +784,8 @@ async def send_quote_line_item(
                 "material": True, "machine": True, "process": True
             }
         )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Item not found")
 
         # If this quote belongs to an order in 'placed' status, move order to 'confirmed'
         if updated.orderId:
@@ -824,20 +844,18 @@ async def send_quote_line_item(
                 )
                 email_sent = True
             except Exception as e:
-                import logging
-                logging.getLogger("uvicorn").error(f"Quote {item_id} sent, but notification email failed: {e}")
+                logger.error(f"Quote {item_id} sent, but notification email failed: {e}")
         else:
             # No customer/order/project had a usable email -- the status
             # flip still succeeds (a staff member may have a real reason to
             # mark this sent), but this must not look identical to an actual
             # send. Previously nothing logged or returned here at all.
-            import logging
-            logging.getLogger("uvicorn").warning(
+            logger.warning(
                 f"Quote {item_id} marked sent, but no recipient email could be resolved "
                 f"(no linked customer, order customer, or project customerEmail)."
             )
 
-        result = _serialize_line_item(updated)
+        result = _serialize_line_item_required(updated)
         result["emailSent"] = email_sent
         result["recipientEmail"] = recipient_email
         return result
@@ -889,7 +907,7 @@ async def update_quote_status(
                 # Quote was created against an existing order: accept quote, sync pricing, and confirm order
                 await db.quotelineitem.update(
                     where={"id": item_id},
-                    data={"status": "accepted", "statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
+                    data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
                 )
                 try:
                     await _sync_order_pricing_from_quotes(item.orderId, new_status="confirmed")
@@ -928,7 +946,7 @@ async def update_quote_status(
                 )
                 await db.quotelineitem.update(
                     where={"id": item_id},
-                    data={"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
+                    data=typing.cast(typing.Any, {"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()}),
                 )
         else:
             update_data = {
@@ -974,7 +992,15 @@ _CUSTOMER_HIDDEN_FIELDS = (
 )
 
 
-def _serialize_line_item(item, for_customer: bool = False):
+def _serialize_line_item_required(item, for_customer: bool = False) -> typing.Dict[str, typing.Any]:
+    if item is None:
+        raise ValueError("item is required")
+    result = _serialize_line_item(item, for_customer=for_customer)
+    if result is None:
+        raise ValueError("item is required")
+    return result
+
+def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[typing.Dict[str, typing.Any]]:
     if not item:
         return None
     d = dict(item)

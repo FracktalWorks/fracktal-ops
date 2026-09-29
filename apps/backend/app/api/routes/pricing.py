@@ -240,7 +240,7 @@ def _dfm_supports_likely(dfm_result: Optional[dict]) -> Optional[bool]:
         return None
 
 
-def resolve_support_mode(config: "JobConfig", current_user: Optional[dict]) -> str:
+def resolve_support_mode(config: "JobConfig", current_user: Optional[dict]) -> Literal["auto", "off"]:
     """The support mode this quote is priced with. Supports are automatic:
     CuraEngine adds them only where an overhang exceeds the machine record's
     support angle, the same rule Fracktory applies once Generate Support is
@@ -839,7 +839,8 @@ async def calculate_price_endpoint(
         except Exception as e:
             logger.warning(f"Could not refresh retention clock for {filename}: {e}")
 
-    estimate_resp: Optional[dict]
+    estimate_resp: Optional[dict] = None
+    legacy_result: Optional[dict] = None
     if estimator_client.is_configured():
         estimate_resp, (dfm_result, dfm_error), _ = await asyncio.gather(
             _run_estimate(), _run_dfm(), _refresh_retention()
@@ -853,7 +854,7 @@ async def calculate_price_endpoint(
     is_fallback_estimate = False
     fallback_buffer_pct: Optional[float] = None
     if estimate_resp is None:
-        slicer_result = legacy_result
+        slicer_result = legacy_result or {}
     else:
         # Map the contract §3 response back onto the geometry/slicer dicts every
         # consumer below (calculate_price, the UploadedFile write-back, the
@@ -1089,7 +1090,7 @@ async def calculate_price_endpoint(
     # so orders.py's result.total_price read is unaffected. Queryable as
     # "engineSnapshotJson"->>'estimateSource' (see routes/estimates.py).
     engine_snapshot = build_engine_snapshot(payload, price_data)
-    if estimate_resp is not None:
+    if estimate_resp is not None and estimate_request is not None:
         engine_snapshot.update(estimator_client.estimate_snapshot(
             estimate_resp,
             estimate_request,
@@ -1157,6 +1158,11 @@ async def calculate_price_endpoint(
         "infillVolumeMm3": float((slicer_result.get("slicer") or {}).get("infillVolumeMm3", 0)),
         "shellVolumeMm3": float((slicer_result.get("slicer") or {}).get("shellVolumeMm3", 0)),
         "geometryHash": uploaded_file.geometryHash,
+        # Direct FK to the exact UploadedFile row that was priced. Replaces the
+        # non-deterministic find_first(geometryHash) fallback in orders.py and
+        # customer.py that could return another customer's row when two customers
+        # upload geometry-identical STLs (pre-launch audit 2026-09-18).
+        "uploadedFileId": uploaded_file.id,
         "slicerJson": Json(slicer_result.get("slicer") or {}),
         # fileName snapshots the name of the EXACT UploadedFile row this caller
         # priced (looked up by id), so it is scoped to this quote line. Later
