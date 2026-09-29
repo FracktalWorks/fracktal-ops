@@ -137,6 +137,7 @@ class FdmSettings:
     support_iface_layers: int
     support_interface_enabled: bool
     min_support_area: float
+    support_wall_count: int
 
     # material / job
     density_g_cm3: float
@@ -262,6 +263,7 @@ def build_fdm_settings(parameters: dict, machine: dict, material: dict) -> FdmSe
         support_iface_layers=int(machine.get("supportInterfaceLayers") or 4),
         support_interface_enabled=bool(machine.get("supportInterfaceEnabled", True)),
         min_support_area=float(machine.get("minimumSupportAreaMm2") or 2.0),
+        support_wall_count=int(machine.get("supportWallCount") or 0),
         density_g_cm3=float(material["densityGCm3"]),
         waste_factor=float(material.get("wasteFactor") or 0.0),
         startup_time_s=float(machine.get("startupTimeS") or 0.0),

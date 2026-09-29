@@ -376,10 +376,13 @@ def estimate_fdm(
                     len_iface, max(len_iface / char, 1), s.v_support_iface, s.accel, s.jerk
                 )
                 
-            # Support wall: if Cura adds a perimeter to normal support
-            len_wall = sup_region.length
-            vol_support_layer += len_wall * lw * hi
-            t_support += len_wall / s.v_support # Simple approx time
+            # Support wall: if Cura adds perimeters to normal support
+            if s.support_wall_count > 0:
+                len_wall = sup_region.length * s.support_wall_count
+                vol_support_layer += len_wall * lw * hi
+                t_support += lines_time(
+                    len_wall, max(s.support_wall_count * len(sup_region.geoms), 1), s.v_support, s.accel, s.jerk
+                )
 
         # ---------------- adhesion (first layer only) ----------------------
         t_adhesion = 0.0

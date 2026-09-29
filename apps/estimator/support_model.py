@@ -99,10 +99,10 @@ def compute_support(
         return profile
 
     if settings.support_type == "tree":
-        profile.warnings.append(
-            "supportType='tree' is estimated with the normal-support layer "
-            "recursion (no measured tree-support ground truth exists); the "
-            "support volume is therefore an over-estimate"
+        raise NotImplementedError(
+            "FC-6: tree-support estimation is not modeled. "
+            "Returning an unverified normal-support approximation or zero "
+            "is unsafe for production. This part requires staff review."
         )
 
     step = settings.support_offset_per_layer
