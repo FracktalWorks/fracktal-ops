@@ -1,71 +1,70 @@
-import os
 import time
 import logging
 import asyncio
-from typing import Optional
-from fastapi import Request, HTTPException, status, Depends
-import redis.asyncio as redis_async
-import redis.exceptions
+from typing import Optional, Dict, List
+from fastapi import Request, HTTPException, status
+from app.services.config import get_config
 
 logger = logging.getLogger("uvicorn")
 
-REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
-# Fail-closed policy: tight timeouts (300ms) so an outage degrades to 503 quickly
-redis_client = redis_async.from_url(
-    REDIS_URL,
-    decode_responses=True,
-    socket_timeout=0.3,
-    socket_connect_timeout=0.3
-)
+# MaxScale=1 Assumption Warning:
+# This rate limiter uses an in-memory dictionary because the backend currently 
+# runs with maxScale=1 in production (Cloud Run). If the backend is ever scaled 
+# out (maxScale > 1) for load reasons, this limiter will silently become per-instance 
+# and stop working globally. Before scaling out, this MUST move to Redis/Memorystore 
+# or Cloud Armor.
+_request_counts: Dict[str, List[float]] = {}
+_lock = asyncio.Lock()
 
-async def check_compute_rate_limit(
-    request: Request,
-):
+class ComputeRateLimit:
     """
-    Redis-backed token bucket rate limiter for heavy compute endpoints
-    (Issue #199). Limits to 10 requests per minute per User ID or IP.
-    
-    Fail-closed policy: If Redis is unreachable, this blocks the request
-    (503 Service Unavailable) rather than failing open, preventing an
-    unbounded compute-exhaustion attack from slipping through during an
-    infrastructure hiccup.
+    In-memory sliding window rate limiter for compute endpoints.
+    Fetches the budget dynamically from EngineSetting via get_config().
+    Fail-open policy: If the limiter errors, we log and allow the request.
     """
-    # Import locally to avoid circular dependencies (auth imports db, etc.)
-    from app.api.routes.auth import get_current_user_optional
-    
-    current_user = await get_current_user_optional(request)
-    if current_user and "id" in current_user:
-        key = f"rate_limit:compute:user:{current_user['id']}"
-    else:
-        client_ip = request.client.host if request.client else "unknown"
-        key = f"rate_limit:compute:ip:{client_ip}"
+    def __init__(self, route_type: str, fallback_budget: int):
+        self.route_type = route_type
+        self.setting_key = f"rate_limit_compute_{route_type}"
+        self.fallback_budget = fallback_budget
+
+    async def __call__(self, request: Request):
+        # Import locally to avoid circular dependencies (auth imports db, etc.)
+        from app.api.routes.auth import get_current_user_optional
         
-    limit = 10
-    window = 60
-    
-    try:
-        now = time.time()
-        pipeline = redis_client.pipeline(transaction=True)
-        pipeline.zremrangebyscore(key, 0, now - window)
-        pipeline.zcard(key)
-        pipeline.zadd(key, {str(now): now})
-        pipeline.expire(key, window)
-        
-        # Execute the pipeline with a hard asyncio timeout as well, just in case
-        # the socket timeout doesn't catch everything immediately.
-        results = await asyncio.wait_for(pipeline.execute(), timeout=0.5)
-        
-        request_count = results[1]
-        if request_count >= limit:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many requests to compute endpoints. Try again later."
-            )
-    except HTTPException:
-        raise
-    except (redis.exceptions.RedisError, asyncio.TimeoutError, Exception) as e:
-        logger.error(f"Redis rate limit check failed: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Service temporarily unavailable. Please try again later."
-        )
+        try:
+            current_user = await get_current_user_optional(request)
+            if current_user and "id" in current_user:
+                key = f"{self.route_type}:user:{current_user['id']}"
+            else:
+                client_ip = request.client.host if request.client else "unknown"
+                key = f"{self.route_type}:ip:{client_ip}"
+
+            # Fetch config for the dynamic limit
+            config = await get_config()
+            limit = int(config.get("settings", {}).get(self.setting_key, self.fallback_budget))
+            window = 60.0
+            now = time.time()
+            cutoff = now - window
+
+            async with _lock:
+                # Clean up old timestamps
+                timestamps = _request_counts.get(key, [])
+                valid_timestamps = [t for t in timestamps if t > cutoff]
+                
+                if len(valid_timestamps) >= limit:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail="Too many requests to compute endpoints. Try again later."
+                    )
+                
+                valid_timestamps.append(now)
+                _request_counts[key] = valid_timestamps
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"In-memory rate limit check failed (fail-open): {e}")
+
+# Maintain backward compatibility with the old name for any pending PRs, 
+# though we will switch to the class-based one.
+check_compute_rate_limit = ComputeRateLimit("calculate", 20)

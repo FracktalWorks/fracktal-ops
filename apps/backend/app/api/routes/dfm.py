@@ -16,7 +16,7 @@ import logging
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Request, Depends
 
 from app.services.dfm_engine import analyze_with_dfm_engine
-from app.api.core.rate_limit import check_compute_rate_limit
+from app.api.core.rate_limit import ComputeRateLimit
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -24,7 +24,7 @@ logger = logging.getLogger("uvicorn")
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal, matching Supabase's real bucket cap) — see upload.py's matching constant for why
 
 
-@router.post("/analyze", dependencies=[Depends(check_compute_rate_limit)])
+@router.post("/analyze", dependencies=[Depends(ComputeRateLimit("calculate", 20))])
 async def analyze_dfm(
     request: Request,
     file: UploadFile = File(...),
@@ -39,12 +39,7 @@ async def analyze_dfm(
     if not file.filename or not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported.")
 
-    content_length = request.headers.get("content-length")
-    if content_length and int(content_length) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
-            detail=f"Content-Length exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
-        )
+
 
     content = b""
     while chunk := await file.read(1024 * 1024):

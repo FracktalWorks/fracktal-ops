@@ -5,7 +5,7 @@ import logging
 from typing import Any, Optional, Tuple
 import httpx
 from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File, Depends
-from app.api.core.rate_limit import check_compute_rate_limit
+from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.db import db
 from prisma.models import SliceCache
 from prisma import Json, types
@@ -45,7 +45,7 @@ def build_slice_cache_key(file_hash: str, config_json_str: str) -> str:
 
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB
 
-@router.post("/analyze", dependencies=[Depends(check_compute_rate_limit)])
+@router.post("/analyze", dependencies=[Depends(ComputeRateLimit("calculate", 20))])
 async def analyze_slicer(
     request: Request,
     file: UploadFile = File(...)
@@ -55,12 +55,7 @@ async def analyze_slicer(
     """
     form_data = await request.form()
     
-    content_length = request.headers.get("content-length")
-    if content_length and int(content_length) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
-            detail=f"Content-Length exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
-        )
+
 
     file_bytes = b""
     while chunk := await file.read(1024 * 1024):

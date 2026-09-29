@@ -176,12 +176,7 @@ async def analyze_file(
     effective_nozzle = nozzleSizeMm if (nozzleSizeMm and nozzleSizeMm > 0) else None
     effective_density = materialDensity if (materialDensity and materialDensity > 0) else material_profile.density_g_cm3
 
-    content_length = request.headers.get("content-length")
-    if content_length and int(content_length) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Content-Length exceeds the 50MB limit."
-        )
+
 
     fd, temp_path = tempfile.mkstemp(suffix=".stl", prefix="slicer_upload_")
     try:

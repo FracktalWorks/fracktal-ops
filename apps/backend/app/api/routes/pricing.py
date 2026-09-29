@@ -4,7 +4,7 @@ import os
 from enum import Enum
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
-from app.api.core.rate_limit import check_compute_rate_limit
+from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.gcp_auth import get_cloud_run_identity_token
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
@@ -254,7 +254,7 @@ def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
     return resolved_precision["label"].lower() if resolved_precision else "normal"
 
 
-@router.post("/calculate", response_model=PriceResponse, dependencies=[Depends(check_compute_rate_limit)])
+@router.post("/calculate", response_model=PriceResponse, dependencies=[Depends(ComputeRateLimit("calculate", 20))])
 async def calculate_price_endpoint(
     request: PriceRequest,
     current_user: Optional[dict] = Depends(get_current_user_optional),

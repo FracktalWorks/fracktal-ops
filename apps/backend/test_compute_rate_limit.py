@@ -3,81 +3,80 @@ import unittest
 from unittest.mock import patch, MagicMock
 from fastapi import Request, HTTPException, status
 
-from app.api.core.rate_limit import check_compute_rate_limit
-import redis.exceptions
+from app.api.core.rate_limit import ComputeRateLimit, _request_counts
 
 class TestComputeRateLimit(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # Clear the in-memory store before each test
+        _request_counts.clear()
 
-    async def test_compute_rate_limit_redis_down(self):
+    @patch("app.api.core.rate_limit.get_config")
+    @patch("app.api.routes.auth.get_current_user_optional")
+    async def test_compute_rate_limit_fail_open(self, mock_auth, mock_get_config):
         """
-        Test that the rate limiter fails closed (returns 503) when Redis is down
-        or unreachable, to prevent an attack from bypassing the limit during an outage.
-        """
-        request = MagicMock(spec=Request)
-        request.client.host = "127.0.0.1"
-
-        with patch("app.api.core.rate_limit.redis_client.pipeline") as mock_pipeline:
-            # Simulate a Redis connection error
-            mock_pipeline.side_effect = redis.exceptions.ConnectionError("Redis is down")
-            
-            with self.assertRaises(HTTPException) as context:
-                await check_compute_rate_limit(request)
-                
-            self.assertEqual(context.exception.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
-            self.assertIn("temporarily unavailable", str(context.exception.detail))
-
-    async def test_compute_rate_limit_timeout(self):
-        """
-        Test that the rate limiter fails closed (returns 503) when Redis hangs
-        and asyncio.wait_for times out.
+        Test that the rate limiter fails OPEN (allows request) when an error occurs,
+        since it uses an in-memory dictionary.
         """
         request = MagicMock(spec=Request)
         request.client.host = "127.0.0.1"
+        mock_auth.return_value = None
 
-        with patch("app.api.core.rate_limit.redis_client.pipeline") as mock_pipeline:
-            # Simulate pipeline execution taking too long
-            mock_exec = MagicMock()
-            async def slow_execute():
-                await asyncio.sleep(2.0)
-                return [0, 0, 0, 0]
-            
-            mock_exec.execute = slow_execute
-            mock_pipeline.return_value = mock_exec
-            
-            with self.assertRaises(HTTPException) as context:
-                await check_compute_rate_limit(request)
-                
-            self.assertEqual(context.exception.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        # Simulate an exception in the get_config call
+        mock_get_config.side_effect = Exception("Config service is down")
+        
+        limiter = ComputeRateLimit("upload", 60)
+        
+        # Should NOT raise an exception, meaning it fails open and lets the request through
+        try:
+            await limiter(request)
+        except HTTPException:
+            self.fail("Limiter raised HTTPException instead of failing open!")
+        except Exception:
+            self.fail("Limiter raised internal exception instead of failing open!")
 
-    async def test_compute_rate_limit_success_and_block(self):
+    @patch("app.api.core.rate_limit.get_config")
+    @patch("app.api.routes.auth.get_current_user_optional")
+    async def test_compute_rate_limit_success_and_block_calculate(self, mock_auth, mock_get_config):
         """
-        Test that the token bucket allows N requests and rejects the N+1th request
-        with a 429 Too Many Requests.
+        Test the 'calculate' budget (20 requests/min).
+        Allows 19, fails on 20th if it hits the limit.
         """
         request = MagicMock(spec=Request)
         request.client.host = "192.168.1.100"
+        mock_auth.return_value = None
 
-        with patch("app.api.core.rate_limit.redis_client.pipeline") as mock_pipeline:
-            mock_exec = MagicMock()
+        mock_get_config.return_value = {"settings": {"rate_limit_compute_calculate": 20}}
+        limiter = ComputeRateLimit("calculate", 20)
+
+        # Simulate 20 fast requests
+        for _ in range(20):
+            await limiter(request)
             
-            # Simulate 9 requests (allowed)
-            async def fast_execute_allowed():
-                return [0, 9, 0, 0] # 2nd item in pipeline result is the zcard count
-                
-            mock_exec.execute = fast_execute_allowed
-            mock_pipeline.return_value = mock_exec
+        # 21st request should hit the limit since array size will become 20
+        with self.assertRaises(HTTPException) as context:
+            await limiter(request)
             
-            # Should not raise
-            await check_compute_rate_limit(request)
+        self.assertEqual(context.exception.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    @patch("app.api.core.rate_limit.get_config")
+    @patch("app.api.routes.auth.get_current_user_optional")
+    async def test_compute_rate_limit_success_and_block_upload(self, mock_auth, mock_get_config):
+        """
+        Test the 'upload' budget (60 requests/min).
+        """
+        request = MagicMock(spec=Request)
+        request.client.host = "192.168.1.100"
+        mock_auth.return_value = None
+
+        mock_get_config.return_value = {"settings": {"rate_limit_compute_upload": 60}}
+        limiter = ComputeRateLimit("upload", 60)
+
+        # Simulate 60 fast requests
+        for _ in range(60):
+            await limiter(request)
             
-            # Simulate 10 requests (limit reached, rejected)
-            async def fast_execute_blocked():
-                return [0, 10, 0, 0]
-                
-            mock_exec.execute = fast_execute_blocked
-            mock_pipeline.return_value = mock_exec
+        # 61st request should raise 429
+        with self.assertRaises(HTTPException) as context:
+            await limiter(request)
             
-            with self.assertRaises(HTTPException) as context:
-                await check_compute_rate_limit(request)
-                
-            self.assertEqual(context.exception.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(context.exception.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
