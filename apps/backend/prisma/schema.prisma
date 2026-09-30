@@ -541,6 +541,14 @@ model QuoteLineItem {
   status           QuoteStatus @default(draft)
   statusUpdatedAt  DateTime?
   statusActorId    String?     @db.Uuid
+  // Set once by POST /api/quotes/{id}/send — never cleared or overwritten.
+  // A null sentAt means staff never formally sent this line to the customer;
+  // a non-null sentAt is the only reliable discriminator between a staff
+  // quote and a self-checkout line (status alone cannot serve this purpose
+  // because create_order_from_quote_lines sets status="accepted" on every
+  // line it consumes, regardless of origin).
+  sentAt           DateTime?
+  sentById         String?     @db.Uuid
 
   // Server-Authoritative snapshot fields
   geometryHash       String?
@@ -570,6 +578,7 @@ model QuoteLineItem {
   @@index([orderId])
   @@index([projectId])
   @@index([uploadedFileId])
+  @@index([sentAt])
   @@map("quote_line_items")
 }
 
