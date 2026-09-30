@@ -3,8 +3,21 @@ import { persist } from 'zustand/middleware';
 import axios from 'axios';
 import { useCustomerJobStore } from './customerJobStore';
 import { hybridStorage } from './hybridStorage';
+import { getAuthHeaders } from '@/lib/api';
 
 const BACKEND_BASE_URL = (import.meta as any).env?.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
+
+/**
+ * Headers for GET/PATCH/DELETE /projects/{id}. The backend only serves a
+ * project to staff, its logged-in owner, or a caller holding the access
+ * token it issued when the project was created (projects.py,
+ * _assert_project_access) -- a guest's only proof of ownership.
+ */
+function projectHeaders(accessToken?: string): Record<string, string> {
+  const headers = getAuthHeaders();
+  if (accessToken) headers['X-Project-Token'] = accessToken;
+  return headers;
+}
 
 // =============================================================
 // PROJECT STORE
@@ -62,6 +75,8 @@ export interface SavedProject {
   savedAt: string;
   /** Backend ID once synced (may differ from local id) */
   backendId?: string;
+  /** Proof of ownership of the backend project, sent as X-Project-Token */
+  accessToken?: string;
 }
 
 interface ProjectState {
@@ -90,7 +105,8 @@ interface ProjectActions {
   patchBackend: (id: string, updates: Record<string, unknown>) => Promise<void>;
   /** DELETE on backend */
   deleteFromBackend: (id: string) => Promise<void>;
-  fetchProjectFromBackend: (idOrBackendId: string) => Promise<SavedProject | null>;
+  /** accessTokenOverride: a token just issued by /projects/resume, for a project not stored locally yet */
+  fetchProjectFromBackend: (idOrBackendId: string, accessTokenOverride?: string) => Promise<SavedProject | null>;
 
   // Legacy compat — kept so existing callers still compile (updated for items array)
   saveProject: (input: {
@@ -284,9 +300,18 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               quantity: item.quantity,
               ...computeDfmFields(item),
             })),
-          });
+          }, { headers: getAuthHeaders() });
           const backendId = res.data?.project?.id;
+          const accessToken: string | undefined = res.data?.accessToken;
           if (backendId) {
+            // Store the token directly, not through updateProject: that
+            // treats a lone { backendId } update as "first sync, push the
+            // items", and an extra key would turn it into a no-op patch.
+            if (accessToken) {
+              set((state) => ({
+                projects: state.projects.map((p) => (p.id === id ? { ...p, accessToken } : p)),
+              }));
+            }
             get().updateProject(id, { backendId });
           }
         } catch (err) {
@@ -300,13 +325,18 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           const backendId = project?.backendId;
           if (!backendId) return;
           try {
-            await axios.patch(`${BACKEND_BASE_URL}/projects/${backendId}`, updates);
+            await axios.patch(`${BACKEND_BASE_URL}/projects/${backendId}`, updates, {
+              headers: projectHeaders(project?.accessToken),
+            });
           } catch (err: any) {
             if (err?.response?.status === 404) {
+              // Also the answer for a project we no longer hold a valid
+              // token for (e.g. saved before tokens existed): re-creating
+              // it issues a fresh one.
               console.warn('Project not found on backend. Clearing backendId and re-syncing...');
               set((state) => ({
                 projects: state.projects.map((p) =>
-                  p.id === id ? { ...p, backendId: undefined } : p
+                  p.id === id ? { ...p, backendId: undefined, accessToken: undefined } : p
                 )
               }));
               get().syncToBackend(id);
@@ -327,13 +357,15 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         const backendId = project?.backendId;
         if (!backendId) return;
         try {
-          await axios.delete(`${BACKEND_BASE_URL}/projects/${backendId}`);
+          await axios.delete(`${BACKEND_BASE_URL}/projects/${backendId}`, {
+            headers: projectHeaders(project?.accessToken),
+          });
         } catch (err) {
           console.warn('Failed to delete project on backend:', err);
         }
       },
 
-      fetchProjectFromBackend: async (idOrBackendId) => {
+      fetchProjectFromBackend: async (idOrBackendId, accessTokenOverride) => {
         const state = get();
         const localProject = state.projects.find(
           (p) => p.id === idOrBackendId || p.backendId === idOrBackendId
@@ -348,9 +380,12 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         }
 
         const fetchId = localProject?.backendId || idOrBackendId;
+        const accessToken = accessTokenOverride || localProject?.accessToken;
 
         try {
-          const res = await axios.get(`${BACKEND_BASE_URL}/projects/${fetchId}`);
+          const res = await axios.get(`${BACKEND_BASE_URL}/projects/${fetchId}`, {
+            headers: projectHeaders(accessToken),
+          });
           const projectData = res.data?.project;
           if (projectData) {
             const formattedProject: SavedProject = {
@@ -362,6 +397,9 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               notes: projectData.notes || undefined,
               savedAt: projectData.updatedAt || projectData.createdAt || new Date().toISOString(),
               backendId: projectData.id,
+              // Carried over, not refetched: the backend never returns it
+              // again, and losing it would 404 the next save.
+              accessToken,
               items: (projectData.items || []).map((item: any) => ({
                 id: item.id,
                 fileName: item.fileName,
@@ -420,7 +458,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
             set((state) => ({
               projects: state.projects.map((p) =>
                 (p.id === idOrBackendId || p.backendId === idOrBackendId)
-                  ? { ...p, backendId: undefined }
+                  ? { ...p, backendId: undefined, accessToken: undefined }
                   : p
               )
             }));

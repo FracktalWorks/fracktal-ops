@@ -98,9 +98,8 @@ async def get_projects(customerEmail: Optional[str] = None):
     """
     Return all projects, newest first. Optionally filter by customer email.
     Internal/admin only — unfiltered this would leak every customer's PII and
-    pricing. Per-project reads (GET /{project_id}) stay unauthenticated since
-    the guest checkout flow depends on unauthenticated project creation/access
-    scoped by an unguessable UUID.
+    pricing. Per-project routes (/{project_id}) are open to guests too, but
+    only with that project's access token -- see _assert_project_access.
     """
     try:
         where: typing.Any = {}
@@ -159,12 +158,82 @@ async def create_project(
             }),
             include={"items": True}
         )
-        return {"message": "Project created successfully", "project": project}
+        return {
+            "message": "Project created successfully",
+            "project": project,
+            "accessToken": _issue_project_token(project.id),
+        }
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create project: {str(e)}",
         )
+
+
+# ──────────────────────────────────────────────
+# Per-project access (guest ownership)
+# ──────────────────────────────────────────────
+#
+# GET/PATCH/DELETE /{project_id} used to trust the id alone: anyone holding
+# a project id (a shared link, a log line, a support email) could read a
+# customer's parts and prices, rewrite them, or delete the project. Guests
+# have no account to check against, so the creator gets a signed access
+# token instead -- returned by POST / and by /resume -- and sends it back as
+# X-Project-Token. A request is allowed when ANY of these holds:
+# - the caller is staff (internal/admin), who work on every project;
+# - the caller is the logged-in customer the project belongs to (userId);
+# - X-Project-Token is a valid token for exactly this project.
+# Anything else gets the same 404 as a missing project, so the endpoint
+# can't be used to probe which ids exist. The frontend already recovers
+# from a 404 by re-creating the project (projectStore.patchBackend), which
+# is also how a project saved before tokens existed picks one up.
+#
+# Tokens carry their own audience, so a project token is never accepted as
+# a login or resume token, and vice versa. No expiry: the token is as
+# long-lived as the guest's local copy of the project it unlocks.
+
+_PROJECT_ACCESS_AUDIENCE = "project-access"
+PROJECT_TOKEN_HEADER = "X-Project-Token"
+
+
+def _issue_project_token(project_id: str) -> str:
+    from app.api.routes.auth import SECRET_KEY, ALGORITHM
+    assert SECRET_KEY is not None
+    return jwt.encode(
+        {"sub": str(project_id), "scope": "project", "aud": _PROJECT_ACCESS_AUDIENCE},
+        SECRET_KEY,
+        algorithm=ALGORITHM,
+    )
+
+
+def _project_token_matches(token: Optional[str], project_id: str) -> bool:
+    if not token:
+        return False
+    from app.api.routes.auth import SECRET_KEY, ALGORITHM
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM], audience=_PROJECT_ACCESS_AUDIENCE)
+    except jwt.InvalidTokenError:
+        return False
+    return payload.get("scope") == "project" and payload.get("sub") == str(project_id)
+
+
+def _project_not_found(project_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"Project with id '{project_id}' not found.",
+    )
+
+
+def _assert_project_access(project, request: Request, current_user: Optional[dict]) -> None:
+    """Raise the not-found 404 unless the caller may use this project."""
+    role = current_user.get("role") if current_user else None
+    if role in ("internal", "admin"):
+        return
+    if role == "customer" and project.userId and project.userId == current_user.get("id"):
+        return
+    if _project_token_matches(request.headers.get(PROJECT_TOKEN_HEADER), project.id):
+        return
+    raise _project_not_found(project.id)
 
 
 # ──────────────────────────────────────────────
@@ -266,7 +335,11 @@ async def resume_session(body: ResumeSessionRequest):
         if email and not project.customerEmail:
             project = await db.project.update(where={"id": project_id}, data={"customerEmail": email}, include={"items": True})
 
-        return {"message": "Session resumed successfully", "project": project}
+        return {
+            "message": "Session resumed successfully",
+            "project": project,
+            "accessToken": _issue_project_token(project.id),
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -344,7 +417,12 @@ async def send_resume_link(project_id: str, body: ResumeLinkRequest, request: Re
 # ──────────────────────────────────────────────
 
 @router.patch("/{project_id}")
-async def update_project(project_id: str, body: ProjectUpdate):
+async def update_project(
+    project_id: str,
+    body: ProjectUpdate,
+    request: Request,
+    current_user: typing.Optional[dict] = Depends(get_current_user_optional),
+):
     """Partially update an existing project (name, status, config, price, etc.)."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
     items_to_create = update_data.pop("items", None)
@@ -352,10 +430,8 @@ async def update_project(project_id: str, body: ProjectUpdate):
     try:
         existing = await db.project.find_unique(where={"id": project_id})
         if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id '{project_id}' not found.",
-            )
+            raise _project_not_found(project_id)
+        _assert_project_access(existing, request, current_user)
 
         # The debounced client-side auto-patch (updateProject in projectStore.ts)
         # can fire two overlapping PATCH requests for the same project (e.g. two
@@ -415,7 +491,11 @@ async def update_project(project_id: str, body: ProjectUpdate):
 # ──────────────────────────────────────────────
 
 @router.get("/{project_id}")
-async def get_project(project_id: str):
+async def get_project(
+    project_id: str,
+    request: Request,
+    current_user: typing.Optional[dict] = Depends(get_current_user_optional),
+):
     """Return a single project by its ID, including its items."""
     try:
         project = await db.project.find_unique(
@@ -423,10 +503,8 @@ async def get_project(project_id: str):
             include={"items": True}
         )
         if not project:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id '{project_id}' not found.",
-            )
+            raise _project_not_found(project_id)
+        _assert_project_access(project, request, current_user)
         return {"project": project}
     except HTTPException:
         raise
@@ -442,15 +520,17 @@ async def get_project(project_id: str):
 # ──────────────────────────────────────────────
 
 @router.delete("/{project_id}", status_code=status.HTTP_200_OK)
-async def delete_project(project_id: str):
+async def delete_project(
+    project_id: str,
+    request: Request,
+    current_user: typing.Optional[dict] = Depends(get_current_user_optional),
+):
     """Delete a project by its UUID."""
     try:
         existing = await db.project.find_unique(where={"id": project_id})
         if not existing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Project with id '{project_id}' not found.",
-            )
+            raise _project_not_found(project_id)
+        _assert_project_access(existing, request, current_user)
 
         await db.project.delete(where={"id": project_id})
         return {"message": f"Project '{existing.name}' deleted successfully."}
