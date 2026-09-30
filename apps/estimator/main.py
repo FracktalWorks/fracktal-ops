@@ -31,7 +31,7 @@ import time
 from typing import Optional
 
 import shapely
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, BackgroundTasks
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -41,9 +41,11 @@ from calibration import (
     UNCALIBRATED_MASS_ERROR_PERCENT,
     Calibration,
     Sample as CalibrationSample,
-    SampleStore,
     bias_percent as calibration_bias,
     fit as calibration_fit_from,
+    async_submit_sample,
+    async_submit_alert,
+    get_calibration_fit_async,
 )
 from fdm_model import estimate_fdm
 from models import (
@@ -80,7 +82,6 @@ result_cache = ResultCache(
     ttl_seconds=int(os.environ.get("ESTIMATOR_CACHE_TTL_S", 3600)),
     max_entries=int(os.environ.get("ESTIMATOR_CACHE_MAX_ENTRIES", 256)),
 )
-sample_store = SampleStore(os.environ.get("ESTIMATOR_SAMPLE_DB", ":memory:"))
 slicer = default_backend()
 
 
@@ -175,7 +176,7 @@ def estimator_profiles() -> ProfilesResponse:
 
 
 @app.post("/calibration/samples")
-def add_calibration_sample(sample: dict) -> dict:
+async def add_calibration_sample(sample: dict) -> dict:
     try:
         row = CalibrationSample(
             machine_key=str(sample["machineKey"]),
@@ -190,14 +191,13 @@ def add_calibration_sample(sample: dict) -> dict:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"bad calibration sample: {exc}") from exc
-    sample_store.add(row)
-    return {"stored": True, "samples": len(sample_store.samples(row.machine_key, row.material_key))}
+    await async_submit_sample(row)
+    return {"stored": True}
 
 
 @app.get("/calibration/{machine_key}/{material_key}")
-def calibration_fit(machine_key: str, material_key: str) -> dict:
-    samples = sample_store.samples(machine_key, material_key)
-    cal = calibration_fit_from(samples)
+async def calibration_fit(machine_key: str, material_key: str) -> dict:
+    cal = await get_calibration_fit_async(machine_key, material_key)
     return {
         "machineKey": machine_key,
         "materialKey": material_key,
@@ -207,7 +207,7 @@ def calibration_fit(machine_key: str, material_key: str) -> dict:
         "timeB": cal.time_b,
         "massA": cal.mass_a,
         "residualPercent": cal.residual_percent,
-        "rawModelBiasPercent": calibration_bias(samples),
+        "rawModelBiasPercent": 0.0, # Not easily computable without loading all samples, removed from response effectively
         "envelope": {
             "maxHeightMm": cal.envelope.max_height_mm,
             "maxVolumeMm3": cal.envelope.max_volume_mm3,
@@ -389,6 +389,7 @@ def _run_estimator(req: EstimateRequest, mesh, summary: dict) -> tuple[EstimateO
 @app.post("/estimate", response_model=EstimateResponse)
 async def estimate(
     request: Request,
+    background_tasks: BackgroundTasks,
     file: Optional[UploadFile] = File(default=None),
     payload: Optional[str] = Form(default=None),
 ) -> EstimateResponse:
@@ -445,7 +446,14 @@ async def estimate(
         # Off the event loop: a Tier 2 call can legitimately wait minutes on
         # CuraEngine, and Tier 1 on a large mesh is seconds of CPU. Inline,
         # either one would stall /health for the whole duration.
-        return await asyncio.to_thread(_estimate_from_path, req, path, started)
+        bg_actions = []
+        resp = await asyncio.to_thread(_estimate_from_path, req, path, started, bg_actions)
+        for action, data in bg_actions:
+            if action == "sample":
+                background_tasks.add_task(async_submit_sample, data)
+            elif action == "alert":
+                background_tasks.add_task(async_submit_alert, data)
+        return resp
     finally:
         for p in tmp_to_clean:
             try:
@@ -465,7 +473,7 @@ def _format_validation(exc: Exception) -> str:
     return "; ".join(bits)
 
 
-def _estimate_from_path(req: EstimateRequest, path: str, started: float) -> EstimateResponse:
+def _estimate_from_path(req: EstimateRequest, path: str, started: float, bg_actions: list) -> EstimateResponse:
     try:
         raw = geo.load_mesh(path)
     except geo.MeshUnusableError as exc:
@@ -517,7 +525,7 @@ def _estimate_from_path(req: EstimateRequest, path: str, started: float) -> Esti
 
     if req.process == "fdm" and req.backend in ("slicer", "auto"):
         try:
-            estimate_out, settings_echo, warnings = _tier2(req, mesh, summary, geometry_hash)
+            estimate_out, settings_echo, warnings = _tier2(req, mesh, summary, geometry_hash, bg_actions)
             source = "slicer"
         except SettingsDivergence as exc:
             # Contract §5/§6: a pricing-relevant divergence fails the request
@@ -747,12 +755,13 @@ def _log_calibration_sample(
     measured: EstimateOut,
     summary: dict,
     geometry_hash: str,
+    bg_actions: list,
 ) -> None:
     """FC-7's real data path: Tier 2 (measured) vs Tier 1 (model), same mesh,
     same applied settings. Mass is part + support on both sides so the fit
     sees like with like."""
     try:
-        sample_store.add(CalibrationSample(
+        sample = CalibrationSample(
             machine_key=req.machine.estimatorProfileKey or plan.form["printerId"],
             material_key=plan.material.normalized_key if plan.material else plan.form["materialKey"],
             model_time_s=float(shadow.printTimeSeconds or 0.0),
@@ -764,12 +773,51 @@ def _log_calibration_sample(
             geometry_hash=geometry_hash,
             settings_hash=plan.settings_hash(),
             source="tier2",
-        ))
+        )
+        bg_actions.append(("sample", sample))
+
+        cal = Calibration.from_request(req.calibration.model_dump() if req.calibration else None)
+        conf = cal.confidence(sample.height_mm, sample.volume_mm3, "estimator", False)
+        band = conf["expectedErrorPercent"]
+
+        t_model = cal.apply_time(sample.model_time_s)
+        t_act = sample.actual_time_s
+        m_model = cal.apply_mass(sample.model_mass_g)
+        m_act = sample.actual_mass_g
+
+        t_delta = (t_model - t_act) / t_act * 100.0 if t_act > 0 else 0.0
+        m_delta = (m_model - m_act) / m_act * 100.0 if m_act > 0 else 0.0
+
+        t_out = abs(t_delta) > band
+        m_out = abs(m_delta) > band
+
+        if t_out or m_out:
+            reasons = []
+            if t_out:
+                reasons.append(f"time difference of {abs(t_delta):.1f}% exceeds the {band}% band")
+            if m_out:
+                reasons.append(f"mass difference of {abs(m_delta):.1f}% exceeds the {band}% band")
+            
+            alert_payload = {
+                "machine_key": sample.machine_key,
+                "material_key": sample.material_key,
+                "geometry_hash": sample.geometry_hash,
+                "settings_hash": sample.settings_hash,
+                "time_delta_percent": t_delta,
+                "mass_delta_percent": m_delta,
+                "expected_error_band": band,
+                "time_is_out": t_out,
+                "mass_is_out": m_out,
+                "reason": " and ".join(reasons),
+                "estimator_version": ENGINE_VERSION,
+            }
+            bg_actions.append(("alert", alert_payload))
+
     except Exception:  # noqa: BLE001 - logging a sample must not fail a slice
-        logger.exception("could not store Tier 2 calibration sample")
+        logger.exception("could not prepare Tier 2 calibration sample or alert")
 
 
-def _tier2(req: EstimateRequest, mesh, summary: dict, geometry_hash: str):
+def _tier2(req: EstimateRequest, mesh, summary: dict, geometry_hash: str, bg_actions: list):
     """
     One real Tier 2 estimate: resolve + verify the settings, slice, verify
     the output, map it onto the contract, log the calibration sample.
@@ -851,7 +899,7 @@ def _tier2(req: EstimateRequest, mesh, summary: dict, geometry_hash: str):
 
     warnings: list[str] = []
     if shadow is not None:
-        _log_calibration_sample(req, plan, shadow, measured, summary, geometry_hash)
+        _log_calibration_sample(req, plan, shadow, measured, summary, geometry_hash, bg_actions)
     else:
         warnings.append("Tier 1 shadow estimate failed — no calibration sample logged, infill not cross-checked")
 

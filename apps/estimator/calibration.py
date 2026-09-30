@@ -289,68 +289,47 @@ def bias_percent(samples: Iterable[Sample]) -> float:
 # ----------------------------------------------------------------------- store
 
 
-class SampleStore:
-    """
-    A small SQLite-backed sample store, keyed by `(machine, material)`.
+async def _get_client():
+    import httpx
+    backend_url = os.environ.get("BACKEND_SERVICE_URL", "http://localhost:8001")
+    internal_key = os.environ.get("ESTIMATOR_INTERNAL_KEY", "")
+    return httpx.AsyncClient(
+        base_url=backend_url,
+        headers={"X-Internal-Key": internal_key},
+        timeout=10.0,
+    )
 
-    Not part of the wire contract — the contract passes coefficients in with
-    every request. This exists so the fitting half of the loop has somewhere
-    to accumulate samples and so `GET /calibration/{machine}/{material}` can
-    show what a fit *would* be. SQLite because it needs no service, survives
-    a restart, and handles the one-writer/many-reader shape this has.
-    """
-
-    def __init__(self, path: str = ":memory:"):
-        self.path = path
-        if path != ":memory:":
-            os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-        self._conn = sqlite3.connect(path, check_same_thread=False)
-        self._lock = threading.Lock()
-        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(samples)").fetchall()}
-        if cols and "settings_hash" not in cols:
-            # Pre-E11 schema: unique on (machine, material, geometry) only.
-            # Kept under another name rather than dropped.
-            self._conn.execute("ALTER TABLE samples RENAME TO samples_pre_e11")
-        self._conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS samples (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                machine_key   TEXT NOT NULL,
-                material_key  TEXT NOT NULL,
-                geometry_hash TEXT NOT NULL DEFAULT '',
-                settings_hash TEXT NOT NULL DEFAULT '',
-                payload       TEXT NOT NULL,
-                UNIQUE (machine_key, material_key, geometry_hash, settings_hash)
+async def async_submit_sample(sample: Sample) -> None:
+    from dataclasses import asdict
+    import logging
+    try:
+        async with await _get_client() as client:
+            await client.post(
+                "/api/internal/calibration/samples",
+                json=asdict(sample)
             )
-            """
-        )
-        self._conn.commit()
+    except Exception as e:
+        logging.getLogger("uvicorn").error(f"Failed to post calibration sample to backend: {e}")
 
-    def add(self, sample: Sample) -> None:
-        """Upsert — re-slicing the same geometry at the same settings
-        replaces its sample rather than letting one popular part dominate the
-        fit."""
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO samples (machine_key, material_key, geometry_hash, settings_hash, payload) "
-                "VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(machine_key, material_key, geometry_hash, settings_hash) "
-                "DO UPDATE SET payload = excluded.payload",
-                (sample.machine_key, sample.material_key, sample.geometry_hash,
-                 sample.settings_hash, json.dumps(asdict(sample))),
+async def async_submit_alert(alert_payload: dict) -> None:
+    import logging
+    try:
+        async with await _get_client() as client:
+            await client.post(
+                "/api/internal/calibration/alerts",
+                json=alert_payload
             )
-            self._conn.commit()
+    except Exception as e:
+        logging.getLogger("uvicorn").error(f"Failed to post disagreement alert to backend: {e}")
 
-    def samples(self, machine_key: str, material_key: str) -> list[Sample]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT payload FROM samples WHERE machine_key = ? AND material_key = ?",
-                (machine_key, material_key),
-            ).fetchall()
-        return [Sample(**json.loads(r[0])) for r in rows]
-
-    def fit_for(self, machine_key: str, material_key: str) -> Calibration:
-        return fit(self.samples(machine_key, material_key))
-
-    def close(self) -> None:
-        self._conn.close()
+async def get_calibration_fit_async(machine_key: str, material_key: str) -> Calibration:
+    import logging
+    try:
+        async with await _get_client() as client:
+            resp = await client.get(f"/api/internal/calibration/fit/{machine_key}/{material_key}")
+            if resp.status_code == 200:
+                data = resp.json()
+                return Calibration.from_request(data)
+    except Exception as e:
+        logging.getLogger("uvicorn").error(f"Failed to fetch calibration fit from backend: {e}")
+    return Calibration()

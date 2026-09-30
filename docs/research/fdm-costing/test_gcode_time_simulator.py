@@ -2,11 +2,16 @@
 not just 'does it run'. Run with `python -m unittest test_gcode_time_simulator.py`."""
 import math
 import os
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
 from gcode_time_simulator import (
     JULIA_250I_CONSTANTS, Move, parse_gcode_moves, simulate_print_time_s, _trapezoid_time, _junction_velocity,
+    get_sha256, evaluate_decision_logic
 )
 
 
@@ -157,6 +162,51 @@ class TestFullSimulation(unittest.TestCase):
 
     def test_empty_gcode_is_zero(self):
         self.assertEqual(simulate_print_time_s([]), 0.0)
+
+
+class TestDecisionLogic(unittest.TestCase):
+    def test_insufficient_data(self):
+        reports = [
+            {"measured_duration_s": 100, "simulator_duration_s": 102, "curaengine_duration_s": 103},
+            {"measured_duration_s": 200, "simulator_duration_s": 205, "curaengine_duration_s": 202}
+        ]
+        self.assertEqual(evaluate_decision_logic(reports), "insufficient_measurement_data")
+
+    def test_close_fc8_curaengine_sufficient(self):
+        reports = [
+            {"measured_duration_s": 100, "simulator_duration_s": 102, "curaengine_duration_s": 103}, # +3%
+            {"measured_duration_s": 200, "simulator_duration_s": 205, "curaengine_duration_s": 208}, # +4%
+            {"measured_duration_s": 300, "simulator_duration_s": 305, "curaengine_duration_s": 290}  # -3.3%
+        ]
+        self.assertEqual(evaluate_decision_logic(reports), "close_fc8_curaengine_sufficient")
+
+    def test_use_fc7_calibration(self):
+        reports = [
+            {"measured_duration_s": 100, "simulator_duration_s": 110, "curaengine_duration_s": 120}, # Sim +10%, Cura +20%
+            {"measured_duration_s": 200, "simulator_duration_s": 220, "curaengine_duration_s": 240}, # Sim +10%, Cura +20%
+            {"measured_duration_s": 300, "simulator_duration_s": 330, "curaengine_duration_s": 360}  # Sim +10%, Cura +20%
+        ]
+        # Sim is consistently +10% (bias high)
+        self.assertEqual(evaluate_decision_logic(reports), "use_fc7_calibration")
+
+    def test_continue_fc8(self):
+        reports = [
+            {"measured_duration_s": 100, "simulator_duration_s": 110, "curaengine_duration_s": 120}, # Sim +10%, Cura +20%
+            {"measured_duration_s": 200, "simulator_duration_s": 180, "curaengine_duration_s": 160}, # Sim -10%, Cura -20%
+            {"measured_duration_s": 300, "simulator_duration_s": 340, "curaengine_duration_s": 360}  # Sim +13%, Cura +20%
+        ]
+        # Mixed biases, errors > 5% -> continue FC-8
+        self.assertEqual(evaluate_decision_logic(reports), "continue_fc8")
+
+class TestSha256(unittest.TestCase):
+    def test_sha256(self):
+        fd, path = tempfile.mkstemp(suffix=".gcode")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"G1 X100")
+        import hashlib
+        expected = hashlib.sha256(b"G1 X100").hexdigest()
+        self.assertEqual(get_sha256(path), expected)
+        os.remove(path)
 
 
 if __name__ == "__main__":

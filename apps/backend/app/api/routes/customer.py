@@ -755,8 +755,13 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         if not ownership_conditions:
             return {"quotes": []}
 
+        # Gate on sentAt being set, not on status. Status alone cannot distinguish
+        # a staff-sent quote from a self-checkout line: create_order_from_quote_lines
+        # sets status="accepted" on EVERY consumed line, including direct self-checkout
+        # lines that staff never touched. sentAt is set once and only by the
+        # /send endpoint -- a null sentAt means staff never formally sent this line.
         where: typing.Any = {
-            "status": {"in": ["sent", "accepted", "rejected"]},
+            "sentAt": {"not": None},
             "OR": ownership_conditions,
         }
         items = await db.quotelineitem.find_many(

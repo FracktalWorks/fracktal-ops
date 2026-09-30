@@ -541,6 +541,14 @@ model QuoteLineItem {
   status           QuoteStatus @default(draft)
   statusUpdatedAt  DateTime?
   statusActorId    String?     @db.Uuid
+  // Set once by POST /api/quotes/{id}/send — never cleared or overwritten.
+  // A null sentAt means staff never formally sent this line to the customer;
+  // a non-null sentAt is the only reliable discriminator between a staff
+  // quote and a self-checkout line (status alone cannot serve this purpose
+  // because create_order_from_quote_lines sets status="accepted" on every
+  // line it consumes, regardless of origin).
+  sentAt           DateTime?
+  sentById         String?     @db.Uuid
 
   // Server-Authoritative snapshot fields
   geometryHash       String?
@@ -572,6 +580,7 @@ model QuoteLineItem {
   @@index([projectId])
   @@index([uploadedFileId])
   @@index([quoteGroupId])
+  @@index([sentAt])
   @@map("quote_line_items")
 }
 
@@ -839,4 +848,58 @@ enum PaymentStatus {
   succeeded
   failed
   refunded
+}
+
+model CalibrationSample {
+  id                   String   @id @default(uuid()) @db.Uuid
+  machineKey           String
+  materialKey          String
+  process              String
+  geometryHash         String
+  settingsHash         String
+  orientation          String?
+  scale                Float?
+  
+  modelTimeSeconds     Float
+  actualTimeSeconds    Float
+  modelMassGrams       Float
+  actualMassGrams      Float
+  
+  heightMm             Float
+  volumeMm3            Float
+  supportVolumeMm3     Float?
+  
+  estimatorParameters  Json
+  
+  estimatorVersion     String?
+  slicerVersion        String?
+  source               String   @default("tier2")
+  requestId            String?
+  createdAt            DateTime @default(now())
+
+  // To prevent invalid aggregation and overwriting
+  @@unique([machineKey, materialKey, geometryHash, settingsHash])
+  @@map("calibration_samples")
+}
+
+model DisagreementAlert {
+  id                   String   @id @default(uuid()) @db.Uuid
+  machineKey           String
+  materialKey          String
+  geometryHash         String
+  settingsHash         String
+  
+  timeDeltaPercent     Float
+  massDeltaPercent     Float
+  expectedErrorBand    Float
+  
+  timeIsOut            Boolean
+  massIsOut            Boolean
+  reason               String
+  
+  estimatorVersion     String?
+  slicerVersion        String?
+  createdAt            DateTime @default(now())
+
+  @@map("disagreement_alerts")
 }

@@ -5,7 +5,7 @@ Refactored to handle QuoteLineItem models directly without a parent Quote.
 """
 
 import logging
-from typing import List, Optional, Any
+from typing import List, Literal, Optional, Any
 from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends
@@ -186,8 +186,8 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
             await db.orderitem.update(
                 where={"id": matched_item.id},
                 data=typing.cast(typing.Any, {
-                    "unitPrice": ql.calculatedPrice,
-                    "unitPricePaise": to_paise(ql.calculatedPrice),
+                    "unitPrice": ql.calculatedPrice or 0.0,
+                    "unitPricePaise": to_paise(ql.calculatedPrice or 0.0),
                     "totalPrice": line_total,
                     "totalPricePaise": to_paise(line_total),
                     "quoteLineId": ql.id,
@@ -204,7 +204,9 @@ class QuoteLineItemCreate(BaseModel):
     customerId: Optional[str] = None
     orderId: Optional[str] = None
     projectId: Optional[str] = None
-    status: Optional[str] = "draft"  # draft | sent | accepted | rejected
+    # Validated here so a bad value is a 422, not a ValueError (500) at
+    # QuoteStatus(...) below.
+    status: Optional[Literal["draft", "sent", "accepted", "rejected"]] = "draft"
     materialId: Optional[str] = None
     processId: Optional[str] = None
     machineId: Optional[str] = None
@@ -336,6 +338,8 @@ class QuoteLineItemResponse(BaseModel):
     createdAt: datetime
     statusUpdatedAt: Optional[datetime] = None
     statusActorId: Optional[str] = None
+    sentAt: Optional[datetime] = None
+    sentById: Optional[str] = None
     
     # Optional Relations
     customer: Optional[Any] = None
@@ -598,7 +602,6 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
             cfg = item.configJson if isinstance(item.configJson, dict) else {}
             if isinstance(item.configJson, str):
                 try:
-                    import json
                     cfg = json.loads(item.configJson)
                 except Exception:
                     cfg = {}
@@ -662,7 +665,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 data: typing.Dict[str, typing.Any] = {
                     "quoteGroupId": group_id,
                     "quantity": item.quantity,
-                    "status": item.status,
+                    "status": QuoteStatus(item.status) if item.status else QuoteStatus.draft,
                     "supportType": item.supportType,
                     "supportDensity": item.supportDensity,
                     "printTimeSeconds": item.printTimeSeconds,
@@ -836,7 +839,6 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
 @router.post("/{item_id}/send", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def send_quote_line_item(
     item_id: str,
-    request: Any = None,
     current_user: dict = Depends(get_current_user)
 ):
     try:
@@ -850,13 +852,19 @@ async def send_quote_line_item(
             raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
             
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
+        send_time = datetime.utcnow()
+        update_data = {
+            "status": QuoteStatus.sent,
+            "statusUpdatedAt": send_time,
+            "sentAt": send_time,
+        }
+        if actor_id:
+            update_data["statusActorId"] = actor_id
+            update_data["sentById"] = actor_id
+
         updated = await db.quotelineitem.update(
             where={"id": item_id},
-            data={
-                "status": QuoteStatus.sent,
-                "statusUpdatedAt": datetime.utcnow(),
-                "statusActorId": actor_id
-            },
+            data=typing.cast(typing.Any, update_data),
             include={
                 "customer": True,
                 "order": {"include": {"customer": True}},
@@ -1289,6 +1297,8 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
         d["createdAt"] = item.createdAt.isoformat()
     if getattr(item, "statusUpdatedAt", None):
         d["statusUpdatedAt"] = item.statusUpdatedAt.isoformat()
+    if getattr(item, "sentAt", None):
+        d["sentAt"] = item.sentAt.isoformat()
         
     if getattr(item, "customer", None):
         d["customer"] = {
