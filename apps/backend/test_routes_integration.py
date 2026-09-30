@@ -801,6 +801,8 @@ class TestCheckoutShippingWeight(unittest.IsolatedAsyncioTestCase):
 
 class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        from app.api.core.rate_limit import _request_counts
+        _request_counts.clear()
         from main import app
         from httpx import ASGITransport
         self.transport = ASGITransport(app=app)
