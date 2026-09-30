@@ -66,7 +66,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
 
 
 
-    content = await read_upload_capped(file, MAX_FILE_SIZE, f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
+    content = await read_upload_capped(file, MAX_FILE_SIZE, f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.", request.headers.get("content-length"))
 
     content_type = file.content_type or "application/octet-stream"
 

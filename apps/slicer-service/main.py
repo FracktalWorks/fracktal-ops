@@ -153,6 +153,10 @@ async def analyze_file(
     if not filename_lower.endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
 
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds the 50MB limit.")
+
     # Validate and resolve printer profile according to Task 1 whitelist and defaults.
     # Both resolvers raise ValueError/FileNotFoundError on a bad/unknown id — caught
     # here explicitly since this runs before the main try/except below, which only

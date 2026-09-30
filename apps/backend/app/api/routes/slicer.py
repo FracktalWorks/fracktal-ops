@@ -58,7 +58,7 @@ async def analyze_slicer(
     
 
 
-    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
+    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.", request.headers.get("content-length"))
     file_hash = hashlib.sha256(file_bytes).hexdigest()
     
     # Extract config params, ignoring the file itself

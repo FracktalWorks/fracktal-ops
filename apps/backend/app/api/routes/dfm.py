@@ -42,7 +42,7 @@ async def analyze_dfm(
 
 
 
-    content = await read_upload_capped(file, MAX_FILE_SIZE, f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
+    content = await read_upload_capped(file, MAX_FILE_SIZE, f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.", request.headers.get("content-length"))
 
     # analyze_with_dfm_engine() runs the same pre-load check, but checking
     # here too maps a too-complex or malformed file to a clear 422/400 for
