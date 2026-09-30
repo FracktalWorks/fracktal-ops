@@ -13,6 +13,29 @@ from httpx import AsyncClient, ASGITransport
 from main import app
 
 
+# Route tests, not rate-limit tests: the compute limiter is shared process
+# state, so a fast suite making >20 /calculate calls a minute from one test
+# client 429s. Switched off for this module only (the limiter itself is
+# covered by test_compute_rate_limit.py).
+_rate_limit_patch = None
+
+
+def setUpModule():
+    global _rate_limit_patch
+    from unittest.mock import patch as _patch
+    _rate_limit_patch = _patch("app.api.core.rate_limit.ComputeRateLimit.__call__", new=_no_rate_limit)
+    _rate_limit_patch.start()
+
+
+def tearDownModule():
+    if _rate_limit_patch:
+        _rate_limit_patch.stop()
+
+
+async def _no_rate_limit(self, request):
+    return None
+
+
 class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
