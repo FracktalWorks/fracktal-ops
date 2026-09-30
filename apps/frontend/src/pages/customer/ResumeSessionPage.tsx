@@ -29,7 +29,7 @@ export function ResumeSessionPage() {
         
         // Sync project state
         const { setActiveSessionProject, fetchProjectFromBackend } = useProjectStore.getState();
-        await fetchProjectFromBackend(projectId);
+        await fetchProjectFromBackend(projectId, data.accessToken);
         setActiveSessionProject(projectId);
         
         toast({
