@@ -46,6 +46,16 @@ from app.services.dfm_adapter import adapt_dfm_response_to_legacy_shape
 from app.services.circuit_breaker import DFM_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 
+# DFM's own triangle cap, not the slicer's 3M (app/core/mesh_limits.py): DFM
+# needs ~4.6 KB of RAM per triangle, and one legal 996k-triangle upload
+# OOM-killed the 4 GiB service (#203, measured 2026-09-30 -- see DFM-Engine's
+# checks/mesh_limits.py). DFM enforces the same number itself; checking here
+# too means the backend never ships it a file it will refuse. Keep in step
+# with DFM's DFM_MAX_TRIANGLES. A part over the cap is still priced (the
+# slicer takes it); only its DFM check is skipped, which routes the order to
+# staff review exactly like any other DFM failure.
+DFM_MAX_TRIANGLES = int(os.environ.get("DFM_MAX_TRIANGLES", "250000"))
+
 logger = logging.getLogger("uvicorn")
 
 
@@ -129,7 +139,7 @@ async def analyze_with_dfm_engine(
 
     from app.core.mesh_limits import check_mesh_complexity_preload, MeshTooComplexError
     try:
-        check_mesh_complexity_preload(content)
+        check_mesh_complexity_preload(content, max_triangles=DFM_MAX_TRIANGLES)
     except MeshTooComplexError as e:
         logger.warning(f"DFM pre-check rejected mesh {filename}: {e}")
         raise RuntimeError(str(e))

@@ -108,5 +108,36 @@ class TestDfmEngine(unittest.IsolatedAsyncioTestCase):
             )
 
 
+class TestDfmTriangleCap(unittest.IsolatedAsyncioTestCase):
+    """#203: a legal 996k-triangle upload OOM-killed DFM. The backend applies
+    DFM's own cap (not the slicer's 3M) and never sends it such a file."""
+
+    @staticmethod
+    def _binary_stl(triangles: int) -> bytes:
+        import struct
+        return b"\x00" * 80 + struct.pack("<I", triangles) + b"\x00" * (50 * triangles)
+
+    async def test_over_the_dfm_cap_is_not_sent_to_dfm(self):
+        from app.services.dfm_engine import DFM_MAX_TRIANGLES
+        with patch("httpx.AsyncClient.post") as mock_post:
+            with self.assertRaises(RuntimeError) as ctx:
+                await analyze_with_dfm_engine(content=self._binary_stl(DFM_MAX_TRIANGLES + 1), filename="big.stl")
+            mock_post.assert_not_called()
+        self.assertIn("limit", str(ctx.exception))
+
+    async def test_at_the_cap_is_sent(self):
+        from app.services.dfm_engine import DFM_MAX_TRIANGLES
+        with patch("httpx.AsyncClient.post") as mock_post:
+            mock_post.return_value = _make_mock_response()
+            await analyze_with_dfm_engine(content=self._binary_stl(DFM_MAX_TRIANGLES), filename="ok.stl")
+            mock_post.assert_called_once()
+
+    def test_cap_can_trip_on_a_legal_upload(self):
+        """The 50 MB upload cap allows ~1M binary triangles; a cap at or above
+        that (like the slicer's 3M) protects DFM from nothing."""
+        from app.services.dfm_engine import DFM_MAX_TRIANGLES
+        self.assertLess(DFM_MAX_TRIANGLES, (50 * 1000 * 1000 - 84) // 50 // 2)
+
+
 if __name__ == "__main__":
     unittest.main()
