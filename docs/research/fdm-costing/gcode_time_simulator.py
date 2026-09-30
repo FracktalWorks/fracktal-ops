@@ -35,16 +35,43 @@ What's still open, and can't be closed from a repo: validating this
 simulator's OUTPUT against a real stopwatch on 3 real prints (FC-8's actual
 acceptance criterion) -- that needs the physical shop, not more code.
 
-Run: `python gcode_time_simulator.py <path/to/file.gcode>` -- pure stdlib,
+Measurement Protocol:
+To properly evaluate if this simulator is required or if FC-8 should be closed:
+1. Run three actual physical prints on the Julia 250i:
+   - A small/simple print.
+   - An approximately four-hour print.
+   - A support-heavy print.
+2. For each print, capture the following via the CLI tool:
+   - G-code SHA-256 (computed by CLI)
+   - Machine identifier, Firmware version, Material, Layer height, Nozzle diameter
+   - CuraEngine quoted time (pass via `--cura-seconds`)
+   - Measured duration (pass via `--measured-seconds`)
+   - Start timestamp, End timestamp
+   - Whether heater warm-up, homing, probing, purge lines are included
+   - Pauses, filament changes, operator interventions
+
+Measured print time definition: From the first motion command after startup/purge 
+to the final completed motion command, excluding unrelated operator delays and heater warm-ups.
+
+Acceptance / Decision Logic:
+- If CuraEngine is already within 5% for all three prints -> Close FC-8.
+- If simulator has consistent bias -> Use FC-7 linear calibration.
+- If simulator varies by part and remains outside 5% -> Continue FC-8.
+- If physical data is missing -> Insufficient measurement data (leave issue open).
+
+Run: `python gcode_time_simulator.py <path/to/file.gcode> --json` -- pure stdlib,
 no deps.
 """
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
 import math
 import re
 import sys
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Any
 
 # ---------------------------------------------------------------------------
 # Real Julia 250i firmware constants (Marlin-2.1.2.1/Marlin/Configuration.h,
@@ -92,8 +119,15 @@ def parse_gcode_moves(path: str) -> list[Move]:
     feed_mm_s = 0.0
     moves: list[Move] = []
     relative_e = False
+    warnings_emitted = set()
+    
+    def warn_once(msg: str):
+        if msg not in warnings_emitted:
+            print(f"WARNING: {msg}", file=sys.stderr)
+            warnings_emitted.add(msg)
+
     with open(path, "r", encoding="utf-8", errors="replace") as f:
-        for line in f:
+        for line_num, line in enumerate(f, 1):
             line = line.split(";", 1)[0].strip()
             if not line:
                 continue
@@ -103,14 +137,29 @@ def parse_gcode_moves(path: str) -> list[Move]:
             if line.startswith("M82"):
                 relative_e = False
                 continue
+            if line.startswith("G4"):
+                warn_once(f"Dwell command (G4) found but not modelled (e.g. line {line_num})")
+                continue
+            if line.startswith("G2") or line.startswith("G3"):
+                warn_once(f"Arc command (G2/G3) found but not modelled (e.g. line {line_num})")
+                continue
+            if any(line.startswith(m) for m in ["M0", "M1", "M25", "M226", "M600"]):
+                warn_once(f"Firmware pause command found but not modelled (e.g. line {line_num}: {line})")
+                continue
+            
             if not (line.startswith("G0") or line.startswith("G1")):
                 continue
+            
             params = dict(_MOVE_RE.findall(line))
             nx = float(params["X"]) if "X" in params else x
             ny = float(params["Y"]) if "Y" in params else y
             nz = float(params["Z"]) if "Z" in params else z
+            
             if "F" in params:
                 feed_mm_s = float(params["F"]) / 60.0
+            
+            if feed_mm_s <= 0.0 and (nx != x or ny != y or nz != z or "E" in params):
+                warn_once(f"Motion commanded before feedrate was set (line {line_num})")
             if "E" in params:
                 e_val = float(params["E"])
                 ne = (last_e + e_val) if relative_e else e_val
@@ -282,11 +331,146 @@ def simulate_print_time_s(moves: list[Move], constants: dict = JULIA_250I_CONSTA
 #    so this stays comparable to that baseline plus the planner correction.
 # ---------------------------------------------------------------------------
 
+def get_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def evaluate_decision_logic(reports: list[dict[str, Any]]) -> str:
+    """Evaluate reports to recommend FC-8 resolution strategy."""
+    valid_measurements = [r for r in reports if r.get("measured_duration_s") is not None]
+    
+    if len(valid_measurements) < 3:
+        return "insufficient_measurement_data"
+        
+    all_cura_within_5_percent = True
+    all_sim_within_5_percent = True
+    sim_consistent_bias_high = True
+    sim_consistent_bias_low = True
+    cura_consistent_bias_high = True
+    cura_consistent_bias_low = True
+    
+    for r in valid_measurements:
+        measured = r["measured_duration_s"]
+        
+        sim_val = r["simulator_duration_s"]
+        sim_err = (sim_val - measured) / measured
+        if abs(sim_err) > 0.05:
+            all_sim_within_5_percent = False
+        if sim_err < 0:
+            sim_consistent_bias_high = False
+        if sim_err > 0:
+            sim_consistent_bias_low = False
+            
+        if r.get("curaengine_duration_s") is not None:
+            cura_val = r["curaengine_duration_s"]
+            cura_err = (cura_val - measured) / measured
+            if abs(cura_err) > 0.05:
+                all_cura_within_5_percent = False
+            if cura_err < 0:
+                cura_consistent_bias_high = False
+            if cura_err > 0:
+                cura_consistent_bias_low = False
+        else:
+            all_cura_within_5_percent = False
+            cura_consistent_bias_high = False
+            cura_consistent_bias_low = False
+
+    if all_cura_within_5_percent:
+        return "close_fc8_curaengine_sufficient"
+        
+    if sim_consistent_bias_high or sim_consistent_bias_low or cura_consistent_bias_high or cura_consistent_bias_low:
+        return "use_fc7_calibration"
+        
+    return "continue_fc8"
+
+def main():
+    parser = argparse.ArgumentParser(description="Firmware-level G-code print-time simulator.")
+    parser.add_argument("gcode_path", nargs="*", help="Path to G-code file(s)")
+    parser.add_argument("--measured-seconds", type=float, help="Actual stopwatch measurement (seconds)")
+    parser.add_argument("--cura-seconds", type=float, help="CuraEngine estimated time (seconds)")
+    parser.add_argument("--machine", type=str, help="Machine identifier (e.g. julia-250i)")
+    parser.add_argument("--material", type=str, help="Material printed")
+    parser.add_argument("--firmware", type=str, help="Firmware version/source")
+    parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    parser.add_argument("--jsonl", action="store_true", help="Output machine-readable JSON Lines (for aggregate reports)")
+    args = parser.parse_args()
+
+    if not args.gcode_path:
+        parser.print_help()
+        sys.exit(1)
+
+    reports = []
+    
+    for path in args.gcode_path:
+        sha256 = get_sha256(path)
+        moves = parse_gcode_moves(path)
+        sim_duration = simulate_print_time_s(moves)
+        
+        report = {
+            "gcode_sha256": sha256,
+            "parsed_moves": len(moves),
+            "simulator_duration_s": sim_duration,
+            "simulator_duration_human": f"{sim_duration/60:.1f} min",
+        }
+        
+        if args.cura_seconds is not None:
+            report["curaengine_duration_s"] = args.cura_seconds
+            
+        if args.measured_seconds is not None:
+            measured = args.measured_seconds
+            report["measured_duration_s"] = measured
+            
+            sim_err_abs = sim_duration - measured
+            sim_err_pct = sim_err_abs / measured
+            report["sim_error_abs_s"] = sim_err_abs
+            report["sim_error_pct"] = sim_err_pct * 100.0
+            report["sim_passes_5_pct"] = abs(sim_err_pct) <= 0.05
+            
+            if args.cura_seconds is not None:
+                cura_err_abs = args.cura_seconds - measured
+                cura_err_pct = cura_err_abs / measured
+                report["cura_error_abs_s"] = cura_err_abs
+                report["cura_error_pct"] = cura_err_pct * 100.0
+                report["cura_passes_5_pct"] = abs(cura_err_pct) <= 0.05
+                report["sim_vs_cura_error_abs_s"] = sim_duration - args.cura_seconds
+                
+        if args.machine: report["machine"] = args.machine
+        if args.material: report["material"] = args.material
+        if args.firmware: report["firmware"] = args.firmware
+        
+        reports.append(report)
+        
+        if args.jsonl:
+            print(json.dumps(report))
+
+    if not args.jsonl:
+        if args.json:
+            out = {"reports": reports}
+            if len(reports) >= 3:
+                out["recommendation"] = evaluate_decision_logic(reports)
+            print(json.dumps(out, indent=2))
+        else:
+            for i, r in enumerate(reports):
+                if i > 0: print("-" * 40)
+                print(f"G-code SHA256: {r['gcode_sha256']}")
+                print(f"Moves parsed:  {r['parsed_moves']}")
+                print(f"Simulated:     {r['simulator_duration_s']:.1f}s ({r['simulator_duration_human']})")
+                if "curaengine_duration_s" in r:
+                    print(f"CuraEngine:    {r['curaengine_duration_s']:.1f}s")
+                if "measured_duration_s" in r:
+                    print(f"Measured:      {r['measured_duration_s']:.1f}s")
+                    print(f"Sim Error:     {r['sim_error_abs_s']:+.1f}s ({r['sim_error_pct']:+.1f}%)")
+                    print(f"Sim <= 5%:     {'PASS' if r['sim_passes_5_pct'] else 'FAIL'}")
+                    if "cura_error_pct" in r:
+                        print(f"Cura Error:    {r['cura_error_abs_s']:+.1f}s ({r['cura_error_pct']:+.1f}%)")
+                        print(f"Sim vs Cura:   {r['sim_vs_cura_error_abs_s']:+.1f}s")
+            
+            if len(reports) >= 3:
+                print("=" * 40)
+                print(f"RECOMMENDATION: {evaluate_decision_logic(reports)}")
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print("usage: python gcode_time_simulator.py <file.gcode>", file=sys.stderr)
-        raise SystemExit(1)
-    moves = parse_gcode_moves(sys.argv[1])
-    seconds = simulate_print_time_s(moves)
-    print(f"moves: {len(moves)}")
-    print(f"simulated print time: {seconds:.1f}s ({seconds / 60:.1f} min)")
+    main()

@@ -100,7 +100,9 @@ app.add_middleware(
     allow_origins=_cors_origins,  # set CORS_ALLOWED_ORIGINS (comma-separated) in .env for prod
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    # X-Project-Token: a guest's proof of ownership of one project
+    # (routes/projects.py, _assert_project_access).
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Project-Token"],
 )
 # Added after CORS so it's the outermost layer (Starlette builds the
 # middleware stack in reverse add-order) — every request gets a
