@@ -818,13 +818,18 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
             if not d.get("process"):
                 d["process"] = {"name": "FDM"}
                 
-            # Override with group aggregates
+            # The card links to /quote/<id>, which loads the whole group.
             d["id"] = gid
-            d["calculatedPrice"] = sum(getattr(i, "calculatedPrice", 0) * getattr(i, "quantity", 1) for i in group)
-            d["quantity"] = 1
-            d["taxAmount"] = sum(getattr(i, "taxAmount", 0) for i in group)
-            d["shippingPrice"] = max((getattr(i, "shippingPrice", 0) for i in group), default=0.0)
             if len(group) > 1:
+                # One card per multi-file quote: the page computes
+                # calculatedPrice x quantity + tax + shipping, so the card
+                # carries the group's line total with quantity 1, its summed
+                # GST, and shipping once. A one-line quote keeps its real unit
+                # price and quantity.
+                d["calculatedPrice"] = sum((getattr(i, "calculatedPrice", 0) or 0) * (getattr(i, "quantity", 1) or 1) for i in group)
+                d["quantity"] = 1
+                d["taxAmount"] = sum(getattr(i, "taxAmount", 0) or 0 for i in group)
+                d["shippingPrice"] = max((getattr(i, "shippingPrice", 0) or 0 for i in group), default=0.0)
                 d["fileName"] = f"Project ({len(group)} files)"
                 
             quotes_out.append(d)

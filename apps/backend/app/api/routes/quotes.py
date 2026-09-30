@@ -113,16 +113,27 @@ async def _assert_quote_owner(item, current_user):
     raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
 
-async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[str] = None):
+async def _sync_order_pricing_from_quotes(
+    order_id: str,
+    new_status: Optional[str] = None,
+    accepted_lines: Optional[typing.List[typing.Any]] = None,
+):
     """
     Recalculate order totals and OrderItem prices from the latest quote line items
     associated with this order.
+
+    accepted_lines: the exact lines the customer just accepted (a whole quote
+    group, #298). When given, they ARE the active revision and are priced
+    as-is. The heuristic below (latest line per folderPath, capped at the
+    order's item count) is only for single-line quotes without a group: it
+    priced 1 of 2 files for an order with no items yet, so the order charged
+    less than the quote page showed.
     """
     order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
     if not order:
         return
 
-    quote_lines = await db.quotelineitem.find_many(
+    quote_lines = accepted_lines or await db.quotelineitem.find_many(
         where={"orderId": order_id},
         order={"createdAt": "desc"},
     )
@@ -135,9 +146,9 @@ async def _sync_order_pricing_from_quotes(order_id: str, new_status: Optional[st
     # Group by folderPath (or pick the latest N lines matching order items)
     # so we only price the active, latest revision of each part.
     seen_keys: typing.Set[str] = set()
-    active_quote_lines: typing.List[typing.Any] = []
+    active_quote_lines: typing.List[typing.Any] = list(accepted_lines) if accepted_lines else []
     num_expected = max(1, len(order_items) if order_items else 1)
-    for ql in quote_lines:
+    for ql in ([] if accepted_lines else quote_lines):
         key = ql.folderPath if ql.folderPath else f"quote_{len(active_quote_lines)}"
         if key not in seen_keys:
             seen_keys.add(key)
@@ -358,50 +369,34 @@ async def get_quote_group(
     group_id: str,
     current_user: dict = Depends(get_current_user)
 ):
+    """One staff quote = every line created by one POST /quotes/ (#298).
+
+    Each line goes through the single-line GET below, so a group gets exactly
+    the same rules per line: the owner check on EVERY line (not just the
+    first), drafts hidden from customers, and the same enrichment (file name,
+    dimensions, infill, precision, process). A quote from before groups
+    existed is addressed by its own line id.
+    """
     try:
-        items = await db.quotelineitem.find_many(
-            where={"quoteGroupId": group_id},
-            include={
-                "customer": True,
-                "order": True,
-                "project": True,
-                "material": True,
-                "machine": True,
-                "process": True,
-            },
+        rows = await db.quotelineitem.find_many(
+            where={"quoteGroupId": group_id}, order={"createdAt": "asc"}
         )
-        if not items:
-            # Fallback for old quotes that don't have a quoteGroupId
-            single_item = await db.quotelineitem.find_unique(
-                where={"id": group_id},
-                include={
-                    "customer": True,
-                    "order": True,
-                    "project": True,
-                    "material": True,
-                    "machine": True,
-                    "process": True,
-                },
-            )
-            if not single_item:
-                raise HTTPException(status_code=404, detail="Quote group not found")
-            items = [single_item]
+        line_ids = [r.id for r in rows] or [group_id]
+        items = [await get_quote_line_item(line_id, current_user) for line_id in line_ids]
 
-        user_role = current_user.get("role") if current_user else None
-        if user_role == "customer":
-            # Just check owner on the first item
-            await _assert_quote_owner(items[0], current_user)
-
-        serialized_items = [_serialize_line_item(item, for_customer=(user_role == "customer")) for item in items]
-        
+        # Line total = unit price x quantity, the same total
+        # create_order_from_quote_lines charges -- the page must never show
+        # less than the order will cost.
+        subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
         return {
             "id": group_id,
-            "items": serialized_items,
-            "status": items[0].status,
-            "subtotal": sum(i["calculatedPrice"] for i in serialized_items),
-            "taxAmount": sum(i["taxAmount"] for i in serialized_items),
-            "shippingPrice": max((i["shippingPrice"] for i in serialized_items), default=0.0),
-            "createdAt": items[0].createdAt.isoformat() if hasattr(items[0].createdAt, "isoformat") else items[0].createdAt,
+            "items": items,
+            "status": items[0].get("status"),
+            "subtotal": subtotal,
+            "taxAmount": round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
+            # One shipment per quote: shipping is charged once, not per file.
+            "shippingPrice": max((i.get("shippingPrice") or 0.0 for i in items), default=0.0),
+            "createdAt": items[0].get("createdAt"),
         }
     except HTTPException:
         raise
@@ -959,7 +954,6 @@ async def send_quote_line_item(
 @router.post("/groups/{group_id}/send", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def send_quote_group(
     group_id: str,
-    request: Any = None,
     current_user: dict = Depends(get_current_user)
 ):
     try:
@@ -976,13 +970,20 @@ async def send_quote_group(
                 if item.status != "draft" and item.status != "sent":
                     raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
                 
+                data: typing.Dict[str, typing.Any] = {
+                    "status": QuoteStatus.sent,
+                    "statusUpdatedAt": now,
+                    "statusActorId": actor_id,
+                }
+                # #297: My Quotes lists only lines with sentAt, so a grouped
+                # quote must be stamped exactly like a single /send. Set
+                # once: re-sending keeps the first send time.
+                if not getattr(item, "sentAt", None):
+                    data["sentAt"] = now
+                    data["sentById"] = actor_id
                 upd = await tx.quotelineitem.update(
                     where={"id": item.id},
-                    data={
-                        "status": QuoteStatus.sent,
-                        "statusUpdatedAt": now,
-                        "statusActorId": actor_id
-                    },
+                    data=typing.cast(typing.Any, data),
                     include={
                         "customer": True,
                         "order": {"include": {"customer": True}},
@@ -1017,7 +1018,13 @@ async def send_quote_group(
                 
                 # We link the group ID in the email so the frontend can load the whole group
                 # If they visit /quote/<group_id>, the frontend will fetch it.
-                group_total = sum(i.calculatedPrice for i in updated_items)
+                # What the customer will actually pay: unit price x quantity,
+                # plus GST, plus shipping once for the whole quote.
+                group_total = (
+                    sum((i.calculatedPrice or 0.0) * (i.quantity or 1) for i in updated_items)
+                    + sum(i.taxAmount or 0.0 for i in updated_items)
+                    + max((i.shippingPrice or 0.0 for i in updated_items), default=0.0)
+                )
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
@@ -1054,12 +1061,21 @@ async def update_quote_group_status(
     try:
         items = await db.quotelineitem.find_many(where={"quoteGroupId": group_id})
         if not items:
+            # A quote from before groups existed is addressed by its own line
+            # id (the migration backfills quoteGroupId = id, this covers any
+            # line it didn't).
+            single = await db.quotelineitem.find_unique(where={"id": group_id})
+            if single and not single.quoteGroupId:
+                items = [single]
+        if not items:
             raise HTTPException(status_code=404, detail="Quote group not found")
             
         user_role = current_user.get("role") if current_user else None
         if user_role == "customer":
-            # Just check owner on the first item, as they should all belong to the same project/order
-            await _assert_quote_owner(items[0], current_user)
+            # Every line, not just the first: accepting creates an order and a
+            # payment for all of them.
+            for item in items:
+                await _assert_quote_owner(item, current_user)
             
         target_status = payload.status
         if target_status not in ["accepted", "rejected"]:
@@ -1092,7 +1108,7 @@ async def update_quote_group_status(
                             data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now},
                         )
                 try:
-                    await _sync_order_pricing_from_quotes(order_id, new_status="confirmed")
+                    await _sync_order_pricing_from_quotes(order_id, new_status="confirmed", accepted_lines=items)
                 except Exception as sync_err:
                     logger.warning(f"Failed to sync order {order_id} on group accept: {sync_err}")
             else:
