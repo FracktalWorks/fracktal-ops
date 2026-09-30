@@ -68,6 +68,8 @@ jobs:
           test_circuit_breaker.py
           test_customer_checkout.py
           test_invoice.py
+          test_calibration_routes.py
+          test_retention_service.py
           test_login_rate_limit.py
           test_machine_selection.py
           test_money.py
@@ -87,6 +89,7 @@ jobs:
           test_quote_line_validation.py
           test_estimator_integration.py
           test_project_resume_security.py
+          test_project_access.py
           test_dfm_engine.py
           test_dfm_routes.py
           test_materials_delete.py

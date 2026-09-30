@@ -27,6 +27,13 @@ export interface PricingBreakdown {
   engineSnapshotJson?: any;
   engineVersion?: string | null;
   minimumApplied: boolean;
+  /** Supports are automatic: 'auto' = generated only where an overhang
+   *  needs them; 'off' = staff chose to print without. supportsRequired says
+   *  whether this slice needed any; support_cost is their price. */
+  supportMode?: 'auto' | 'off';
+  supportsRequired?: boolean;
+  supportGrams?: number;
+  supportTimeSeconds?: number;
   /** Additional charges from the pricing engine */
   charges?: Array<{
     key: string;

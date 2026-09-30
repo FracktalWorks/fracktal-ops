@@ -12,9 +12,9 @@ exactly the behavior that destroys everyone else's data when it's
 accidentally pointed at the one shared Postgres instance the whole team
 uses for staging/dev.
 
-This backend's real DATABASE_URL/DIRECT_URL are always Supabase pooler/
-direct connection strings (see .env.example) — there is no per-engineer
-local Postgres in this project's normal workflow.
+When this guard was written, every DATABASE_URL was the team's shared
+Supabase instance. Today local development uses `scripts/dev-db.sh`
+(localhost), and any other host is the production Cloud SQL database.
 That means, unlike a typical setup where "localhost" is safe and any
 remote host is suspect, here EVERY configured DATABASE_URL is inherently
 "the shared instance" unless it explicitly points at localhost/127.0.0.1
@@ -85,10 +85,10 @@ def main() -> int:
         print(f"!!     {host}")
         print("!!")
         print("!! `prisma migrate dev` can DROP AND RECREATE objects to keep the")
-        print("!! database in sync with schema.prisma. This backend's real")
-        print("!! DATABASE_URL is always the team's shared Supabase dev/staging")
-        print("!! instance — there is no per-engineer local Postgres here. Running")
-        print("!! this against that host risks a repeat of the 2026-08-07 full")
+        print("!! database in sync with schema.prisma. A non-local host here is")
+        print("!! a shared database (production Cloud SQL) — local development")
+        print("!! uses scripts/dev-db.sh on localhost. Running this against that")
+        print("!! host risks a repeat of the 2026-08-07 full")
         print("!! reset incident (see CLAUDE.md).")
         print("!!")
         print("!! If you actually intend a LOCAL/personal Postgres, its host must")

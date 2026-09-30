@@ -29,14 +29,19 @@ name: Release (manual)
 #   Repository secrets (what step 2 sets):
 #     GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<num>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
 #     GCP_DEPLOY_SERVICE_ACCOUNT      <name>@calm-segment-184114.iam.gserviceaccount.com
-#     PROD_DATABASE_URL               production Postgres pooler URL (same value the backend uses)
-#     PROD_DIRECT_URL                 production Postgres DIRECT (non-pooler) URL - Prisma migrations need it
+#     PROD_DATABASE_URL               production Postgres URL for the migration checks. Production is
+#                                     Cloud SQL, reached via the Auth Proxy this workflow starts:
+#                                     postgresql://postgres:<password>@127.0.0.1:5432/postgres
+#                                     (password = Secret Manager fracktal-ops-db-password)
+#     PROD_DIRECT_URL                 same value as PROD_DATABASE_URL for Cloud SQL (no pooler)
 #     CLOUDFLARE_API_TOKEN            token with "Cloudflare Pages: Edit"
 #     CLOUDFLARE_ACCOUNT_ID           Cloudflare account id
 #   The GCP service account typically needs: Cloud Run Admin, Cloud Build
 #   Editor, Artifact Registry Writer, Storage Admin (source upload bucket),
-#   Service Account User on the backend's runtime service account, and Service
-#   Usage Consumer. Adjust if the first run reports a specific permission error.
+#   Service Account User on the backend's runtime service account, Service
+#   Usage Consumer, and Cloud SQL Client (roles/cloudsql.client, for the
+#   migration checks through the Auth Proxy). Adjust if the first run reports
+#   a specific permission error.
 #   Keyless auth (Workload Identity Federation) is used on purpose - no
 #   long-lived GCP key is stored in GitHub.
 #
@@ -131,6 +136,33 @@ jobs:
         run: |
           uv sync --frozen
           uv run prisma generate
+
+      # Production Postgres is Cloud SQL (fracktal-ops-db), which has no
+      # public access: CI reaches it through the Cloud SQL Auth Proxy, using
+      # the Workload Identity credentials above (the deploy service account
+      # needs roles/cloudsql.client). PROD_DATABASE_URL / PROD_DIRECT_URL
+      # then point at the proxy on 127.0.0.1:5432. While the secrets still
+      # point anywhere else (e.g. the old Supabase), this step is skipped.
+      - name: Start the Cloud SQL Auth Proxy (when the prod DB URL targets it)
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+        run: |
+          case "$DATABASE_URL" in
+            *@127.0.0.1:5432/*) ;;
+            *) echo "PROD_DATABASE_URL does not target the local proxy; not starting it."; exit 0 ;;
+          esac
+          curl -fsSL -o cloud-sql-proxy \
+            https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.25.4/cloud-sql-proxy.linux.amd64
+          chmod +x cloud-sql-proxy
+          ./cloud-sql-proxy --address 127.0.0.1 --port 5432 \
+            "$GCP_PROJECT:$GCP_REGION:fracktal-ops-db" > /tmp/cloud-sql-proxy.log 2>&1 &
+          for i in $(seq 1 30); do
+            if grep -q "ready for new connections" /tmp/cloud-sql-proxy.log; then cat /tmp/cloud-sql-proxy.log; exit 0; fi
+            sleep 1
+          done
+          cat /tmp/cloud-sql-proxy.log
+          echo "::error::Cloud SQL Auth Proxy did not become ready."
+          exit 1
 
       - name: Check production migration state
         id: mig

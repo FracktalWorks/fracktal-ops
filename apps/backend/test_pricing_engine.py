@@ -111,9 +111,13 @@ class TestMaterialOverrides(unittest.TestCase):
 
 class TestPrecisionMultiplier(unittest.TestCase):
     def test_high_precision_costs_more_than_draft(self):
+        # FDM: the finer tier's longer print time is already in the slice, so
+        # the same slice costs the same machine time; the precision factor
+        # only scales the startup cost (it used to double-charge machine time).
         draft = calculate_price(make_payload(config={"precisionId": "draft", "quantity": 1}))
         high = calculate_price(make_payload(config={"precisionId": "high", "quantity": 1}))
-        self.assertLess(draft["break_down"]["machineTime_price"], high["break_down"]["machineTime_price"])
+        self.assertEqual(draft["break_down"]["machineTime_price"], high["break_down"]["machineTime_price"])
+        self.assertLess(draft["break_down"]["post_processing_cost"], high["break_down"]["post_processing_cost"])
 
     def test_unknown_precision_id_defaults_to_multiplier_one(self):
         result = calculate_price(make_payload(config={"precisionId": "nonexistent", "quantity": 1}))
@@ -477,12 +481,14 @@ class TestResolvedConfigOverrides(unittest.TestCase):
         self.assertTrue(result["minimumApplied"])
 
     def test_precision_factor_is_configurable(self):
-        base = calculate_price(make_payload())
+        # Scales the FDM startup cost (100 -> 200), not the sliced machine time.
+        zero_area = {"price_per_area": 0.0}
+        base = calculate_price(make_payload(resolvedConfig={"settings": dict(zero_area)}))
         doubled = calculate_price(make_payload(
-            resolvedConfig={"settings": {"precision_factor_standard": 2.0}}))
-        self.assertAlmostEqual(
-            doubled["break_down"]["machineTime_price"],
-            base["break_down"]["machineTime_price"] * 2.0, delta=0.01)
+            resolvedConfig={"settings": {**zero_area, "precision_factor_standard": 2.0}}))
+        self.assertAlmostEqual(doubled["break_down"]["post_processing_cost"],
+                               base["break_down"]["post_processing_cost"] * 2.0, delta=0.01)
+        self.assertEqual(doubled["break_down"]["machineTime_price"], base["break_down"]["machineTime_price"])
 
     def test_process_param_override_changes_non_fdm_price(self):
         base = calculate_price(make_process_payload("sls"))
@@ -657,3 +663,39 @@ class TestCalculatePricePhaseAConsistency(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSupportLine(unittest.TestCase):
+    """Supports are their own line and never double-counted (2026-09-29)."""
+
+    ZERO = {"default_margin_percent": 0, "startup_cost_base": 0, "price_per_area": 0,
+            "minimum_unit_price": 0}
+
+    def _price(self, slicer):
+        return calculate_price({
+            "geometry": {"surfaceAreaMm2": 1000.0}, "config": {"precisionId": "standard", "quantity": 1},
+            "slicer": slicer, "resolvedMaterial": {"ratePerGram": 1.8, "density": 1.24},
+            "resolvedMachine": {"costPerHour": 100.0}, "resolvedConfig": {"settings": dict(self.ZERO)}})
+
+    def test_every_extruded_gram_and_second_is_charged_once(self):
+        # 10,000 mm3 total of which 2,000 support; 3 h total of which 0.5 h support.
+        r = self._price({"filamentVolumeMm3": 10000.0, "supportVolumeMm3": 2000.0,
+                         "printTimeSeconds": 10800.0, "supportTimeS": 1800.0})
+        bd = r["break_down"]
+        self.assertAlmostEqual(bd["material_cost"], 8.0 * 1.24 * 1.8, places=2)          # part grams only
+        self.assertAlmostEqual(bd["machineTime_price"], 2.5 * 100.0, places=2)            # part time only
+        self.assertAlmostEqual(bd["support_cost"], 2.0 * 1.24 * 1.8 + 0.5 * 100.0, places=2)
+        # Total = Fracktory's filament cost (all grams x spool price) + all hours x rate.
+        self.assertAlmostEqual(r["unit_price"], 10.0 * 1.24 * 1.8 + 3.0 * 100.0, places=1)
+
+    def test_no_supports_means_no_support_line(self):
+        r = self._price({"filamentVolumeMm3": 10000.0, "supportVolumeMm3": 0.0,
+                         "printTimeSeconds": 10800.0, "supportTimeS": 0.0})
+        self.assertEqual(r["break_down"]["support_cost"], 0.0)
+        self.assertAlmostEqual(r["unit_price"], 10.0 * 1.24 * 1.8 + 3.0 * 100.0, places=1)
+
+    def test_support_figures_are_clamped_to_the_totals(self):
+        r = self._price({"filamentVolumeMm3": 1000.0, "supportVolumeMm3": 5000.0,
+                         "printTimeSeconds": 600.0, "supportTimeS": 9000.0})
+        self.assertGreaterEqual(r["break_down"]["material_cost"], 0.0)
+        self.assertGreaterEqual(r["break_down"]["machineTime_price"], 0.0)

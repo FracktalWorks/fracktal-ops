@@ -43,7 +43,7 @@ item after it.
 | **FC-5** | **Build Tier 1 from the prototype** (`docs/research/fdm-costing/estimator.py` + `robust_sections.py`) into `apps/estimator` per `ESTIMATION-ENGINE.md` with the **eight amendments in research §7.2** (exact polygon offsets, wall material from the band area, Cura's `infill_line_distance` multipliers, Cura's exact min-layer-time rule, contour stitching as a hard prerequisite, no plane sampling, support via Cura's layer recursion, stitching stats in `confidence.warnings`). Performance target needs vectorised z-bucketed slicing + `shapely.set_precision` + single-layer skin comparisons. | Track B (whoever takes `apps/estimator`; maps onto `TRACK-B-ENGINES.md` B1-2…B1-5) | 8–10 d | corpus regression in CI: ≤10 % time, ≤5 % material vs Tier 2 on every no-support part; ≤2 s at 300k triangles; 100 %-infill self-check within 2 % of mesh volume; stitched bunny within 5 % on material. |
 | **FC-6** | **Support model = CuraEngine's own layer recursion** (`support.cpp::computeBasicAndFullOverhang`: overhang = layer − offset(layer below, tan(angle)·h), joined top-down, minus xy-distance; interface layers; `support_infill_rate`). The ray-cast projection recovers only 40–100 % of Cura's support material and 25–60 % of its support time. | Track B | 2 d | support material within ±20 % on the 7 support slices in the corpus. |
 | **FC-7** | **Calibration loop.** Log every Tier 2 slice as a Tier 1 sample (same geometry hash + parameters); fit `a, b` per machine × material; the research corpus becomes `test_estimator_corpus.py`. Report residual scatter as `expectedErrorPercent`. Alert when Tier 1 vs Tier 2 disagree beyond the band — it is also a QA signal on the slicer (FC-1 is proof the slice can be the wrong one). | Track B | 2 d | the −5.5 % measured bias disappears after fit; the band is a monitored number in admin. |
-| **FC-8** | *(optional)* **Firmware-level G-code time simulation** (`gcodestat`-style, Julia planner constants) on Tier 2's G-code — the literature's only route below ~5 % vs a stopwatch, independent of which slicer runs. Needs real Julia acceleration/jerk values from the firmware (M503). | Reeban (needs machine access) | 2–3 d | matches measured print time within 5 % on 3 real prints. |
+| **FC-8** | *(optional)* **Firmware-level G-code time simulation** (`gcodestat`-style, Julia planner constants). The simulator and CLI validation workflow have been implemented (`gcode_time_simulator.py`). However, **FC-8 is explicitly deferred pending a physical three-print measurement protocol** (small print, 4h print, support-heavy print). Until measured physical durations prove that CuraEngine is outside 5% error and that FC-7 linear calibration cannot fix it, the simulator should not be expanded or integrated. | Reeban (needs machine access) | 2–3 d | matches measured print time within 5 % on 3 real prints. |
 
 **Explicitly not recommended by the research** (so nobody re-opens
 them): swapping to PrusaSlicer/Orca/SuperSlicer (same Marlin-planner
@@ -719,9 +719,20 @@ have to source, not more code:
   layers, triangles infill, tree supports 3995 vs 7290 mm³ normal); infill
   10/20/50/100 % and normal/high/ultra respond monotonically; dual-extruder
   `twin_dragon_600`/`volterra_dual`/`julia_pro_dual` slice cleanly.
-  **Still open:** (a) `sourceVerifiedAt` — the seed values are still the
-  formula-derived starting point, never diffed against a Fracktory app
-  settings dump (a human sign-off); (b) price impact vs pre-FC-1 (18
+  **(a) done 2026-09-25** — `sourceVerifiedAt` diffed against the real
+  installed Fracktory 5.9.13 app (`docs/PROGRESS.md`'s 2026-09-25 entry
+  has the full diff). One real bug found (`speeds.supportMmS` 48→42, all
+  3 tiers) and High/Ultra's `initialLayerHeightMm`/`topLayers`/
+  `bottomLayers` corrected against the app's real values; every other
+  previously-placeholder field confirmed tier-independent and verified.
+  `nozzleDiameterMm`/`lineWidthMm` stay flagged placeholder at High/Ultra
+  on purpose — those tiers really do resolve to a 0.25mm nozzle by
+  default (`nozzle_selector.py`), not the 0.4mm variant this diff
+  checked, and the existing nozzle-resolved fallback in `cura_command.py`
+  is already correct for that case. `materialClasses.default.printTempC`
+  has an open plain-PLA-vs-PLA+ naming ambiguity, left for a product call
+  rather than changed unilaterally — see the JSON's own comment.
+  **Still open:** (b) price impact vs pre-FC-1 (18
   no-support parts, julia_250/normal/PLA/20 %): print time median −20 %
   (−45…−2 %), material median −6.5 % (−33…+13 %); support-carrying parts
   (4 that finish inside 60 s): time −12…−29 %, material 0…−31 %. FC-1 *as

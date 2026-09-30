@@ -35,7 +35,10 @@ DEFAULT_MARGIN_PERCENT:      float = 25.0
 DEFAULT_PRICE_PER_AREA:      float = 0.01    # ₹/mm²
 DEFAULT_STARTUP_COST_BASE:   float = 100.0   # ₹ per job
 DEFAULT_PRINTER_COST_PER_HR: float = 100.0   # ₹/hour
-SUPPORT_COST_FACTOR:         float = 0.5     # support material is cheaper / wasted
+# Support filament is the same spool as the part: 1.0 prices it like any
+# other gram (Fracktory's own cost = every extruded gram x spool price).
+# Admin-overridable via EngineSetting support_cost_factor.
+SUPPORT_COST_FACTOR:         float = 1.0
 MINIMUM_UNIT_PRICE:          float = 150.0   # INR floor
 
 # Shipping constants + compute_shipping_price() now live in money.py (see
@@ -231,24 +234,36 @@ def calculate_price(payload: dict) -> dict:
         filament_grams    = pc["mass_grams"]   # feeds shipping weight below
     else:
         # ── 1. Material cost — mass from extruded VOLUME × the chosen material's
-        #       density. filamentVolumeMm3 is density-independent slicer output;
-        #       filamentGrams (legacy, PLA-normalized) is only a fallback for old
-        #       slicer responses that lack the volume field.
+        #       density. filamentVolumeMm3 is density-independent slicer output
+        #       and INCLUDES support; filamentGrams (legacy, PLA-normalized) is
+        #       only a fallback for old slicer responses without the volume.
         filament_volume_mm3 = slicer.get("filamentVolumeMm3") or 0.0
         if filament_volume_mm3 > 0:
             filament_grams = filament_volume_mm3 * (density / 1000.0)
         else:
             filament_grams = slicer.get("filamentGrams", 0.0)
-        material_cost = filament_grams * rate_per_gram
+
+        # ── Supports: priced as their own line (material + print time) and
+        #    taken OUT of the part's material/machine lines. Both used to
+        #    include them, so support grams were charged 1.5x (full rate in
+        #    material_cost + 0.5x again here).
+        support_vol_mm3 = float(slicer.get("supportVolumeMm3") or 0.0)
+        support_grams   = min(support_vol_mm3 * (density / 1000.0), filament_grams)
+        total_time_s    = float(slicer.get("printTimeSeconds") or 0.0)
+        support_time_s  = min(float(slicer.get("supportTimeS") or 0.0), total_time_s)
+
+        material_cost = (filament_grams - support_grams) * rate_per_gram
 
         # ── 2. Machine time cost ───────────────────────────────────────────
-        print_time_hrs = slicer.get("printTimeSeconds", 0.0) / 3600.0
-        machine_cost   = print_time_hrs * machine_cost_per_h * precision_mul
+        #    No precision multiplier on FDM: the slice already ran at the
+        #    chosen layer height, so a finer tier's longer print time is in
+        #    printTimeSeconds. Multiplying it again double-charged High.
+        #    (precision_mul still scales the startup cost below.)
+        machine_cost = (total_time_s - support_time_s) / 3600.0 * machine_cost_per_h
 
-        # ── 3. Support material cost ───────────────────────────────────────
-        support_vol_mm3 = slicer.get("supportVolumeMm3", 0.0)
-        support_grams   = support_vol_mm3 * (density / 1000.0)
-        support_cost    = support_grams * rate_per_gram * _setting("support_cost_factor", SUPPORT_COST_FACTOR)
+        # ── 3. Support cost: support filament + the machine time printing it
+        support_cost = (support_grams * rate_per_gram * _setting("support_cost_factor", SUPPORT_COST_FACTOR)
+                        + support_time_s / 3600.0 * machine_cost_per_h)
 
         # ── 4. Post-processing cost ────────────────────────────────────────
         #

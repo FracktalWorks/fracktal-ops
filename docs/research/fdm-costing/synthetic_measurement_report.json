@@ -1,0 +1,60 @@
+{
+  "reports": [
+    {
+      "gcode_sha256": "fake_sha256_small_print",
+      "parsed_moves": 1500,
+      "simulator_duration_s": 1150.0,
+      "simulator_duration_human": "19.2 min",
+      "curaengine_duration_s": 1100.0,
+      "measured_duration_s": 1200.0,
+      "sim_error_abs_s": -50.0,
+      "sim_error_pct": -4.166,
+      "sim_passes_5_pct": true,
+      "cura_error_abs_s": -100.0,
+      "cura_error_pct": -8.333,
+      "cura_passes_5_pct": false,
+      "sim_vs_cura_error_abs_s": 50.0,
+      "machine": "julia-250i",
+      "material": "PLA",
+      "firmware": "Marlin-2.1.2.1-SYNTHETIC"
+    },
+    {
+      "gcode_sha256": "fake_sha256_four_hour_print",
+      "parsed_moves": 450000,
+      "simulator_duration_s": 14000.0,
+      "simulator_duration_human": "233.3 min",
+      "curaengine_duration_s": 14600.0,
+      "measured_duration_s": 14400.0,
+      "sim_error_abs_s": -400.0,
+      "sim_error_pct": -2.777,
+      "sim_passes_5_pct": true,
+      "cura_error_abs_s": 200.0,
+      "cura_error_pct": 1.388,
+      "cura_passes_5_pct": true,
+      "sim_vs_cura_error_abs_s": -600.0,
+      "machine": "julia-250i",
+      "material": "PLA",
+      "firmware": "Marlin-2.1.2.1-SYNTHETIC"
+    },
+    {
+      "gcode_sha256": "fake_sha256_support_heavy_print",
+      "parsed_moves": 200000,
+      "simulator_duration_s": 7600.0,
+      "simulator_duration_human": "126.7 min",
+      "curaengine_duration_s": 7900.0,
+      "measured_duration_s": 8000.0,
+      "sim_error_abs_s": -400.0,
+      "sim_error_pct": -5.0,
+      "sim_passes_5_pct": true,
+      "cura_error_abs_s": -100.0,
+      "cura_error_pct": -1.25,
+      "cura_passes_5_pct": true,
+      "sim_vs_cura_error_abs_s": -300.0,
+      "machine": "julia-250i",
+      "material": "PLA",
+      "firmware": "Marlin-2.1.2.1-SYNTHETIC"
+    }
+  ],
+  "recommendation": "use_fc7_calibration",
+  "note": "This is synthetic/fake data. Physical measurements must be taken in the shop floor."
+}

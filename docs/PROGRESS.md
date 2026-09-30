@@ -1,5 +1,89 @@
 # Fracktal OPS — Progress Log
 
+## 2026-09-25 — FC-1 acceptance criterion (a): `sourceVerifiedAt` sign-off against the real Fracktory 5.9.13 app
+
+Ran the real installed desktop app's own resource tree
+(`C:\Program Files\Fracktory 5.9.13\share\cura\resources`, a Cura 5.9 fork)
+against `resources/machine_classes/julia_250/{normal,high,ultra}.json`,
+resolving the full inheritance chain (`julia_250.def.json` →
+`base_fracktal_printer.def.json` → `fdmprinter.def.json`, extruder,
+0.4mm variant, quality-tier `.inst.cfg` files, PLA material XML) rather
+than reading one file in isolation — Cura's real precedence is
+quality > material > variant > definition.
+
+**Tier-name mapping confirmed 1:1** — the app's real `quality_type` values
+are literally `normal`/`high`/`ultra` (plus 4 unseeded tiers:
+`extra_coarse`/`coarse`/`low`/`micro`, out of scope for this pass).
+
+**Real bug found and fixed, all 3 tiers**: `speeds.supportMmS` was seeded
+as 48, but the app's actual formula for tree supports with
+`strengthen_tree_support=false` is `speed_print * 0.70 = 42`, not the
+`*0.80` branch the seed assumed — corrected 48→42 everywhere (this was
+asserted as hand-verified, not disclosed as a placeholder, so a genuine
+derivation error, not a known gap).
+
+**High/Ultra corrections** (previously undisclosed-placeholder or
+disclosed-placeholder, now quantified against the app):
+- `initialLayerHeightMm`: the app pins `layer_height_0` at 0.3mm at every
+  quality tier for this nozzle/material (no tier file touches it) — the
+  seed wrongly assumed it drops with quality tier. Corrected 0.2→0.3 at
+  both High and Ultra. This one *was* asserted as real (not a disclosed
+  placeholder), same severity as the support-speed bug.
+- `topLayers`/`bottomLayers`: `top_bottom_thickness` = 0.8mm floor ÷
+  layer_height, ceil'd — High: 0.8/0.15=5.33→6 (was 4); Ultra:
+  0.8/0.10=8.0→8 (was 4). Already disclosed placeholders, now resolved.
+- Every other field previously copied from Normal as a disclosed
+  placeholder (wall/skin/infill/travel speeds, acceleration, jerk,
+  cooling, infill pattern, support type/angle/interface, adhesion,
+  retraction) is now **confirmed tier-independent in the real app** —
+  the quality-tier `.inst.cfg` files touch only `layer_height`, nothing
+  else, at every tier checked. Removed from `placeholderFields`.
+
+**One real miss caught in review, before this shipped**: the diff pass
+above checked the app's **0.4mm-nozzle** variant/quality files for all 3
+tiers, but `nozzle_selector.py`'s own quality/layer-height compatibility
+matrix means Julia 250's High/Ultra actually resolve to a **0.25mm**
+nozzle by default — confirmed by the existing
+`test_line_width_falls_back_to_resolved_nozzle_when_placeholder` test
+(`cmd.resolved_nozzle_mm == 0.25` at High/Ultra). `nozzleDiameterMm`/
+`lineWidthMm` describe the wrong nozzle for what's actually served at
+those tiers, so both are kept in `placeholderFields` — `cura_command.py`
+already has the correct fallback (`round(resolved_nozzle_mm*1.05, 2)`)
+for a flagged placeholder, so this needed no code change, only *not*
+un-flagging those two fields.
+
+**Left open, real ambiguity, not resolved unilaterally**:
+`materialClasses.default.printTempC=190` matches plain PLA
+(`fracktal_pla_175.xml`) exactly, but `base_fracktal_printer.def.json`'s
+own metadata names `fracktal_plapluss_175` (PLA+, 205°C) as Julia 250's
+actual preferred/default material. Kept at 190 (reading "default" as
+"generic PLA physics," which matches today's behaviour) — flagged to
+Pavan for a product call, not changed silently.
+`materialClasses.default.maxFlowMm3S=12` has no corresponding Cura
+setting anywhere in this app/version's `fdmprinter.def.json` chain, and
+is confirmed dead code in `cura_command.py` (parsed but never emitted as
+a `-s` flag) — left as an engineering-assumption constant, explicitly
+documented as such rather than blocking sign-off on an unresolvable
+field.
+
+**Verification**: `sourceVerifiedAt` set to `2026-09-25T00:00:00Z` on all
+3 tier files. `apps/slicer-service`'s full suite (217 tests, including
+`test_cura_command.py`'s support-speed assertions updated to the
+corrected 42.0/29.4/37.8 values) passes clean. Rebuilt the slicer image
+from current `main` and redeployed as a fresh `--no-traffic` Cloud Run
+revision (`rc2`) carrying these corrected seed values, on top of the
+`rc1` revision already smoke-tested for FC-1/FC-2/#260's grounding+cache
+fixes. Neither revision is serving live traffic yet — cutover is a
+separate, explicit decision.
+
+**Also validated on real Cloud Run infra while staging this redeploy**:
+a 20.7k-triangle overhang-heavy test part took 39.6s without supports vs
+177.6s with tree supports enabled (4.5×), only 2.4s under the 180s
+CuraEngine support-slice budget. The budget isn't a comfortable margin
+for real support-carrying parts on Cloud Run's actual compute — flagged
+as a real risk for #232/gate-3 follow-up, not just a local-machine
+estimate anymore.
+
 ## 2026-09-22 — Issue #191: Implemented immutable engineSnapshotJson for QuoteLineItem
 
 - **Schema & Backend:** Added `engineSnapshotJson` (Json) and `engineVersion` to `QuoteLineItemCreate`. Updated `/api/quotes/` bulk-create endpoint to correctly persist these snapshots using `prisma.Json`.

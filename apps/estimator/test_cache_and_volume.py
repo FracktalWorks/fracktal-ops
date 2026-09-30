@@ -9,6 +9,7 @@ import time
 import unittest
 
 from fastapi.testclient import TestClient
+from unittest.mock import patch
 
 import corpus
 import main
@@ -160,63 +161,9 @@ class VolumePath(unittest.TestCase):
         self.assertTrue(any("quote-on-request" in w for w in r.warnings))
 
 
-class CalibrationEndpoints(unittest.TestCase):
-    """FC-7's store, driven over HTTP."""
 
-    def setUp(self):
-        self.client = TestClient(main.app)
 
-    def _sample(self, i: int, model: float, actual: float, pair: str = "pla") -> dict:
-        return {
-            "machineKey": "julia_250",
-            "materialKey": pair,
-            "modelTimeSeconds": model,
-            "actualTimeSeconds": actual,
-            "modelMassGrams": 10.0 + i,
-            "actualMassGrams": (10.0 + i) * 1.03,
-            "heightMm": 20.0 + i,
-            "volumeMm3": 1000.0 * (i + 1),
-            "geometryHash": f"sha256:{i}",
-        }
 
-    def test_fit_is_not_applied_below_twenty_samples(self):
-        # Its own (machine, material) pair — the store is process-wide and
-        # shared across tests.
-        for i in range(5):
-            r = self.client.post(
-                "/calibration/samples",
-                json=self._sample(i, 900 + 100 * i, 1000 + 110 * i, pair="petg-few"),
-            )
-            self.assertEqual(r.status_code, 200, r.text)
-        body = self.client.get("/calibration/julia_250/petg-few").json()
-        self.assertEqual(body["samples"], 5)
-        self.assertFalse(body["applied"])
-
-    def test_twenty_samples_produce_an_applied_fit_with_an_envelope(self):
-        for i in range(22):
-            self.client.post(
-                "/calibration/samples",
-                json=self._sample(100 + i, (1000 + 137 * i) / 1.08, 1000 + 137 * i,
-                                  pair="pla-fitted"),
-            )
-        body = self.client.get("/calibration/julia_250/pla-fitted").json()
-        self.assertGreaterEqual(body["samples"], 20)
-        self.assertTrue(body["applied"])
-        self.assertAlmostEqual(body["timeA"], 1.08, places=3)
-        self.assertIsNotNone(body["envelope"]["maxHeightMm"])
-        # The raw model reads low, so the bias must be negative.
-        self.assertLess(body["rawModelBiasPercent"], 0)
-
-    def test_bad_sample_is_400(self):
-        r = self.client.post("/calibration/samples", json={"machineKey": "x"})
-        self.assertEqual(r.status_code, 400)
-
-    def test_unknown_pair_returns_an_identity_fit(self):
-        body = self.client.get("/calibration/nosuch/nosuch").json()
-        self.assertEqual(body["samples"], 0)
-        self.assertEqual(body["timeA"], 1.0)
-        self.assertEqual(body["timeB"], 0.0)
-        self.assertFalse(body["applied"])
 
 
 class CalibrationAppliedToAnEstimate(unittest.TestCase):

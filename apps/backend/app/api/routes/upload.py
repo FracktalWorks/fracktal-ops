@@ -16,12 +16,11 @@ from app.services.storage_service import storage_service
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
-# Global lock to serialize synchronous supabase-py storage uploads
-# because its underlying httpx.Client is NOT thread-safe for concurrent usage.
+# Global lock serializing synchronous storage uploads (see process_single_file).
 UPLOAD_STORAGE_LOCK = asyncio.Lock()
 
 ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
-MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal, matching Supabase's real bucket file_size_limit=50000000 exactly) — must match every other cap: dfm.py, apps/slicer-service, apps/dfm, and every frontend client-side cap. Was 100MB until 2026-08-12; that number was never actually deliverable — the Supabase storage bucket itself has always capped uploads well below it, so anything between 50-100MB passed every app-layer check and then 413'd invisibly at the one layer that actually enforced a limit.
+MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal; originally Supabase's bucket file_size_limit=50000000, kept as the product limit) — must match every other cap: dfm.py, apps/slicer-service, apps/dfm, and every frontend client-side cap. Was 100MB until 2026-08-12; that number was never actually deliverable — the Supabase storage bucket itself has always capped uploads well below it, so anything between 50-100MB passed every app-layer check and then 413'd invisibly at the one layer that actually enforced a limit.
 MAX_FILES_PER_UPLOAD = 50
 
 # The live DFM thresholds — apps/dfm's own /analyze defaults (0.4mm) differ
@@ -87,8 +86,8 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     # store_deduped is SYNCHRONOUS (network transfer of up to 50MB) -- called
     # with no await/threadpool offload it blocks the whole single-process
     # event loop, so run_in_threadpool moves it to Starlette's worker pool.
-    # The asyncio.Lock is kept from the supabase-py days (its shared
-    # httpx.Client is NOT thread-safe for concurrent synchronous requests).
+    # The asyncio.Lock dates from the supabase-py client, which was not
+    # thread-safe; it still serializes uploads one at a time per process.
     async with UPLOAD_STORAGE_LOCK:
         success, stored_key, err_msg = await run_in_threadpool(
             storage_service.store_deduped, content, ext, content_type
@@ -185,7 +184,7 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 
 @router.get("/{filename:path}")
 async def get_file(filename: str):
-    """Fetch a file using StorageService (GCS, Supabase storage or local disk)."""
+    """Fetch a file using StorageService (GCS or local disk)."""
     # Same event-loop-blocking concern as store_deduped above -- offload the
     # synchronous download call to the threadpool.
     content, err_msg, status_code = await run_in_threadpool(storage_service.get_file_content, filename)

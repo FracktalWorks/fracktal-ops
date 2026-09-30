@@ -50,6 +50,7 @@ from kinematics import char_line_len, lines_time, loop_time, poly_time
 from sections import (
     LayerProfile,
     fingerprint,
+    robust_overlay,
     sliding_window_intersections,
     to_multipolygon,
 )
@@ -132,7 +133,7 @@ def _wall_pass(p: MultiPolygon, s: FdmSettings, lw: float, v_outer: float, v_inn
     a line width) reproduces that, and it is what makes the 1.2 mm cup come
     out within 0.4 % of CuraEngine.
     """
-    band = to_multipolygon(p.difference(p.buffer(-s.walls * lw, join_style=2))) if s.walls > 0 else _EMPTY
+    band = to_multipolygon(robust_overlay("difference", p, p.buffer(-s.walls * lw, join_style=2))) if s.walls > 0 else _EMPTY
     t_wall = 0.0
     len_outer = 0.0
     len_inner = 0.0
@@ -288,8 +289,8 @@ def estimate_fdm(
         if not R.is_empty and (s.top_layers > 0 or s.bottom_layers > 0):
             up = cover_above[i] if s.top_layers > 0 else R
             dn = cover_below[i] if s.bottom_layers > 0 else R
-            covered = to_multipolygon(up.intersection(dn)) if not (up.is_empty or dn.is_empty) else _EMPTY
-            skin = to_multipolygon(R.difference(covered)) if not covered.is_empty else R
+            covered = to_multipolygon(robust_overlay("intersection", up, dn)) if not (up.is_empty or dn.is_empty) else _EMPTY
+            skin = to_multipolygon(robust_overlay("difference", R, covered)) if not covered.is_empty else R
             if not skin.is_empty and s.skin_preshrink > 0:
                 # Cura's `skin removal width` drops skin slivers narrower than
                 # 2x preshrink (a morphological opening), then `skin expand
@@ -299,7 +300,7 @@ def estimate_fdm(
                     skin = _EMPTY
                 else:
                     skin = to_multipolygon(
-                        opened.buffer(s.skin_preshrink + s.skin_expand, join_style=2).intersection(R)
+                        robust_overlay("intersection", opened.buffer(s.skin_preshrink + s.skin_expand, join_style=2), R)
                     )
             if not skin.is_empty:
                 kept = [g for g in skin.geoms if g.area > s.line_width * s.line_width]
@@ -308,7 +309,7 @@ def estimate_fdm(
             skin = _EMPTY
 
         skin_area = skin.area
-        infill_region = to_multipolygon(R.difference(skin)) if not R.is_empty else _EMPTY
+        infill_region = to_multipolygon(robust_overlay("difference", R, skin)) if not R.is_empty else _EMPTY
         infill_area = infill_region.area
 
         # skin hatch: the region plus Cura's skin overlap into the wall, one
@@ -374,6 +375,14 @@ def estimate_fdm(
             if len_iface > 0:
                 t_support += lines_time(
                     len_iface, max(len_iface / char, 1), s.v_support_iface, s.accel, s.jerk
+                )
+                
+            # Support wall: if Cura adds perimeters to normal support
+            if s.support_wall_count > 0:
+                len_wall = sup_region.length * s.support_wall_count
+                vol_support_layer += len_wall * lw * hi
+                t_support += lines_time(
+                    len_wall, max(s.support_wall_count * len(sup_region.geoms), 1), s.v_support, s.accel, s.jerk
                 )
 
         # ---------------- adhesion (first layer only) ----------------------

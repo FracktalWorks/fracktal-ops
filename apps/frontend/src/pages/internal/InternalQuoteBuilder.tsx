@@ -588,7 +588,7 @@ export default function InternalQuoteBuilder() {
       processId: i.config.processId || undefined,
       machineId: i.config.machineId || undefined,
       color: i.config.color,
-      supportType: i.config.supportType || 'none',
+      supportType: (i.config.supportMode ?? (i.config.supportType === 'none' ? 'off' : 'auto')) === 'off' ? 'none' : 'tree',
       supportDensity: i.config.supportDensity,
       internalNotes: i.config.internalNotes,
       
@@ -760,6 +760,7 @@ export default function InternalQuoteBuilder() {
             // "", so pricing.py's `if machine_id:` falls through to
             // auto-selection exactly like the no-override case.
             machineId: item.config.machineId || undefined,
+            supportMode: item.config.supportMode ?? (item.config.supportType === 'none' ? 'off' : 'auto'),
             // Was missing here too — this is the "Recalculate All" bulk
             // path, a separate call site from internalQuoteStore.ts's own
             // calculateRealInternalPricing (issue #132).
@@ -779,6 +780,9 @@ export default function InternalQuoteBuilder() {
           margin_price: priceData.margin_price,
           marginPercent: priceData.marginPercent,
           resolvedMachine: priceData.resolvedMachine,
+          supportsRequired: priceData.supportsRequired,
+          supportGrams: priceData.supportGrams,
+          supportTimeSeconds: priceData.supportTimeSeconds,
           engineSnapshotJson: priceData.engineSnapshotJson,
           engineVersion: priceData.engineVersion,
         });
