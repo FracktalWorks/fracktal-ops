@@ -39,6 +39,6 @@ def get_cloud_run_identity_token(audience: str) -> Optional[str]:
         logger.warning("google-auth not installed, cannot fetch identity token.")
         return None
     except Exception as e:
-        # DefaultCredentialsError or DefaultCredentialsError
+        # DefaultCredentialsError (no ADC locally) or a metadata-server error
         logger.debug(f"Could not fetch identity token (likely local dev): {e}")
         return None

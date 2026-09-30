@@ -10,6 +10,7 @@ from app.api.core.db import db
 from app.services.dfm_engine import analyze_with_dfm_engine
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.rate_limit import ComputeRateLimit
+from app.api.core.upload_limits import read_upload_capped
 
 from app.services.storage_service import storage_service
 
@@ -65,14 +66,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
 
 
 
-    content = b""
-    while chunk := await file.read(1024 * 1024):
-        content += chunk
-        if len(content) > MAX_FILE_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
-                detail=f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
-            )
+    content = await read_upload_capped(file, MAX_FILE_SIZE, f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
 
     content_type = file.content_type or "application/octet-stream"
 

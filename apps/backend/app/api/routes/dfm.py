@@ -17,6 +17,7 @@ from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Re
 
 from app.services.dfm_engine import analyze_with_dfm_engine
 from app.api.core.rate_limit import ComputeRateLimit
+from app.api.core.upload_limits import read_upload_capped
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -41,14 +42,7 @@ async def analyze_dfm(
 
 
 
-    content = b""
-    while chunk := await file.read(1024 * 1024):
-        content += chunk
-        if len(content) > MAX_FILE_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
-                detail=f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
-            )
+    content = await read_upload_capped(file, MAX_FILE_SIZE, f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
 
     # analyze_with_dfm_engine() runs the same pre-load check, but checking
     # here too maps a too-complex or malformed file to a clear 422/400 for

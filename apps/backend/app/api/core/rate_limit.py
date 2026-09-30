@@ -15,6 +15,28 @@ logger = logging.getLogger("uvicorn")
 # or Cloud Armor.
 _request_counts: Dict[str, List[float]] = {}
 _lock = asyncio.Lock()
+_WINDOW_SECONDS = 60.0
+# Keys are swept at most this often. Without it, every distinct IP that ever
+# called a public compute endpoint kept an entry forever -- unbounded memory
+# on a maxScale=1 instance that anyone can reach.
+_SWEEP_INTERVAL_SECONDS = 60.0
+_last_sweep = 0.0
+
+# Staff build multi-part quotes (one /calculate per part, re-run on every
+# config change); a per-minute budget sized for anonymous traffic would 429
+# a legitimate 25-part internal quote. Their accounts are the audit trail.
+_EXEMPT_ROLES = {"internal", "admin"}
+
+
+def _sweep(now: float) -> None:
+    global _last_sweep
+    if now - _last_sweep < _SWEEP_INTERVAL_SECONDS:
+        return
+    _last_sweep = now
+    cutoff = now - _WINDOW_SECONDS
+    for stale in [k for k, ts in _request_counts.items() if not ts or ts[-1] <= cutoff]:
+        del _request_counts[stale]
+
 
 class ComputeRateLimit:
     """
@@ -30,9 +52,11 @@ class ComputeRateLimit:
     async def __call__(self, request: Request):
         # Import locally to avoid circular dependencies (auth imports db, etc.)
         from app.api.routes.auth import get_current_user_optional
-        
+
         try:
             current_user = await get_current_user_optional(request)
+            if current_user and current_user.get("role") in _EXEMPT_ROLES:
+                return
             if current_user and "id" in current_user:
                 key = f"{self.route_type}:user:{current_user['id']}"
             else:
@@ -42,15 +66,15 @@ class ComputeRateLimit:
             # Fetch config for the dynamic limit
             config = await get_config()
             limit = int(config.get("settings", {}).get(self.setting_key, self.fallback_budget))
-            window = 60.0
             now = time.time()
-            cutoff = now - window
+            cutoff = now - _WINDOW_SECONDS
 
             async with _lock:
-                # Clean up old timestamps
+                _sweep(now)
                 timestamps = _request_counts.get(key, [])
                 valid_timestamps = [t for t in timestamps if t > cutoff]
-                
+                _request_counts[key] = valid_timestamps
+
                 if len(valid_timestamps) >= limit:
                     raise HTTPException(
                         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -58,7 +82,6 @@ class ComputeRateLimit:
                     )
                 
                 valid_timestamps.append(now)
-                _request_counts[key] = valid_timestamps
 
         except HTTPException:
             raise

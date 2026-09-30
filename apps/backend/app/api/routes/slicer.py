@@ -6,6 +6,7 @@ from typing import Any, Optional, Tuple
 import httpx
 from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File, Depends
 from app.api.core.rate_limit import ComputeRateLimit
+from app.api.core.upload_limits import read_upload_capped
 from app.api.core.db import db
 from prisma.models import SliceCache
 from prisma import Json, types
@@ -57,14 +58,7 @@ async def analyze_slicer(
     
 
 
-    file_bytes = b""
-    while chunk := await file.read(1024 * 1024):
-        file_bytes += chunk
-        if len(file_bytes) > MAX_FILE_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
-                detail=f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
-            )
+    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
     file_hash = hashlib.sha256(file_bytes).hexdigest()
     
     # Extract config params, ignoring the file itself

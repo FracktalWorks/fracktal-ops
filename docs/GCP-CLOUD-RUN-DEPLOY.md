@@ -173,8 +173,38 @@ gcloud scheduler jobs create http slicer-service-warmup \
   --schedule="*/10 * * * *" \
   --uri="https://slicer-service-317797157742.asia-south1.run.app/health" \
   --http-method=GET \
-  --attempt-deadline=30s
+  --attempt-deadline=30s \
+  --oidc-service-account-email="$(gcloud run services describe backend --region=asia-south1 --format='value(spec.template.spec.serviceAccountName)')" \
+  --oidc-token-audience="https://slicer-service-317797157742.asia-south1.run.app"
+```
 
+**Switching an existing, public slicer-service to private (#199) — in this
+order.** The warm-up job, the backend and the estimator must all be sending
+identity tokens *before* the service stops accepting anonymous calls;
+otherwise every warm-up ping 403s (cold starts silently return, FC-3) and
+every quote falls over until they are.
+
+```bash
+# 1. Deploy a backend (and estimator) revision that sends tokens (#199's code).
+# 2. Give the warm-up ping a token (it had none):
+gcloud scheduler jobs update http slicer-service-warmup --location=asia-south1 \
+  --oidc-service-account-email="$(gcloud run services describe backend --region=asia-south1 --format='value(spec.template.spec.serviceAccountName)')" \
+  --oidc-token-audience="https://slicer-service-317797157742.asia-south1.run.app"
+# 3. Let the callers in, then shut the public door:
+gcloud run services add-iam-policy-binding slicer-service --region=asia-south1 \
+  --member="serviceAccount:<backend SA>" --role="roles/run.invoker"
+gcloud run services remove-iam-policy-binding slicer-service --region=asia-south1 \
+  --member="allUsers" --role="roles/run.invoker"
+# 4. Verify: anonymous is refused, a token is accepted.
+curl -s -o /dev/null -w "%{http_code}\n" https://slicer-service-317797157742.asia-south1.run.app/health   # expect 403
+curl -s -H "Authorization: Bearer $(gcloud auth print-identity-token)" \
+  https://slicer-service-317797157742.asia-south1.run.app/health                                         # expect {"status":"ok",...}
+```
+
+Rollback: `gcloud run services add-iam-policy-binding slicer-service
+--region=asia-south1 --member=allUsers --role=roles/run.invoker`.
+
+```bash
 gcloud run deploy dfm \
   --image=asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops/dfm:latest \
   --region=asia-south1 \

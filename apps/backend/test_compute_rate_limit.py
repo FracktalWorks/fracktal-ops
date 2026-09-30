@@ -80,3 +80,38 @@ class TestComputeRateLimit(unittest.IsolatedAsyncioTestCase):
             await limiter(request)
             
         self.assertEqual(context.exception.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    @patch("app.api.core.rate_limit.get_config")
+    @patch("app.api.routes.auth.get_current_user_optional")
+    async def test_staff_are_not_rate_limited(self, mock_auth, mock_get_config):
+        """A multi-part internal quote runs one /calculate per part; staff
+        must never be 429'd by a budget sized for anonymous traffic."""
+        request = MagicMock(spec=Request)
+        request.client.host = "10.0.0.1"
+        mock_get_config.return_value = {"settings": {"rate_limit_compute_calculate": 2}}
+        limiter = ComputeRateLimit("calculate", 2)
+        for role in ("internal", "admin"):
+            mock_auth.return_value = {"id": f"staff-{role}", "role": role}
+            for _ in range(10):
+                await limiter(request)
+
+    @patch("app.api.core.rate_limit.get_config")
+    @patch("app.api.routes.auth.get_current_user_optional")
+    async def test_idle_keys_are_swept(self, mock_auth, mock_get_config):
+        """Every distinct caller used to keep an entry forever (unbounded
+        memory on a public endpoint); idle keys must be dropped."""
+        import app.api.core.rate_limit as rl
+        mock_auth.return_value = None
+        mock_get_config.return_value = {"settings": {}}
+        limiter = ComputeRateLimit("upload", 60)
+        request = MagicMock(spec=Request)
+        with patch("app.api.core.rate_limit.time.time", return_value=1_000.0):
+            for i in range(50):
+                request.client.host = f"198.51.100.{i}"
+                await limiter(request)
+        self.assertEqual(len(_request_counts), 50)
+        rl._last_sweep = 0.0
+        with patch("app.api.core.rate_limit.time.time", return_value=1_000.0 + 3600):
+            request.client.host = "203.0.113.1"
+            await limiter(request)
+        self.assertEqual(list(_request_counts), ["upload:ip:203.0.113.1"])
