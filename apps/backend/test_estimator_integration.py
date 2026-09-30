@@ -38,6 +38,7 @@ from app.services import estimator_client as ec
 from app.services import reference_cache
 from app.services.pricing_engine import calculate_price
 from main import app
+from app.api.core.rate_limit import _request_counts
 
 
 # Route tests, not rate-limit tests: the compute limiter is shared process
@@ -185,6 +186,7 @@ def _machine():
 
 class _RouteBase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        _request_counts.clear()
         self.transport = ASGITransport(app=app)
         for key in ("materials", "processes", "precision_options", "parameter_sets", "machines", "machine_materials"):
             reference_cache.invalidate(key)

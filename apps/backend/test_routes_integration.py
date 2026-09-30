@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import AsyncMock, patch, MagicMock
 from httpx import AsyncClient, ASGITransport
 from main import app
-
+from app.api.core.rate_limit import _request_counts
 
 # Route tests, not rate-limit tests: the compute limiter is shared process
 # state, so a fast suite making >20 /calculate calls a minute from one test
@@ -39,6 +39,7 @@ async def _no_rate_limit(self, request):
 class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
+        _request_counts.clear()
         self.transport = ASGITransport(app=app)
         self.base_url = "http://testserver"
 
