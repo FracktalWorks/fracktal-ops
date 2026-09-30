@@ -45,7 +45,7 @@ def build_slice_cache_key(file_hash: str, config_json_str: str) -> str:
 
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB
 
-@router.post("/analyze", dependencies=[Depends(ComputeRateLimit("calculate", 20))])
+@router.post("/analyze", dependencies=[Depends(ComputeRateLimit("preview", 60))])
 async def analyze_slicer(
     request: Request,
     file: UploadFile = File(...)

@@ -122,7 +122,6 @@ def health_check():
 
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
-    request: Request,
     file: UploadFile = File(...),
     printerId: str = Form("Julia"),
     infillPercent: int = Form(20),
@@ -175,9 +174,6 @@ async def analyze_file(
 
     effective_nozzle = nozzleSizeMm if (nozzleSizeMm and nozzleSizeMm > 0) else None
     effective_density = materialDensity if (materialDensity and materialDensity > 0) else material_profile.density_g_cm3
-
-
-
     fd, temp_path = tempfile.mkstemp(suffix=".stl", prefix="slicer_upload_")
     try:
         size = 0

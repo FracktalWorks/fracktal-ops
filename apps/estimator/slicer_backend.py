@@ -38,6 +38,29 @@ import httpx
 
 from models import FallbackOut
 
+_cached_tokens: dict[str, str] = {}
+_token_expiries: dict[str, float] = {}
+
+def get_cloud_run_identity_token(audience: str) -> Optional[str]:
+    """
+    WARNING: A duplicate of this OIDC fetch/cache logic exists in apps/backend/app/api/core/gcp_auth.py.
+    Keep both in sync until extracted to a shared internal package.
+    """
+    global _cached_tokens, _token_expiries
+    now = time.time()
+    if audience in _cached_tokens and now < _token_expiries.get(audience, 0):
+        return _cached_tokens[audience]
+    try:
+        from google.auth.transport.requests import Request
+        import google.oauth2.id_token
+        req = Request()
+        token = google.oauth2.id_token.fetch_id_token(req, audience)
+        _cached_tokens[audience] = token
+        _token_expiries[audience] = now + (50 * 60)
+        return token
+    except Exception:
+        return None
+
 DEFAULT_SLICER_SERVICE_URL = "http://localhost:8002"
 
 # Retry hints, in seconds. A refused connection is usually a cold start or a
@@ -140,11 +163,16 @@ class SlicerBackend:
         timeout = httpx.Timeout(timeout_s, connect=min(10.0, timeout_s))
         started = time.perf_counter()
         try:
+            headers = {}
+            token = get_cloud_run_identity_token(self.base_url)
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
             with open(mesh_path, "rb") as fh, self._client(timeout) as c:
                 resp = c.post(
                     url,
                     files={"file": ("part.stl", fh, "model/stl")},
                     data=form,
+                    headers=headers,
                 )
         except httpx.TimeoutException as exc:
             raise SlicerUnavailable(

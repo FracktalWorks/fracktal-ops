@@ -7,7 +7,7 @@ for why this exists as its own backend route rather than the browser calling
 apps/dfm directly.
 
 No rate limiting here initially, matching /api/files/upload's old precedent.
-Updated 2026-09-25: Added per-IP Redis token bucket and streaming body size
+Updated 2026-09-25: Added in-memory token bucket and streaming body size
 enforcement (Issue #199) to prevent compute/memory exhaustion attacks.
 """
 
@@ -24,7 +24,7 @@ logger = logging.getLogger("uvicorn")
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal, matching Supabase's real bucket cap) — see upload.py's matching constant for why
 
 
-@router.post("/analyze", dependencies=[Depends(ComputeRateLimit("calculate", 20))])
+@router.post("/analyze", dependencies=[Depends(ComputeRateLimit("preview", 60))])
 async def analyze_dfm(
     request: Request,
     file: UploadFile = File(...),
