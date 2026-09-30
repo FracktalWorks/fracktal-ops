@@ -5,11 +5,12 @@ import os
 import tempfile
 import time
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
 from cura_command import CURA_ENGINE_BIN
 from slicer import slice_object
+from rate_limit import TokenBucketRateLimiter, rate_limiter
 from geometry import (
     load_mesh,
     analyze_geometry_from_mesh,
@@ -111,6 +112,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+SLICER_LIMIT_CAPACITY = int(os.environ.get("SLICER_RATE_LIMIT_CAPACITY", 3))
+SLICER_LIMIT_REFILL = float(os.environ.get("SLICER_RATE_LIMIT_REFILL_PER_SECOND", 3.0 / 60.0))
+slicer_limiter = TokenBucketRateLimiter(SLICER_LIMIT_CAPACITY, SLICER_LIMIT_REFILL)
+
 @app.get("/health")
 def health_check():
     # Probe the binary slicing actually runs (CURA_ENGINE_BIN -- the image
@@ -120,8 +125,9 @@ def health_check():
         raise HTTPException(status_code=503, detail={"status": "unhealthy", "cura_engine": "unavailable"})
     return {"status": "ok", "cura_engine": "available"}
 
-@app.post("/analyze", response_model=AnalyzeResponse)
+@app.post("/analyze", response_model=AnalyzeResponse, dependencies=[Depends(rate_limiter(slicer_limiter, "DFM_INTERNAL_KEY"))])
 async def analyze_file(
+    request: Request,
     file: UploadFile = File(...),
     printerId: str = Form("Julia"),
     infillPercent: int = Form(20),
@@ -152,6 +158,10 @@ async def analyze_file(
         )
     if not filename_lower.endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
+
+    content_length = request.headers.get("content-length")
+    if content_length and int(content_length) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds the 50MB limit.")
 
     # Validate and resolve printer profile according to Task 1 whitelist and defaults.
     # Both resolvers raise ValueError/FileNotFoundError on a bad/unknown id — caught

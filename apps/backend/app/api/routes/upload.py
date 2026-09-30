@@ -11,7 +11,12 @@ from app.services.dfm_engine import analyze_with_dfm_engine
 from app.api.core.request_context import outbound_request_id_header
 
 from app.services.storage_service import storage_service
+from app.api.core.rate_limit import TokenBucketRateLimiter, rate_limiter
+from fastapi import Depends
 
+UPLOAD_LIMIT_CAPACITY = int(os.environ.get("UPLOAD_RATE_LIMIT_CAPACITY", 10))
+UPLOAD_LIMIT_REFILL = float(os.environ.get("UPLOAD_RATE_LIMIT_REFILL_PER_SECOND", 10.0 / 60.0))
+upload_limiter = TokenBucketRateLimiter(UPLOAD_LIMIT_CAPACITY, UPLOAD_LIMIT_REFILL)
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
@@ -62,12 +67,27 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
             detail=f"File extension '{ext}' not allowed. Allowed extensions: {', '.join(ALLOWED_EXTENSIONS)}"
         )
 
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
-        )
+    if request.headers.get("content-length"):
+        try:
+            if int(request.headers.get("content-length")) > MAX_FILE_SIZE:
+                raise HTTPException(
+                    status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
+                    detail=f"Payload exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
+                )
+        except ValueError:
+            pass
+
+    chunks = []
+    size = 0
+    while chunk := await file.read(1024 * 1024):
+        size += len(chunk)
+        if size > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_413_PAYLOAD_TOO_LARGE,
+                detail=f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB."
+            )
+        chunks.append(chunk)
+    content = b"".join(chunks)
 
     content_type = file.content_type or "application/octet-stream"
 
@@ -152,7 +172,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     }
 
 
-@router.put("/upload")
+@router.put("/upload", dependencies=[Depends(rate_limiter(upload_limiter, "DFM_INTERNAL_KEY"))])
 async def upload_files(request: Request, files: List[UploadFile] = File(...)):
     if len(files) > MAX_FILES_PER_UPLOAD:
         raise HTTPException(

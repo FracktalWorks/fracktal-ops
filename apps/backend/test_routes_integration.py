@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import AsyncMock, patch, MagicMock
 from httpx import AsyncClient, ASGITransport
 from main import app
+from app.api.core.rate_limit import TokenBucketRateLimiter
 
 
 class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
@@ -18,6 +19,11 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.transport = ASGITransport(app=app)
         self.base_url = "http://testserver"
+        self.rl_patcher = patch.object(TokenBucketRateLimiter, "consume", return_value=True)
+        self.rl_patcher.start()
+
+    async def asyncTearDown(self):
+        self.rl_patcher.stop()
 
     async def test_root_liveness_ping_returns_200(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:

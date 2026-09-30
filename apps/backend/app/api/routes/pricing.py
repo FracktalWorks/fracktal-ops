@@ -3,7 +3,7 @@ import logging
 import os
 from enum import Enum
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.api.core.db import db
@@ -26,6 +26,11 @@ from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
 from typing import Any, Optional, cast
 from app.api.routes.auth import get_current_user_optional
+from app.api.core.rate_limit import TokenBucketRateLimiter, rate_limiter
+
+PRICING_LIMIT_CAPACITY = int(os.environ.get("PRICING_RATE_LIMIT_CAPACITY", 10))
+PRICING_LIMIT_REFILL = float(os.environ.get("PRICING_RATE_LIMIT_REFILL_PER_SECOND", 10.0 / 60.0))
+pricing_limiter = TokenBucketRateLimiter(PRICING_LIMIT_CAPACITY, PRICING_LIMIT_REFILL)
 
 
 router = APIRouter()
@@ -254,7 +259,7 @@ def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
     return resolved_precision["label"].lower() if resolved_precision else "normal"
 
 
-@router.post("/calculate", response_model=PriceResponse)
+@router.post("/calculate", response_model=PriceResponse, dependencies=[Depends(rate_limiter(pricing_limiter, "DFM_INTERNAL_KEY"))])
 async def calculate_price_endpoint(
     request: PriceRequest,
     current_user: Optional[dict] = Depends(get_current_user_optional),
