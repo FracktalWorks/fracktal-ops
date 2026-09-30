@@ -5,7 +5,7 @@ Refactored to handle QuoteLineItem models directly without a parent Quote.
 """
 
 import logging
-from typing import List, Optional, Any
+from typing import List, Literal, Optional, Any
 from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends
@@ -203,7 +203,9 @@ class QuoteLineItemCreate(BaseModel):
     customerId: Optional[str] = None
     orderId: Optional[str] = None
     projectId: Optional[str] = None
-    status: Optional[str] = "draft"  # draft | sent | accepted | rejected
+    # Validated here so a bad value is a 422, not a ValueError (500) at
+    # QuoteStatus(...) below.
+    status: Optional[Literal["draft", "sent", "accepted", "rejected"]] = "draft"
     materialId: Optional[str] = None
     processId: Optional[str] = None
     machineId: Optional[str] = None
@@ -250,8 +252,6 @@ class QuoteLineItemCreate(BaseModel):
     createdAt: Optional[datetime] = None
     statusUpdatedAt: Optional[datetime] = None
     statusActorId: Optional[str] = None
-    sentAt: Optional[datetime] = None
-    sentById: Optional[str] = None
 
 class QuoteLineItemStatusUpdate(BaseModel):
     status: str # "accepted" | "rejected"
@@ -296,8 +296,6 @@ class QuoteLineItemUpdate(BaseModel):
     shippingPrice: Optional[float] = None
     shippingPricePaise: Optional[int] = None
     internalNotes: Optional[str] = None
-    sentAt: Optional[datetime] = None
-    sentById: Optional[str] = None
 
 class QuoteLineItemResponse(BaseModel):
     id: str
@@ -380,13 +378,13 @@ async def list_quote_line_items(
         params: list = []
         if customer_id:
             params.append(customer_id)
-            conditions.append(f'q."customerId" = ${len(params)}')
+            conditions.append(f'q."customerId" = ${len(params)}::uuid')
         if order_id:
             params.append(order_id)
-            conditions.append(f'q."orderId" = ${len(params)}')
+            conditions.append(f'q."orderId" = ${len(params)}::uuid')
         if project_id:
             params.append(project_id)
-            conditions.append(f'q."projectId" = ${len(params)}')
+            conditions.append(f'q."projectId" = ${len(params)}::uuid')
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
         params.append(limit)
@@ -612,7 +610,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 "color": item.color,
             }
             if item.engineSnapshotJson is not None:
-                data["engineSnapshotJson"] = Json(item.engineSnapshotJson)
+                data["engineSnapshotJson"] = Json(json.dumps(item.engineSnapshotJson))
                 data["engineVersion"] = item.engineVersion
             if item.id:
                 data["id"] = item.id
