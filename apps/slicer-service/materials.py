@@ -130,25 +130,33 @@ def _normalize_material_key(raw_key: str) -> str:
         cf-nylon         →  fracktal_cf-nylon_175
         tpu85a           →  fracktal_tpu85a_175
         fracktal_pla     →  fracktal_pla_175
-        fracktal_pla_175 →  fracktal_pla_175   (already canonical)
+        fracktal_pla_175 →  fracktal_pla_175   (already canonical, pass through)
+
+    NOTE: normalize_key() must NOT be applied to the full raw_key string
+    because it converts underscores to dashes. That would turn 'fracktal_pla'
+    into 'fracktal-pla', breaking the prefix detection. Instead we strip the
+    known prefix/suffix first using the original underscores, then apply
+    normalize_key() only to the bare stem.
     """
-    key = normalize_key(raw_key)  # lowercase + collapse spaces/underscores to dashes
+    stripped = raw_key.strip()
 
-    # Already fully canonical — pass through unchanged
-    if key.startswith("fracktal_") and key.endswith("_175"):
-        return key
+    # Step 1: Strip brand prefix using the original underscores (not after normalize)
+    if stripped.lower().startswith("fracktal_"):
+        base = stripped[len("fracktal_"):]
+    else:
+        base = stripped
 
-    # Strip brand prefix if present
-    base = key.removeprefix("fracktal_")
-
-    # Strip a bare _175 suffix that arrived without a fracktal_ prefix
-    if base.endswith("-175"):
+    # Step 2: Strip _175 suffix if present (using original underscores)
+    if base.lower().endswith("_175"):
         base = base[:-4]
 
-    # Apply the same catalog aliases as _KEY_ALIASES
-    base = _KEY_ALIASES.get(base, base)
+    # Step 3: Normalize only the stem (lowercase, spaces/underscores → dashes)
+    stem = normalize_key(base)   # e.g. 'CF Nylon' → 'cf-nylon', 'PLA' → 'pla'
 
-    return f"fracktal_{base}_175"
+    # Step 4: Apply catalog aliases
+    stem = _KEY_ALIASES.get(stem, stem)
+
+    return f"fracktal_{stem}_175"
 
 
 def load_material(raw_key: str | None, printer_id: str | None = None) -> MaterialProfile:
