@@ -212,12 +212,21 @@ gcloud run deploy dfm \
   --cpu=2 \
   --timeout=120s \
   --max-instances=4 \
+  --concurrency=3 \
   --set-env-vars=DFM_INTERNAL_KEY=<same value backend already uses> \
   --allow-unauthenticated \
   --port=8006 \
   --startup-probe-type=http1 \
   --startup-probe-path=/health
 ```
+
+`--concurrency=3` pairs with DFM's own 250,000-triangle cap (#203): DFM
+needs ~4.6 KB RAM per triangle, so three capped requests peak near 2.6 GiB
+on a 4 GiB instance (measured), while the default concurrency of 4 plus
+the old, never-tripping 3M cap let a single legal 49 MB upload OOM-kill it.
+Raising either number means re-measuring (DFM-Engine's
+`checks/mesh_limits.py` has the method and figures); `DFM_MAX_TRIANGLES`
+on both `dfm` and `backend` overrides the cap.
 
 `--max-instances` bounds the worst-case concurrent compute (and
 therefore worst-case burn rate) independent of the billing kill-switch
