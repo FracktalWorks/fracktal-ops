@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any, Tuple
 from app.api.core.db import db
 from app.services.storage_service import storage_service, key_from_file_url
@@ -23,12 +23,9 @@ class RetentionService:
 
         # 1. Check UploadedFiles themselves (if one was uploaded recently)
         for f in uploaded_files:
-            dec = self.policy.evaluate_quote(f, quote_days, now) # Using evaluate_quote logic for uploadedAt
-            # Actually, let's use a manual check for uploadedAt to distinguish from quote
-            import datetime as dt
-            cutoff = now - dt.timedelta(days=quote_days)
+            cutoff = now - timedelta(days=quote_days)
             if hasattr(f, 'uploadedAt') and f.uploadedAt > cutoff:
-                eligible_at = f.uploadedAt + dt.timedelta(days=quote_days)
+                eligible_at = f.uploadedAt + timedelta(days=quote_days)
                 final_decision = RetentionDecision(True, "File uploaded recently", "recent_upload", eligible_at)
                 retained = True
                 break
@@ -79,8 +76,15 @@ class RetentionService:
         project_items = await db.projectitem.find_many(where={"fileUrl": file_url})
         stats["projects"] = len(project_items)
         if not retained and project_items:
-            final_decision = self.policy.evaluate_project(project_items[0])
-            retained = True
+            project_ids = list({pi.projectId for pi in project_items if pi.projectId})
+            if project_ids:
+                db_projects = await db.project.find_many(where={"id": {"in": project_ids}})
+                for p in db_projects:
+                    dec = self.policy.evaluate_project(p, quote_days, now)
+                    if dec.retained:
+                        final_decision = dec
+                        retained = True
+                        break
 
         return final_decision, stats
 
@@ -94,8 +98,7 @@ class RetentionService:
         delivered_days = await self.policy.get_delivered_order_retention_days()
 
         now = datetime.now(timezone.utc)
-        import datetime as dt
-        cutoff = now - dt.timedelta(days=quote_days)
+        cutoff = now - timedelta(days=quote_days)
 
         candidates = await db.uploadedfile.find_many(
             where={"uploadedAt": {"lt": cutoff}},

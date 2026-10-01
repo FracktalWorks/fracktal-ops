@@ -15,7 +15,7 @@ class TestRetentionPolicy(unittest.TestCase):
         self.policy = RetentionPolicy()
         self.now = datetime.now(timezone.utc)
         self.quote_days = 35
-        self.delivered_days = 365
+        self.delivered_days = 21
 
     def test_active_quote_retained(self):
         quote = MockModel(expiresAt=self.now + timedelta(days=5), createdAt=self.now - timedelta(days=10))
@@ -46,13 +46,13 @@ class TestRetentionPolicy(unittest.TestCase):
         self.assertTrue(dec.retained)
 
     def test_delivered_order_inside_window(self):
-        order = MockModel(status="delivered", deliveredAt=self.now - timedelta(days=300))
+        order = MockModel(status="delivered", deliveredAt=self.now - timedelta(days=10))
         dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
         self.assertTrue(dec.retained)
         self.assertEqual(dec.retention_class, "delivered_order")
 
     def test_delivered_order_outside_window(self):
-        order = MockModel(status="delivered", deliveredAt=self.now - timedelta(days=400))
+        order = MockModel(status="delivered", deliveredAt=self.now - timedelta(days=22))
         dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
         self.assertFalse(dec.retained)
         self.assertEqual(dec.retention_class, "delivered_order")
@@ -73,10 +73,16 @@ class TestRetentionPolicy(unittest.TestCase):
         self.assertFalse(dec.retained)
 
     def test_active_project_retained(self):
-        project = MockModel()
-        dec = self.policy.evaluate_project(project)
+        project = MockModel(updatedAt=self.now - timedelta(days=10))
+        dec = self.policy.evaluate_project(project, self.quote_days, self.now)
         self.assertTrue(dec.retained)
         self.assertEqual(dec.retention_class, "active_project")
+
+    def test_abandoned_project_eligible(self):
+        project = MockModel(updatedAt=self.now - timedelta(days=40))
+        dec = self.policy.evaluate_project(project, self.quote_days, self.now)
+        self.assertFalse(dec.retained)
+        self.assertEqual(dec.retention_class, "abandoned_project")
 
 
 class TestRetentionService(unittest.IsolatedAsyncioTestCase):
@@ -90,6 +96,7 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         self.mock_db.quotelineitem.find_many = AsyncMock(return_value=[])
         self.mock_db.orderitem.find_many = AsyncMock(return_value=[])
         self.mock_db.projectitem.find_many = AsyncMock(return_value=[])
+        self.mock_db.project.find_many = AsyncMock(return_value=[])
         self.mock_db.order.find_many = AsyncMock(return_value=[])
         self.mock_db.dfmshadowresult.delete_many = AsyncMock()
         
@@ -238,6 +245,67 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
             
             res = await retention_service.cleanup_unreferenced_files()
             self.assertEqual(res["processed"], 1)
-            # Should have fallen back to 35/365, so a 40 day old file gets deleted
+            # Should have fallen back to 35/21, so a 40 day old file gets deleted
             self.assertEqual(res["deleted_objects"], 1)
         self.patcher_settings.start()
+
+    async def test_pagination_regression_150_retained_then_1_expired(self):
+        # 150 retained rows appear before one expired row
+        old_date = self.now - timedelta(days=40)
+        retained_files = [MockModel(id=f"r{i:03d}", fileUrl=f"https://host/api/files/quote/r{i}.stl", uploadedAt=old_date) for i in range(150)]
+        expired_file = MockModel(id="z_e1", fileUrl="https://host/api/files/quote/e1.stl", uploadedAt=old_date)
+        
+        # We need a side_effect for find_many to simulate pagination.
+        # But we also need to simulate retentionCheckedAt updates.
+        db_state = retained_files + [expired_file]
+        for f in db_state:
+            f.retentionCheckedAt = None
+            
+        async def mock_find_many(*args, **kwargs):
+            # Sort by retentionCheckedAt (nulls first), then uploadedAt, then id
+            # Since all have same uploadedAt, we just sort by retentionCheckedAt (nulls first) then id
+            def sort_key(x):
+                return (0 if x.retentionCheckedAt is None else 1, x.retentionCheckedAt or self.now, x.id)
+            sorted_db = sorted(db_state, key=sort_key)
+            # Apply where clause (all match since uploadedAt is old)
+            # apply take=100
+            limit = kwargs.get("take", 100)
+            return sorted_db[:limit]
+            
+        self.mock_db.uploadedfile.find_many.side_effect = mock_find_many
+        
+        # When uploadedfile.update is called to set retentionCheckedAt
+        async def mock_update(*args, **kwargs):
+            file_id = kwargs["where"]["id"]
+            data = kwargs["data"]
+            for f in db_state:
+                if f.id == file_id:
+                    f.retentionCheckedAt = data["retentionCheckedAt"]
+                    # Do not mutate uploadedAt
+                    break
+                    
+        self.mock_db.uploadedfile.update.side_effect = mock_update
+        
+        # Mock active projects for retained files so they stay retained
+        async def mock_projectitem_find_many(*args, **kwargs):
+            fileUrl = kwargs["where"]["fileUrl"]
+            if fileUrl.startswith("https://host/api/files/quote/r"):
+                return [MockModel(projectId="p1")]
+            return []
+        self.mock_db.projectitem.find_many.side_effect = mock_projectitem_find_many
+        
+        self.mock_db.project.find_many.return_value = [MockModel(updatedAt=self.now)]
+        
+        # Run 1: Should process 100 retained files
+        res1 = await retention_service.cleanup_unreferenced_files(batch_limit=100)
+        self.assertEqual(res1["processed"], 100)
+        self.assertEqual(res1["retained"], 100)
+        self.assertEqual(res1["deleted_objects"], 0)
+        
+        # Run 2: Should process remaining 50 retained + 1 expired + 49 already checked retained
+        res2 = await retention_service.cleanup_unreferenced_files(batch_limit=100)
+        # It processes 100 total. 50 new retained + 1 expired = 51. 
+        # Then it processes 49 previously checked retained files again!
+        self.assertEqual(res2["deleted_objects"], 1)
+        self.assertEqual(res2["retained"], 99)
+

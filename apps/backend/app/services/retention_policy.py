@@ -21,11 +21,11 @@ class RetentionPolicy:
             return 35
 
     async def get_delivered_order_retention_days(self) -> int:
-        val = await get_app_setting("delivered_order_retention_days", default="365")
+        val = await get_app_setting("delivered_order_retention_days", default="21")
         try:
             return max(1, int(val))
         except ValueError:
-            return 365
+            return 21
 
     def evaluate_quote(self, quote: Any, quote_retention_days: int, now: datetime) -> RetentionDecision:
         cutoff = now - timedelta(days=quote_retention_days)
@@ -59,6 +59,10 @@ class RetentionPolicy:
         # Active order
         return RetentionDecision(True, f"Order is active ({status})", "production_order")
 
-    def evaluate_project(self, project: Any) -> RetentionDecision:
-        # Projects are indefinite retention currently.
-        return RetentionDecision(True, "Active project reference", "active_project")
+    def evaluate_project(self, project: Any, quote_retention_days: int, now: datetime) -> RetentionDecision:
+        cutoff = now - timedelta(days=quote_retention_days)
+        updated_at = getattr(project, 'updatedAt', None) or getattr(project, 'createdAt', None)
+        if updated_at and updated_at > cutoff:
+            eligible_at = updated_at + timedelta(days=quote_retention_days)
+            return RetentionDecision(True, "Project is active/recently updated", "active_project", eligible_at)
+        return RetentionDecision(False, "Project is abandoned/inactive past retention window", "abandoned_project")
