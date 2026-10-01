@@ -1,0 +1,217 @@
+"""#298: a multi-file order is quoted, sent, accepted and paid as ONE quote.
+
+Pins the fixes from review: the group page's subtotal counts quantity (it
+must never show less than the order charges), every line is owner-checked,
+a quote from before groups still opens and accepts, a group send stamps
+sentAt (#297's My Quotes filter), and one POST makes one group whose tax
+sums to the group's rounded GST. Mocked DB, no network.
+"""
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+os.environ.setdefault("JWT_SECRET_KEY", "ci-test-secret-not-for-production-use")
+
+from fastapi import HTTPException  # noqa: E402
+from httpx import ASGITransport, AsyncClient  # noqa: E402
+
+from app.api.routes.auth import get_current_user  # noqa: E402
+from app.services.money import DEFAULT_GST_RATE  # noqa: E402
+from main import app  # noqa: E402
+
+GID = "99999999-9999-9999-9999-999999999999"
+CUSTOMER = {"id": "33333333-3333-3333-3333-333333333333", "email": "owner@example.com", "role": "customer"}
+STAFF = {"id": "55555555-5555-5555-5555-555555555555", "email": "staff@example.com", "role": "internal"}
+
+
+def line(i, **kw):
+    base = dict(id=f"0000000{i}-0000-0000-0000-000000000000", quoteGroupId=GID, status="sent",
+                orderId=None, projectId=None, customerId=None, sentAt=None,
+                calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0)
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+class _Base(unittest.IsolatedAsyncioTestCase):
+    def tearDown(self):
+        app.dependency_overrides.pop(get_current_user, None)
+
+    def as_(self, user):
+        app.dependency_overrides[get_current_user] = lambda: user
+
+    async def call(self, method, url, **kw):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            return await c.request(method, url, **kw)
+
+
+class GroupReadTests(_Base):
+    async def test_subtotal_counts_quantity_like_the_order_does(self):
+        self.as_(CUSTOMER)
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[line(1), line(2)])
+        per_line = {
+            line(1).id: {"id": line(1).id, "status": "sent", "calculatedPrice": 500.0, "quantity": 3, "taxAmount": 270.0, "shippingPrice": 40.0},
+            line(2).id: {"id": line(2).id, "status": "sent", "calculatedPrice": 100.0, "quantity": 1, "taxAmount": 18.0, "shippingPrice": 40.0},
+        }
+        with patch("app.api.routes.quotes.db", db), \
+             patch("app.api.routes.quotes.get_quote_line_item", AsyncMock(side_effect=lambda i, u: per_line[i])) as single:
+            r = await self.call("GET", f"/api/quotes/groups/{GID}")
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["subtotal"], 1600.0, "500 x 3 + 100 x 1")
+        self.assertEqual(body["taxAmount"], 288.0)
+        self.assertEqual(body["shippingPrice"], 40.0, "shipping once per quote, not per file")
+        # Every line goes through the single-line GET: owner check, drafts
+        # hidden from customers, and its enrichment -- for each line.
+        self.assertEqual({c.args[0] for c in single.await_args_list}, set(per_line))
+
+    async def test_a_line_the_customer_may_not_see_fails_the_whole_group(self):
+        self.as_(CUSTOMER)
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[line(1), line(2)])
+
+        async def single(i, u):
+            if i == line(2).id:
+                raise HTTPException(status_code=404, detail="Item not found")  # e.g. still a draft
+            return {"id": i, "status": "sent", "calculatedPrice": 1.0, "quantity": 1}
+
+        with patch("app.api.routes.quotes.db", db), patch("app.api.routes.quotes.get_quote_line_item", AsyncMock(side_effect=single)):
+            r = await self.call("GET", f"/api/quotes/groups/{GID}")
+        self.assertEqual(r.status_code, 404)
+
+    async def test_a_quote_from_before_groups_opens_by_its_own_id(self):
+        self.as_(CUSTOMER)
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[])
+        with patch("app.api.routes.quotes.db", db), \
+             patch("app.api.routes.quotes.get_quote_line_item", AsyncMock(return_value={"id": GID, "status": "sent", "calculatedPrice": 10.0, "quantity": 2})) as single:
+            r = await self.call("GET", f"/api/quotes/groups/{GID}")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(single.await_args.args[0], GID)
+        self.assertEqual(r.json()["subtotal"], 20.0)
+
+
+class GroupStatusTests(_Base):
+    async def test_every_line_is_owner_checked_before_anything_changes(self):
+        self.as_(CUSTOMER)
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[line(1), line(2)])
+        owner = AsyncMock(side_effect=[None, HTTPException(status_code=403, detail="no")])
+        with patch("app.api.routes.quotes.db", db), \
+             patch("app.api.routes.quotes._assert_quote_owner", owner), \
+             patch("app.services.orders.create_order_from_quote_lines", AsyncMock()) as create_order:
+            r = await self.call("PATCH", f"/api/quotes/groups/{GID}/status", json={"status": "accepted"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(owner.await_count, 2)
+        create_order.assert_not_awaited()
+
+    async def test_a_quote_from_before_groups_can_still_be_accepted(self):
+        self.as_(CUSTOMER)
+        legacy = line(1, id=GID, quoteGroupId=None)
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(side_effect=[[], [legacy]])
+        db.quotelineitem.find_unique = AsyncMock(return_value=legacy)
+        db.tx = MagicMock()
+        with patch("app.api.routes.quotes.db", db), \
+             patch("app.api.routes.quotes._assert_quote_owner", AsyncMock()), \
+             patch("app.services.orders.create_order_from_quote_lines", AsyncMock()) as create_order:
+            await self.call("PATCH", f"/api/quotes/groups/{GID}/status", json={"status": "accepted"})
+        create_order.assert_awaited_once()
+        self.assertEqual(create_order.await_args.args[0], [GID])
+
+
+class GroupSendTests(_Base):
+    async def _send(self, items):
+        self.as_(STAFF)
+        writes = []
+
+        class Tx:
+            async def __aenter__(self):
+                tx = MagicMock()
+
+                async def update(where, data, include=None):
+                    writes.append(data)
+                    src = next(i for i in items if i.id == where["id"])
+                    return SimpleNamespace(**{**vars(src), **data, "customer": None, "order": None, "project": None})
+
+                tx.quotelineitem.update = update
+                return tx
+
+            async def __aexit__(self, *a):
+                return False
+
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=items)
+        db.tx = MagicMock(return_value=Tx())
+        with patch("app.api.routes.quotes.db", db), \
+             patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}):
+            r = await self.call("POST", f"/api/quotes/groups/{GID}/send")
+        return r, writes
+
+    async def test_group_send_stamps_sent_at_for_my_quotes(self):
+        r, writes = await self._send([line(1, status="draft"), line(2, status="draft")])
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(all(w.get("sentAt") and w.get("sentById") == STAFF["id"] for w in writes))
+
+    async def test_resending_keeps_the_first_send_time(self):
+        first = SimpleNamespace()  # any non-null sentAt
+        _, writes = await self._send([line(1, status="sent", sentAt=first)])
+        self.assertNotIn("sentAt", writes[0])
+
+
+class GroupCreateTests(_Base):
+    async def test_one_post_is_one_group_and_tax_sums_to_the_group_gst(self):
+        self.as_(STAFF)
+        created = []
+
+        class Tx:
+            async def __aenter__(self):
+                tx = MagicMock()
+
+                async def create(data, include=None):
+                    created.append(data)
+                    return SimpleNamespace(id=f"id-{len(created)}", **{k: v for k, v in data.items() if k not in ("customer", "order", "project", "material", "process", "machine")})
+
+                tx.quotelineitem.create = create
+                return tx
+
+            async def __aexit__(self, *a):
+                return False
+
+        db = MagicMock()
+        db.tx = MagicMock(return_value=Tx())
+        body = [{"calculatedPrice": 333.33, "quantity": 3, "status": "draft"},
+                {"calculatedPrice": 111.11, "quantity": 1, "status": "draft"},
+                {"calculatedPrice": 0.07, "quantity": 7, "status": "draft"}]
+        with patch("app.api.routes.quotes.db", db), \
+             patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}):
+            r = await self.call("POST", "/api/quotes/", json=body)
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(len({d["quoteGroupId"] for d in created}), 1)
+        subtotal = sum(b["calculatedPrice"] * b["quantity"] for b in body)
+        self.assertAlmostEqual(sum(d["taxAmount"] for d in created), round(subtotal * DEFAULT_GST_RATE, 2), places=2)
+
+
+class OrderSyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_accepting_a_group_prices_every_line_of_it(self):
+        """Found end to end: accepting a 2-file quote against an order with no
+        items yet priced only ONE line (1500 of 1600) -- the order charged
+        less than the quote page showed."""
+        from app.api.routes.quotes import _sync_order_pricing_from_quotes
+        db = MagicMock()
+        db.order.find_unique = AsyncMock(return_value=SimpleNamespace(id="o1", items=[], deliveryCost=0.0))
+        db.quotelineitem.find_many = AsyncMock(return_value=[])
+        db.order.update = AsyncMock()
+        lines = [line(1, calculatedPrice=500.0, quantity=3, folderPath=None, orderId="o1"),
+                 line(2, calculatedPrice=100.0, quantity=1, folderPath=None, orderId="o1")]
+        with patch("app.api.routes.quotes.db", db):
+            await _sync_order_pricing_from_quotes("o1", new_status="confirmed", accepted_lines=lines)
+        data = db.order.update.await_args.kwargs["data"]
+        self.assertEqual(data["subtotal"], 1600.0)
+        self.assertEqual(data["status"], "confirmed")
+        db.quotelineitem.find_many.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -286,5 +286,74 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
         finally:
             await db.quotelineitem.delete(where={"id": staff_quote.id})
 
+    async def test_multi_file_order_is_quoted_and_accepted_as_one_quote(self):
+        """#298 end to end, the real flow: the customer places an order, staff
+        quote its two files (one with quantity 3) in one go and send them,
+        the customer sees ONE quote (not one per file), and accepting it
+        leaves the order at exactly the subtotal the quote page showed."""
+        staff = await db.user.create(data=cast(Any, {
+            "id": str(uuid.uuid4()), "email": f"staff_{uuid.uuid4()}@example.com",
+            "role": "internal", "name": "Staff",
+        }))
+        staff_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': staff.id, 'role': 'internal'})}"}
+        headers = {"Authorization": f"Bearer {self.token}"}
+        order_id = str(uuid.uuid4())
+        await db.order.create(data=cast(Any, {
+            "id": order_id, "orderNumber": f"FW-TEST-{uuid.uuid4().hex[:10]}",
+            "userId": self.user.id, "customerId": self.customer.id,
+            "status": OrderStatus.placed, "deliveryMethod": "standard", "deliveryCost": 0.0,
+            "estimatedDays": 5, "paymentMethod": "card",
+            "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
+        }))
+        line_ids = []
+        try:
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                r = await ac.post("/api/quotes/", headers=staff_headers, json=[
+                    {"customerId": self.customer.id, "orderId": order_id, "calculatedPrice": 500.0, "quantity": 3, "shippingPrice": 40.0},
+                    {"customerId": self.customer.id, "orderId": order_id, "calculatedPrice": 100.0, "quantity": 1, "shippingPrice": 40.0},
+                ])
+                self.assertEqual(r.status_code, 201, r.text)
+                created = r.json()["items"]
+                line_ids = [i["id"] for i in created]
+                gids = {i["quoteGroupId"] for i in created}
+                self.assertEqual(len(gids), 1, "one POST is one quote")
+                gid = gids.pop()
+
+                r = await ac.post(f"/api/quotes/groups/{gid}/send", headers=staff_headers)
+                self.assertEqual(r.status_code, 200, r.text)
+
+                r = await ac.get("/api/customers/quotes", headers=headers)
+                cards = [q for q in r.json()["quotes"] if q["id"] == gid]
+                self.assertEqual(len(cards), 1, "the two files show as ONE quote")
+                self.assertEqual(cards[0]["calculatedPrice"] * cards[0]["quantity"], 1600.0)
+                self.assertFalse({q["id"] for q in r.json()["quotes"]} & set(line_ids), "no per-file cards")
+
+                r = await ac.get(f"/api/quotes/groups/{gid}", headers=headers)
+                self.assertEqual(r.status_code, 200, r.text)
+                page = r.json()
+                self.assertEqual(page["subtotal"], 1600.0)
+                self.assertEqual(len(page["items"]), 2)
+
+                r = await ac.patch(f"/api/quotes/groups/{gid}/status", headers=headers, json={"status": "accepted"})
+                self.assertEqual(r.status_code, 200, r.text)
+
+            order = await db.order.find_unique(where={"id": order_id})
+            assert order is not None
+            self.assertEqual(order.subtotal, page["subtotal"], "the order charges what the quote page showed")
+            self.assertEqual(await db.order.count(where={"userId": self.user.id}), 1, "still one order, not one per file")
+        finally:
+            for lid in line_ids:
+                try:
+                    await db.quotelineitem.delete(where={"id": lid})
+                except Exception:
+                    pass
+            for cleanup in (db.orderitem.delete_many(where={"orderId": order_id}),
+                            db.order.delete(where={"id": order_id}),
+                            db.user.delete(where={"id": staff.id})):
+                try:
+                    await cleanup
+                except Exception:
+                    pass
+
 if __name__ == "__main__":
     unittest.main()

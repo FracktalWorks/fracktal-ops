@@ -85,10 +85,20 @@ function formatDimensions(dim?: { x: number; y: number; z: number }): string {
   return `${dim.x} × ${dim.y} × ${dim.z} mm`;
 }
 
+interface QuoteGroup {
+  id: string;
+  items: QuoteLineItem[];
+  status: 'draft' | 'sent' | 'accepted' | 'rejected';
+  subtotal: number;
+  taxAmount: number;
+  shippingPrice: number;
+  createdAt: string;
+}
+
 export default function QuoteDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [quote, setQuote] = useState<QuoteLineItem | null>(null);
+  const [quoteGroup, setQuoteGroup] = useState<QuoteGroup | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
@@ -99,12 +109,12 @@ export default function QuoteDetailPage() {
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch(`${BACKEND}/api/quotes/${id}`, { headers: getAuthHeaders() });
+      const res = await fetch(`${BACKEND}/api/quotes/groups/${id}`, { headers: getAuthHeaders() });
       if (res.status === 403) throw new Error('You need to be logged in to view this quote.');
       if (res.status === 404) throw new Error('This quote does not exist or has expired.');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      setQuote(data);
+      setQuoteGroup(data);
     } catch (err: any) {
       setError(err.message || 'Failed to load this quote.');
     } finally {
@@ -120,7 +130,7 @@ export default function QuoteDetailPage() {
     if (!id) return;
     try {
       setActing(true);
-      const res = await fetch(`${BACKEND}/api/quotes/${id}/status`, {
+      const res = await fetch(`${BACKEND}/api/quotes/groups/${id}/status`, {
         method: 'PATCH',
         headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: target }),
@@ -130,7 +140,9 @@ export default function QuoteDetailPage() {
         throw new Error(body.detail || `HTTP ${res.status}`);
       }
       const updated = await res.json();
-      setQuote(updated);
+      // The API returns the items, but we need to fetch the whole group again
+      // or we can just fetch Quote group again
+      await fetchQuote();
       toast({
         title: target === 'accepted' ? 'Quote Approved' : 'Quote Rejected',
         description:
@@ -151,8 +163,8 @@ export default function QuoteDetailPage() {
   };
 
   const payForOrder = async () => {
-    if (!quote?.order?.id) return;
-    const orderId = quote.order.id;
+    const orderId = quoteGroup?.items[0]?.order?.id;
+    if (!orderId) return;
     try {
       setPaying(true);
       const { data: intent } = await axios.post(
@@ -162,9 +174,9 @@ export default function QuoteDetailPage() {
       );
 
       await openRazorpayCheckout(intent, {
-        name: quote.customer?.name,
-        email: quote.customer?.email,
-        contact: quote.customer?.phone,
+        name: quoteGroup?.items[0]?.customer?.name,
+        email: quoteGroup?.items[0]?.customer?.email,
+        contact: quoteGroup?.items[0]?.customer?.phone,
       });
 
       const confirmed = await pollForOrderPaid(orderId, BACKEND);
@@ -192,6 +204,8 @@ export default function QuoteDetailPage() {
     }
   };
 
+  const quote = quoteGroup?.items[0];
+
   const resolvedModelUrl = useMemo(() => {
     if (!quote) return null;
     const rawUrl = quote.fileUrl || (quote.folderPath ? `${BACKEND}/api/files/${quote.folderPath.split('/').pop()}` : null);
@@ -207,7 +221,7 @@ export default function QuoteDetailPage() {
     );
   }
 
-  if (error || !quote) {
+  if (error || !quoteGroup || !quote) {
     return (
       <div className="max-w-2xl mx-auto text-center py-16">
         <div className="mx-auto h-20 w-20 rounded-2xl bg-muted flex items-center justify-center mb-6">
@@ -237,13 +251,14 @@ export default function QuoteDetailPage() {
     expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
   };
 
-  const status = isExpired && quote.status === 'sent' ? 'expired' : quote.status;
+  const status = isExpired && quoteGroup.status === 'sent' ? 'expired' : quoteGroup.status;
   const statusInfo = statusConfig[status];
   const StatusIcon = statusInfo.icon;
 
-  const subtotal = quote.calculatedPrice * quote.quantity;
-  const total = subtotal + quote.taxAmount + quote.shippingPrice;
-  const displayName = quote.fileName || quote.folderPath?.split('/').pop() || 'Part Model';
+  const subtotal = quoteGroup.subtotal;
+  const total = subtotal + quoteGroup.taxAmount + quoteGroup.shippingPrice;
+  const isMultiFile = quoteGroup.items.length > 1;
+  const displayName = isMultiFile ? `Project (${quoteGroup.items.length} files)` : (quote.fileName || quote.folderPath?.split('/').pop() || 'Part Model');
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
@@ -567,23 +582,27 @@ export default function QuoteDetailPage() {
             </div>
 
             {/* Line Item preview */}
-            <div className="p-3 rounded-xl bg-muted/30 border border-border/50 flex items-center justify-between">
-              <div className="min-w-0 flex-1 pr-2">
-                <p className="text-xs font-semibold text-foreground truncate font-mono">
-                  {displayName}
-                </p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  {quote.material?.name || 'PLA'} · {quote.color || 'White'}
-                </p>
-              </div>
-              <div className="text-right shrink-0">
-                <span className="text-xs font-mono font-semibold text-foreground block">
-                  ₹{subtotal.toLocaleString()}
-                </span>
-                <span className="text-[10px] text-muted-foreground font-mono">
-                  ₹{quote.calculatedPrice.toLocaleString()} × {quote.quantity}
-                </span>
-              </div>
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-1 custom-scrollbar">
+              {quoteGroup.items.map((item) => (
+                <div key={item.id} className="p-3 rounded-xl bg-muted/30 border border-border/50 flex items-center justify-between">
+                  <div className="min-w-0 flex-1 pr-2">
+                    <p className="text-xs font-semibold text-foreground truncate font-mono">
+                      {item.fileName || item.folderPath?.split('/').pop() || 'Part Model'}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      {item.material?.name || 'PLA'} · {item.color || 'White'}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="text-xs font-mono font-semibold text-foreground block">
+                      ₹{(item.calculatedPrice * item.quantity).toLocaleString()}
+                    </span>
+                    <span className="text-[10px] text-muted-foreground font-mono">
+                      ₹{item.calculatedPrice.toLocaleString()} × {item.quantity}
+                    </span>
+                  </div>
+                </div>
+              ))}
             </div>
 
             {/* Financial Breakdown */}
@@ -597,13 +616,13 @@ export default function QuoteDetailPage() {
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">GST (18%)</span>
                 <span className="font-mono text-xs text-foreground font-medium">
-                  ₹{quote.taxAmount.toLocaleString()}
+                  ₹{quoteGroup.taxAmount.toLocaleString()}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">Courier Shipping</span>
                 <span className="font-mono text-xs text-foreground font-medium">
-                  ₹{quote.shippingPrice.toLocaleString()}
+                  ₹{quoteGroup.shippingPrice.toLocaleString()}
                 </span>
               </div>
             </div>
