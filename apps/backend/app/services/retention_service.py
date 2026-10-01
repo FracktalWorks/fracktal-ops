@@ -1,109 +1,88 @@
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import List, Any
+from datetime import datetime, timezone
+from typing import List, Dict, Any, Tuple
 from app.api.core.db import db
 from app.services.storage_service import storage_service, key_from_file_url
+from app.services.retention_policy import RetentionPolicy, RetentionDecision
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger("uvicorn")
 
-
-from app.api.routes.app_settings import get_app_setting
-
 class RetentionService:
-    async def get_quote_retention_days(self) -> int:
-        val = await get_app_setting(
-            "quote_retention_days", 
-            default="35", 
-            description="Days to retain files for quotes. This must stay synced with scripts/gcs/lifecycle.json (daysSinceCustomTime)."
-        )
-        try:
-            return int(val)
-        except ValueError:
-            return 35
+    def __init__(self):
+        self.policy = RetentionPolicy()
 
-    async def get_delivered_order_retention_days(self) -> int:
-        val = await get_app_setting(
-            "delivered_order_retention_days", 
-            default="21", 
-            description="Days to retain files after an order is delivered."
-        )
-        try:
-            return int(val)
-        except ValueError:
-            return 21
-
-    async def _is_file_url_retained(self, file_url: str, now: datetime, quote_days: int, delivered_days: int) -> bool:
+    async def evaluate_object_retention(self, file_url: str, uploaded_files: List[Any], now: datetime, quote_days: int, delivered_days: int) -> Tuple[RetentionDecision, Dict[str, Any]]:
         """
-        Check if any active business record still needs this fileUrl or its geometryHash.
+        Evaluates whether a storage object (identified by file_url) is still retained.
+        Checks all direct UploadedFile FK relations and legacy folderPath references.
         """
-        quote_cutoff = now - timedelta(days=quote_days)
+        retained = False
+        final_decision = RetentionDecision(False, "No valid references found", "unreferenced_upload")
+        stats = {"quotes": 0, "orders": 0, "projects": 0}
 
-        all_files = await db.uploadedfile.find_many(where={"fileUrl": file_url})
-        geometry_hashes = set()
-        for f in all_files:
-            if f.uploadedAt > quote_cutoff:
-                return True
-            if f.geometryHash:
-                geometry_hashes.add(f.geometryHash)
+        # 1. Check UploadedFiles themselves (if one was uploaded recently)
+        for f in uploaded_files:
+            dec = self.policy.evaluate_quote(f, quote_days, now) # Using evaluate_quote logic for uploadedAt
+            # Actually, let's use a manual check for uploadedAt to distinguish from quote
+            import datetime as dt
+            cutoff = now - dt.timedelta(days=quote_days)
+            if hasattr(f, 'uploadedAt') and f.uploadedAt > cutoff:
+                eligible_at = f.uploadedAt + dt.timedelta(days=quote_days)
+                final_decision = RetentionDecision(True, "File uploaded recently", "recent_upload", eligible_at)
+                retained = True
+                break
 
+        file_ids = [f.id for f in uploaded_files]
+
+        # 2. Check Quotes
         quotes = []
-        q_by_folder = await db.quotelineitem.find_many(where={"folderPath": file_url})
-        quotes.extend(q_by_folder)
-        for gh in geometry_hashes:
-            q_by_hash = await db.quotelineitem.find_many(where={"geometryHash": gh})
-            quotes.extend(q_by_hash)
+        if file_ids:
+            quotes_by_fk = await db.quotelineitem.find_many(where={"uploadedFileId": {"in": file_ids}})
+            quotes.extend(quotes_by_fk)
+        quotes_by_folder = await db.quotelineitem.find_many(where={"folderPath": file_url})
+        quotes.extend(quotes_by_folder)
+        
+        # Deduplicate quotes by ID
+        unique_quotes = {q.id: q for q in quotes}.values()
+        stats["quotes"] = len(unique_quotes)
 
-        for q in quotes:
-            if q.expiresAt and q.expiresAt > now:
-                return True
-            if q.createdAt > quote_cutoff:
-                return True
-            if q.orderId:
-                order = await db.order.find_unique(where={"id": q.orderId})
-                if order:
-                    if order.status in ("cancelled", "refunded"):
-                        if q.createdAt > quote_cutoff:
-                            return True
-                    else:
-                        if order.status != "delivered":
-                            return True
-                        if order.deliveredAt:
-                            delivered_cutoff = now - timedelta(days=delivered_days)
-                            if order.deliveredAt > delivered_cutoff:
-                                return True
-                        else:
-                            # Delivered but no timestamp? Fallback to updatedAt + delivered_days
-                            delivered_cutoff = now - timedelta(days=delivered_days)
-                            if order.updatedAt > delivered_cutoff:
-                                return True
+        if not retained:
+            for q in unique_quotes:
+                dec = self.policy.evaluate_quote(q, quote_days, now)
+                if dec.retained:
+                    final_decision = dec
+                    retained = True
+                    break
 
-        order_items = await db.orderitem.find_many(where={"folderPath": file_url})
-        for oi in order_items:
-            order = await db.order.find_unique(where={"id": oi.orderId})
-            if order:
-                if order.status in ("cancelled", "refunded"):
-                    if oi.createdAt > quote_cutoff:
-                        return True
-                else:
-                    if order.status != "delivered":
-                        return True
-                    if order.deliveredAt:
-                        delivered_cutoff = now - timedelta(days=delivered_days)
-                        if order.deliveredAt > delivered_cutoff:
-                            return True
-                    else:
-                        delivered_cutoff = now - timedelta(days=delivered_days)
-                        if order.updatedAt > delivered_cutoff:
-                            return True
+        # 3. Check Orders
+        orders = []
+        if file_ids:
+            orders_by_fk = await db.orderitem.find_many(where={"uploadedFileId": {"in": file_ids}})
+            orders.extend(orders_by_fk)
+        orders_by_folder = await db.orderitem.find_many(where={"folderPath": file_url})
+        orders.extend(orders_by_folder)
 
+        unique_order_ids = list({oi.orderId for oi in orders if oi.orderId})
+        stats["orders"] = len(unique_order_ids)
+
+        if not retained and unique_order_ids:
+            db_orders = await db.order.find_many(where={"id": {"in": unique_order_ids}})
+            for o in db_orders:
+                dec = self.policy.evaluate_order(o, delivered_days, quote_days, now)
+                if dec.retained:
+                    final_decision = dec
+                    retained = True
+                    break
+
+        # 4. Check Projects
         project_items = await db.projectitem.find_many(where={"fileUrl": file_url})
-        for pi in project_items:
-            # TODO(product): Confirm whether files referenced by saved projects should
-            # ever be deleted purely based on project age, and whether to use createdAt or updatedAt.
-            # For now, we protect files referenced by any project to avoid deleting data customers can see.
-            return True
+        stats["projects"] = len(project_items)
+        if not retained and project_items:
+            final_decision = self.policy.evaluate_project(project_items[0])
+            retained = True
 
-        return False
+        return final_decision, stats
 
     async def cleanup_unreferenced_files(self, dry_run: bool = False, batch_limit: int = 100) -> dict:
         """
@@ -111,15 +90,13 @@ class RetentionService:
         references to their storage object are expired, the object is deleted from storage,
         and the DB rows are deleted.
         """
-        quote_days = await self.get_quote_retention_days()
-        delivered_days = await self.get_delivered_order_retention_days()
+        quote_days = await self.policy.get_quote_retention_days()
+        delivered_days = await self.policy.get_delivered_order_retention_days()
 
         now = datetime.now(timezone.utc)
-        cutoff = now - timedelta(days=quote_days)
+        import datetime as dt
+        cutoff = now - dt.timedelta(days=quote_days)
 
-        # N+1 queries here are intentional for small batch_limit. The current batch limit
-        # keeps this cheap enough to execute sequentially without memory bloat. If
-        # batch_limit is substantially increased later, the query strategy must be redesigned.
         candidates = await db.uploadedfile.find_many(
             where={"uploadedAt": {"lt": cutoff}},
             take=batch_limit,
@@ -130,9 +107,19 @@ class RetentionService:
             ]
         )
 
-        deleted_count = 0
-        failed_count = 0
-        skipped_count = 0
+        report = {
+            "candidates": len(candidates),
+            "processed": 0,
+            "retained": 0,
+            "deleted_objects": 0,
+            "deleted_rows": 0,
+            "storage_missing": 0,
+            "failed_storage_deletes": 0,
+            "failed_database_deletes": 0,
+            "legacy_unclassified": 0,
+            "dry_run": dry_run,
+            "policy_version": self.policy.POLICY_VERSION
+        }
 
         url_to_candidates = {}
         for c in candidates:
@@ -140,56 +127,77 @@ class RetentionService:
                 continue
             url_to_candidates.setdefault(c.fileUrl, []).append(c)
 
-        from starlette.concurrency import run_in_threadpool
-
         for file_url, files in url_to_candidates.items():
+            report["processed"] += 1
             key = key_from_file_url(file_url)
-            if not key:
-                skipped_count += len(files)
-                continue
+            
+            # Check for legacy paths or keys that can't be safely resolved
+            if not key or not (key.startswith("quote/") or key.startswith("order/")):
+                logger.warning(f"Legacy or unclassified storage key: {file_url}")
+                report["legacy_unclassified"] += 1
+                if not key:
+                    continue
 
-            retained = await self._is_file_url_retained(file_url, now, quote_days, delivered_days)
-            if retained:
-                logger.debug(f"File {file_url} is still retained")
-                skipped_count += len(files)
-                # If retained, touch it so its retentionCheckedAt moves forward, 
-                # preventing the loop stall problem by paginating past it without mutating uploadedAt.
+            decision, stats = await self.evaluate_object_retention(file_url, files, now, quote_days, delivered_days)
+            
+            log_context = {
+                "key": key,
+                "rows": len(files),
+                "quotes": stats["quotes"],
+                "orders": stats["orders"],
+                "projects": stats["projects"],
+                "decision": decision.retained,
+                "reason": decision.reason,
+                "class": decision.retention_class
+            }
+
+            if decision.retained:
+                logger.debug(f"Retained {key}", extra=log_context)
+                report["retained"] += 1
                 if not dry_run:
                     for f in files:
                         try:
-                            await db.uploadedfile.update(
-                                where={"id": f.id},
-                                data={"retentionCheckedAt": now}
-                            )
+                            await db.uploadedfile.update(where={"id": f.id}, data={"retentionCheckedAt": now})
                         except Exception as e:
                             logger.error(f"Failed to touch UploadedFile {f.id}: {e}")
                 continue
 
+            # Eligible for deletion
+            logger.info(f"{'DRY RUN: ' if dry_run else ''}Deleting {key} and potential order copies", extra=log_context)
             if dry_run:
-                logger.info(f"DRY RUN: would delete storage key {key} and {len(files)} DB rows")
-                deleted_count += len(files)
+                report["deleted_objects"] += 1
+                report["deleted_rows"] += len(files)
                 continue
 
-            success = await run_in_threadpool(storage_service.delete, key)
-            if not success:
-                logger.warning(f"Storage deletion failed for {key}, not deleting DB rows")
-                failed_count += len(files)
+            keys_to_delete = [key]
+            if key.startswith("quote/"):
+                keys_to_delete.append("order/" + key[len("quote/"):])
+            elif key.startswith("order/"):
+                keys_to_delete.append("quote/" + key[len("order/"):])
+
+            storage_failures = 0
+            for k in keys_to_delete:
+                success = await run_in_threadpool(storage_service.delete, k)
+                if not success:
+                    logger.warning(f"Storage deletion failed for {k}")
+                    storage_failures += 1
+                    
+            if storage_failures > 0:
+                logger.warning(f"Storage deletion failed for {key}, preserving DB rows")
+                report["failed_storage_deletes"] += 1
                 continue
+                
+            report["deleted_objects"] += 1
 
             for f in files:
                 try:
                     await db.dfmshadowresult.delete_many(where={"uploadedFileId": f.id})
                     await db.uploadedfile.delete(where={"id": f.id})
-                    deleted_count += 1
+                    report["deleted_rows"] += 1
                 except Exception as e:
                     logger.error(f"Failed to delete UploadedFile {f.id}: {e}", exc_info=True)
-                    failed_count += 1
+                    report["failed_database_deletes"] += 1
 
-        return {
-            "processed": len(candidates),
-            "deleted": deleted_count,
-            "failed": failed_count,
-            "skipped": skipped_count
-        }
+        return report
 
 retention_service = RetentionService()

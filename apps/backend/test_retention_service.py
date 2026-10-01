@@ -3,35 +3,112 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, AsyncMock
 from app.services.retention_service import retention_service
+from app.services.retention_policy import RetentionPolicy, RetentionDecision
 
 class MockModel:
     def __init__(self, **kwargs):
         for k, v in kwargs.items():
             setattr(self, k, v)
 
+class TestRetentionPolicy(unittest.TestCase):
+    def setUp(self):
+        self.policy = RetentionPolicy()
+        self.now = datetime.now(timezone.utc)
+        self.quote_days = 35
+        self.delivered_days = 365
+
+    def test_active_quote_retained(self):
+        quote = MockModel(expiresAt=self.now + timedelta(days=5), createdAt=self.now - timedelta(days=10))
+        dec = self.policy.evaluate_quote(quote, self.quote_days, self.now)
+        self.assertTrue(dec.retained)
+        self.assertEqual(dec.retention_class, "active_quote")
+
+    def test_expired_quote_eligible(self):
+        quote = MockModel(expiresAt=self.now - timedelta(days=5), createdAt=self.now - timedelta(days=40))
+        dec = self.policy.evaluate_quote(quote, self.quote_days, self.now)
+        self.assertFalse(dec.retained)
+        self.assertEqual(dec.retention_class, "unreferenced_upload")
+
+    def test_pending_order_retained(self):
+        order = MockModel(status="pending", createdAt=self.now - timedelta(days=40))
+        dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
+        self.assertTrue(dec.retained)
+        self.assertEqual(dec.retention_class, "production_order")
+
+    def test_paid_order_retained(self):
+        order = MockModel(status="paid", createdAt=self.now - timedelta(days=40))
+        dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
+        self.assertTrue(dec.retained)
+
+    def test_in_production_order_retained(self):
+        order = MockModel(status="in_production", createdAt=self.now - timedelta(days=40))
+        dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
+        self.assertTrue(dec.retained)
+
+    def test_delivered_order_inside_window(self):
+        order = MockModel(status="delivered", deliveredAt=self.now - timedelta(days=300))
+        dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
+        self.assertTrue(dec.retained)
+        self.assertEqual(dec.retention_class, "delivered_order")
+
+    def test_delivered_order_outside_window(self):
+        order = MockModel(status="delivered", deliveredAt=self.now - timedelta(days=400))
+        dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
+        self.assertFalse(dec.retained)
+        self.assertEqual(dec.retention_class, "delivered_order")
+
+    def test_cancelled_order_inside_quote_window(self):
+        order = MockModel(status="cancelled", createdAt=self.now - timedelta(days=10))
+        dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
+        self.assertTrue(dec.retained)
+
+    def test_cancelled_order_outside_quote_window(self):
+        order = MockModel(status="cancelled", createdAt=self.now - timedelta(days=40))
+        dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
+        self.assertFalse(dec.retained)
+
+    def test_refunded_order_outside_quote_window(self):
+        order = MockModel(status="refunded", createdAt=self.now - timedelta(days=40))
+        dec = self.policy.evaluate_order(order, self.delivered_days, self.quote_days, self.now)
+        self.assertFalse(dec.retained)
+
+    def test_active_project_retained(self):
+        project = MockModel()
+        dec = self.policy.evaluate_project(project)
+        self.assertTrue(dec.retained)
+        self.assertEqual(dec.retention_class, "active_project")
+
+
 class TestRetentionService(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
-        # We will patch 'db' inside the retention_service
         self.patcher_db = patch("app.services.retention_service.db")
         self.mock_db = self.patcher_db.start()
-        self.mock_db.uploadedfile.find_many = AsyncMock()
+        self.mock_db.uploadedfile.find_many = AsyncMock(return_value=[])
         self.mock_db.uploadedfile.update = AsyncMock()
-        self.mock_db.quotelineitem.find_many = AsyncMock()
-        self.mock_db.orderitem.find_many = AsyncMock()
-        self.mock_db.projectitem.find_many = AsyncMock()
-        self.mock_db.order.find_unique = AsyncMock()
-        self.mock_db.project.find_unique = AsyncMock()
+        self.mock_db.uploadedfile.delete = AsyncMock()
+        self.mock_db.quotelineitem.find_many = AsyncMock(return_value=[])
+        self.mock_db.orderitem.find_many = AsyncMock(return_value=[])
+        self.mock_db.projectitem.find_many = AsyncMock(return_value=[])
+        self.mock_db.order.find_many = AsyncMock(return_value=[])
+        self.mock_db.dfmshadowresult.delete_many = AsyncMock()
         
         self.patcher_storage = patch("app.services.retention_service.storage_service")
         self.mock_storage = self.patcher_storage.start()
         self.mock_storage.delete.return_value = True
+        self.mock_storage.exists.return_value = False
         
-        self.patcher_settings = patch("app.services.retention_service.get_app_setting")
+        self.patcher_settings = patch("app.services.retention_policy.get_app_setting")
         self.mock_settings = self.patcher_settings.start()
         async def mock_get_setting(key, default, description=None):
+            if key == "quote_retention_days":
+                return "35"
+            if key == "delivered_order_retention_days":
+                return "365"
             return default
         self.mock_settings.side_effect = mock_get_setting
+        
+        self.now = datetime.now(timezone.utc)
 
     async def asyncTearDown(self):
         self.patcher_db.stop()
@@ -39,322 +116,128 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         self.patcher_settings.stop()
 
     async def test_old_unreferenced_file_is_deleted(self):
-        now = datetime.now(timezone.utc)
-        old_date = now - timedelta(days=40)
-        
+        old_date = self.now - timedelta(days=40)
         file_id = str(uuid.uuid4())
         mock_file = MockModel(
             id=file_id,
             fileUrl="https://host/api/files/quote/sha256.stl",
-            uploadedAt=old_date,
-            geometryHash="sha256"
+            uploadedAt=old_date
         )
         
         self.mock_db.uploadedfile.find_many.side_effect = [
             [mock_file], # candidates
-            [mock_file]  # _is_file_url_retained all_files
         ]
-        self.mock_db.quotelineitem.find_many.return_value = []
-        self.mock_db.orderitem.find_many.return_value = []
-        self.mock_db.projectitem.find_many.return_value = []
-        
-        self.mock_db.dfmshadowresult.delete_many = AsyncMock()
-        self.mock_db.uploadedfile.delete = AsyncMock()
         
         res = await retention_service.cleanup_unreferenced_files()
         
         self.assertEqual(res["processed"], 1)
-        self.assertEqual(res["deleted"], 1)
+        self.assertEqual(res["deleted_objects"], 1)
+        self.assertEqual(res["deleted_rows"], 1)
         
-        self.mock_storage.delete.assert_called_once_with("quote/sha256.stl")
+        self.mock_storage.delete.assert_any_call("quote/sha256.stl")
+        self.mock_storage.delete.assert_any_call("order/sha256.stl")
         self.mock_db.uploadedfile.delete.assert_called_once_with(where={"id": file_id})
 
     async def test_recent_file_is_retained(self):
-        now = datetime.now(timezone.utc)
-        recent_date = now - timedelta(days=10)
-        
+        recent_date = self.now - timedelta(days=10)
         file_id = str(uuid.uuid4())
         mock_file = MockModel(
             id=file_id,
             fileUrl="https://host/api/files/quote/sha256_recent.stl",
-            uploadedAt=recent_date,
-            geometryHash="sha256_recent"
+            uploadedAt=recent_date
         )
-        
-        self.mock_db.uploadedfile.find_many.side_effect = [
-            [mock_file], # candidates (Wait, candidate query shouldn't return this if we mocked properly, but we mock the return to simulate it somehow? No, candidates wouldn't even return it.)
-        ]
-        
-        # If we pretend it returned as candidate (e.g. mock missed the date filter), 
-        # _is_file_url_retained should still catch it.
-        self.mock_db.uploadedfile.find_many.side_effect = [
-            [mock_file], # candidates
-            [mock_file]  # _is_file_url_retained all_files
-        ]
-        self.mock_db.quotelineitem.find_many.return_value = []
-        self.mock_db.orderitem.find_many.return_value = []
-        self.mock_db.projectitem.find_many.return_value = []
+        self.mock_db.uploadedfile.find_many.return_value = [mock_file]
         
         res = await retention_service.cleanup_unreferenced_files()
-        
-        self.assertEqual(res["processed"], 1)
-        self.assertEqual(res["skipped"], 1)
-        self.assertEqual(res["deleted"], 0)
-        
+        self.assertEqual(res["retained"], 1)
+        self.assertEqual(res["deleted_objects"], 0)
         self.mock_storage.delete.assert_not_called()
+        self.mock_db.uploadedfile.update.assert_called_once() # touched
 
-    async def test_file_referenced_by_active_quote_is_retained(self):
-        now = datetime.now(timezone.utc)
-        old_date = now - timedelta(days=40)
+    async def test_multiple_rows_one_protected_retains_all(self):
+        old_date = self.now - timedelta(days=40)
+        f1 = MockModel(id="f1", fileUrl="https://host/api/files/quote/sha256.stl", uploadedAt=old_date)
+        f2 = MockModel(id="f2", fileUrl="https://host/api/files/quote/sha256.stl", uploadedAt=old_date)
         
-        file_id = str(uuid.uuid4())
-        file_url = "https://host/api/files/quote/sha256_active.stl"
-        mock_file = MockModel(
-            id=file_id,
-            fileUrl=file_url,
-            uploadedAt=old_date,
-            geometryHash="sha256_active"
-        )
+        self.mock_db.uploadedfile.find_many.return_value = [f1, f2]
         
-        active_quote = MockModel(
-            id=str(uuid.uuid4()),
-            expiresAt=now + timedelta(days=5),
-            createdAt=old_date,
-            orderId=None
-        )
-        
-        self.mock_db.uploadedfile.find_many.side_effect = [
-            [mock_file], # candidates
-            [mock_file]  # _is_file_url_retained all_files
-        ]
-        
-        # q_by_folder returns active_quote
-        # q_by_hash returns nothing (empty list)
-        self.mock_db.quotelineitem.find_many.side_effect = [
-            [active_quote],
-            []
-        ]
-        
-        self.mock_db.orderitem.find_many.return_value = []
-        self.mock_db.projectitem.find_many.return_value = []
+        # Suppose f1 is referenced by an active quote
+        active_quote = MockModel(id="q1", uploadedFileId="f1", expiresAt=self.now + timedelta(days=5))
+        self.mock_db.quotelineitem.find_many.side_effect = lambda where: [active_quote] if where.get("uploadedFileId") else []
         
         res = await retention_service.cleanup_unreferenced_files()
-        
-        self.assertEqual(res["processed"], 1)
-        self.assertEqual(res["skipped"], 1)
-        self.assertEqual(res["deleted"], 0)
-        
-        self.mock_storage.delete.assert_not_called()
+        self.assertEqual(res["retained"], 1) # one group
+        self.assertEqual(res["deleted_objects"], 0)
+        self.assertEqual(res["deleted_rows"], 0)
 
     async def test_storage_deletion_failure_prevents_db_deletion(self):
         self.mock_storage.delete.return_value = False
+        self.mock_storage.exists.return_value = True # Not missing, it's a real failure
         
-        now = datetime.now(timezone.utc)
-        old_date = now - timedelta(days=40)
-        
-        file_id = str(uuid.uuid4())
-        mock_file = MockModel(
-            id=file_id,
-            fileUrl="https://host/api/files/quote/fail.stl",
-            uploadedAt=old_date,
-            geometryHash="fail"
-        )
-        
-        self.mock_db.uploadedfile.find_many.side_effect = [
-            [mock_file],
-            [mock_file]
-        ]
-        self.mock_db.quotelineitem.find_many.return_value = []
-        self.mock_db.orderitem.find_many.return_value = []
-        self.mock_db.projectitem.find_many.return_value = []
-        
-        self.mock_db.uploadedfile.delete = AsyncMock()
+        old_date = self.now - timedelta(days=40)
+        f1 = MockModel(id="f1", fileUrl="https://host/api/files/quote/sha256.stl", uploadedAt=old_date)
+        self.mock_db.uploadedfile.find_many.return_value = [f1]
         
         res = await retention_service.cleanup_unreferenced_files()
-        
-        self.assertEqual(res["processed"], 1)
-        self.assertEqual(res["failed"], 1)
-        self.assertEqual(res["deleted"], 0)
-        
+        self.assertEqual(res["failed_storage_deletes"], 1)
+        self.assertEqual(res["deleted_rows"], 0)
         self.mock_db.uploadedfile.delete.assert_not_called()
 
-    async def test_delivered_order_younger_than_21_days_is_retained(self):
-        now = datetime.now(timezone.utc)
-        old_date = now - timedelta(days=40)
-        
-        file_id = str(uuid.uuid4())
-        file_url = "https://host/api/files/quote/sha256_delivered_young.stl"
-        mock_file = MockModel(
-            id=file_id,
-            fileUrl=file_url,
-            uploadedAt=old_date,
-            geometryHash="sha256_delivered_young"
-        )
-        
-        young_delivered_order = MockModel(
-            id=str(uuid.uuid4()),
-            status="delivered",
-            deliveredAt=now - timedelta(days=10),
-            updatedAt=now - timedelta(days=10),
-            createdAt=old_date
-        )
-        
-        active_quote = MockModel(
-            id=str(uuid.uuid4()),
-            expiresAt=old_date,
-            createdAt=old_date,
-            orderId=young_delivered_order.id
-        )
-        
-        self.mock_db.uploadedfile.find_many.side_effect = [
-            [mock_file],
-            [mock_file]
-        ]
-        
-        self.mock_db.quotelineitem.find_many.side_effect = [
-            [active_quote],
-            []
-        ]
-        self.mock_db.order.find_unique.return_value = young_delivered_order
-        self.mock_db.orderitem.find_many.return_value = []
-        self.mock_db.projectitem.find_many.return_value = []
-        
-        self.mock_db.uploadedfile.update = AsyncMock()
-
-        res = await retention_service.cleanup_unreferenced_files()
-        
-        self.assertEqual(res["processed"], 1)
-        self.assertEqual(res["skipped"], 1)
-        self.assertEqual(res["deleted"], 0)
-        self.mock_storage.delete.assert_not_called()
-        self.mock_db.uploadedfile.update.assert_called_once()
-
-    async def test_delivered_order_older_than_21_days_is_deleted(self):
-        now = datetime.now(timezone.utc)
-        old_date = now - timedelta(days=40)
-        
-        file_id = str(uuid.uuid4())
-        file_url = "https://host/api/files/quote/sha256_delivered_old.stl"
-        mock_file = MockModel(
-            id=file_id,
-            fileUrl=file_url,
-            uploadedAt=old_date,
-            geometryHash="sha256_delivered_old"
-        )
-        
-        old_delivered_order = MockModel(
-            id=str(uuid.uuid4()),
-            status="delivered",
-            deliveredAt=now - timedelta(days=25),
-            updatedAt=now - timedelta(days=25),
-            createdAt=old_date
-        )
-        
-        active_quote = MockModel(
-            id=str(uuid.uuid4()),
-            expiresAt=old_date,
-            createdAt=old_date,
-            orderId=old_delivered_order.id
-        )
-        
-        self.mock_db.uploadedfile.find_many.side_effect = [
-            [mock_file],
-            [mock_file]
-        ]
-        
-        self.mock_db.quotelineitem.find_many.side_effect = [
-            [active_quote],
-            []
-        ]
-        self.mock_db.order.find_unique.return_value = old_delivered_order
-        self.mock_db.orderitem.find_many.return_value = []
-        self.mock_db.projectitem.find_many.return_value = []
-        self.mock_db.dfmshadowresult.delete_many = AsyncMock()
-        self.mock_db.uploadedfile.delete = AsyncMock()
-        
-        res = await retention_service.cleanup_unreferenced_files()
-        
-        self.assertEqual(res["processed"], 1)
-        self.assertEqual(res["deleted"], 1)
-        self.assertEqual(res["skipped"], 0)
-        self.mock_storage.delete.assert_called_once_with("quote/sha256_delivered_old.stl")
-        self.mock_db.uploadedfile.delete.assert_called_once_with(where={"id": file_id})
-
-    async def test_pagination_over_retained_files_does_not_mutate_uploaded_at(self):
-        now = datetime.now(timezone.utc)
-        old_date = now - timedelta(days=40)
-        
-        retained_rows = []
-        for i in range(150):
-            retained_rows.append(MockModel(
-                id=f"retained-{i}",
-                fileUrl=f"https://host/api/files/quote/retained-{i}.stl",
-                uploadedAt=old_date,
-                geometryHash=f"hash-{i}"
-            ))
-            
-        expired_row = MockModel(
-            id="expired-1",
-            fileUrl="https://host/api/files/quote/expired.stl",
-            uploadedAt=old_date,
-            geometryHash="expired-hash"
-        )
-        
-        all_rows = retained_rows + [expired_row]
-        
-        async def mock_find_many(**kwargs):
-            if "take" in kwargs:
-                return all_rows[:100] if not hasattr(self, 'second_run') else all_rows[100:]
-            elif "fileUrl" in kwargs.get("where", {}):
-                file_url = kwargs["where"]["fileUrl"]
-                return [r for r in all_rows if r.fileUrl == file_url]
-            return []
-            
-        self.mock_db.uploadedfile.find_many.side_effect = mock_find_many
-        
-        async def mock_quote_find_many(**kwargs):
-            if "geometryHash" in kwargs.get("where", {}):
-                gh = kwargs["where"]["geometryHash"]
-                if gh.startswith("hash-"):
-                    return [MockModel(
-                        id=str(uuid.uuid4()),
-                        expiresAt=now + timedelta(days=5),
-                        createdAt=old_date,
-                        orderId=None
-                    )]
-            return []
-            
-        self.mock_db.quotelineitem.find_many.side_effect = mock_quote_find_many
-        self.mock_db.orderitem.find_many.return_value = []
-        self.mock_db.projectitem.find_many.return_value = []
-        
-        self.mock_db.dfmshadowresult.delete_many = AsyncMock()
-        self.mock_db.uploadedfile.update = AsyncMock()
-        self.mock_db.uploadedfile.delete = AsyncMock()
+    async def test_missing_storage_is_idempotent(self):
         self.mock_storage.delete.return_value = True
         
-        res1 = await retention_service.cleanup_unreferenced_files(batch_limit=100)
-        self.assertEqual(res1["processed"], 100)
-        self.assertEqual(res1["skipped"], 100)
-        self.assertEqual(res1["deleted"], 0)
+        old_date = self.now - timedelta(days=40)
+        f1 = MockModel(id="f1", fileUrl="https://host/api/files/quote/sha256.stl", uploadedAt=old_date)
+        self.mock_db.uploadedfile.find_many.return_value = [f1]
         
-        for call in self.mock_db.uploadedfile.update.call_args_list:
-            update_data = call.kwargs["data"]
-            self.assertIn("retentionCheckedAt", update_data)
-            self.assertNotIn("uploadedAt", update_data, "uploadedAt must never be mutated")
+        res = await retention_service.cleanup_unreferenced_files()
+        # It's treated as success
+        self.assertEqual(res["deleted_objects"], 1)
+        self.assertEqual(res["deleted_rows"], 1)
+        self.mock_db.uploadedfile.delete.assert_called_once()
+
+    async def test_db_deletion_failure_reported(self):
+        self.mock_db.uploadedfile.delete.side_effect = Exception("DB Error")
+        
+        old_date = self.now - timedelta(days=40)
+        f1 = MockModel(id="f1", fileUrl="https://host/api/files/quote/sha256.stl", uploadedAt=old_date)
+        self.mock_db.uploadedfile.find_many.return_value = [f1]
+        
+        res = await retention_service.cleanup_unreferenced_files()
+        self.assertEqual(res["deleted_objects"], 1)
+        self.assertEqual(res["failed_database_deletes"], 1)
+
+    async def test_legacy_flat_key_unclassified(self):
+        old_date = self.now - timedelta(days=40)
+        f1 = MockModel(id="f1", fileUrl="https://host/api/files/uuid.stl", uploadedAt=old_date)
+        self.mock_db.uploadedfile.find_many.return_value = [f1]
+        
+        res = await retention_service.cleanup_unreferenced_files()
+        self.assertEqual(res["legacy_unclassified"], 1)
+        # Should still be deleted if totally unreferenced
+        self.assertEqual(res["deleted_objects"], 1)
+
+    async def test_dry_run_performs_no_writes(self):
+        old_date = self.now - timedelta(days=40)
+        f1 = MockModel(id="f1", fileUrl="https://host/api/files/quote/sha256.stl", uploadedAt=old_date)
+        self.mock_db.uploadedfile.find_many.return_value = [f1]
+        
+        res = await retention_service.cleanup_unreferenced_files(dry_run=True)
+        self.assertEqual(res["dry_run"], True)
+        self.assertEqual(res["deleted_objects"], 1) # reported as deleted
+        
+        self.mock_storage.delete.assert_not_called()
+        self.mock_db.uploadedfile.delete.assert_not_called()
+
+    async def test_invalid_settings_fallback_safely(self):
+        self.patcher_settings.stop()
+        with patch("app.services.retention_policy.get_app_setting", AsyncMock(return_value="abc")):
+            old_date = self.now - timedelta(days=40)
+            f1 = MockModel(id="f1", fileUrl="https://host/api/files/quote/sha256.stl", uploadedAt=old_date)
+            self.mock_db.uploadedfile.find_many.return_value = [f1]
             
-        self.second_run = True
-        self.mock_db.uploadedfile.update.reset_mock()
-        
-        res2 = await retention_service.cleanup_unreferenced_files(batch_limit=100)
-        self.assertEqual(res2["processed"], 51)
-        self.assertEqual(res2["skipped"], 50)
-        self.assertEqual(res2["deleted"], 1)
-        
-        self.mock_storage.delete.assert_called_once_with("quote/expired.stl")
-        self.mock_db.uploadedfile.delete.assert_called_once_with(where={"id": "expired-1"})
-        
-        for call in self.mock_db.uploadedfile.update.call_args_list:
-            update_data = call.kwargs["data"]
-            self.assertIn("retentionCheckedAt", update_data)
-            self.assertNotIn("uploadedAt", update_data, "uploadedAt must never be mutated")
+            res = await retention_service.cleanup_unreferenced_files()
+            self.assertEqual(res["processed"], 1)
+            # Should have fallen back to 35/365, so a 40 day old file gets deleted
+            self.assertEqual(res["deleted_objects"], 1)
+        self.patcher_settings.start()

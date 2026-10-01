@@ -461,14 +461,39 @@ value, including a stale `supabase`, fails loudly.
   is **at least 35** (GCS: "at least N days after customTime"; quotes are
   valid 30 days). The `order/` prefix retention (previously 365 days) is now handled
   by the DB cleanup job (`apps/backend/scripts/run_retention_cleanup.py`).
-- **Database Cleanup** (`apps/backend/scripts/run_retention_cleanup.py`):
-  Runs periodically to delete orphaned DB rows (and local disk storage) for 
-  files deleted by the GCS lifecycle or past the delivered-order retention policy
-  (default 21 days after delivery). This job remains dormant (run manually or via
-  a separate external scheduler like Cloud Scheduler) and is not automatically
-  deployed by the main Cloud Run pipeline. **Do not apply the GCS lifecycle
-  until promotion is deployed and verified** — the script's header has the
-  checklist and refuses to run without `PROMOTION_VERIFIED=yes`.
+- **Data Retention Cleanup Job** (`apps/backend/scripts/run_retention_cleanup.py`):
+  Runs periodically to delete storage objects and DB rows that have expired according to the business policy. This ensures that no customer data is kept beyond its retention window while protecting active quotes, projects, and orders.
+  - **Cloud Run Job Deployment:**
+    ```bash
+    gcloud run jobs create retention-cleanup \
+      --image=asia-south1-docker.pkg.dev/<project>/fracktal-ops/backend:latest \
+      --command="python","scripts/run_retention_cleanup.py" \
+      --region=asia-south1 \
+      --set-env-vars=DATABASE_URL=<db-url>,STORAGE_BACKEND=gcs,GCS_BUCKET=<bucket-name>
+    ```
+  - **Cloud Scheduler Trigger:**
+    ```bash
+    gcloud scheduler jobs create http retention-cleanup-trigger \
+      --location=asia-south1 \
+      --schedule="0 3 * * *" \
+      --uri="https://asia-south1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/<project>/jobs/retention-cleanup:run" \
+      --http-method=POST \
+      --oauth-service-account-email=<service-account-email>
+    ```
+  - **GCS Lifecycle Synchronization:**
+    The GCS lifecycle (`scripts/gcs/lifecycle.json`) serves strictly as a fallback. It must be deployed via `scripts/gcs/apply-lifecycle.sh`. The application policy (`retention_policy.py`) enforces the primary retention durations.
+  - **Manual Dry-Run Procedure:**
+    To see what the cleanup job would delete without mutating state:
+    ```bash
+    gcloud run jobs execute retention-cleanup --args="--dry-run"
+    ```
+    Review the logs in Cloud Logging for the `DRY RUN:` structured log entries.
+  - **Rollback Procedure:**
+    If the cleanup policy needs an emergency halt, disable the Cloud Scheduler job:
+    ```bash
+    gcloud scheduler jobs pause retention-cleanup-trigger --location=asia-south1
+    ```
+    To restore deleted database rows, refer to `docs/DATABASE-BACKUP-DISASTER-RECOVERY.md`. Deleted GCS storage objects cannot be easily recovered once standard GCS deletion occurs, emphasizing the need for the `dry-run` checks prior to destructive upgrades.
 
 Setting it up on Cloud Run (already done for production):
 

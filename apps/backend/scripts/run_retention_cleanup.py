@@ -44,8 +44,8 @@ through Cloud Scheduler.
         result = await retention_service.cleanup_unreferenced_files(dry_run=args.dry_run, batch_limit=args.batch_size)
         logger.info(f"Cleanup finished: {result}")
         
-        if result["failed"] > 0:
-            logger.error(f"Job finished with {result['failed']} failures.")
+        if result["failed_storage_deletes"] > 0 or result["failed_database_deletes"] > 0:
+            logger.error(f"Job finished with failures: {result['failed_storage_deletes']} storage, {result['failed_database_deletes']} database.")
             sys.exit(1)
             
     finally:
