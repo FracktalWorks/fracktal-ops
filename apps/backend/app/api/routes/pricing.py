@@ -4,6 +4,8 @@ import os
 from enum import Enum
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from app.api.core.rate_limit import ComputeRateLimit
+from app.api.core.gcp_auth import get_cloud_run_identity_token
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.api.core.db import db
@@ -301,7 +303,7 @@ def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
     return resolved_precision["label"].lower() if resolved_precision else "normal"
 
 
-@router.post("/calculate", response_model=PriceResponse)
+@router.post("/calculate", response_model=PriceResponse, dependencies=[Depends(ComputeRateLimit("calculate", 20))])
 async def calculate_price_endpoint(
     request: PriceRequest,
     current_user: Optional[dict] = Depends(get_current_user_optional),
@@ -781,9 +783,14 @@ async def calculate_price_endpoint(
                     "rotationZDeg": str(request.config.rotationZDeg),
                     "supportEnabled": "true" if request.config.supportEnabled else "false"
                 }
+                headers = outbound_request_id_header()
+                token = get_cloud_run_identity_token(legacy_slicer_url)
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+
                 slicer_response = await client.post(
                     analyze_url, files=files_data, data=slicer_data, timeout=300.0,
-                    headers=outbound_request_id_header(),
+                    headers=headers,
                 )
                 if slicer_response.status_code != 200:
                     # A real slicer-service error is JSON with a "detail" field.

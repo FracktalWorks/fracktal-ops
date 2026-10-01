@@ -5,7 +5,7 @@ import os
 import tempfile
 import time
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
 from cura_command import CURA_ENGINE_BIN
@@ -122,6 +122,7 @@ def health_check():
 
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
+    request: Request,
     file: UploadFile = File(...),
     printerId: str = Form("Julia"),
     infillPercent: int = Form(20),
@@ -153,6 +154,10 @@ async def analyze_file(
     if not filename_lower.endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
 
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds the 50MB limit.")
+
     # Validate and resolve printer profile according to Task 1 whitelist and defaults.
     # Both resolvers raise ValueError/FileNotFoundError on a bad/unknown id — caught
     # here explicitly since this runs before the main try/except below, which only
@@ -174,7 +179,6 @@ async def analyze_file(
 
     effective_nozzle = nozzleSizeMm if (nozzleSizeMm and nozzleSizeMm > 0) else None
     effective_density = materialDensity if (materialDensity and materialDensity > 0) else material_profile.density_g_cm3
-
     fd, temp_path = tempfile.mkstemp(suffix=".stl", prefix="slicer_upload_")
     try:
         size = 0
