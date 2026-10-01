@@ -122,6 +122,7 @@ def health_check():
 
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
+    request: Request,
     file: UploadFile = File(...),
     printerId: str = Form("Julia"),
     infillPercent: int = Form(20),
