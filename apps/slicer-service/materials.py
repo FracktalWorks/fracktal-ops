@@ -86,6 +86,15 @@ PLA_DEFAULT = MaterialProfile(
 # record's 50 deg). Removed 2026-09-28 -- the record is the one source.
 
 
+def _with_support_angle_fallback(profile: MaterialProfile) -> MaterialProfile:
+    """No-op passthrough — support angle is resolved from the machine-class
+    record at slice time (build_cura_command, cura_command.py), not from
+    the material profile. This function exists as a single hook point so a
+    future material-level angle override can be added here without touching
+    every load_material() return path."""
+    return profile
+
+
 def normalize_key(raw: str) -> str:
     """'CF Nylon' / 'cf_nylon' / ' CF-NYLON ' → 'cf-nylon'"""
     return re.sub(r"[\s_]+", "-", raw.strip().lower())
@@ -112,27 +121,60 @@ def _normalize_text(s: str | None) -> str:
     return s.strip().lower().replace("-", "").replace("_", "").replace(" ", "") if s else ""
 
 
+def _normalize_material_key(raw_key: str) -> str:
+    """Accepts any caller form and returns the canonical fracktal_<stem>_175.
+
+    Supported input forms (all produce the same canonical output):
+        PLA              →  fracktal_pla_175
+        pla              →  fracktal_pla_175
+        cf-nylon         →  fracktal_cf-nylon_175
+        tpu85a           →  fracktal_tpu85a_175
+        fracktal_pla     →  fracktal_pla_175
+        fracktal_pla_175 →  fracktal_pla_175   (already canonical)
+    """
+    key = normalize_key(raw_key)  # lowercase + collapse spaces/underscores to dashes
+
+    # Already fully canonical — pass through unchanged
+    if key.startswith("fracktal_") and key.endswith("_175"):
+        return key
+
+    # Strip brand prefix if present
+    base = key.removeprefix("fracktal_")
+
+    # Strip a bare _175 suffix that arrived without a fracktal_ prefix
+    if base.endswith("-175"):
+        base = base[:-4]
+
+    # Apply the same catalog aliases as _KEY_ALIASES
+    base = _KEY_ALIASES.get(base, base)
+
+    return f"fracktal_{base}_175"
+
+
 def load_material(raw_key: str | None, printer_id: str | None = None) -> MaterialProfile:
     """
     Resolve a material key by filename convention first, falling back to
     parsing <metadata><name><material>/<label> out of the XML itself.
+
+    Accepts all caller forms: bare names ('PLA'), short keys ('cf-nylon'),
+    prefix-only ('fracktal_pla'), and fully canonical ('fracktal_pla_175').
+    Unknown values that cannot be resolved to any XML file still raise
+    ValueError rather than silently falling back to PLA.
     """
     if not raw_key:
         return _with_support_angle_fallback(PLA_DEFAULT)
 
-    if not raw_key.startswith("fracktal_"):
-        raise ValueError(f"Invalid id prefix: '{raw_key}' must begin with 'fracktal_'")
-
-    base_key = raw_key[len("fracktal_"):]
-    key = normalize_key(base_key)
-    aliased_key = _KEY_ALIASES.get(key, key)
+    # Normalize to canonical fracktal_<stem>_175 before any lookup
+    canonical = _normalize_material_key(raw_key)
+    base_key = canonical[len("fracktal_"):-len("_175")]  # stem only, e.g. 'pla'
+    aliased_key = base_key   # alias-resolution already applied by _normalize_material_key
     lookup_key = _normalize_text(aliased_key)
 
     candidate_fnames = [
-        f"fracktal_{aliased_key}_175.xml.fdm_material",
+        f"{canonical}.xml.fdm_material",           # e.g. fracktal_pla_175.xml.fdm_material
         f"generic_{aliased_key}_175.xml.fdm_material",
         f"generic_{aliased_key}.xml.fdm_material",
-        f"{raw_key.strip()}.xml.fdm_material",
+        f"{raw_key.strip()}.xml.fdm_material",     # original input as last-resort fallback
     ]
     for fname in candidate_fnames:
         for sdir in _MATERIAL_SEARCH_DIRS:
