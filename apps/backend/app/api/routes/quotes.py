@@ -17,9 +17,9 @@ from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
 import typing
-from prisma import Json
 from prisma.enums import QuoteStatus
 import json
+from app.services.workflow_service import validate_quote_transition
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -1193,15 +1193,14 @@ async def update_quote_status(
         if user_role == "customer":
             await _assert_quote_owner(item, current_user)
             
-        target_status = payload.status
-        if target_status not in ["accepted", "rejected"]:
-            raise HTTPException(status_code=400, detail="Invalid status. Must be accepted or rejected")
-            
-        if item.status == target_status:
+        target_status = QuoteStatus(payload.status)
+        try:
+            validate_quote_transition(QuoteStatus(item.status), target_status, user_role == "customer")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+        if item.status == payload.status:
             return _serialize_line_item(item, for_customer=(user_role == "customer")) # idempotent
-            
-        if item.status != "sent":
-            raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
 
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
 

@@ -301,6 +301,8 @@ model User {
   orders             Order[]
   projects           Project[]
   engineConfigAudits EngineConfigAudit[]
+  assignedProjects   Project[]           @relation("ProjectAssignee")
+  activityLogs       ActivityLog[]
 
   @@map("users")
 }
@@ -587,8 +589,11 @@ model QuoteLineItem {
 enum QuoteStatus {
   draft
   sent
+  viewed
   accepted
   rejected
+  expired
+  cancelled
 }
 
 enum UserRole {
@@ -606,12 +611,14 @@ enum UserRole {
 //   confirmed       -- staff confirmed a placed order (fulfilment stage)
 enum OrderStatus {
   placed
+  order_placed
   confirmed
   model_confirmed
   quote_approved
   in_production
   quality_check
   ready
+  ready_for_dispatch
   shipped
   delivered
   pending_payment
@@ -687,13 +694,17 @@ model Project {
   status         ProjectStatus   @default(needs_help)
   totalPrice     Float?
   totalPricePaise Int?
-  notes          String?
+  notes          String? // Customer-visible description
+  internalNotes  String? // Internal staff notes
+  assignedToId   String?         @db.Uuid
+  assignedTo     User?           @relation("ProjectAssignee", fields: [assignedToId], references: [id])
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
   items          ProjectItem[]
   orders         Order[]
   quoteLineItems QuoteLineItem[]
   user           User?           @relation(fields: [userId], references: [id])
+  activityLogs   ActivityLog[]
 
   @@map("projects")
 }
@@ -735,8 +746,14 @@ enum ProjectStatus {
   configuring
   needs_help
   in_review
+  waiting_for_customer
   quoted
+  quote_accepted
+  quote_rejected
   ordered
+  converted_to_order
+  closed
+  cancelled
 }
 
 model SliceCache {
@@ -910,4 +927,23 @@ model DisagreementAlert {
   createdAt            DateTime @default(now())
 
   @@map("disagreement_alerts")
+}
+
+model ActivityLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  projectId    String?  @db.Uuid
+  quoteLineId  String?  @db.Uuid
+  orderId      String?  @db.Uuid
+  userId       String?  @db.Uuid // Actor
+  action       String   // e.g. "status_changed", "assigned", "quote_created"
+  details      Json?    // Optional metadata
+  createdAt    DateTime @default(now())
+
+  project      Project?       @relation(fields: [projectId], references: [id])
+  user         User?          @relation(fields: [userId], references: [id])
+
+  @@index([projectId])
+  @@index([quoteLineId])
+  @@index([orderId])
+  @@map("activity_logs")
 }
