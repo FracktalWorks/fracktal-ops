@@ -38,6 +38,30 @@ from app.services import estimator_client as ec
 from app.services import reference_cache
 from app.services.pricing_engine import calculate_price
 from main import app
+from app.api.core.rate_limit import _request_counts
+
+
+# Route tests, not rate-limit tests: the compute limiter is shared process
+# state, so a fast suite making >20 /calculate calls a minute from one test
+# client 429s. Switched off for this module only (the limiter itself is
+# covered by test_compute_rate_limit.py).
+_rate_limit_patch = None
+
+
+def setUpModule():
+    global _rate_limit_patch
+    from unittest.mock import patch as _patch
+    _rate_limit_patch = _patch("app.api.core.rate_limit.ComputeRateLimit.__call__", new=_no_rate_limit)
+    _rate_limit_patch.start()
+
+
+def tearDownModule():
+    if _rate_limit_patch:
+        _rate_limit_patch.stop()
+
+
+async def _no_rate_limit(self, request):
+    return None
 
 REAL_CUBE20_ANALYZE = {
     "geometry": {"volumeMm3": 8000.0, "surfaceAreaMm2": 2400.0,
@@ -162,6 +186,7 @@ def _machine():
 
 class _RouteBase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        _request_counts.clear()
         self.transport = ASGITransport(app=app)
         for key in ("materials", "processes", "precision_options", "parameter_sets", "machines", "machine_materials"):
             reference_cache.invalidate(key)

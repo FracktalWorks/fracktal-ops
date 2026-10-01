@@ -37,8 +37,13 @@ def make_mock_request(config_params: dict):
 
 
 def make_mock_file(content: bytes = b"fake-stl-bytes"):
+    # Behaves like a real UploadFile stream: read(n) returns up to n bytes and
+    # then b"" at EOF. (A mock that returns the whole content on every call
+    # never signals EOF, so a chunked reader loops until its size cap.)
+    import io
+    stream = io.BytesIO(content)
     file = MagicMock()
-    file.read = AsyncMock(return_value=content)
+    file.read = AsyncMock(side_effect=lambda size=-1: stream.read(size))
     file.filename = "test.stl"
     file.content_type = "model/stl"
     return file

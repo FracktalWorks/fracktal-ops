@@ -6,16 +6,18 @@ CustomerHomePage.tsx calls this before upload, for immediate per-file feedback
 for why this exists as its own backend route rather than the browser calling
 apps/dfm directly.
 
-No rate limiting here, matching /api/files/upload's existing precedent (same
-trust boundary — public, reachable pre-login for guest checkout — protected by
-size/type validation rather than a per-IP throttle).
+No rate limiting here initially, matching /api/files/upload's old precedent.
+Updated 2026-09-25: Added in-memory token bucket and streaming body size
+enforcement (Issue #199) to prevent compute/memory exhaustion attacks.
 """
 
 import logging
 
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Request, Depends
 
 from app.services.dfm_engine import analyze_with_dfm_engine
+from app.api.core.rate_limit import ComputeRateLimit
+from app.api.core.upload_limits import read_upload_capped
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -23,8 +25,9 @@ logger = logging.getLogger("uvicorn")
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal) — see upload.py's matching constant for why
 
 
-@router.post("/analyze")
+@router.post("/analyze", dependencies=[Depends(ComputeRateLimit("preview", 60))])
 async def analyze_dfm(
+    request: Request,
     file: UploadFile = File(...),
     overhangThreshold: float = Form(45.0),
     thinWallLimit: float = Form(2.0),
@@ -37,9 +40,9 @@ async def analyze_dfm(
     if not file.filename or not file.filename.lower().endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported.")
 
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(status_code=400, detail=f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.")
+
+
+    content = await read_upload_capped(file, MAX_FILE_SIZE, f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.", request.headers.get("content-length"))
 
     # analyze_with_dfm_engine() runs the same pre-load check, but checking
     # here too maps a too-complex or malformed file to a clear 422/400 for
