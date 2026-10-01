@@ -86,15 +86,6 @@ PLA_DEFAULT = MaterialProfile(
 # record's 50 deg). Removed 2026-09-28 -- the record is the one source.
 
 
-def _with_support_angle_fallback(profile: MaterialProfile) -> MaterialProfile:
-    """No-op passthrough — support angle is resolved from the machine-class
-    record at slice time (build_cura_command, cura_command.py), not from
-    the material profile. This function exists as a single hook point so a
-    future material-level angle override can be added here without touching
-    every load_material() return path."""
-    return profile
-
-
 def normalize_key(raw: str) -> str:
     """'CF Nylon' / 'cf_nylon' / ' CF-NYLON ' → 'cf-nylon'"""
     return re.sub(r"[\s_]+", "-", raw.strip().lower())
@@ -161,16 +152,34 @@ def _normalize_material_key(raw_key: str) -> str:
 
 def load_material(raw_key: str | None, printer_id: str | None = None) -> MaterialProfile:
     """
-    Resolve a material key by filename convention first, falling back to
-    parsing <metadata><name><material>/<label> out of the XML itself.
+    Resolve a material key to a MaterialProfile using a two-tier strategy.
 
-    Accepts all caller forms: bare names ('PLA'), short keys ('cf-nylon'),
-    prefix-only ('fracktal_pla'), and fully canonical ('fracktal_pla_175').
-    Unknown values that cannot be resolved to any XML file still raise
-    ValueError rather than silently falling back to PLA.
+    Accepts all caller forms — bare names ('PLA'), short keys ('cf-nylon'),
+    prefix-only ('fracktal_pla'), and fully canonical ('fracktal_pla_175') —
+    all normalised to the canonical fracktal_<stem>_175 form before lookup.
+    Unknown values that cannot be resolved to any XML file raise ValueError
+    rather than silently falling back to PLA.
+
+    Tier 1 — filename stem matching (2026-08-17, primary path):
+      Constructs candidate filenames from the canonical stem and checks
+      _MATERIAL_SEARCH_DIRS. This is fast and deterministic, and it correctly
+      prefers Fracktal-branded files over generic ones (e.g. fracktal_petg_175
+      over generic_petg_175) because the Fracktal Works directory is listed
+      first. This tier MUST be checked before Tier 2: several materials whose
+      XML <material> tag doesn't textually match the DB slicerMaterialKey
+      (cf-nylon's tag reads "Carbon Fiber"; pc/hips/pva/bvoh have no <label>)
+      would fall through to the wrong generic file if Tier 1 were skipped.
+
+    Tier 2 — XML content matching (fallback):
+      Scans every .xml.fdm_material file for a matching <label> or <material>
+      tag. Only reached when Tier 1 finds nothing.
+
+    printer_id, if given, activates any <machine>-specific override block in
+    the resolved XML (issue #140 part 2: e.g. fracktal_cf-nylon_175 has one
+    for volterra_300_alf that drops bed temp from 90 C to 70 C).
     """
     if not raw_key:
-        return _with_support_angle_fallback(PLA_DEFAULT)
+        return PLA_DEFAULT
 
     # Normalize to canonical fracktal_<stem>_175 before any lookup
     canonical = _normalize_material_key(raw_key)
@@ -189,7 +198,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
             path = os.path.join(sdir, fname)
             if os.path.isfile(path):
                 try:
-                    profile = _with_support_angle_fallback(_parse_fdm_material(path, raw_key, fname, printer_id=printer_id))
+                    profile = _parse_fdm_material(path, raw_key, fname, printer_id=printer_id)
                     if fname.lower().startswith("generic_"):
                         logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {fname}")
                     else:
@@ -221,7 +230,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
                 label_text = _normalize_text(label_el.text if label_el is not None else None)
 
                 if lookup_key == label_text:
-                    profile = _with_support_angle_fallback(_parse_fdm_material(path, raw_key, fname, printer_id=printer_id))
+                    profile = _parse_fdm_material(path, raw_key, fname, printer_id=printer_id)
                     if fname.lower().startswith("generic_"):
                         logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {fname}")
                     return profile
@@ -239,7 +248,7 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
     if chosen:
         if chosen[1].lower().startswith("generic_"):
             logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {chosen[1]}")
-        return _with_support_angle_fallback(_parse_fdm_material(chosen[0], raw_key, chosen[1], printer_id=printer_id))
+        return _parse_fdm_material(chosen[0], raw_key, chosen[1], printer_id=printer_id)
 
     # Fallback if nothing matches
     raise ValueError(f"Invalid material id: '{raw_key}'. No matching XML configuration found.")
