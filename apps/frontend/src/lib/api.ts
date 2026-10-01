@@ -305,7 +305,7 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
   formData.append('layerHeight', String(layerHeight));
   formData.append('qualityType', qualityType);
   formData.append('supportEnabled', String(supportEnabled));
-  if (params.speedPrint !== undefined) {
+  if (params.speedPrint != null) {
     formData.append('speedPrint', String(params.speedPrint));
   }
   if (params.materialKey) {
@@ -313,22 +313,22 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
     const resolvedKey = mk.startsWith('fracktal_') ? mk : `fracktal_${mk}`;
     formData.append('materialKey', resolvedKey);
   }
-  if (params.nozzleSizeMm !== undefined) {
+  if (params.nozzleSizeMm != null) {
     formData.append('nozzleSizeMm', String(params.nozzleSizeMm));
   }
   const rx = params.rotationDeg ? params.rotationDeg[0] : params.rotationXDeg;
   const ry = params.rotationDeg ? params.rotationDeg[1] : params.rotationYDeg;
   const rz = params.rotationDeg ? params.rotationDeg[2] : params.rotationZDeg;
 
-  if (rx !== undefined) {
+  if (rx != null) {
     formData.append('rotationX', String(rx));
     formData.append('rotationXDeg', String(rx));
   }
-  if (ry !== undefined) {
+  if (ry != null) {
     formData.append('rotationY', String(ry));
     formData.append('rotationYDeg', String(ry));
   }
-  if (rz !== undefined) {
+  if (rz != null) {
     formData.append('rotationZ', String(rz));
     formData.append('rotationZDeg', String(rz));
   }
