@@ -30,8 +30,11 @@ Why this matters for quoting accuracy:
 
 import os
 import re
+import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, asdict, field, replace
+
+logger = logging.getLogger("uvicorn")
 
 _NS = {
     "m": "http://www.ultimaker.com/material",
@@ -109,74 +112,102 @@ def _normalize_text(s: str | None) -> str:
     return s.strip().lower().replace("-", "").replace("_", "").replace(" ", "") if s else ""
 
 
+def _normalize_material_key(raw_key: str) -> str:
+    """Accepts any caller form and returns the canonical fracktal_<stem>_175.
+
+    Supported input forms (all produce the same canonical output):
+        PLA              →  fracktal_pla_175
+        pla              →  fracktal_pla_175
+        cf-nylon         →  fracktal_cf-nylon_175
+        tpu85a           →  fracktal_tpu85a_175
+        fracktal_pla     →  fracktal_pla_175
+        fracktal_pla_175 →  fracktal_pla_175   (already canonical, pass through)
+
+    NOTE: normalize_key() must NOT be applied to the full raw_key string
+    because it converts underscores to dashes. That would turn 'fracktal_pla'
+    into 'fracktal-pla', breaking the prefix detection. Instead we strip the
+    known prefix/suffix first using the original underscores, then apply
+    normalize_key() only to the bare stem.
+    """
+    stripped = raw_key.strip()
+
+    # Step 1: Strip brand prefix using the original underscores (not after normalize)
+    if stripped.lower().startswith("fracktal_"):
+        base = stripped[len("fracktal_"):]
+    else:
+        base = stripped
+
+    # Step 2: Strip _175 suffix if present (using original underscores)
+    if base.lower().endswith("_175"):
+        base = base[:-4]
+
+    # Step 3: Normalize only the stem (lowercase, spaces/underscores → dashes)
+    stem = normalize_key(base)   # e.g. 'CF Nylon' → 'cf-nylon', 'PLA' → 'pla'
+
+    # Step 4: Apply catalog aliases
+    stem = _KEY_ALIASES.get(stem, stem)
+
+    return f"fracktal_{stem}_175"
+
+
 def load_material(raw_key: str | None, printer_id: str | None = None) -> MaterialProfile:
     """
-    Resolve a material key by filename convention first, falling back to
-    parsing <metadata><name><material>/<label> out of the XML itself.
+    Resolve a material key to a MaterialProfile using a two-tier strategy.
 
-    printer_id, when given, additionally applies that material's <machine>
-    override block if one exists for this printer (issue #140 part 2:
-    these blocks were previously parsed-out-of-scope entirely — see
-    _apply_machine_override's own docstring for why they're real and not
-    optional). Not every material XML has one; most don't, in which case
-    this is a no-op.
+    Accepts all caller forms — bare names ('PLA'), short keys ('cf-nylon'),
+    prefix-only ('fracktal_pla'), and fully canonical ('fracktal_pla_175') —
+    all normalised to the canonical fracktal_<stem>_175 form before lookup.
+    Unknown values that cannot be resolved to any XML file raise ValueError
+    rather than silently falling back to PLA.
 
-    Filename-stem matching restored 2026-08-17 after finding this PR's
-    XML-content-only matching silently broke most of the real catalog:
-    12 of the real Fracktal-branded files (verified live) have no <label>
-    tag at all, and several -- petg, pc, hips, pva, bvoh, cpe -- have a
-    <material> tag that doesn't textually match their own DB
-    slicerMaterialKey either (e.g. cf-nylon's <material> reads "Carbon
-    Fiber", which normalizes to "carbonfiber", not "cfnylon"). Content-
-    matching alone sent every one of those to either PLA defaults or,
-    worse, a wrong-but-plausible file — "nylon" resolved to
-    fracktal_nylon_pellet.xml.fdm_material (a large-format pellet
-    variant) because both files' <material> tag says "Nylon" and nothing
-    disambiguated them. The filename itself is the actual authoritative,
-    deliberately-authored key (fracktal_{key}_175.xml.fdm_material) --
-    restoring it as the first, strongest check fixes all of the above
-    without discarding this PR's real win: XML-content matching remains
-    as a fallback for keys/aliases that don't map to an exact filename.
+    Tier 1 — filename stem matching (2026-08-17, primary path):
+      Constructs candidate filenames from the canonical stem and checks
+      _MATERIAL_SEARCH_DIRS. This is fast and deterministic, and it correctly
+      prefers Fracktal-branded files over generic ones (e.g. fracktal_petg_175
+      over generic_petg_175) because the Fracktal Works directory is listed
+      first. This tier MUST be checked before Tier 2: several materials whose
+      XML <material> tag doesn't textually match the DB slicerMaterialKey
+      (cf-nylon's tag reads "Carbon Fiber"; pc/hips/pva/bvoh have no <label>)
+      would fall through to the wrong generic file if Tier 1 were skipped.
+
+    Tier 2 — XML content matching (fallback):
+      Scans every .xml.fdm_material file for a matching <label> or <material>
+      tag. Only reached when Tier 1 finds nothing.
+
+    printer_id, if given, activates any <machine>-specific override block in
+    the resolved XML (issue #140 part 2: e.g. fracktal_cf-nylon_175 has one
+    for volterra_300_alf that drops bed temp from 90 C to 70 C).
     """
     if not raw_key:
         return PLA_DEFAULT
 
-    key = normalize_key(raw_key)
-    aliased_key = _KEY_ALIASES.get(key, key)
+    # Normalize to canonical fracktal_<stem>_175 before any lookup
+    canonical = _normalize_material_key(raw_key)
+    base_key = canonical[len("fracktal_"):-len("_175")]  # stem only, e.g. 'pla'
+    aliased_key = base_key   # alias-resolution already applied by _normalize_material_key
     lookup_key = _normalize_text(aliased_key)
 
-    # Tier 1: exact filename-stem match, e.g. "cf-nylon" ->
-    # fracktal_cf-nylon_175.xml.fdm_material / generic_cf-nylon_175... /
-    # generic_cf-nylon.xml.fdm_material — the same 3 patterns the old
-    # (pre-dynamic-scan) resolver used, since they're still how every
-    # real file is actually named. Also try the RAW key completely
-    # unwrapped (`{raw_key}.xml.fdm_material`, not the hyphen-normalized
-    # aliased_key — normalize_key() turns "_" into "-", which would
-    # otherwise turn "fracktal_pla_175" into a filename nothing on disk
-    # matches) — slicer.py's own default materialKey is the full
-    # canonical stem "fracktal_pla_175", not "pla", so a caller can
-    # legitimately pass either shape.
     candidate_fnames = [
-        f"fracktal_{aliased_key}_175.xml.fdm_material",
+        f"{canonical}.xml.fdm_material",           # e.g. fracktal_pla_175.xml.fdm_material
         f"generic_{aliased_key}_175.xml.fdm_material",
         f"generic_{aliased_key}.xml.fdm_material",
-        f"{raw_key.strip()}.xml.fdm_material",
+        f"{raw_key.strip()}.xml.fdm_material",     # original input as last-resort fallback
     ]
     for fname in candidate_fnames:
         for sdir in _MATERIAL_SEARCH_DIRS:
             path = os.path.join(sdir, fname)
             if os.path.isfile(path):
                 try:
-                    return _parse_fdm_material(path, key, fname, printer_id)
+                    profile = _parse_fdm_material(path, raw_key, fname, printer_id=printer_id)
+                    if fname.lower().startswith("generic_"):
+                        logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {fname}")
+                    else:
+                        logger.info(f"Successfully loaded material XML: {path}")
+                    return profile
                 except Exception:
                     continue  # malformed file — try the next candidate
 
     # Tier 2: exact <label> or <material> tag match, scanning every XML.
-    # Prefer a Fracktal-branded file over a generic one when only the
-    # <material> tag matches (multiple real files share the same
-    # <material> value — "Carbon Fiber" appears in 4 files, "TPU"/"PLA"/
-    # "ABS" in 3 each); walk in sorted order so ties resolve the same way
-    # on every filesystem, not whichever os.listdir() happened to list last.
     best_branded_match: tuple[str, str] | None = None
     best_generic_match: tuple[str, str] | None = None
 
@@ -199,7 +230,10 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
                 label_text = _normalize_text(label_el.text if label_el is not None else None)
 
                 if lookup_key == label_text:
-                    return _parse_fdm_material(path, key, fname, printer_id)
+                    profile = _parse_fdm_material(path, raw_key, fname, printer_id=printer_id)
+                    if fname.lower().startswith("generic_"):
+                        logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {fname}")
+                    return profile
                 if lookup_key == mat_text:
                     is_generic = fname.lower().startswith("generic")
                     if is_generic:
@@ -212,7 +246,9 @@ def load_material(raw_key: str | None, printer_id: str | None = None) -> Materia
 
     chosen = best_branded_match or best_generic_match
     if chosen:
-        return _parse_fdm_material(chosen[0], key, chosen[1], printer_id)
+        if chosen[1].lower().startswith("generic_"):
+            logger.warning(f"No Fracktal Works material found for '{raw_key}', falling back to generic profile: {chosen[1]}")
+        return _parse_fdm_material(chosen[0], raw_key, chosen[1], printer_id=printer_id)
 
     # Fallback if nothing matches
     raise ValueError(f"Invalid material id: '{raw_key}'. No matching XML configuration found.")

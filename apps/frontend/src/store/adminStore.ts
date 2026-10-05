@@ -7,7 +7,8 @@ import { useStaffAuthStore } from '@/store/authStore';
 import { queryClient } from '@/lib/queryClient';
 import { QUERY_KEYS } from '@/hooks/useReferenceData';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
+const DEV = import.meta.env.DEV;
+const API_BASE_URL = import.meta.env.VITE_API_URL || (DEV ? 'http://localhost:8001/api' : '/api');
 
 // Create an axios instance that attaches auth headers. This instance is
 // used both for public reference-data reads (materials/machines/etc,
@@ -53,22 +54,28 @@ interface AdminState {
 
   // Generic Materials (manually entered, local store)
   genericMaterials: MaterialOption[];
-  
+
+
   // Infill options
   infillOptions: InfillOption[];
-  
+
+
   // Precision options
   precisionOptions: PrecisionOption[];
-  
+
+
   // Machines (internal only)
   machines: MachineOption[];
-  
+
+
   // Processes (internal only)
   processes: ProcessOption[];
-  
+
+
   // Machine Materials (Overrides)
   machineMaterials: MachineMaterial[];
-  
+
+
   // Settings
   settings: {
     companyName: string;
@@ -91,32 +98,38 @@ interface AdminActions {
   addGenericMaterial: (material: MaterialOption) => void;
   updateGenericMaterial: (id: string, updates: Partial<MaterialOption>) => void;
   deleteGenericMaterial: (id: string) => void;
-  
+
+
   // Infill
   addInfillOption: (option: InfillOption) => void;
   updateInfillOption: (id: string, updates: Partial<InfillOption>) => void;
   deleteInfillOption: (id: string) => void;
-  
+
+
   // Precision
   addPrecisionOption: (option: PrecisionOption) => void;
   updatePrecisionOption: (id: string, updates: Partial<PrecisionOption>) => void;
   deletePrecisionOption: (id: string) => void;
-  
+
+
   // Machines
   addMachine: (machine: MachineOption) => void;
   updateMachine: (id: string, updates: Partial<MachineOption>) => void;
   deleteMachine: (id: string) => void;
-  
+
+
   // Processes
   addProcess: (process: Omit<ProcessOption, 'id'>) => Promise<ProcessOption | null>;
   updateProcess: (id: string, updates: Partial<ProcessOption>) => void;
   deleteProcess: (id: string) => void;
-  
+
+
   // Machine Materials
   addMachineMaterial: (mapping: Omit<MachineMaterial, 'id'>) => Promise<void>;
   updateMachineMaterial: (id: string, updates: Partial<MachineMaterial>) => Promise<void>;
   deleteMachineMaterial: (id: string) => Promise<void>;
-  
+
+
   // Settings
   updateSettings: (updates: Partial<AdminState['settings']>) => void;
 
@@ -464,7 +477,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Machine Materials
       addMachineMaterial: async (mapping) => {
         try {
-          const res = await adminApi.post(`${API_BASE_URL}/internal/machine-materials/`, {
+          const res = await adminApi.post('/internal/machine-materials/', {
             machineId: mapping.machineId,
             materialId: mapping.materialId,
             costPerHourOverride: mapping.costPerHourOverride,
@@ -479,7 +492,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       updateMachineMaterial: async (id, updates) => {
         try {
-          await adminApi.patch(`${API_BASE_URL}/internal/machine-materials/${id}`, {
+          await adminApi.patch(`/internal/machine-materials/${id}`, {
             costPerHourOverride: updates.costPerHourOverride,
             isActive: updates.isActive,
           });
@@ -496,7 +509,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       },
       deleteMachineMaterial: async (id) => {
         try {
-          await adminApi.delete(`${API_BASE_URL}/internal/machine-materials/${id}`);
+          await adminApi.delete(`/internal/machine-materials/${id}`);
           set((state) => ({
             machineMaterials: state.machineMaterials.filter((m) => m.id !== id),
           }));
@@ -517,136 +530,131 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       fetchConfigurations: async () => {
         if (configsFetchPromise) return configsFetchPromise;
         configsFetchPromise = (async () => {
-        // 1. Fetch Materials
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/internal/materials/`);
-          if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
-            const mapped = res.data.materials.map((m: any) => ({
-              id: m.id,
-              name: m.name,
-              colors: m.colors || [],
-              pricePerGram: m.pricePerGram,
-              description: m.description || undefined,
-              density: m.density || undefined,
-              family: m.family || 'fdm',
-              marginPercent: m.marginPercent ?? undefined,
-              pricePerArea: m.pricePerArea ?? undefined,
-              startupCostBase: m.startupCostBase ?? undefined,
-              machineCostPerHour: m.machineCostPerHour ?? undefined,
-              // The real apps/slicer-service/apps/dfm material key (e.g.
-              // "cf-nylon") — without this, every real caller fell back to
-              // sending the display name instead, which silently resolves
-              // to PLA physics for any material whose name doesn't happen
-              // to match its key. Found live 2026-08-07.
-              slicerMaterialKey: m.slicerMaterialKey ?? undefined,
-            }));
-            set({ materials: mapped });
-          }
-        } catch (err) {
-          console.error("Failed to fetch materials from backend:", err);
-        }
-
-        // 2. Fetch Machines
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/internal/machines/`);
-          if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
-            const mapped = res.data.machines.map((m: any) => ({
-              id: m.id,
-              name: m.name,
-              model: m.model,
-              buildVolume: [m.buildVolumeX || 0, m.buildVolumeY || 0, m.buildVolumeZ || 0] as [number, number, number],
-              nozzleDiameter: m.nozzleSizeMm || 0,
-              costPerHour: m.costPerHour || 0,
-              family: m.family || 'fdm',
-              processId: m.processId,
-              isAvailable: m.isAvailable ?? true,
-              slicerPrinterId: m.slicerPrinterId ?? undefined,
-              qualityDirName: m.qualityDirName ?? undefined,
-              heatedChamber: m.heatedChamber ?? false,
-              maxNozzleTempC: m.maxNozzleTempC ?? undefined,
-            }));
-            set({ machines: mapped });
-          }
-        } catch (err) {
-          console.error("Failed to fetch machines from backend:", err);
-        }
-
-        // 3. Fetch Processes
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/internal/processes/`);
-          if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
-            const mapped = res.data.processes.map((pr: any) => ({
-              id: pr.id,
-              name: pr.name,
-              description: pr.description || undefined,
-              family: pr.family || 'fdm',
-              baseMultiplier: pr.multiplier || 1.0,
-              isActive: pr.isActive ?? true,
-            }));
-            set({ processes: mapped });
-          }
-        } catch (err) {
-          console.error("Failed to fetch processes from backend:", err);
-        }
-
-        // Fetch Machine Materials — corrected 2026-09-12: engine_config.py's
-        // router is require_role(["internal","admin"]), not admin-only (an
-        // incorrect claim this comment made until now, propagated from the
-        // same wrong belief that made useMachineMaterialsQuery admin-only
-        // until today's fix — see that hook's own comment). This particular
-        // fetch populates useAdminStore's own `machineMaterials` field,
-        // which nothing in the UI actually reads anymore (InternalMachine
-        // Materials.tsx displays useMachineMaterialsQuery's data instead) —
-        // effectively dead state, left as-is rather than removed in this
-        // pass. Still worth guarding to a real staff check (not just
-        // 'admin') so fetchConfigurations() — which runs unconditionally
-        // for every visitor including anonymous customers — doesn't send a
-        // doomed request for a customer, though internal users unnecessarily
-        // skip it too as written. Found live 2026-08-10 (console noise, not
-        // a security gap — the backend was already correctly rejecting it).
-        if (useStaffAuthStore.getState().user?.role === 'admin') {
+          // 1. Fetch Materials
+          // Staff (internal/admin) use the authenticated /internal/materials/
+          // route; anonymous customers use the public /materials/ route.
           try {
-            const res = await adminApi.get(`${API_BASE_URL}/internal/machine-materials/`);
-            if (res.data && Array.isArray(res.data.machineMaterials)) {
-              set({ machineMaterials: res.data.machineMaterials });
+            const userRole = useStaffAuthStore.getState().user?.role;
+            const isStaff = userRole === 'admin' || userRole === 'internal';
+            const endpoint = isStaff ? '/internal/materials/' : '/materials/';
+            const res = await adminApi.get(endpoint);
+            if (res.data && Array.isArray(res.data.materials) && res.data.materials.length > 0) {
+              const mapped = res.data.materials.map((m: any) => ({
+                id: m.id,
+                name: m.name,
+                colors: m.colors || [],
+                pricePerGram: m.pricePerGram,
+                description: m.description || undefined,
+                density: m.density || undefined,
+                family: m.family || 'fdm',
+                marginPercent: m.marginPercent ?? undefined,
+                pricePerArea: m.pricePerArea ?? undefined,
+                startupCostBase: m.startupCostBase ?? undefined,
+                machineCostPerHour: m.machineCostPerHour ?? undefined,
+                // The real apps/slicer-service/apps/dfm material key (e.g.
+                // "cf-nylon") — without this, every real caller fell back to
+                // sending the display name instead, which silently resolves
+                // to PLA physics for any material whose name doesn't happen
+                // to match its key. Found live 2026-08-07.
+                slicerMaterialKey: m.slicerMaterialKey ?? undefined,
+              }));
+              set({ materials: mapped });
             }
           } catch (err) {
-            console.error("Failed to fetch machine materials from backend:", err);
+            console.error("Failed to fetch materials from backend:", err);
           }
-        }
 
-        // 4. Fetch Infill Options (public endpoint — no auth needed)
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/infill/`);
-          if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
-            const mapped = res.data.infillOptions.map((o: any) => ({
-              id: o.id,
-              name: o.label,
-              percent: o.percent,
-              description: o.description || undefined,
-            }));
-            set({ infillOptions: mapped });
+          // 2. Fetch Machines
+          try {
+            const res = await adminApi.get('/internal/machines/');
+            if (res.data && Array.isArray(res.data.machines) && res.data.machines.length > 0) {
+              const mapped = res.data.machines.map((m: any) => ({
+                id: m.id,
+                name: m.name,
+                model: m.model,
+                buildVolume: [m.buildVolumeX || 0, m.buildVolumeY || 0, m.buildVolumeZ || 0] as [number, number, number],
+                nozzleDiameter: m.nozzleSizeMm || 0,
+                costPerHour: m.costPerHour || 0,
+                family: m.family || 'fdm',
+                processId: m.processId,
+                isAvailable: m.isAvailable ?? true,
+                slicerPrinterId: m.slicerPrinterId ?? undefined,
+                qualityDirName: m.qualityDirName ?? undefined,
+                heatedChamber: m.heatedChamber ?? false,
+                maxNozzleTempC: m.maxNozzleTempC ?? undefined,
+              }));
+              set({ machines: mapped });
+            }
+          } catch (err) {
+            console.error("Failed to fetch machines from backend:", err);
           }
-        } catch (err) {
-          console.error("Failed to fetch infill options from backend:", err);
-        }
 
-        // 5. Fetch Precision Levels (public endpoint — no auth needed)
-        try {
-          const res = await adminApi.get(`${API_BASE_URL}/precision/`);
-          if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
-            const mapped = res.data.precisionLevels.map((o: any) => ({
-              id: o.id,
-              name: o.label,
-              layerHeight: o.layerHeightMm,
-              description: o.description || undefined,
-            }));
-            set({ precisionOptions: mapped });
+          // 3. Fetch Processes
+          try {
+            const res = await adminApi.get('/internal/processes/');
+            if (res.data && Array.isArray(res.data.processes) && res.data.processes.length > 0) {
+              const mapped = res.data.processes.map((pr: any) => ({
+                id: pr.id,
+                name: pr.name,
+                description: pr.description || undefined,
+                family: pr.family || 'fdm',
+                baseMultiplier: pr.multiplier || 1.0,
+                isActive: pr.isActive ?? true,
+              }));
+              set({ processes: mapped });
+            }
+          } catch (err) {
+            console.error("Failed to fetch processes from backend:", err);
           }
-        } catch (err) {
-          console.error("Failed to fetch precision levels from backend:", err);
-        }
-        set({ configsLoaded: true });
+
+          // Fetch Machine Materials — gated to admin only because the route
+          // is require_role(["admin"]) on the backend. fetchConfigurations()
+          // runs for every visitor (App.tsx root mount) including anonymous
+          // customers — skip it for non-admins to avoid a doomed 401 on
+          // every page load. Found live 2026-08-10.
+          if (useStaffAuthStore.getState().user?.role === 'admin') {
+            try {
+              const res = await adminApi.get('/internal/machine-materials/');
+              if (res.data && Array.isArray(res.data.machineMaterials)) {
+                set({ machineMaterials: res.data.machineMaterials });
+              }
+            } catch (err) {
+              console.error("Failed to fetch machine materials from backend:", err);
+            }
+          }
+
+          // 4. Fetch Infill Options (public endpoint — no auth needed)
+          try {
+            const res = await adminApi.get('/infill/');
+            if (res.data && Array.isArray(res.data.infillOptions) && res.data.infillOptions.length > 0) {
+              const mapped = res.data.infillOptions.map((o: any) => ({
+                id: o.id,
+                name: o.label,
+                percent: o.percent,
+                description: o.description || undefined,
+              }));
+              set({ infillOptions: mapped });
+            }
+          } catch (err) {
+            console.error("Failed to fetch infill options from backend:", err);
+          }
+
+          // 5. Fetch Precision Levels (public endpoint — no auth needed)
+          try {
+            const res = await adminApi.get('/precision/');
+            if (res.data && Array.isArray(res.data.precisionLevels) && res.data.precisionLevels.length > 0) {
+              const mapped = res.data.precisionLevels.map((o: any) => ({
+                id: o.id,
+                name: o.label,
+                layerHeight: o.layerHeightMm,
+                description: o.description || undefined,
+              }));
+              set({ precisionOptions: mapped });
+            }
+          } catch (err) {
+            console.error("Failed to fetch precision levels from backend:", err);
+          }
+          set({ configsLoaded: true });
         })();
         return configsFetchPromise;
       },

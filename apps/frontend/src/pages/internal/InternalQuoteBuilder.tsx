@@ -475,9 +475,11 @@ export default function InternalQuoteBuilder() {
       // customer actually saw for reasons unrelated to the model itself.
       const result = await analyzeFile({
         file,
+        printerId: selectedMachine?.slicerPrinterId || undefined,
         infillPercent: item.config.infillPercent,
         layerHeight,
         qualityType,
+        supportEnabled: item.config.supportMode !== 'off',
         // .name is the DISPLAY label -- for materials seed_catalog.py had
         // to disambiguate (duplicate XML <material> tags collapsing onto
         // one name, e.g. all 4 carbon-fiber composites saying "Carbon
