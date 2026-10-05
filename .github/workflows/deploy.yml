@@ -11,7 +11,8 @@ name: Deploy (production)
 #     shift traffic, re-test production, automatic rollback on failure.
 #   - backend: same pattern via scripts/release-check.sh contract checks.
 #   - frontend: built against the production URLs, uploaded to Cloudflare
-#     Pages (a direct-upload project; Cloudflare itself never builds), and
+#     Pages with wrangler (Cloudflare's own Git builds are paused on purpose;
+#     see docs/CLOUDFLARE-PAGES-DEPLOY.md), and
 #     verified live on the custom domain. It goes out after the backend so the
 #     site never runs ahead of the API it calls.
 # Pending migrations are applied automatically when they are additive. A

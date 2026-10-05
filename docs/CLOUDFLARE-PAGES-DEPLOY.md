@@ -6,15 +6,23 @@ run on GCP Cloud Run (`docs/GCP-CLOUD-RUN-DEPLOY.md`) — this split
 effectively $0 for `frontend`: it's a plain static SPA (Vite build, no
 SSR), so there's no server to pay for at all.
 
-**Current process is a local build + direct upload via `wrangler`, not
-Cloudflare's Git-integration auto-build.** Project: `fracktal-frontend`
-(`npx wrangler pages project list` to confirm). Live domains: the
-`*.pages.dev` alias and the custom domain `fracktal-quotes.appliedadditive.com`.
+Project: `fracktal-frontend`. Live domains: the `*.pages.dev` alias and the
+custom domain `fracktal-quotes.appliedadditive.com`.
+
+**Cloudflare's own Git builds stay PAUSED — on purpose.** The project is
+connected to `FracktalWorks/fracktal-ops`, but "Automatic deployments" are
+paused in the dashboard (Settings > Builds). Leave them paused: a Cloudflare
+Git build (a) races the backend, putting a frontend live before the API it
+calls is deployed, (b) builds without the production `VITE_*` URLs below,
+and (c) skips the tests and live-bundle check. Its builds from 2026-09-22/23
+show "No deployment available" for exactly these reasons. Every production
+deployment in the dashboard should read `release <sha> (run N)` — those
+come from the workflow below.
 
 **Deploys are automatic (since 2026-10-05).** Every push to `main` runs
 `.github/workflows/deploy.yml` ("Deploy (production)"); there is nothing to
-click. Cloudflare itself never builds: this is a direct-upload project, not
-connected to the repo, so the workflow is the only way the site changes. For
+click. It uploads the built site with `wrangler pages deploy`, so it is the
+only thing that changes the live site. For
 a push that touches `apps/frontend` (or `apps/backend`) it does the whole
 procedure for backend **and** frontend together: tests, a
 production migration check, a 0%-traffic backend revision with route
