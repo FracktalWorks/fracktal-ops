@@ -118,17 +118,18 @@ jobs:
             --gcs-source-staging-dir "gs://run-sources-${GCP_PROJECT}-${GCP_REGION}/ci-builds" \
             --quiet
 
+      # Traffic tags must be 3+ characters (Cloud Run rejected `rc`, 2026-10-05).
       - name: Deploy the new revision with 0% traffic
         run: |
           gcloud run deploy "${{ inputs.service }}" \
             --project "$GCP_PROJECT" --region "$GCP_REGION" \
-            --image "$IMAGE" --no-traffic --tag rc \
+            --image "$IMAGE" --no-traffic --tag canary \
             --revision-suffix "g${SHORT_SHA}-r${{ github.run_number }}-${{ github.run_attempt }}" \
             --update-labels "git-sha=${SHORT_SHA}" \
             ${{ inputs.extra_deploy_flags }} --quiet
           url=$(gcloud run services describe "${{ inputs.service }}" --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json \
-            | jq -r '[.status.traffic[] | select(.tag == "rc")] | first | .url // empty')
-          test -n "$url" || { echo "::error::no traffic tag 'rc' after deploy"; exit 1; }
+            | jq -r '[.status.traffic[] | select(.tag == "canary")] | first | .url // empty')
+          test -n "$url" || { echo "::error::no traffic tag 'canary' after deploy"; exit 1; }
           echo "RC_URL=$url" >> "$GITHUB_ENV"
 
       # An identity token for the service's own URL: works whether the service
@@ -167,7 +168,7 @@ jobs:
         if: always()
         run: |
           gcloud run services update-traffic "${{ inputs.service }}" \
-            --project "$GCP_PROJECT" --region "$GCP_REGION" --remove-tags rc --quiet || true
+            --project "$GCP_PROJECT" --region "$GCP_REGION" --remove-tags canary --quiet || true
 
       - name: Summary
         if: always()
