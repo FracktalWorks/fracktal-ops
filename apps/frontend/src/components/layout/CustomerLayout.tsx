@@ -162,9 +162,12 @@ export function CustomerLayout() {
     navigate('/');
   };
 
-  const handleSaveProjectName = (projectId: string) => {
-    if (editProjectName.trim()) {
-      updateProject(projectId, { name: editProjectName.trim() });
+  const handleSaveProjectName = (projectId: string, shownName: string) => {
+    const next = editProjectName.trim();
+    // Unchanged: keep the stored name, so an auto-numbered project stays
+    // auto-numbered instead of freezing at its current position's label.
+    if (next && next !== shownName) {
+      updateProject(projectId, { name: next });
     }
     setEditingProjectId(null);
   };
@@ -312,7 +315,7 @@ export function CustomerLayout() {
                 {/* Projects tree */}
                 {projectOptions.map((opt) => {
                   const project = opt.project;
-                  const displayName = /^Project \d+$/i.test(project.name) ? opt.label : project.name;
+                  const displayName = opt.label;
                   const isProjectActive = activeSessionProjectId === project.id;
                   const isExpanded = expandedProjects[project.id] ?? false;
                   const folderColor =
@@ -369,13 +372,13 @@ export function CustomerLayout() {
                                   value={editProjectName}
                                   onChange={(e) => setEditProjectName(e.target.value)}
                                   onKeyDown={(e) => {
-                                    if (e.key === 'Enter') handleSaveProjectName(project.id);
+                                    if (e.key === 'Enter') handleSaveProjectName(project.id, displayName);
                                     if (e.key === 'Escape') setEditingProjectId(null);
                                   }}
                                   className="flex-1 min-w-0 bg-input border border-primary/50 rounded px-1.5 py-0.5 text-xs text-foreground focus:outline-none"
                                 />
                                 <button
-                                  onClick={() => handleSaveProjectName(project.id)}
+                                  onClick={() => handleSaveProjectName(project.id, displayName)}
                                   className="text-emerald-400 hover:text-emerald-300 transition-colors shrink-0"
                                 >
                                   <Check className="h-3.5 w-3.5" />
@@ -399,7 +402,7 @@ export function CustomerLayout() {
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setEditingProjectId(project.id);
-                                      setEditProjectName(project.name);
+                                      setEditProjectName(displayName);
                                     }}
                                     className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 rounded text-muted-foreground/60 hover:text-foreground hover:bg-sidebar-accent"
                                     title="Rename project"

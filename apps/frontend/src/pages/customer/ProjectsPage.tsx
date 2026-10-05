@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useProjectStore, type SavedProject } from '@/store/projectStore';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import { buildProjectDisplayNames } from '@/lib/projectDropdownUtils';
 import {
   FolderOpen,
   Trash2,
@@ -29,17 +30,20 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
-function ProjectCard({ project }: { project: SavedProject }) {
+function ProjectCard({ project, displayName }: { project: SavedProject; displayName: string }) {
   const navigate = useNavigate();
   const { updateProject, removeProject, deleteFromBackend, setActiveSessionProject } = useProjectStore();
   const [editing, setEditing] = useState(false);
-  const [editName, setEditName] = useState(project.name);
+  const [editName, setEditName] = useState(displayName);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
 
   const handleSaveName = (e?: React.MouseEvent | React.KeyboardEvent) => {
     e?.stopPropagation();
-    if (editName.trim()) {
-      updateProject(project.id, { name: editName.trim() });
+    const next = editName.trim();
+    // Unchanged: keep the stored name, so an auto-numbered project stays
+    // auto-numbered instead of freezing at its current position's label.
+    if (next && next !== displayName) {
+      updateProject(project.id, { name: next });
     }
     setEditing(false);
   };
@@ -47,7 +51,7 @@ function ProjectCard({ project }: { project: SavedProject }) {
   const handleDelete = async () => {
     await deleteFromBackend(project.id);
     removeProject(project.id);
-    toast({ title: 'Project removed', description: project.name });
+    toast({ title: 'Project removed', description: displayName });
   };
 
   const handleEditConfig = (e: React.MouseEvent) => {
@@ -180,7 +184,7 @@ function ProjectCard({ project }: { project: SavedProject }) {
     navigate('/checkout');
     toast({
       title: 'Proceeding to checkout',
-      description: `Loaded ${project.name} parts into your cart.`,
+      description: `Loaded ${displayName} parts into your cart.`,
     });
   };
 
@@ -226,9 +230,9 @@ function ProjectCard({ project }: { project: SavedProject }) {
               </div>
             ) : (
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                <span className="text-sm font-semibold text-foreground truncate">{project.name}</span>
+                <span className="text-sm font-semibold text-foreground truncate">{displayName}</span>
                 <button
-                  onClick={(e) => { e.stopPropagation(); setEditing(true); }}
+                  onClick={(e) => { e.stopPropagation(); setEditName(displayName); setEditing(true); }}
                   className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors shrink-0"
                 >
                   <Pencil className="h-3 w-3" />
@@ -432,6 +436,8 @@ function ProjectCard({ project }: { project: SavedProject }) {
 export default function ProjectsPage() {
   const navigate = useNavigate();
   const { projects } = useProjectStore();
+  // Same names as the sidebar and upload dropdown (#313, #314).
+  const displayNames = useMemo(() => buildProjectDisplayNames(projects), [projects]);
 
   return (
     <div className="min-h-screen bg-transparent pb-16">
@@ -479,7 +485,7 @@ export default function ProjectsPage() {
           /* Single grid of projects */
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
             {projects.map((project) => (
-              <ProjectCard key={project.id} project={project} />
+              <ProjectCard key={project.id} project={project} displayName={displayNames[project.id]} />
             ))}
           </div>
         )}
