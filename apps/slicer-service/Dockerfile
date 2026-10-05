@@ -23,6 +23,14 @@ RUN apt-get update && apt-get install -y \
 # silently drift apart from each other.
 ENV CURA_ENGINE_REQUIRED_LIBS="libArcus.so libpolyclipping.so.22 libssl.so.3 libcrypto.so.3"
 
+# Copy each lib from the AppImage ROOT, next to CuraEngine -- never "first
+# match anywhere". The AppImage ships two libcrypto.so.3: the root one
+# (OpenSSL 3.2.0, the build CuraEngine and libssl.so.3 were linked against)
+# and usr/lib/x86_64-linux-gnu/libcrypto.so.3 (3.0.3, for the GUI's Python).
+# `find | head -n1` returned whichever the filesystem listed first: a local
+# Docker build happened to get 3.2.0, Cloud Build got 3.0.3 and the image
+# failed `version OPENSSL_3.2.0 not found` (2026-10-05). Verified layout of
+# Cura 5.9.0: all four libs sit at the root.
 RUN mkdir -p /out/bin /out/libs && \
     wget -q -O /tmp/UltiMaker-Cura.AppImage https://github.com/Ultimaker/Cura/releases/download/5.9.0/UltiMaker-Cura-5.9.0-linux-X64.AppImage && \
     chmod +x /tmp/UltiMaker-Cura.AppImage && \
@@ -31,9 +39,10 @@ RUN mkdir -p /out/bin /out/libs && \
     cp /tmp/squashfs-root/CuraEngine /out/bin/CuraEngine && \
     patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 /out/bin/CuraEngine && \
     for lib in $CURA_ENGINE_REQUIRED_LIBS; do \
-        found=$(find /tmp/squashfs-root -name "$lib" | head -n1); \
-        if [ -z "$found" ]; then \
-            echo "ERROR: required lib $lib not found anywhere in the extracted AppImage" >&2; \
+        found="/tmp/squashfs-root/$lib"; \
+        if [ ! -e "$found" ]; then \
+            echo "ERROR: required lib $lib not found at the AppImage root (next to CuraEngine); copies elsewhere:" >&2; \
+            find /tmp/squashfs-root -name "$lib" >&2; \
             exit 1; \
         fi; \
         cp -L "$found" "/out/libs/$lib"; \
