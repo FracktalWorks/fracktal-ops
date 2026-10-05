@@ -1,61 +1,43 @@
-name: Release (manual)
-
-# Production release of backend + frontend TOGETHER. Trigger it by hand:
-#   Actions > "Release (manual)" > Run workflow > branch: main
+name: Deploy (production)
+# Continuous deployment: every push to main ships whatever it changed, with
+# no manual step. Replaces the manual "Release (manual)" workflow (2026-10-05):
+# production sat a week behind main because nothing deployed on merge.
 #
-# Why this exists: nothing deployed automatically. The Cloudflare Pages project
-# is a manual `wrangler` upload and the backend is a manual `gcloud run deploy`,
-# so production silently fell ~11 days behind main. Worse, the two halves must
-# move together (the upload route changed POST -> PUT, staff routes moved from
-# /api/admin to /api/internal): deploying only one side breaks the other.
+# Per push, only the services the push changed are tested and deployed, in
+# dependency order -- slicer-service, dfm, estimator first, then the backend
+# (with its database migrations), then the frontend:
+#   - slicer-service / dfm / estimator: _deploy-service.yml -- build on Cloud
+#     Build, deploy with 0% traffic, smoke-test (a real slice / DFM analysis),
+#     shift traffic, re-test production, automatic rollback on failure.
+#   - backend: same pattern via scripts/release-check.sh contract checks.
+#   - frontend: built against the production URLs, uploaded to Cloudflare
+#     Pages (a direct-upload project; Cloudflare itself never builds), and
+#     verified live on the custom domain. It goes out after the backend so the
+#     site never runs ahead of the API it calls.
+# Pending migrations are applied automatically when they are additive. A
+# pending migration that drops, renames or retypes anything STOPS the deploy
+# before anything ships; re-run it from the Actions tab with
+# allow_destructive_migrations once someone has reviewed it.
 #
-# What it does, in order (each step blocks the next):
-#   1. Refuses to run from any branch but main.
-#   2. Runs the backend + frontend test workflows on that commit.
-#   3. Checks the production DB's migration state. Pending migrations STOP the
-#      release unless you ticked "apply_migrations" (then `prisma migrate
-#      deploy` runs - the non-destructive command; never `migrate dev`).
-#   4. Deploys the backend as a new Cloud Run revision with 0% traffic and runs
-#      scripts/release-check.sh against it.
-#   5. Shifts 100% traffic, re-checks production, and AUTOMATICALLY rolls the
-#      backend back to the previous revision if that re-check fails.
-#   6. Builds the frontend against the production service URLs, deploys it to
-#      Cloudflare Pages tagged with the git SHA, and verifies the new bundle is
-#      live on the custom domain.
+# Pushes queue (one deploy at a time) and never cancel each other mid-deploy.
 #
-# One-time setup (this workflow fails at the auth step until it is done):
-#   1. bash scripts/ci/setup-gcp-deployer.sh   (creates the keyless GCP deploy identity)
-#   2. bash scripts/ci/set-release-secrets.sh  (sets the secrets below; prompts for the Cloudflare token)
-#   Repository secrets (what step 2 sets):
-#     GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<num>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
-#     GCP_DEPLOY_SERVICE_ACCOUNT      <name>@calm-segment-184114.iam.gserviceaccount.com
-#     PROD_DATABASE_URL               production Postgres URL for the migration checks. Production is
-#                                     Cloud SQL, reached via the Auth Proxy this workflow starts:
-#                                     postgresql://postgres:<password>@127.0.0.1:5432/postgres
-#                                     (password = Secret Manager fracktal-ops-db-password)
-#     PROD_DIRECT_URL                 same value as PROD_DATABASE_URL for Cloud SQL (no pooler)
-#     CLOUDFLARE_API_TOKEN            token with "Cloudflare Pages: Edit"
-#     CLOUDFLARE_ACCOUNT_ID           Cloudflare account id
-#   The GCP service account typically needs: Cloud Run Admin, Cloud Build
-#   Editor, Artifact Registry Writer, Storage Admin (source upload bucket),
-#   Service Account User on the backend's runtime service account, Service
-#   Usage Consumer, and Cloud SQL Client (roles/cloudsql.client, for the
-#   migration checks through the Auth Proxy). Adjust if the first run reports
-#   a specific permission error.
-#   Keyless auth (Workload Identity Federation) is used on purpose - no
-#   long-lived GCP key is stored in GitHub.
-#
-# Not covered here: slicer-service and dfm are deployed separately on purpose
-# (slicer-service holds pricing-physics changes that need their own rollout
-# decision).
+# Required repository secrets: GCP_WORKLOAD_IDENTITY_PROVIDER,
+# GCP_DEPLOY_SERVICE_ACCOUNT, PROD_DATABASE_URL, PROD_DIRECT_URL,
+# CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID (see scripts/ci/), and
+# DFM_ENGINE_DEPLOY_KEY (read-only deploy key of the private
+# FracktalWorks/DFM-Engine repo, for the apps/dfm submodule).
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
-      apply_migrations:
-        description: >-
-          Apply pending Prisma migrations (migrate deploy) before deploying.
-          Leave OFF to only check: the release stops if any are pending.
+      force_all:
+        description: Redeploy every service, even ones this commit didn't change
+        type: boolean
+        default: false
+      allow_destructive_migrations:
+        description: Apply pending migrations that drop/rename/retype (review them first)
         type: boolean
         default: false
 
@@ -66,6 +48,7 @@ concurrency:
 permissions:
   contents: read
   id-token: write # Workload Identity Federation (keyless GCP auth)
+  pull-requests: read
 
 env:
   GCP_PROJECT: calm-segment-184114
@@ -79,26 +62,113 @@ env:
   FRONTEND_ORIGIN: https://fracktal-quotes.appliedadditive.com
 
 jobs:
-  guard:
+  changes:
     runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.out.outputs.backend }}
+      frontend: ${{ steps.out.outputs.frontend }}
+      slicer: ${{ steps.out.outputs.slicer }}
+      estimator: ${{ steps.out.outputs.estimator }}
+      dfm: ${{ steps.out.outputs.dfm }}
     steps:
-      - name: Releases run from main only
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'apps/backend/**'
+            frontend:
+              - 'apps/frontend/**'
+            slicer:
+              - 'apps/slicer-service/**'
+            estimator:
+              - 'apps/estimator/**'
+              - 'apps/slicer-service/resources/**'
+            dfm:
+              - 'apps/dfm'
+      - id: out
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force_all }}
         run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Run this workflow on main (got $GITHUB_REF)."
-            exit 1
-          fi
+          pick() { if [ "$FORCE" = "true" ]; then echo true; else echo "$1"; fi; }
+          {
+            echo "backend=$(pick '${{ steps.filter.outputs.backend }}')"
+            echo "frontend=$(pick '${{ steps.filter.outputs.frontend }}')"
+            echo "slicer=$(pick '${{ steps.filter.outputs.slicer }}')"
+            echo "estimator=$(pick '${{ steps.filter.outputs.estimator }}')"
+            echo "dfm=$(pick '${{ steps.filter.outputs.dfm }}')"
+          } | tee -a "$GITHUB_OUTPUT"
 
+  # ---- tests: only for what changed ------------------------------------------
   backend-tests:
-    needs: guard
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     uses: ./.github/workflows/backend-tests.yml
 
   frontend-tests:
-    needs: guard
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     uses: ./.github/workflows/frontend-tests.yml
 
+  slicer-tests:
+    needs: changes
+    if: needs.changes.outputs.slicer == 'true'
+    uses: ./.github/workflows/slicer-service-tests.yml
+
+  estimator-tests:
+    needs: changes
+    if: needs.changes.outputs.estimator == 'true'
+    uses: ./.github/workflows/estimator-tests.yml
+
+  # ---- services the backend depends on ---------------------------------------
+  deploy-slicer:
+    needs: [changes, slicer-tests]
+    if: needs.changes.outputs.slicer == 'true'
+    uses: ./.github/workflows/_deploy-service.yml
+    secrets: inherit
+    with:
+      service: slicer-service
+      context: apps/slicer-service
+      dockerfile: Dockerfile
+
+  deploy-dfm:
+    needs: changes
+    if: needs.changes.outputs.dfm == 'true'
+    uses: ./.github/workflows/_deploy-service.yml
+    secrets: inherit
+    with:
+      service: dfm
+      context: apps/dfm
+      dockerfile: Dockerfile
+      dfm_submodule: true
+      test_dir: apps/dfm
+      # Pairs with DFM's own 250k-triangle cap (#203): 3 x 250k fits 4 GiB.
+      extra_deploy_flags: --concurrency=3
+
+  deploy-estimator:
+    # After the slicer: Tier 2 estimates call it.
+    needs: [changes, estimator-tests, deploy-slicer]
+    if: >-
+      always() && !cancelled() && needs.changes.outputs.estimator == 'true'
+      && needs.estimator-tests.result == 'success'
+      && contains(fromJSON('["success","skipped"]'), needs.deploy-slicer.result)
+    uses: ./.github/workflows/_deploy-service.yml
+    secrets: inherit
+    with:
+      service: estimator
+      context: .
+      dockerfile: apps/estimator/Dockerfile
+
+  # ---- backend + frontend ----------------------------------------------------
   release:
-    needs: [backend-tests, frontend-tests]
+    # Runs when the backend or frontend changed, after every service it depends
+    # on has deployed (or had nothing to deploy). Any failure upstream stops it.
+    needs: [changes, backend-tests, frontend-tests, deploy-slicer, deploy-dfm, deploy-estimator]
+    if: >-
+      always() && !cancelled()
+      && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true')
+      && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -115,6 +185,7 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
 
       - name: Record the backend revision currently serving (rollback target)
+        if: needs.changes.outputs.backend == 'true'
         id: prev
         run: |
           svc=$(gcloud run services describe backend --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json)
@@ -127,11 +198,13 @@ jobs:
 
       # ---- database ------------------------------------------------------
       - name: Install uv
+        if: needs.changes.outputs.backend == 'true'
         uses: astral-sh/setup-uv@v3
         with:
           version: latest
 
       - name: Install backend dependencies and generate the Prisma client
+        if: needs.changes.outputs.backend == 'true'
         working-directory: apps/backend
         run: |
           uv sync --frozen
@@ -144,6 +217,7 @@ jobs:
       # then point at the proxy on 127.0.0.1:5432. While the secrets still
       # point anywhere else (e.g. the old Supabase), this step is skipped.
       - name: Start the Cloud SQL Auth Proxy (when the prod DB URL targets it)
+        if: needs.changes.outputs.backend == 'true'
         env:
           DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
         run: |
@@ -165,6 +239,7 @@ jobs:
           exit 1
 
       - name: Check production migration state
+        if: needs.changes.outputs.backend == 'true'
         id: mig
         working-directory: apps/backend
         env:
@@ -174,20 +249,41 @@ jobs:
           set +e
           out=$(uv run prisma migrate status 2>&1)
           echo "$out"
+          { echo "status<<__MIG__"; echo "$out"; echo "__MIG__"; } >> "$GITHUB_OUTPUT"
           if echo "$out" | grep -q "Database schema is up to date"; then
             echo "clean=true" >> "$GITHUB_OUTPUT"
           else
             echo "clean=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Stop - migrations are pending (or the DB state is unknown) and not approved
-        if: steps.mig.outputs.clean != 'true' && inputs.apply_migrations != true
+      # Pending migrations ship automatically when they only ADD things.
+      # Anything that drops, renames or retypes stops the deploy here, before
+      # any service changes, until a person reviews it and re-runs with
+      # allow_destructive_migrations.
+      - name: Refuse destructive pending migrations
+        if: ${{ needs.changes.outputs.backend == 'true' && steps.mig.outputs.clean != 'true' }}
+        working-directory: apps/backend
+        env:
+          STATUS: ${{ steps.mig.outputs.status }}
+          ALLOW: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_destructive_migrations }}
         run: |
-          echo "::error::Production DB is not confirmed up to date (see the status output above). Review it, then re-run with 'apply_migrations' ticked. Nothing has been deployed."
-          exit 1
+          pending=$(ls prisma/migrations | grep -E '^[0-9]' | while read -r m; do
+            if printf "%s" "$STATUS" | grep -qF "$m"; then echo "$m"; fi
+          done)
+          echo "Pending migrations:"; echo "${pending:-  (none listed)}"
+          bad=""
+          for m in $pending; do
+            if grep -qiE 'DROP[[:space:]]+(TABLE|COLUMN|TYPE|SCHEMA)|RENAME[[:space:]]+(TO|COLUMN)|ALTER[[:space:]]+COLUMN[^;]*[[:space:]]TYPE[[:space:]]|TRUNCATE|DELETE[[:space:]]+FROM' "prisma/migrations/$m/migration.sql"; then
+              bad="$bad $m"
+            fi
+          done
+          if [ -n "$bad" ] && [ "$ALLOW" != "true" ]; then
+            echo "::error::Destructive migration(s) pending:$bad -- nothing was deployed. Review them, then run this workflow from the Actions tab with allow_destructive_migrations."
+            exit 1
+          fi
 
       - name: Apply pending migrations (prisma migrate deploy - never resets)
-        if: steps.mig.outputs.clean != 'true' && inputs.apply_migrations == true
+        if: ${{ needs.changes.outputs.backend == 'true' && steps.mig.outputs.clean != 'true' }}
         working-directory: apps/backend
         env:
           DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
@@ -199,6 +295,7 @@ jobs:
 
       # ---- backend -------------------------------------------------------
       - name: Deploy backend as a new revision with 0% traffic
+        if: needs.changes.outputs.backend == 'true'
         run: |
           gcloud run deploy backend \
             --project "$GCP_PROJECT" --region "$GCP_REGION" \
@@ -209,6 +306,7 @@ jobs:
             --quiet
 
       - name: Locate the new revision's test URL
+        if: needs.changes.outputs.backend == 'true'
         id: rc
         run: |
           url=$(gcloud run services describe backend --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json \
@@ -217,14 +315,17 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
 
       - name: Contract checks against the new revision (no user traffic yet)
+        if: needs.changes.outputs.backend == 'true'
         run: bash scripts/release-check.sh "${{ steps.rc.outputs.url }}" "$FRONTEND_ORIGIN"
 
       - name: Shift 100% of backend traffic to the new revision
+        if: needs.changes.outputs.backend == 'true'
         run: |
           gcloud run services update-traffic backend \
             --project "$GCP_PROJECT" --region "$GCP_REGION" --to-latest --quiet
 
       - name: Contract checks against production (auto-rollback on failure)
+        if: needs.changes.outputs.backend == 'true'
         env:
           PREV: ${{ steps.prev.outputs.revision }}
         run: |
@@ -238,6 +339,7 @@ jobs:
           fi
 
       - name: Remove the temporary test tag
+        if: needs.changes.outputs.backend == 'true'
         run: |
           gcloud run services update-traffic backend \
             --project "$GCP_PROJECT" --region "$GCP_REGION" \
@@ -245,12 +347,14 @@ jobs:
 
       # ---- frontend ------------------------------------------------------
       - uses: actions/setup-node@v4
+        if: needs.changes.outputs.frontend == 'true'
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: apps/frontend/package-lock.json
 
       - name: Build the frontend against the production service URLs
+        if: needs.changes.outputs.frontend == 'true'
         working-directory: apps/frontend
         env:
           VITE_API_URL: https://backend-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app/api
@@ -262,6 +366,7 @@ jobs:
           npm run build
 
       - name: Deploy the frontend to Cloudflare Pages
+        if: needs.changes.outputs.frontend == 'true'
         working-directory: apps/frontend
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -273,6 +378,7 @@ jobs:
             --commit-message "release ${SHORT_SHA} (run ${{ github.run_number }})"
 
       - name: Verify the new bundle is live on the custom domain
+        if: needs.changes.outputs.frontend == 'true'
         working-directory: apps/frontend
         run: |
           expected=$(grep -o 'assets/index-[A-Za-z0-9_-]*\.js' dist/index.html | head -1)

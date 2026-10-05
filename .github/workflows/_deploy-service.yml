@@ -1,0 +1,180 @@
+name: Deploy one Cloud Run service (reusable)
+# Called by deploy.yml for slicer-service, dfm and estimator. One safe path
+# for every service, so none of them is ever deployed by hand again:
+#   build image (Cloud Build, tagged main-<sha>) -> deploy with 0% traffic
+#   -> smoke-test the new revision -> shift 100% -> smoke-test production
+#   -> automatic rollback to the previous revision if that last check fails.
+# Only the image changes: env vars, secrets, memory, scaling and IAM set on
+# the service are kept as they are (gcloud run deploy --image).
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: Cloud Run service name (also the smoke-test profile)
+        required: true
+        type: string
+      dockerfile:
+        description: Path to the Dockerfile, relative to `context`
+        required: true
+        type: string
+      context:
+        description: Docker build context, relative to the repo root
+        required: true
+        type: string
+      dfm_submodule:
+        description: Check out apps/dfm (FracktalWorks/DFM-Engine) first
+        type: boolean
+        default: false
+      test_dir:
+        description: If set, run `uv run python -m unittest discover` here before building
+        type: string
+        default: ''
+      extra_deploy_flags:
+        description: Extra `gcloud run deploy` flags pinned by this pipeline (e.g. --concurrency=3)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GCP_PROJECT: calm-segment-184114
+  GCP_PROJECT_NUMBER: '317797157742'
+  GCP_REGION: asia-south1
+  REGISTRY: asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out apps/dfm (private DFM-Engine) with its read-only deploy key
+        if: inputs.dfm_submodule
+        env:
+          DFM_ENGINE_DEPLOY_KEY: ${{ secrets.DFM_ENGINE_DEPLOY_KEY }}
+        run: |
+          test -n "$DFM_ENGINE_DEPLOY_KEY" || { echo "::error::secret DFM_ENGINE_DEPLOY_KEY is not set (read-only deploy key for FracktalWorks/DFM-Engine)"; exit 1; }
+          mkdir -p ~/.ssh && printf '%s\n' "$DFM_ENGINE_DEPLOY_KEY" > ~/.ssh/dfm_engine && chmod 600 ~/.ssh/dfm_engine
+          git config --global url."git@github.com:FracktalWorks/DFM-Engine.git".insteadOf https://github.com/FracktalWorks/DFM-Engine.git
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/dfm_engine -o StrictHostKeyChecking=accept-new" \
+            git submodule update --init apps/dfm
+          echo "apps/dfm at $(git -C apps/dfm rev-parse --short HEAD)"
+
+      - name: Install uv
+        if: inputs.test_dir != ''
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: latest
+
+      - name: Run the service's own tests
+        if: inputs.test_dir != ''
+        working-directory: ${{ inputs.test_dir }}
+        run: uv run python -m unittest discover -p "test_*.py"
+
+      - name: Names
+        run: |
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "IMAGE=${REGISTRY}/${{ inputs.service }}:main-${GITHUB_SHA::8}" >> "$GITHUB_ENV"
+          echo "PROD_URL=https://${{ inputs.service }}-${GCP_PROJECT_NUMBER}.${GCP_REGION}.run.app" >> "$GITHUB_ENV"
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Record the revision currently serving (rollback target)
+        id: prev
+        run: |
+          svc=$(gcloud run services describe "${{ inputs.service }}" --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json)
+          prev=$(echo "$svc" | jq -r '[.status.traffic[] | select(.percent == 100)] | first | .revisionName // empty')
+          [ -n "$prev" ] || prev=$(echo "$svc" | jq -r '.status.latestReadyRevisionName')
+          echo "revision=$prev" >> "$GITHUB_OUTPUT"
+          echo "Currently serving: $prev"
+
+      # Staged in the run-sources bucket the backend's `--source` deploys
+      # already use (the deploy account can write there; the project has no
+      # default <project>_cloudbuild bucket and it can't create one). Logs go
+      # to Cloud Logging only, which the deploy account can read.
+      - name: Build and push the image (Cloud Build)
+        run: |
+          cat > /tmp/cloudbuild.yaml <<EOF
+          steps:
+            - name: gcr.io/cloud-builders/docker
+              args: ['build', '-f', '${{ inputs.dockerfile }}', '-t', '${IMAGE}', '.']
+          images: ['${IMAGE}']
+          timeout: 2400s
+          options:
+            logging: CLOUD_LOGGING_ONLY
+          EOF
+          gcloud builds submit "${{ inputs.context }}" \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --config /tmp/cloudbuild.yaml \
+            --gcs-source-staging-dir "gs://run-sources-${GCP_PROJECT}-${GCP_REGION}/ci-builds" \
+            --quiet
+
+      - name: Deploy the new revision with 0% traffic
+        run: |
+          gcloud run deploy "${{ inputs.service }}" \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --image "$IMAGE" --no-traffic --tag rc \
+            --revision-suffix "g${SHORT_SHA}-r${{ github.run_number }}-${{ github.run_attempt }}" \
+            --update-labels "git-sha=${SHORT_SHA}" \
+            ${{ inputs.extra_deploy_flags }} --quiet
+          url=$(gcloud run services describe "${{ inputs.service }}" --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json \
+            | jq -r '[.status.traffic[] | select(.tag == "rc")] | first | .url // empty')
+          test -n "$url" || { echo "::error::no traffic tag 'rc' after deploy"; exit 1; }
+          echo "RC_URL=$url" >> "$GITHUB_ENV"
+
+      # An identity token for the service's own URL: works whether the service
+      # is public (sent but ignored) or private (estimator today, slicer after
+      # #199's rollout). The deploy account invokes via roles/run.developer.
+      - name: Identity token for the smoke tests
+        id: idtoken
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          token_format: id_token
+          id_token_audience: ${{ env.PROD_URL }}
+          id_token_include_email: true
+
+      - name: Smoke-test the new revision (no user traffic yet)
+        run: bash scripts/ci/smoke-service.sh "${{ inputs.service }}" "$RC_URL" "${{ steps.idtoken.outputs.id_token }}"
+
+      - name: Shift 100% of traffic to the new revision
+        run: |
+          gcloud run services update-traffic "${{ inputs.service }}" \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" --to-latest --quiet
+
+      - name: Smoke-test production (automatic rollback on failure)
+        env:
+          PREV: ${{ steps.prev.outputs.revision }}
+        run: |
+          if ! bash scripts/ci/smoke-service.sh "${{ inputs.service }}" "$PROD_URL" "${{ steps.idtoken.outputs.id_token }}"; then
+            echo "::error::Production smoke test failed - rolling ${{ inputs.service }} back to $PREV"
+            gcloud run services update-traffic "${{ inputs.service }}" \
+              --project "$GCP_PROJECT" --region "$GCP_REGION" --to-revisions "$PREV=100" --quiet
+            exit 1
+          fi
+
+      - name: Remove the temporary test tag
+        if: always()
+        run: |
+          gcloud run services update-traffic "${{ inputs.service }}" \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" --remove-tags rc --quiet || true
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ inputs.service }} @ ${SHORT_SHA}"
+            echo "- Image: \`${IMAGE:-not built}\`"
+            echo "- Was serving: \`${{ steps.prev.outputs.revision }}\`"
+            echo "- Roll back: \`gcloud run services update-traffic ${{ inputs.service }} --project ${GCP_PROJECT} --region ${GCP_REGION} --to-revisions ${{ steps.prev.outputs.revision }}=100\`"
+          } >> "$GITHUB_STEP_SUMMARY"

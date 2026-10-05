@@ -32,7 +32,7 @@ Production credentials and database URLs are never committed to Git. The product
 - **Runtime Environment:** Injected as environment variables into the GCP Cloud Run service `backend` in GCP project `calm-segment-184114` (region `asia-south1`):
   - `DATABASE_URL`: Transaction pooler connection string (`aws-0-ap-south-1.pooler.supabase.com:6543`, using session or transaction pooling).
   - `DIRECT_URL`: Direct PostgreSQL connection (`db.<project-ref>.supabase.co:5432`). Required for schema migrations and administrative tools.
-- **CI/CD Deployment Secrets:** Injected into GitHub Actions (`.github/workflows/release.yml`) via repository secrets `PROD_DATABASE_URL` and `PROD_DIRECT_URL`.
+- **CI/CD Deployment Secrets:** Injected into GitHub Actions (`.github/workflows/deploy.yml`) via repository secrets `PROD_DATABASE_URL` and `PROD_DIRECT_URL`.
 - **Project Reference:** Extracted from the hostname of `DIRECT_URL` (`db.<project-ref>.supabase.co`).
 
 ### 1.2 Recovery Objectives

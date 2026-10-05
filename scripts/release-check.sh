@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Read-only route/DB contract check for a deployed backend.
 #
-# Used by .github/workflows/release.yml before AND after shifting traffic to a
+# Used by .github/workflows/deploy.yml before AND after shifting traffic to a
 # new backend revision, and safe to run by hand against any backend URL:
 #
 #   bash scripts/release-check.sh https://backend-317797157742.asia-south1.run.app

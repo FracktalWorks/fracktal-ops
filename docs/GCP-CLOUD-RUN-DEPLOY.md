@@ -256,9 +256,10 @@ above `deadline - 30 s` is capped, with a warning in the log.
 
 ### Redeploying `slicer-service` after a behaviour change
 
-`release.yml` ships only the backend and the frontend — the slicer, `dfm` and
-the estimator are deployed by hand, so **nothing enforces the order below;
-follow it**. The backend caches previews per (slicer version, file, config)
+`.github/workflows/deploy.yml` deploys every service on each push to `main`
+and **enforces this order** (slicer, dfm, estimator, then backend, then
+frontend). The steps below describe what it does, and what to do by hand
+only in an emergency. The backend caches previews per (slicer version, file, config)
 (`SLICER_CACHE_VERSION` in `apps/backend/app/api/routes/slicer.py`), and that
 version is only useful if the slicer is already the new one when the backend
 starts writing under the new key.
@@ -268,7 +269,7 @@ starts writing under the new key.
    traffic. Cloud Run's `--timeout` is part of the service config, so apply
    the value from the block above at the same time.
 2. **Then the backend** carrying the new `SLICER_CACHE_VERSION` (the normal
-   `Release (manual)` workflow). From that moment every row written under the
+   `Deploy (production)` workflow). From that moment every row written under the
    old key format is unreachable.
 3. **If the backend went out first** (or the version was not bumped for a
    slicer change): the cache now holds the *old* slicer's output under the
@@ -307,12 +308,17 @@ Use the
 DATABASE_URL/JWT_SECRET_KEY, and the backend then crashes at its JWT startup
 guard).
 
-For a normal backend release don't run this by hand: the "Release (manual)"
-workflow (`.github/workflows/release.yml`, see `docs/CLOUDFLARE-PAGES-DEPLOY.md`)
+For a normal backend release don't run this by hand: the "Deploy (production)"
+workflow (`.github/workflows/deploy.yml`, runs on every push to `main`)
 deploys the backend as a 0%-traffic revision, checks it, shifts traffic,
 and rolls back automatically if the post-shift checks fail — and deploys
-the matching frontend in the same run. It does not deploy `slicer-service`
-or `dfm`; those stay separate on purpose.
+the matching frontend in the same run. `slicer-service`, `dfm` and the
+estimator go through `.github/workflows/_deploy-service.yml` in the same
+run when their code (or the `apps/dfm` pin) changed: Cloud Build image
+`main-<sha>`, 0%-traffic revision, real smoke test
+(`scripts/ci/smoke-service.sh`), traffic shift, automatic rollback. Only
+the image changes; env vars, secrets, memory and IAM stay as configured
+(`dfm` also gets `--concurrency=3`).
 
 ## 6. Verify — real results (2026-08-27)
 

@@ -1,7 +1,7 @@
 name: Backend tests
 
 on:
-  # workflow_call lets .github/workflows/release.yml gate a production release
+  # workflow_call lets .github/workflows/deploy.yml gate every production deploy
   # on this exact suite instead of duplicating it.
   workflow_call:
   pull_request:
