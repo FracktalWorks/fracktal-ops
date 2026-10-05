@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time: set the GitHub Actions secrets that .github/workflows/release.yml needs.
+# One-time: set the GitHub Actions secrets that .github/workflows/deploy.yml needs.
 #
 # Run AFTER scripts/ci/setup-gcp-deployer.sh, from a terminal where both
 # `gcloud` and `gh` are logged in (gh needs admin on the repo). Nothing secret

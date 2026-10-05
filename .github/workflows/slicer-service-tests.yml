@@ -1,6 +1,7 @@
 name: Slicer-service tests
 
 on:
+  workflow_call: # run by deploy.yml before this service ships
   pull_request:
     paths:
       - 'apps/slicer-service/**'

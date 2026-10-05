@@ -11,9 +11,12 @@ Cloudflare's Git-integration auto-build.** Project: `fracktal-frontend`
 (`npx wrangler pages project list` to confirm). Live domains: the
 `*.pages.dev` alias and the custom domain `fracktal-quotes.appliedadditive.com`.
 
-**Prefer the release workflow (added 2026-09-21).** `.github/workflows/
-release.yml` ("Release (manual)" — run it from the Actions tab on `main`)
-does this whole procedure for backend **and** frontend together: tests, a
+**Deploys are automatic (since 2026-10-05).** Every push to `main` runs
+`.github/workflows/deploy.yml` ("Deploy (production)"); there is nothing to
+click. Cloudflare itself never builds: this is a direct-upload project, not
+connected to the repo, so the workflow is the only way the site changes. For
+a push that touches `apps/frontend` (or `apps/backend`) it does the whole
+procedure for backend **and** frontend together: tests, a
 production migration check, a 0%-traffic backend revision with route
 checks (`scripts/release-check.sh`), traffic shift with automatic backend
 rollback, the frontend build with the URLs below, the Pages deploy, and a
@@ -21,7 +24,8 @@ live-bundle check. Deploy them together — the frontend and backend
 must move as a pair (the upload route is `PUT` and staff routes live under
 `/api/internal` from `main` onward; an old backend answers 405/404 to a new
 frontend and vice versa). Secrets it needs are listed at the top of that
-file. The manual steps below remain as the fallback.
+file. The manual steps below are for emergencies only (a by-hand upload is
+overwritten by the next push to `main`).
 
 ## 1. Build with the real backend URLs baked in
 
