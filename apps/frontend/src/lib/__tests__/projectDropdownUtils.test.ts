@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildProjectDropdownOptions } from '../projectDropdownUtils';
+import { buildProjectDropdownOptions, buildProjectDisplayNames } from '../projectDropdownUtils';
 import type { SavedProject } from '@/store/projectStore';
 
 function createMockProject(id: string, name: string, status: SavedProject['status'] = 'configuring', partCount = 1): SavedProject {
@@ -164,5 +164,48 @@ describe('projectDropdownUtils - buildProjectDropdownOptions (Issue #165)', () =
     expect(options[0].displayText).toBe('Project 1 (1 part)');
     expect(options[1].displayText).toBe('Project 2 (0 parts)');
     expect(options[2].displayText).toBe('Project 3 (4 parts)');
+  });
+});
+
+describe('buildProjectDisplayNames (#313, #314): one name per project, everywhere', () => {
+  it('shows gap-free positions for auto-generated names, not the stored number', () => {
+    // Stored numbers have gaps after deletions ("Project 6", "Project 7").
+    const names = buildProjectDisplayNames([
+      createMockProject('a', 'Project 6'),
+      createMockProject('b', 'Project 7'),
+    ]);
+    expect(names).toEqual({ a: 'Project 1', b: 'Project 2' });
+  });
+
+  it('shows a customer-chosen name as-is, and it does not shift the numbering of others', () => {
+    const names = buildProjectDisplayNames([
+      createMockProject('a', 'Project 4'),
+      createMockProject('b', 'Marketing Site'),
+      createMockProject('c', 'Project 9'),
+    ]);
+    expect(names).toEqual({ a: 'Project 1', b: 'Marketing Site', c: 'Project 3' });
+  });
+
+  it('the dropdown/sidebar label and the Projects page name are the same string', () => {
+    const projects = [
+      createMockProject('a', 'Project 3', 'ordered'),
+      createMockProject('b', 'Project 5'),
+      createMockProject('c', 'Bracket v2'),
+    ];
+    const names = buildProjectDisplayNames(projects);
+    for (const opt of buildProjectDropdownOptions(projects)) {
+      expect(opt.label).toBe(names[opt.id]);
+    }
+    // Ordered projects are not in the sidebar; they keep their stored name.
+    expect(names.a).toBe('Project 3');
+  });
+
+  it('a rename is visible under the same project in every view', () => {
+    const before = [createMockProject('a', 'Project 6'), createMockProject('b', 'Project 7')];
+    const after = [before[0], { ...before[1], name: 'Marketing Site' }];
+    expect(buildProjectDisplayNames(after).b).toBe('Marketing Site');
+    expect(buildProjectDropdownOptions(after).find((o) => o.id === 'b')?.label).toBe('Marketing Site');
+    // ...and the other project's label doesn't change because of it.
+    expect(buildProjectDisplayNames(after).a).toBe('Project 1');
   });
 });
