@@ -96,12 +96,22 @@ class RetentionService:
                         if order.updatedAt > delivered_cutoff:
                             return True
 
-        project_items = await db.projectitem.find_many(where={"fileUrl": file_url})
+        # Decided 2026-10-05 (Pavan, #213): a project protects its files for the
+        # same 35-day window as a quote, counted from the project's LAST
+        # activity (updatedAt), not forever. Every upload session creates a
+        # project, so "any project reference keeps the file" meant nothing
+        # was ever deleted. Any edit -- adding a part, a status change by staff
+        # -- bumps updatedAt and restarts the clock, so a file is only removed
+        # after 35 days in which nobody touched the project. Orders keep their
+        # own rules above (active = kept, delivered = 21 days).
+        project_items = await db.projectitem.find_many(
+            where={"fileUrl": file_url}, include={"project": True}
+        )
         for pi in project_items:
-            # TODO(product): Confirm whether files referenced by saved projects should
-            # ever be deleted purely based on project age, and whether to use createdAt or updatedAt.
-            # For now, we protect files referenced by any project to avoid deleting data customers can see.
-            return True
+            project = getattr(pi, "project", None)
+            last_activity = getattr(project, "updatedAt", None) or getattr(pi, "createdAt", None)
+            if last_activity is None or last_activity > quote_cutoff:
+                return True
 
         return False
 

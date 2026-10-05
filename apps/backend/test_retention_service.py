@@ -358,3 +358,34 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
             update_data = call.kwargs["data"]
             self.assertIn("retentionCheckedAt", update_data)
             self.assertNotIn("uploadedAt", update_data, "uploadedAt must never be mutated")
+
+    async def _run_with_project_activity(self, days_since_project_update):
+        """An old upload referenced only by a saved project whose last update
+        was `days_since_project_update` days ago (#213, decided 2026-10-05)."""
+        now = datetime.now(timezone.utc)
+        file_id = str(uuid.uuid4())
+        mock_file = MockModel(id=file_id, fileUrl="https://host/api/files/quote/proj.stl",
+                              uploadedAt=now - timedelta(days=90), geometryHash="proj")
+        self.mock_db.uploadedfile.find_many.side_effect = [[mock_file], [mock_file]]
+        self.mock_db.quotelineitem.find_many.return_value = []
+        self.mock_db.orderitem.find_many.return_value = []
+        project = MockModel(updatedAt=now - timedelta(days=days_since_project_update))
+        self.mock_db.projectitem.find_many.return_value = [
+            MockModel(fileUrl=mock_file.fileUrl, createdAt=now - timedelta(days=90), project=project)
+        ]
+        self.mock_db.dfmshadowresult.delete_many = AsyncMock()
+        self.mock_db.uploadedfile.delete = AsyncMock()
+        return await retention_service.cleanup_unreferenced_files()
+
+    async def test_project_idle_for_more_than_35_days_no_longer_protects_its_file(self):
+        """Every upload session creates a project, so 'any project keeps the
+        file forever' meant nothing was ever deleted."""
+        res = await self._run_with_project_activity(days_since_project_update=36)
+        self.assertEqual(res["deleted"], 1)
+        self.mock_storage.delete.assert_called_once_with("quote/proj.stl")
+
+    async def test_recent_project_activity_keeps_an_old_file(self):
+        """The 35 days count from the project's last activity, not the upload."""
+        res = await self._run_with_project_activity(days_since_project_update=10)
+        self.assertEqual(res["deleted"], 0)
+        self.mock_storage.delete.assert_not_called()
