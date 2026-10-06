@@ -86,6 +86,16 @@ domain lags briefly).
    touching `apps/frontend/**` regardless of hosting platform — nothing
    to change here, just confirm it's still green.
 
+## Per-PR previews
+
+Every PR that touches `apps/frontend` gets its own site,
+`https://pr-<number>.fracktal-quotes.pages.dev`, from
+`.github/workflows/frontend-preview.yml`. It's built against the **staging**
+services (staging database, no payments, no emails) and linked in one PR
+comment that updates on every push. `backend-staging` allows these origins
+through `CORS_ALLOWED_ORIGIN_REGEX=^https://(staging|pr-[0-9]+)\.fracktal-quotes\.pages\.dev$`.
+Production leaves that variable unset. Previews never touch production.
+
 ## Upgrade path
 
 No paid tier needed at current traffic — Cloudflare Pages' free tier
