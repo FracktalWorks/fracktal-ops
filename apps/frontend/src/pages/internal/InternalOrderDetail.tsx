@@ -67,7 +67,9 @@ interface Order {
 const statusLabels: Record<string, string> = {
   pending_payment: 'Pending Payment',
   paid: 'Paid',
+  model_confirmed: 'Model Confirmed',
   placed: 'Placed',
+  quote_approved: 'Quote Approved',
   confirmed: 'Confirmed',
   in_production: 'In Production',
   quality_check: 'Quality Check',
@@ -85,7 +87,9 @@ const ORDER_STATUSES = ['placed', 'confirmed', 'in_production', 'quality_check',
 // were previously missing from this dropdown entirely, so staff had no way
 // to see OR manually set an order stuck in one of these states (e.g. after
 // a failed Razorpay webhook) through this UI at all. Found live 2026-08-19.
-const DROPDOWN_STATUSES = ['pending_payment', 'paid', ...ORDER_STATUSES, 'cancelled', 'refunded'];
+// model_confirmed/quote_approved (#321) are customer actions, not
+// fulfilment stages, so they're dropdown-only too.
+const DROPDOWN_STATUSES = ['model_confirmed', 'pending_payment', 'paid', 'quote_approved', ...ORDER_STATUSES, 'cancelled', 'refunded'];
 
 export default function InternalOrderDetail() {
   const { id } = useParams<{ id: string }>();
@@ -214,7 +218,9 @@ export default function InternalOrderDetail() {
   // -1 for pending_payment/paid/cancelled/refunded, which aren't in
   // ORDER_STATUSES (the tracker below is fulfillment-only) — clamped so the
   // progress line renders at 0% instead of a negative width.
-  const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(order.status));
+  // A customer-approved quote sits at the same point as a staff confirmation.
+  const trackerStatus = order.status === 'quote_approved' ? 'confirmed' : order.status;
+  const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
 
@@ -489,13 +495,14 @@ export default function InternalOrderDetail() {
                 })
               )}
             </div>
-            {/* Opened to 'confirmed' too (was 'placed'-only) — an order
+            {/* Opened to 'model_confirmed' too (was 'placed'-only) — an order
                 created via the customer's own direct "Confirm Order" click
-                starts at 'confirmed' and may never reach 'placed' (that
+                starts at 'model_confirmed' (was 'confirmed' before #321;
+                legacy rows keep it) and may never reach 'placed' (that
                 needs a full checkout with delivery/payment), which left no
                 path into internal reanalysis/requoting for it at all.
                 Found live 2026-08-11. */}
-            {order.items.length > 0 && (order.status === 'placed' || order.status === 'confirmed') && (
+            {order.items.length > 0 && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') && (
               <div className="p-4 bg-muted/30 border-t border-border flex justify-end">
                 <button onClick={handleApprove} className="btn-primary">
                   Approve & Create Quote

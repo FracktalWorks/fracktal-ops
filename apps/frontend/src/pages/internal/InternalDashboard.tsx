@@ -37,7 +37,9 @@ interface Order {
 }
 
 const orderStatusColors: Record<string, string> = {
+  model_confirmed: 'bg-muted text-muted-foreground',
   placed: 'bg-amber-500/10 text-amber-500',
+  quote_approved: 'bg-teal-500/10 text-teal-500',
   confirmed: 'bg-blue-500/10 text-blue-500',
   in_production: 'bg-cyan-500/10 text-cyan-500',
   quality_check: 'bg-purple-500/10 text-purple-500',

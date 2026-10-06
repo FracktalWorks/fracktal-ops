@@ -870,12 +870,13 @@ async def send_quote_line_item(
         if not updated:
             raise HTTPException(status_code=404, detail="Item not found")
 
-        # If this quote belongs to an order in 'placed' status, move order to 'confirmed'
+        # Sync the order's pricing, but leave its status alone: sending a
+        # quote isn't the customer approving it (#321 -- this used to flip a
+        # 'placed' order to 'confirmed', which staff then read as approved).
+        # The order moves to 'quote_approved' when the customer accepts.
         if updated.orderId:
             try:
-                order_row = await db.order.find_unique(where={"id": updated.orderId})
-                target_status = "confirmed" if order_row and order_row.status == "placed" else None
-                await _sync_order_pricing_from_quotes(updated.orderId, new_status=target_status)
+                await _sync_order_pricing_from_quotes(updated.orderId)
             except Exception as sync_err:
                 logger.warning(f"Failed to sync order {updated.orderId} on quote send: {sync_err}")
 
@@ -1108,7 +1109,7 @@ async def update_quote_group_status(
                             data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now},
                         )
                 try:
-                    await _sync_order_pricing_from_quotes(order_id, new_status="confirmed", accepted_lines=items)
+                    await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=items)
                 except Exception as sync_err:
                     logger.warning(f"Failed to sync order {order_id} on group accept: {sync_err}")
             else:
@@ -1213,7 +1214,7 @@ async def update_quote_status(
                     data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
                 )
                 try:
-                    await _sync_order_pricing_from_quotes(item.orderId, new_status="confirmed")
+                    await _sync_order_pricing_from_quotes(item.orderId, new_status="quote_approved")
                 except Exception as sync_err:
                     logger.warning(f"Failed to sync order {item.orderId} on accept: {sync_err}")
             else:
@@ -1235,7 +1236,7 @@ async def update_quote_status(
                 # Accepting a quote has no separate "how will you pay" step the
                 # way cart checkout does -- route it straight through Razorpay
                 # (the only real payment path this app has) rather than the
-                # "confirmed" default, so the order lands in pending_payment
+                # "model_confirmed" default, so the order lands in pending_payment
                 # and the customer-facing quote page can offer a real Pay
                 # button instead of a dead "our team will contact you" message.
                 await create_order_from_quote_lines(

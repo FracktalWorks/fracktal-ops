@@ -199,11 +199,11 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(accept_resp.status_code, 200, msg=accept_resp.text)
 
-            # 5. Order should advance from 'placed' to 'confirmed', and totals should sync
+            # 5. Order should advance from 'placed' to 'quote_approved' (#321), and totals should sync
             updated_order = await db.order.find_unique(where={"id": order_id})
             assert updated_order is not None
             self.assertIsNotNone(updated_order)
-            self.assertEqual(updated_order.status, "confirmed")
+            self.assertEqual(updated_order.status, "quote_approved")
             self.assertEqual(updated_order.subtotal, 350.0)
             self.assertEqual(updated_order.totalAmount, round(350.0 + 350.0 * 0.18 + 50.0, 2))
         finally:

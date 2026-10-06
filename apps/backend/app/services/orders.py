@@ -135,7 +135,7 @@ async def create_order_from_quote_lines(
     delivery_cost: float = 0.0,
     estimated_days: int = 3,
     payment_method: str = "bank_transfer",
-    initial_status: str = "confirmed",
+    initial_status: str = "model_confirmed",
     tracking_number: typing.Optional[str] = None,
     reuse_confirmed_order_for_project: bool = True,
 ) -> dict:

@@ -403,7 +403,7 @@ model Order {
   orderNumber       String          @unique
   customerId        String?         @db.Uuid
   userId            String?         @db.Uuid
-  status            OrderStatus     @default(confirmed)
+  status            OrderStatus     @default(model_confirmed)
   deliveryMethod    DeliveryMethod
   deliveryCost      Float
   deliveryCostPaise Int?
@@ -598,9 +598,17 @@ enum UserRole {
   internal
 }
 
+// "Confirm" used to be one value with three meanings (#321): the customer
+// confirming a part's configuration, the customer approving a staff quote,
+// and staff confirming a placed order. Each now has its own value:
+//   model_confirmed -- customer confirmed the configuration (pre-checkout)
+//   quote_approved  -- customer approved a staff-sent quotation
+//   confirmed       -- staff confirmed a placed order (fulfilment stage)
 enum OrderStatus {
   placed
   confirmed
+  model_confirmed
+  quote_approved
   in_production
   quality_check
   ready
