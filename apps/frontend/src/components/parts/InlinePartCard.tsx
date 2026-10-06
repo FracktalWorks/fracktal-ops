@@ -354,9 +354,7 @@ export function InlinePartCard({
   //     thresholds, and never refreshed. Used only until (1) resolves.
   // printability_score is 0.0-1.0 (legacy shape) — scaled to the same 0-100
   // int the internal Projects UI and server-side force rule use.
-  const dfmScore = dfmV2Report
-    ? dfmV2Report.score
-    : (localDfm?.printability_score != null ? Math.round(localDfm.printability_score * 100) : undefined);
+  const dfmScore = dfmV2Report ? dfmV2Report.score : undefined;
   const isDfmFail = dfmScore !== undefined && dfmScore < 30;
   // Gate the pre-Calculate red banner on the material-aware dfmV2Report score
   // only — NOT on the stale upload-time localDfm badge (computed once before

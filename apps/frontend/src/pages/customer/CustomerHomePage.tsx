@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles, analyzeDFM, getAuthHeaders } from '@/lib/api';
+import { uploadFiles, getAuthHeaders } from '@/lib/api';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import { getMaterialsForProcess, type ProcessId } from '@/lib/processConfig';
@@ -42,12 +42,6 @@ const ACCEPTED_EXTENSIONS = ['.stl'];
 const COMING_SOON_EXTENSIONS = ['.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
 const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches Supabase's real bucket cap; see upload.py's matching constant
-// Matches InlinePartCard's own isDfmFail threshold (printability_score is
-// 0.0-1.0, scaled to the same 0-100 int used there and by projects.py's
-// DFM_LEAD_THRESHOLD) — kept in sync manually since there is no shared
-// constant module yet. Lowered from 50 to 30 2026-08-04 per Pavan: no gate
-// at all above 30, hard block below it, no surcharge tier.
-const DFM_FAIL_THRESHOLD = 30;
 
 interface FileWithStatus {
   id: string;
@@ -393,24 +387,9 @@ export default function CustomerHomePage() {
         )
       );
 
-      // Run DFM in the background — the card is already visible with a real
-      // model preview and geometry by this point (local analysis above is
-      // synchronous/fast); DFM's network round-trip no longer blocks that.
-      // Patches the already-added job item once it resolves, or leaves it
-      // without a dfm badge on failure (matches the previous non-blocking
-      // intent, just no longer serialized in front of card creation).
-      if (ext === 'stl') {
-        analyzeDFM(fileWithStatus.file)
-          .then((dfmResult) => {
-            useCustomerJobStore.getState().updateFileInJob(fileWithStatus.id, {
-              dfm: dfmResult,
-              isManifold: dfmResult.manifold.is_manifold,
-            });
-          })
-          .catch((dfmErr) => {
-            console.warn('DFM analysis failed (non-blocking):', dfmErr);
-          });
-      }
+      // No DFM call here: the score depends on the process and material the
+      // customer picks, so it is computed once, server-side, by
+      // /pricing/calculate after that selection.
 
       // 3. Save to local IndexedDB cache only — upload happens when the user
       //    clicks Confirm & Calculate in InlinePartCard (single-slice architecture,
@@ -743,13 +722,9 @@ export default function CustomerHomePage() {
     // as the stale-badge issue on InlinePartCard's own Confirm button,
     // fixed the same way — but it lives here because THIS is the check
     // that actually gates a real order.
-    const failingDfmItems = itemsToConfirm.filter((i) => {
-      if (i.pricing?.dfmVerdict !== undefined) {
-        return i.pricing.dfmVerdict === 'block' || i.pricing.dfmVerdict === 'consult';
-      }
-      const score = i.file.dfm?.printability_score;
-      return score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
-    });
+    const failingDfmItems = itemsToConfirm.filter(
+      (i) => i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult'
+    );
     if (failingDfmItems.length > 0) {
       toast({
         title: 'Cannot place order yet',
@@ -1293,6 +1268,7 @@ export default function CustomerHomePage() {
         triangleCount: i.file.triangleCount,
         slicer: i.file.slicer,
         dfm: i.file.dfm,
+        dfmScore: i.pricing?.dfmScore,
         helpRequested: Boolean((i.config as any)?.helpRequested),
       };
     });
@@ -1639,10 +1615,7 @@ export default function CustomerHomePage() {
                         isPlacingOrder ||
                         confirmingItemId !== null ||
                         jobItems.some(i => i.file.analysisStatus === 'needs_recalculation' || !i.pricing || i.pricing.totalPrice === undefined) ||
-                        jobItems.some(i => {
-                          const score = i.file.dfm?.printability_score;
-                          return score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
-                        })
+                        jobItems.some(i => i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult')
                       }
                       className="group relative inline-flex items-center gap-2 px-6 py-3 rounded-lg font-semibold text-sm transition-colors duration-200 bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                     >
