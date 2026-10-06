@@ -193,8 +193,10 @@ export interface PaymentInfo {
 export type OrderStatus =
   | 'pending_payment'
   | 'paid'
+  | 'model_confirmed' // customer confirmed the configuration (pre-checkout)
   | 'placed'
-  | 'confirmed'
+  | 'quote_approved' // customer approved a staff quote
+  | 'confirmed' // staff confirmed the order
   | 'in_production'
   | 'quality_check'
   | 'ready'

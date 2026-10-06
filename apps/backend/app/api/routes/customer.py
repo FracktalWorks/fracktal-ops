@@ -156,9 +156,11 @@ async def confirm_order(
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """
-    Create an Order with status='confirmed' and attach OrderItems.
+    Create an Order with status='model_confirmed' and attach OrderItems.
     This is called when the customer clicks "Confirm Order" on the configurator.
-    The order stays in 'confirmed' status until the customer completes checkout.
+    The order stays 'model_confirmed' until the customer completes checkout --
+    distinct from 'quote_approved' (customer approved a staff quote) and
+    'confirmed' (staff confirmed a placed order), #321.
 
     Delegates to create_order_from_quote_lines (app/services/orders.py) --
     the same function quotes.py's internal accept-transition uses -- rather
@@ -210,7 +212,7 @@ async def confirm_order(
             "message":     "Order confirmed",
             "orderId":     result["orderId"],
             "orderNumber": result["orderNumber"],
-            "status":      "confirmed",
+            "status":      "model_confirmed",
             "subtotal":    result["subtotal"],
             "taxAmount":   result["taxAmount"],
             "totalAmount": result["totalAmount"],
@@ -1130,7 +1132,7 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
 # ──────────────────────────────────────────────────────────────────────────────
 
 class OrderStatusUpdate(BaseModel):
-    status: str   # placed | confirmed | in_production | quality_check | ready | shipped | delivered | pending_payment | paid | cancelled | refunded
+    status: str   # model_confirmed | placed | quote_approved | confirmed | in_production | quality_check | ready | shipped | delivered | pending_payment | paid | cancelled | refunded
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
@@ -1145,7 +1147,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
     same no-precondition looseness the other statuses already have.
     """
     valid_statuses = {
-        "placed", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered",
+        "model_confirmed", "placed", "quote_approved", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered",
         "pending_payment", "paid", "cancelled", "refunded",
     }
     if body.status not in valid_statuses:
@@ -1367,7 +1369,7 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     # #169), since OrderPage.tsx's own stepper already (correctly) treats
     # "paid" as equivalent to "placed" for display, but the backend never
     # advanced it past that point.
-    if order.status in ("placed", "confirmed", "paid"):
+    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid"):
         update_data["status"] = "in_production"
     updated = await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, update_data))
     if not updated:

@@ -17,6 +17,16 @@ const statusConfig: Record<string, { label: string; icon: any; color: string }> 
     icon: AlertCircle,
     color: 'bg-warning/20 text-warning-foreground border-warning/50',
   },
+  model_confirmed: {
+    label: 'Model Confirmed',
+    icon: FileText,
+    color: 'bg-muted text-muted-foreground',
+  },
+  quote_approved: {
+    label: 'Quote Approved',
+    icon: CheckCircle,
+    color: 'bg-teal-100 text-teal-800',
+  },
   placed: {
     label: 'Placed',
     icon: CheckCircle,
@@ -103,9 +113,6 @@ export default function OrdersListPage() {
     try {
       setLoading(true);
       setError(null);
-      // We want to fetch all orders EXCEPT 'confirmed' (which are basically draft quotes)
-      // Since the backend doesn't support 'not_status' filtering easily, we'll fetch all and filter in JS.
-      //
       // Scoping: the backend itself now scopes this — a logged-in user's JWT
       // (sent via getAuthHeaders) gets only their own orders server-side;
       // without one, only orders whose id this browser already knows about

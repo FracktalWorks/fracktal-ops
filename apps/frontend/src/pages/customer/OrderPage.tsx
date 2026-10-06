@@ -125,7 +125,9 @@ export default function OrderPage() {
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
   // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
   // point as 'placed' rather than -1 (not found).
-  const effectiveStatus = order.status === 'paid' ? 'placed' : order.status;
+  // An approved quote (#321) sits at the same point as a staff confirmation.
+  const effectiveStatus =
+    order.status === 'paid' ? 'placed' : order.status === 'quote_approved' ? 'confirmed' : order.status;
   const currentStepIndex = statusSteps.findIndex((s) => s.key === effectiveStatus);
 
   const copyOrderNumber = () => {
