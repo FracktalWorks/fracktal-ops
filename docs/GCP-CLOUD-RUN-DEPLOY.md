@@ -747,3 +747,25 @@ review — `docs/contracts/estimate.md` §4).
 
 `POST /api/internal/estimates/reconcile-provisional` re-slices provisional lines
 with Tier 2; it needs a caller (Cloud Scheduler, OIDC) — not created yet.
+
+## 13. Monitoring and alerts (#201, since 2026-10-06)
+
+Defined as code in `scripts/ops/setup_monitoring.py` — re-run it after any
+change (idempotent: updates in place, never duplicates):
+
+```bash
+python scripts/ops/setup_monitoring.py --email fracktalworks3d@gmail.com --email you@example.com
+```
+
+| What | Alert when |
+|---|---|
+| Uptime: `backend /health` (includes the DB), `slicer-service`, `dfm`, the live site | failing from more than one region for 10 min |
+| Cloud Run 5xx on backend / slicer-service / dfm / estimator | more than ~3 per minute for 5 min |
+| Cloud SQL `fracktal-ops-db` | CPU or memory > 90 %, disk > 85 %, for 10 min |
+| A production deploy (`deploy.yml`) fails | a `deploy-failure` GitHub issue is opened (or commented on) |
+
+Every alert's text carries the rollback command and a link to recent
+deploys. To add a recipient, pass another `--email` and re-run. Not covered
+yet: the private estimator has no external uptime check (its failures show
+as backend fallbacks / 5xx), and application stack traces need Sentry —
+`apps/backend/main.py` sends them once `SENTRY_DSN` is set on the backend.

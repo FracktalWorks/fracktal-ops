@@ -408,3 +408,35 @@ jobs:
             echo "- Roll the frontend back: Cloudflare dashboard > Workers & Pages > ${PAGES_PROJECT} > Deployments > choose the previous deployment > Rollback"
             echo "- Database migrations are additive and are left in place on rollback."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---- tell the team ---------------------------------------------------------
+  # A failed deploy used to notify only whoever merged. Open (or comment on)
+  # one `deploy-failure` issue instead, so everyone watching the repo sees it,
+  # with the run link. Close the issue once production is healthy again.
+  notify-failure:
+    needs: [changes, backend-tests, frontend-tests, slicer-tests, estimator-tests,
+            deploy-slicer, deploy-dfm, deploy-estimator, release]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the deploy-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create deploy-failure --color B60205 \
+            --description "A production deploy failed" 2>/dev/null || true
+          body="Production deploy failed for \`${GITHUB_SHA::7}\` (${{ github.event_name }} by @${{ github.actor }}).
+
+          Run: ${RUN_URL}
+
+          Anything that had already shipped was smoke-tested and is left serving; the failing step rolled back its own service where it got that far. Fix forward with a new commit to main (it deploys automatically), then close this issue."
+          existing=$(gh issue list --label deploy-failure --state open --json number -q '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "Production deploy failed" --label deploy-failure --body "$body"
+          fi
