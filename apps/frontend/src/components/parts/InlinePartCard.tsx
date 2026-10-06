@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useMemo, lazy, Suspense } from 'react';
+import { storedUrlOf } from '@/lib/storedUpload';
 import { createPortal } from 'react-dom';
 import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye, Zap, RotateCw } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
@@ -919,8 +920,13 @@ export function InlinePartCard({
 
     // ── Step 2: Upload to Supabase if not yet stored ───────────────
     // We do this before slicing so folderPath is always a persistent URL
-    const currentFileUrl = thumbnailUrl || '';
-    const alreadyUploaded = currentFileUrl && !currentFileUrl.startsWith('blob:');
+    // A stored URL may already be on the part's config (an earlier Calculate
+    // uploaded it) even while the thumbnail still points at the local blob:
+    // reuse it instead of uploading the same file again (#317 -- every
+    // recalculation and the project's "Get quote" each wrote a new copy).
+    const persistedUrl = storedUrlOf(fileUrl, thumbnailUrl);
+    const currentFileUrl = persistedUrl || thumbnailUrl || '';
+    const alreadyUploaded = Boolean(persistedUrl);
     let finalFileUrl = currentFileUrl;
     let localUploadError = '';
     if (!alreadyUploaded && fileToAnalyze) {
