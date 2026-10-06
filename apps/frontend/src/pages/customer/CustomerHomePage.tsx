@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
+import { adoptStoredUrl } from '@/lib/storedUpload';
 import { useAllReferenceData } from '@/hooks/useReferenceData';
 import { useProjectStore } from '@/store/projectStore';
 import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
@@ -780,7 +781,9 @@ export default function CustomerHomePage() {
       const itemsPayload = [];
 
       for (const item of itemsToConfirm) {
-        if (item.file.url?.startsWith('blob:') && item.file.rawFile) {
+        if (adoptStoredUrl(item, store.updateFileInJob)) {
+          // Already uploaded by Calculate: nothing to upload (#317).
+        } else if (item.file.url?.startsWith('blob:') && item.file.rawFile) {
           try {
             toast({ title: 'Finalizing uploads...', description: 'Please wait while we finish uploading your files.' });
             const res = await uploadFiles([item.file.rawFile]);
@@ -901,7 +904,9 @@ export default function CustomerHomePage() {
       if (!itemToHelp) return;
 
       // Ensure pending background uploads are finished for this item!
-      if (itemToHelp.file.url?.startsWith('blob:') && itemToHelp.file.rawFile) {
+      if (adoptStoredUrl(itemToHelp, store.updateFileInJob)) {
+        // Already uploaded by Calculate: nothing to upload (#317).
+      } else if (itemToHelp.file.url?.startsWith('blob:') && itemToHelp.file.rawFile) {
         try {
           const res = await uploadFiles([itemToHelp.file.rawFile]);
           const persistentUrl = res.files?.[0]?.url;
@@ -1555,6 +1560,10 @@ export default function CustomerHomePage() {
                             name={item.file.name.replace(/\.[^/.]+$/, '')}
                             thumbnailUrl={item.file.url}
                             fileUrl={item.config.fileUrl}
+                            // Calculate uploads the file; record the stored URL on the
+                            // part itself too, so Get quote / Get help / a later
+                            // recalculation reuse it instead of uploading again (#317).
+                            onFileUploaded={(url) => useCustomerJobStore.getState().updateFileInJob(item.file.id, { url })}
                             rawFile={item.file.rawFile}
                             status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
                             boundingBox={item.file.boundingBox}
