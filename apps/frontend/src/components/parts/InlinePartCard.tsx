@@ -1290,9 +1290,14 @@ export function InlinePartCard({
                   </div>
                 )}
 
+
+
+                
+              </div>
+            </div>
                 {/* Recommendations & Disclaimer */}
                 {localDfm?.recommendations && localDfm.recommendations.length > 0 && (
-                  <div className="bg-secondary/50 border-y border-border -mx-4 px-4 py-3 text-xs">
+                  <div className="w-full bg-secondary/50 border-t border-border/40 px-4 py-3 text-xs">
                     <div 
                       className="flex items-center justify-between cursor-pointer -mx-2 -my-1 p-2 rounded-md hover:bg-white/5 transition-colors select-none"
                       onClick={() => setIsRecommendationsExpanded(!isRecommendationsExpanded)}
@@ -1319,11 +1324,9 @@ export function InlinePartCard({
                     )}
                   </div>
                 )}
-
-
                 {/* Full DFM Report (apps/dfm's raw report) */}
                 {rawFile && (
-                  <div className="bg-secondary/50 border-y border-border -mx-4 px-4 py-3 text-xs">
+                  <div className="w-full bg-secondary/50 border-t border-border/40 px-4 py-3 text-xs">
                     {dfmV2Loading ? (
                       <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1467,9 +1470,6 @@ export function InlinePartCard({
                     ) : null}
                   </div>
                 )}
-                
-              </div>
-            </div>
             {/* End of Header */}
           </div>
 
