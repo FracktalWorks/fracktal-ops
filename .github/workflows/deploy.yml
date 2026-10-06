@@ -3,6 +3,13 @@ name: Deploy (production)
 # no manual step. Replaces the manual "Release (manual)" workflow (2026-10-05):
 # production sat a week behind main because nothing deployed on merge.
 #
+# STAGING FIRST (since 2026-10-06): every service is built ONCE, deployed to
+# its <service>-staging twin (own database fracktal_staging, own bucket, own
+# secrets, no payment keys and no email sending configured) and must pass the same
+# checks there; only then does the SAME image go to production. A failure on
+# staging stops the run with production untouched. Staging site:
+# https://staging.fracktal-frontend.pages.dev (Cloudflare Pages branch).
+#
 # Per push, only the services the push changed are tested and deployed, in
 # dependency order -- slicer-service, dfm, estimator first, then the backend
 # (with its database migrations), then the frontend:
@@ -61,6 +68,7 @@ env:
   GCP_REGION: asia-south1
   PAGES_PROJECT: fracktal-frontend
   FRONTEND_ORIGIN: https://fracktal-quotes.appliedadditive.com
+  STAGING_FRONTEND_ORIGIN: https://staging.fracktal-frontend.pages.dev
 
 jobs:
   changes:
@@ -239,6 +247,50 @@ jobs:
           echo "::error::Cloud SQL Auth Proxy did not become ready."
           exit 1
 
+      # ---- staging: build the backend image once, prove it on staging -------
+      - name: Build the backend image (Cloud Build) - the one image both environments run
+        if: needs.changes.outputs.backend == 'true'
+        run: |
+          img="asia-south1-docker.pkg.dev/${GCP_PROJECT}/fracktal-ops/backend:main-${GITHUB_SHA::8}"
+          echo "BACKEND_IMAGE=$img" >> "$GITHUB_ENV"
+          cat > /tmp/cloudbuild-backend.yaml <<EOF
+          steps:
+            - name: gcr.io/cloud-builders/docker
+              args: ['build', '-t', '$img', '.']
+          images: ['$img']
+          timeout: 1800s
+          options:
+            logging: CLOUD_LOGGING_ONLY
+          EOF
+          gcloud builds submit apps/backend \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --config /tmp/cloudbuild-backend.yaml \
+            --gcs-source-staging-dir "gs://run-sources-${GCP_PROJECT}-${GCP_REGION}/ci-builds" --quiet
+
+      # Staging has its own database (fracktal_staging on the same Cloud SQL
+      # instance, role staging_app -- no access to production tables), so
+      # every migration runs there first, destructive or not.
+      - name: Apply migrations to the staging database
+        if: needs.changes.outputs.backend == 'true'
+        working-directory: apps/backend
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.STAGING_DATABASE_URL }}
+        run: |
+          uv run prisma migrate deploy
+          uv run prisma migrate status | tee /tmp/migrate-staging.txt
+          grep -q "Database schema is up to date" /tmp/migrate-staging.txt
+
+      - name: Deploy the backend image to staging and run the contract checks
+        if: needs.changes.outputs.backend == 'true'
+        run: |
+          gcloud run deploy backend-staging \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --image "$BACKEND_IMAGE" \
+            --revision-suffix "g${SHORT_SHA}-r${{ github.run_number }}-${{ github.run_attempt }}" \
+            --update-labels "git-sha=${SHORT_SHA},env=staging" --quiet
+          bash scripts/release-check.sh "https://backend-staging-${GCP_PROJECT_NUMBER}.${GCP_REGION}.run.app" "$STAGING_FRONTEND_ORIGIN"
+
       - name: Check production migration state
         if: needs.changes.outputs.backend == 'true'
         id: mig
@@ -300,7 +352,7 @@ jobs:
         run: |
           gcloud run deploy backend \
             --project "$GCP_PROJECT" --region "$GCP_REGION" \
-            --source apps/backend \
+            --image "$BACKEND_IMAGE" \
             --no-traffic --tag rc1 \
             --revision-suffix "g${SHORT_SHA}-r${{ github.run_number }}" \
             --update-labels "git-sha=${SHORT_SHA}" \
@@ -353,6 +405,38 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: apps/frontend/package-lock.json
+
+      - name: Build the frontend against the staging service URLs
+        if: needs.changes.outputs.frontend == 'true'
+        working-directory: apps/frontend
+        env:
+          VITE_API_URL: https://backend-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app/api
+          VITE_BACKEND_URL: https://backend-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_SLICER_API: https://slicer-service-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_DFM_API: https://dfm-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+        run: |
+          npm ci
+          npm run build
+          mv dist dist-staging
+
+      - name: Deploy the staging site (Cloudflare Pages branch "staging") and verify it
+        if: needs.changes.outputs.frontend == 'true'
+        working-directory: apps/frontend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@4 pages deploy dist-staging \
+            --project-name "$PAGES_PROJECT" --branch staging \
+            --commit-hash "$GITHUB_SHA" \
+            --commit-message "staging ${SHORT_SHA} (run ${{ github.run_number }})"
+          expected=$(grep -o 'assets/index-[A-Za-z0-9_-]*\.js' dist-staging/index.html | head -1)
+          for _ in $(seq 1 24); do
+            live=$(curl -s -m 20 "$STAGING_FRONTEND_ORIGIN/" | grep -o 'assets/index-[A-Za-z0-9_-]*\.js' | head -1)
+            if [ "$live" = "$expected" ]; then echo "Staging serves $expected"; exit 0; fi
+            echo "Waiting for staging... live='$live' expected='$expected'"; sleep 10
+          done
+          echo "::error::$STAGING_FRONTEND_ORIGIN is not serving $expected"; exit 1
 
       - name: Build the frontend against the production service URLs
         if: needs.changes.outputs.frontend == 'true'
