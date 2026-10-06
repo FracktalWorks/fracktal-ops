@@ -10,8 +10,14 @@ import { useProjectStore } from "@/store/projectStore";
 import { queryClient } from "@/lib/queryClient";
 import { useAllReferenceData } from "@/hooks/useReferenceData";
 import { SplashScreen } from "@/components/ui/splash-screen";
-import { ErrorBoundary } from "@/components/shared/ErrorBoundary";
+import { ErrorBoundary, DefaultFallback } from "@/components/shared/ErrorBoundary";
 import { RouteLoadingFallback } from "@/components/shared/RouteLoadingFallback";
+import { useRouteError } from "react-router-dom";
+
+function RouterErrorBoundary() {
+  const error = useRouteError() as Error;
+  return <DefaultFallback error={error} />;
+}
 
 // Layouts
 import { CustomerLayout } from "@/components/layout/CustomerLayout";
@@ -86,6 +92,7 @@ const router = createBrowserRouter(
     // Customer Portal (open to all)
     {
       element: <CustomerLayout />,
+      errorElement: <RouterErrorBoundary />,
       children: [
         { path: "/", element: <RootRoute /> },
         { path: "/checkout", element: <CheckoutPage /> },
@@ -100,14 +107,14 @@ const router = createBrowserRouter(
       ],
     },
     // Standalone public tools (no auth, no portal layout)
-    { path: "/dfm-check", element: <DfmCheckPage /> },
+    { path: "/dfm-check", element: <DfmCheckPage />, errorElement: <RouterErrorBoundary /> },
     // Staff auth pages (no layout, standalone — not part of the merged shell).
     // One login page, one register page for BOTH internal and admin —
     // there is nothing about the form itself that differs by role; role is
     // either returned by the server (login) or chosen explicitly on the
     // form (register). See StaffLoginPage.tsx/StaffRegisterPage.tsx.
-    { path: "/staff/login", element: <StaffLoginPage /> },
-    { path: "/staff/register", element: <StaffRegisterPage /> },
+    { path: "/staff/login", element: <StaffLoginPage />, errorElement: <RouterErrorBoundary /> },
+    { path: "/staff/register", element: <StaffRegisterPage />, errorElement: <RouterErrorBoundary /> },
     // Old separate internal/admin auth URLs — kept as redirects, not
     // duplicate pages, for anyone with one bookmarked.
     { path: "/internal/login", element: <Navigate to="/staff/login" replace /> },
@@ -122,6 +129,7 @@ const router = createBrowserRouter(
     // admin-only children carry their own nested guard)
     {
       path: "/dashboard",
+      errorElement: <RouterErrorBoundary />,
       element: (
         <ProtectedRoute allowedRoles={["internal", "admin"]}>
           <DashboardLayout />
