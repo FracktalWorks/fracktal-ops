@@ -253,6 +253,7 @@ export function InlinePartCard({
   const isInteractingViewerRef = useRef(false);
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
   const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
+  const [isRecommendationsExpanded, setIsRecommendationsExpanded] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -1291,19 +1292,29 @@ export function InlinePartCard({
 
                 {/* Recommendations & Disclaimer */}
                 {localDfm?.recommendations && localDfm.recommendations.length > 0 && (
-                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs space-y-2">
-                    <div className="flex items-center gap-2 text-foreground font-semibold">
-                      <Sparkles className="h-4 w-4 text-emerald-400" />
-                      <span>Recommendations</span>
+                  <div className="bg-secondary/50 border-y border-border -mx-4 px-4 py-3 text-xs">
+                    <div 
+                      className="flex items-center justify-between cursor-pointer -mx-2 -my-1 p-2 rounded-md hover:bg-white/5 transition-colors select-none"
+                      onClick={() => setIsRecommendationsExpanded(!isRecommendationsExpanded)}
+                    >
+                      <div className="flex items-center gap-2 text-foreground font-semibold">
+                        <Sparkles className="h-4 w-4 text-emerald-400" />
+                        <span>Recommendations</span>
+                      </div>
+                      <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isRecommendationsExpanded ? "rotate-180" : "")} />
                     </div>
-                    <ul className="space-y-1.5">
-                      {localDfm.recommendations.map((rec, i) => (
-                        <li key={i} className="text-muted-foreground">{rec}</li>
-                      ))}
-                    </ul>
-                    {localDfm.fdm_approximation_note && (
-                      <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
-                        {localDfm.fdm_approximation_note}
+                    {isRecommendationsExpanded && (
+                      <div className="pt-3 mt-2 border-t border-white/5">
+                        <ul className="space-y-1.5">
+                          {localDfm.recommendations.map((rec, i) => (
+                            <li key={i} className="text-muted-foreground">{rec}</li>
+                          ))}
+                        </ul>
+                        {localDfm.fdm_approximation_note && (
+                          <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
+                            {localDfm.fdm_approximation_note}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1312,7 +1323,7 @@ export function InlinePartCard({
 
                 {/* Full DFM Report (apps/dfm's raw report) */}
                 {rawFile && (
-                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
+                  <div className="bg-secondary/50 border-y border-border -mx-4 px-4 py-3 text-xs">
                     {dfmV2Loading ? (
                       <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1332,6 +1343,7 @@ export function InlinePartCard({
                               dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-400" : "text-emerald-400"
                             )}>
                               DFM Analysis
+
                             </span>
                             {dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
                               <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : "text-amber-400")} />
