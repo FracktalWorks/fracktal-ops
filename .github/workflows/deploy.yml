@@ -8,7 +8,7 @@ name: Deploy (production)
 # secrets, no payment keys and no email sending configured) and must pass the same
 # checks there; only then does the SAME image go to production. A failure on
 # staging stops the run with production untouched. Staging site:
-# https://staging.fracktal-frontend.pages.dev (Cloudflare Pages branch).
+# https://staging.fracktal-quotes.pages.dev (Cloudflare Pages branch).
 #
 # Per push, only the services the push changed are tested and deployed, in
 # dependency order -- slicer-service, dfm, estimator first, then the backend
@@ -18,7 +18,7 @@ name: Deploy (production)
 #     shift traffic, re-test production, automatic rollback on failure.
 #   - backend: same pattern via scripts/release-check.sh contract checks.
 #   - frontend: built against the production URLs, uploaded to Cloudflare
-#     Pages with wrangler (Cloudflare's own Git builds are paused on purpose;
+#     Pages with wrangler (a Direct Upload project with no Git connection;
 #     see docs/CLOUDFLARE-PAGES-DEPLOY.md), and
 #     verified live on the custom domain. It goes out after the backend so the
 #     site never runs ahead of the API it calls.
@@ -66,9 +66,9 @@ env:
   # different, equally valid hostname and would change the baked URLs).
   GCP_PROJECT_NUMBER: '317797157742'
   GCP_REGION: asia-south1
-  PAGES_PROJECT: fracktal-frontend
+  PAGES_PROJECT: fracktal-quotes
   FRONTEND_ORIGIN: https://fracktal-quotes.appliedadditive.com
-  STAGING_FRONTEND_ORIGIN: https://staging.fracktal-frontend.pages.dev
+  STAGING_FRONTEND_ORIGIN: https://staging.fracktal-quotes.pages.dev
 
 jobs:
   changes:

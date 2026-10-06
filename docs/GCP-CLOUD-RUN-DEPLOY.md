@@ -800,7 +800,7 @@ Every merge to `main` goes to staging first; production only receives the
 | Services | `backend-staging`, `slicer-service-staging`, `dfm-staging`, `estimator-staging` (scale to zero, max 1–2 instances) | own env and secrets (`staging-*` in Secret Manager) |
 | Database | `fracktal_staging` on the shared `fracktal-ops-db` instance, role `staging_app` | `staging_app` is in no admin role and is denied on production tables (verified); no extra instance cost |
 | Uploads | `gs://calm-segment-184114-uploads-staging` | separate bucket, objects auto-deleted after 14 days |
-| Website | https://staging.fracktal-frontend.pages.dev (Cloudflare Pages branch `staging`) | built against the staging service URLs |
+| Website | https://staging.fracktal-quotes.pages.dev (Cloudflare Pages branch `staging`) | built against the staging service URLs |
 | Payments / email | none configured | staging can't charge cards or email customers |
 
 Staff login for staging: `staging-admin@fracktal.local`, password in Secret

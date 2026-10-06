@@ -6,18 +6,21 @@ run on GCP Cloud Run (`docs/GCP-CLOUD-RUN-DEPLOY.md`) — this split
 effectively $0 for `frontend`: it's a plain static SPA (Vite build, no
 SSR), so there's no server to pay for at all.
 
-Project: `fracktal-frontend`. Live domains: the `*.pages.dev` alias and the
-custom domain `fracktal-quotes.appliedadditive.com`.
+Project: `fracktal-quotes` (**Direct Upload**, no Git connection). Live
+domains: `fracktal-quotes.pages.dev` and the custom domain
+`fracktal-quotes.appliedadditive.com` (DNS: a CNAME at Hostinger pointing to
+`fracktal-quotes.pages.dev`). Staging: `staging.fracktal-quotes.pages.dev`.
 
-**Cloudflare's own Git builds stay PAUSED — on purpose.** The project is
-connected to `FracktalWorks/fracktal-ops`, but "Automatic deployments" are
-paused in the dashboard (Settings > Builds). Leave them paused: a Cloudflare
-Git build (a) races the backend, putting a frontend live before the API it
-calls is deployed, (b) builds without the production `VITE_*` URLs below,
-and (c) skips the tests and live-bundle check. Its builds from 2026-09-22/23
-show "No deployment available" for exactly these reasons. Every production
-deployment in the dashboard should read `release <sha> (run N)` — those
-come from the workflow below.
+**Why Direct Upload (2026-10-06, postmortem #346).** The old project,
+`fracktal-frontend`, was connected to GitHub. Cloudflare's builder can't clone
+the private `apps/dfm` submodule, so every one of its 44 Git builds failed.
+Its automatic deployments were paused, and Cloudflare permanently labels such
+a project "Paused". That label was mistaken for an outage five times. A
+Direct Upload project has no Git builds and no "Paused" state. **Never
+connect this project to Git.** It would bypass staging and the checks below.
+If the site looks down, check the site itself (`curl -I` the domain, the
+Cloud Monitoring uptime alert) and the latest `deploy.yml` run, not a
+dashboard badge.
 
 **Deploys are automatic (since 2026-10-05).** Every push to `main` runs
 `.github/workflows/deploy.yml` ("Deploy (production)"); there is nothing to
@@ -57,10 +60,10 @@ goes to `dist`, Vite's default — no `outDir` override in
 ## 2. Deploy
 
 ```
-npx wrangler pages deploy dist --project-name=fracktal-frontend --branch=main
+npx wrangler pages deploy dist --project-name=fracktal-quotes --branch=main
 ```
 
-Prints a per-deploy preview URL (`https://<hash>.fracktal-frontend.pages.dev`)
+Prints a per-deploy preview URL (`https://<hash>.fracktal-quotes.pages.dev`)
 immediately; the `.pages.dev` alias and custom domain update within
 seconds to a couple of minutes (Cloudflare's edge cache — has been
 observed taking up to ~90s on the custom domain specifically while the
