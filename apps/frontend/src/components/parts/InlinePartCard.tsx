@@ -254,6 +254,7 @@ export function InlinePartCard({
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
   const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
   const [isRecommendationsExpanded, setIsRecommendationsExpanded] = useState(false);
+  const [isPriceBreakdownExpanded, setIsPriceBreakdownExpanded] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -2065,8 +2066,20 @@ export function InlinePartCard({
 
                   {/* Price breakdown mini-panel */}
                   {calcResult && (
-                    <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
-                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                    <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs">
+                      <div
+                        className="flex items-center justify-between cursor-pointer select-none -mx-2 -my-1 p-2 rounded-md hover:bg-white/5 transition-colors"
+                        onClick={() => setIsPriceBreakdownExpanded(!isPriceBreakdownExpanded)}
+                      >
+                        <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">Price Breakdown</div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-emerald-400 text-xs">₹{calcResult.unit_price.toFixed(2)}</span>
+                          <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isPriceBreakdownExpanded ? "rotate-180" : "")} />
+                        </div>
+                      </div>
+                      
+                      {isPriceBreakdownExpanded && (
+                        <div className="pt-2 mt-2 border-t border-white/5 space-y-1.5">
                       {/* No "Machine" row here, deliberately — resolvedMachine is
                       staff-only (the backend never sends it to a customer/guest
                       caller at all, see pricing.py's _is_staff_caller) and this
@@ -2125,6 +2138,8 @@ export function InlinePartCard({
                         <span>Unit Price</span>
                         <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                       </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
