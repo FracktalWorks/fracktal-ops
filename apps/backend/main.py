@@ -97,10 +97,15 @@ app = FastAPI(lifespan=lifespan)
 
 _cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "")
 _cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["http://localhost:8080"]
+# Optional pattern on top of the exact list. Set on backend-staging only, so
+# per-PR preview sites (https://pr-<n>.fracktal-quotes.pages.dev, see
+# .github/workflows/frontend-preview.yml) can call it. Unset in production.
+_cors_origin_regex = os.getenv("CORS_ALLOWED_ORIGIN_REGEX") or None
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,  # set CORS_ALLOWED_ORIGINS (comma-separated) in .env for prod
+    allow_origin_regex=_cors_origin_regex,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     # X-Project-Token: a guest's proof of ownership of one project

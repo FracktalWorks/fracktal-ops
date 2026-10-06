@@ -1,0 +1,102 @@
+name: Frontend preview (per PR)
+
+# Every PR that touches the frontend gets its own clickable site:
+#   https://pr-<number>.fracktal-quotes.pages.dev
+# built against the STAGING services (staging database, no payment keys, no
+# email), uploaded to the Cloudflare Pages project as a preview branch, and
+# linked in one comment on the PR that updates on every push. Nothing here
+# can touch production: production deploys only from deploy.yml on main.
+#
+# This replaces the one thing Cloudflare's own Git builds offered (preview
+# links) without connecting the project to GitHub (postmortem #346).
+
+on:
+  pull_request:
+    paths:
+      - 'apps/frontend/**'
+      - '.github/workflows/frontend-preview.yml'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: frontend-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  GCP_PROJECT_NUMBER: '317797157742'
+  GCP_REGION: asia-south1
+  PAGES_PROJECT: fracktal-quotes
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+
+jobs:
+  preview:
+    # PRs from forks get no secrets: skip instead of failing.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/frontend/package-lock.json
+
+      - name: Build against the staging services
+        working-directory: apps/frontend
+        env:
+          VITE_API_URL: https://backend-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app/api
+          VITE_BACKEND_URL: https://backend-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_SLICER_API: https://slicer-service-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_DFM_API: https://dfm-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_SENTRY_DSN: ${{ vars.SENTRY_DSN_FRONTEND }}
+          VITE_SENTRY_ENVIRONMENT: preview
+          VITE_SENTRY_RELEASE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload the preview and wait until it serves this build
+        id: deploy
+        working-directory: apps/frontend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name "$PAGES_PROJECT" --branch "pr-${PR_NUMBER}" \
+            --commit-hash "$HEAD_SHA" --commit-message "preview PR #${PR_NUMBER} (${HEAD_SHA:0:8})"
+          url="https://pr-${PR_NUMBER}.${PAGES_PROJECT}.pages.dev"
+          expected=$(grep -o 'assets/index-[A-Za-z0-9_-]*\.js' dist/index.html | head -1)
+          for _ in $(seq 1 18); do
+            live=$(curl -s -m 20 "$url/" | grep -o 'assets/index-[A-Za-z0-9_-]*\.js' | head -1)
+            if [ "$live" = "$expected" ]; then echo "url=$url" >> "$GITHUB_OUTPUT"; exit 0; fi
+            echo "Waiting for $url ... live='$live' expected='$expected'"; sleep 10
+          done
+          echo "::error::$url is not serving $expected"; exit 1
+
+      - name: Post or update the preview link on the PR
+        uses: actions/github-script@v7
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            const marker = '<!-- frontend-preview -->';
+            const body = [
+              marker,
+              `**Preview:** ${process.env.URL}`,
+              '',
+              `Built from \`${process.env.HEAD_SHA.slice(0, 8)}\` against the **staging** services ` +
+              '(staging database, no payments, no emails). Updates on every push to this PR.',
+            ].join('\n');
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const mine = comments.find((c) => c.body && c.body.includes(marker));
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body });
