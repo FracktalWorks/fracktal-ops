@@ -414,6 +414,9 @@ jobs:
           VITE_BACKEND_URL: https://backend-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
           VITE_SLICER_API: https://slicer-service-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
           VITE_DFM_API: https://dfm-staging-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_SENTRY_DSN: ${{ vars.SENTRY_DSN_FRONTEND }}
+          VITE_SENTRY_ENVIRONMENT: staging
+          VITE_SENTRY_RELEASE: ${{ github.sha }}
         run: |
           npm ci
           npm run build
@@ -446,6 +449,9 @@ jobs:
           VITE_BACKEND_URL: https://backend-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
           VITE_SLICER_API: https://slicer-service-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
           VITE_DFM_API: https://dfm-${{ env.GCP_PROJECT_NUMBER }}.${{ env.GCP_REGION }}.run.app
+          VITE_SENTRY_DSN: ${{ vars.SENTRY_DSN_FRONTEND }}
+          VITE_SENTRY_ENVIRONMENT: production
+          VITE_SENTRY_RELEASE: ${{ github.sha }}
         run: |
           npm ci
           npm run build
