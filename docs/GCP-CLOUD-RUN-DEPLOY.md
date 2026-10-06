@@ -767,8 +767,28 @@ python scripts/ops/setup_monitoring.py --email fracktalworks3d@gmail.com --email
 Every alert's text carries the rollback command and a link to recent
 deploys. To add a recipient, pass another `--email` and re-run. Not covered
 yet: the private estimator has no external uptime check (its failures show
-as backend fallbacks / 5xx), and application stack traces need Sentry —
-`apps/backend/main.py` sends them once `SENTRY_DSN` is set on the backend.
+as backend fallbacks / 5xx).
+
+### Sentry (stack traces)
+
+Every service sends unhandled exceptions and every `logger.error()` to
+Sentry once it has a DSN: `backend`, `slicer-service`, `estimator`, `dfm`
+(in DFM-Engine), and the browser app. Without a DSN the SDK is a no-op. Each
+Cloud Run release is tagged with its revision (`K_REVISION`) and each
+frontend release with its commit, so an error points at the exact deploy.
+
+One Sentry project per service. To connect them:
+
+1. For each of `backend`, `slicer-service`, `dfm`, `estimator`, store its
+   DSN in Secret Manager as `sentry-dsn-<service>`:
+   `printf '%s' "<dsn>" | gcloud secrets create sentry-dsn-backend --data-file=- --project calm-segment-184114`
+2. Run `bash scripts/ops/setup_sentry.sh`. It attaches each DSN to the
+   production service (`SENTRY_ENVIRONMENT=production`) and its staging
+   twin (`staging`). The setup is one-time; deploys keep it.
+3. Set the frontend's DSN (public by design) as the GitHub repository
+   variable `SENTRY_DSN_FRONTEND`. The next frontend deploy bakes it in.
+4. In Sentry, add an alert rule per project ("a new issue is created" →
+   email the team).
 
 ## 14. Staging (since 2026-10-06)
 

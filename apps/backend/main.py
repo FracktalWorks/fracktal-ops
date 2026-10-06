@@ -26,6 +26,8 @@ if _sentry_dsn:
     sentry_sdk.init(
         dsn=_sentry_dsn,
         environment=os.getenv("SENTRY_ENVIRONMENT", "development"),
+        # Cloud Run sets K_REVISION per deploy, so each release is told apart.
+        release=os.getenv("SENTRY_RELEASE") or os.getenv("K_REVISION"),
         # Off by default — tracing/perf sampling is a separate, deliberate
         # opt-in (SENTRY_TRACES_SAMPLE_RATE), not something this task asked
         # for. Unhandled-exception capture (the actual requirement) doesn't
@@ -39,6 +41,7 @@ if _sentry_dsn:
         # this codebase, actually page/alert once a DSN is configured.
         integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
     )
+    sentry_sdk.set_tag("service", os.getenv("K_SERVICE", "backend"))
 from app.api.routes import upload
 from app.api.routes import rotate
 from app.api.routes import materials

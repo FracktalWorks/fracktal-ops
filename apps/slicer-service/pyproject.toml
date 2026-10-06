@@ -8,6 +8,7 @@ dependencies = [
     "fastapi>=0.136.1",
     "httpx>=0.28.1",
     "python-multipart>=0.0.29",
+    "sentry-sdk>=2.64.0",
     "trimesh>=4.12.2",
     "uvicorn>=0.47.0",
 ]
