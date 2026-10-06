@@ -20,6 +20,7 @@ interface QuoteLineItem {
   taxAmount: number;
   shippingPrice: number;
   folderPath?: string;
+  fileName?: string;
   createdAt: string;
   expiresAt?: string;
   material?: { id: string; name: string };
@@ -225,7 +226,8 @@ export default function CustomerQuotesPage() {
                 const statusInfo = STATUS_CONFIG[status];
                 const StatusIcon = statusInfo.icon;
                 const total = quote.calculatedPrice * quote.quantity + quote.taxAmount + quote.shippingPrice;
-                const fileName = quote.folderPath?.split('/').pop() || 'Part';
+                // folderPath's last segment is a content hash; only show the resolved name.
+                const fileName = quote.fileName || 'Part Model';
 
                 return (
                   <div
@@ -241,7 +243,7 @@ export default function CustomerQuotesPage() {
 
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-3 flex-wrap">
-                            <p className="font-mono text-base font-semibold text-foreground truncate">
+                            <p className="font-mono text-base font-semibold text-foreground truncate" title={fileName}>
                               {fileName}
                             </p>
                             <span className={cn('px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1', statusInfo.color)}>
