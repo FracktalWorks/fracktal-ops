@@ -1,7 +1,7 @@
 import { useRef, useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { storedUrlOf } from '@/lib/storedUpload';
 import { createPortal } from 'react-dom';
-import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye, Zap, RotateCw } from 'lucide-react';
+import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye, Zap, RotateCw, Activity } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 // Lazy — ModelViewer pulls in three.js/@react-three/fiber/@react-three/drei,
 // and this card lives in the primary public/customer upload flow
@@ -1094,17 +1094,35 @@ export function InlinePartCard({
         >
           {/* Header with thumbnail */}
           <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
-            {/* Bulk Selection Checkbox (absolute top-left) */}
-            {onSelectForBulk && (
-              <div className="absolute top-3 left-3 z-10">
+            {/* Top-left controls: Bulk Select & DFM Badge */}
+            <div className="absolute top-3 left-3 z-10 flex flex-col gap-2 items-start">
+              {onSelectForBulk && (
                 <input
                   type="checkbox"
                   checked={isSelectedForBulk}
                   onChange={(e) => onSelectForBulk(e.target.checked)}
                   className="w-5 h-5 rounded border-gray-400 bg-black/20 text-primary focus:ring-primary cursor-pointer hover:ring-2 hover:ring-primary/50"
                 />
-              </div>
-            )}
+              )}
+              
+              {/* DFM Status Badge */}
+              {localDfm && (
+                <div
+                  className={cn(
+                    'px-2 py-1 rounded text-[10px] font-bold tracking-wider shadow-sm flex items-center gap-1.5 cursor-pointer backdrop-blur-sm transition-colors border',
+                    localDfm.score >= 80
+                      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
+                      : localDfm.score >= 30
+                      ? 'bg-amber-500/10 text-amber-400 border-amber-500/20 hover:bg-amber-500/20'
+                      : 'bg-red-500/10 text-red-400 border-red-500/20 hover:bg-red-500/20'
+                  )}
+                  onClick={() => setActiveSection(activeSection === 'dfm' ? 'process' : 'dfm')}
+                >
+                  <Activity className="h-3 w-3" />
+                  {localDfm.score}/100
+                </div>
+              )}
+            </div>
 
             {/* Remove button (absolute top-right) */}
             <div className="absolute top-3 right-3 z-10">
@@ -1306,32 +1324,26 @@ export function InlinePartCard({
               </div>
             </div>
                 {/* Recommendations & Disclaimer */}
-                {localDfm?.recommendations && localDfm.recommendations.length > 0 && (
+                {(localDfm?.recommendations?.length > 0 || localDfm?.fdm_approximation_note) && (
                   <div className="w-full bg-secondary/50 border-t border-border/40 px-4 py-3 text-xs">
-                    <div 
-                      className="flex items-center justify-between cursor-pointer -mx-2 -my-1 p-2 rounded-md hover:bg-white/5 transition-colors select-none"
-                      onClick={() => setIsRecommendationsExpanded(!isRecommendationsExpanded)}
-                    >
-                      <div className="flex items-center gap-2 text-foreground font-semibold">
-                        <Sparkles className="h-4 w-4 text-emerald-400" />
-                        <span>Recommendations</span>
-                      </div>
-                      <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isRecommendationsExpanded ? "rotate-180" : "")} />
+                    <div className="flex items-center gap-2 text-foreground font-semibold mb-2">
+                      <Sparkles className="h-4 w-4 text-emerald-400" />
+                      <span>Recommendations</span>
                     </div>
-                    {isRecommendationsExpanded && (
-                      <div className="pt-3 mt-2 border-t border-white/5">
+                    <div className="pt-2 border-t border-white/5">
+                      {localDfm?.recommendations?.length > 0 && (
                         <ul className="space-y-1.5">
                           {localDfm.recommendations.map((rec, i) => (
                             <li key={i} className="text-muted-foreground">{rec}</li>
                           ))}
                         </ul>
-                        {localDfm.fdm_approximation_note && (
-                          <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
-                            {localDfm.fdm_approximation_note}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                      )}
+                      {localDfm?.fdm_approximation_note && (
+                        <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
+                          {localDfm.fdm_approximation_note}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
                 {/* Full DFM Report (apps/dfm's raw report) */}
