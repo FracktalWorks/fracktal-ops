@@ -77,6 +77,25 @@ async def lifespan(app: FastAPI):
     yield
 
 
+# ── Sentry (error tracking, #201) ────────────────────────────────────────
+# No-op unless SENTRY_DSN is set (local dev, tests). On Cloud Run the DSN is
+# attached once per service by scripts/ops/setup_sentry.sh; deploys only swap
+# the image, so it survives every release. Unhandled exceptions and every
+# logger.error() become Sentry events.
+if os.getenv("SENTRY_DSN"):
+    import sentry_sdk
+    from sentry_sdk.integrations.logging import LoggingIntegration
+
+    sentry_sdk.init(
+        dsn=os.environ["SENTRY_DSN"],
+        environment=os.getenv("SENTRY_ENVIRONMENT", "development"),
+        # Cloud Run sets K_REVISION per deploy, so each release is told apart.
+        release=os.getenv("SENTRY_RELEASE") or os.getenv("K_REVISION"),
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.0")),
+        integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
+    )
+    sentry_sdk.set_tag("service", os.getenv("K_SERVICE", "slicer-service"))
+
 app = FastAPI(lifespan=lifespan)
 
 # No size cap existed here at all previously — an unbounded stream could

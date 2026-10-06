@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { captureError } from '@/lib/sentry';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -40,6 +41,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     // (plain console.error, no dedicated logging service wired up yet; see
     // ModelViewer.tsx / adminStore.ts for the same pattern).
     console.error('ErrorBoundary caught a render error:', error, errorInfo.componentStack);
+    captureError(error, errorInfo.componentStack);
   }
 
   reset = () => {

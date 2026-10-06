@@ -10,6 +10,7 @@ dependencies = [
     "numpy>=1.26",
     "python-multipart>=0.0.29",
     "scipy>=1.11",
+    "sentry-sdk>=2.64.0",
     "shapely>=2.0.4",
     "trimesh>=4.12.2",
     "uvicorn>=0.47.0",
