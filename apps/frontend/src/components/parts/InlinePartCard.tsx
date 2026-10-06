@@ -1232,6 +1232,112 @@ export function InlinePartCard({
             {step === 'done' && isReady && (
               <div className="p-3 space-y-2">
 
+                {/* ═══ Wizard Stepper ═══ */}
+                <div className="flex items-center gap-1.5 mb-4 overflow-x-auto pb-1 text-[10px] uppercase font-bold text-muted-foreground/50 no-scrollbar w-full">
+                  {fullWizardSteps.map((stepName, i) => {
+                    const isPast = activeStepIndex > i;
+                    const isActive = activeSection === stepName;
+                    const isClickable = isPast || (i > 0 && isStepValid(fullWizardSteps[i - 1]));
+                    return (
+                      <div key={stepName} className="flex items-center gap-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => isClickable && setActiveSection(stepName)}
+                          className={cn(
+                            "transition-colors duration-200 outline-none",
+                            isActive ? "text-primary border-b border-primary pb-0.5" :
+                            isPast ? "text-foreground hover:text-primary cursor-pointer" : "cursor-not-allowed"
+                          )}
+                        >
+                          {stepName === 'dfm' ? 'DFM ANALYSIS' : stepName.toUpperCase()}
+                        </button>
+                        {i < fullWizardSteps.length - 1 && <ChevronRight className="h-3 w-3 mx-0.5 opacity-30" />}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* ═══ Sequential Configuration Steps ═══ */}
+                <div className="relative">
+
+                  {/* ── Step 1: Process ── */}
+                  <div className={cn('rounded-lg border p-2.5 transition-all duration-300', activeSection === 'process' ? 'border-primary/50 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]' : 'border-border/70 bg-card/60', activeSection !== 'process' && "hidden")}>
+                    <div
+                      className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
+                      onClick={() => setActiveSection(activeSection === 'process' ? '' : 'process')}
+                    >
+                      <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
+                      <div className="flex items-center gap-1.5">
+                        {isProcessSelected && (
+                          <span className="text-xs font-semibold text-primary">{activeProcessDef?.label}</span>
+                        )}
+                        <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'process' && "rotate-180 text-primary")} />
+                      </div>
+                    </div>
+                    {activeSection === 'process' && (
+                      <>
+                        <div className="grid grid-cols-5 gap-1.5 mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
+                          {PROCESS_DEFINITIONS.map((proc) => {
+                            const isClickable = proc.enabled;
+
+                            return (
+                              <button
+                                key={proc.id}
+                                disabled={!isClickable}
+                                onClick={() => {
+                                  if (!isClickable) return;
+                                  setSelectedProcessId(proc.id);
+                                  // Real DB material for this process's family, not
+                                  // processConfig.ts's hardcoded catalog — see the
+                                  // processMaterials derivation above for why. A
+                                  // process with zero real materials (SLA/SLS/MJF
+                                  // today) correctly gets no default rather than an
+                                  // arbitrary fdm material silently substituted in.
+                                  const realDefaultMat = materials.find(
+                                    (m) => (m.family ?? 'fdm').toLowerCase() === proc.id.toLowerCase()
+                                  );
+                                  setSelectedProcessMaterialId(realDefaultMat?.id ?? null);
+                                  if (realDefaultMat) {
+                                    onConfigChange({
+                                      selectedProcessKey: proc.id,
+                                      materialId: realDefaultMat.id,
+                                      color: proc.colors[0] || 'White',
+                                    });
+                                  } else {
+                                    onConfigChange({
+                                      selectedProcessKey: proc.id,
+                                      color: proc.colors[0] || 'White',
+                                    });
+                                  }
+                                  setMaterialSearchQuery('');
+                                  setCalcResult(null);
+                                }}
+                                className={cn(
+                                  'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
+                                  !proc.enabled
+                                    ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
+                                    : selectedProcessId === proc.id
+                                      ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
+                                      : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
+                                )}
+                              >
+                                <div className="flex flex-col items-center justify-center gap-0.5">
+                                  <span>{proc.label}</span>
+                                  {!proc.enabled && (
+                                    <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
+                                      Soon
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            )
+                          })}
+                        </div>
+                        {renderWizardControls('process')}
+                      </>
+                    )}
+                  </div>
+
                 {/* ── Step 2: DFM Analysis ── */}
                 <div className={cn("space-y-2", activeSection !== 'dfm' && "hidden")}>
                   {/* DFM Orientation Recommendation Card (C1) */}
@@ -1471,111 +1577,6 @@ export function InlinePartCard({
                 </div>
               </div>
 
-                {/* ═══ Wizard Stepper ═══ */}
-                <div className="flex items-center gap-1.5 mb-4 overflow-x-auto pb-1 text-[10px] uppercase font-bold text-muted-foreground/50 no-scrollbar w-full">
-                  {fullWizardSteps.map((stepName, i) => {
-                    const isPast = activeStepIndex > i;
-                    const isActive = activeSection === stepName;
-                    const isClickable = isPast || (i > 0 && isStepValid(fullWizardSteps[i - 1]));
-                    return (
-                      <div key={stepName} className="flex items-center gap-1.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => isClickable && setActiveSection(stepName)}
-                          className={cn(
-                            "transition-colors duration-200 outline-none",
-                            isActive ? "text-primary border-b border-primary pb-0.5" :
-                            isPast ? "text-foreground hover:text-primary cursor-pointer" : "cursor-not-allowed"
-                          )}
-                        >
-                          {stepName === 'dfm' ? 'DFM ANALYSIS' : stepName.toUpperCase()}
-                        </button>
-                        {i < fullWizardSteps.length - 1 && <ChevronRight className="h-3 w-3 mx-0.5 opacity-30" />}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* ═══ Sequential Configuration Steps ═══ */}
-                <div className="relative">
-
-                  {/* ── Step 1: Process ── */}
-                  <div className={cn('rounded-lg border p-2.5 transition-all duration-300', activeSection === 'process' ? 'border-primary/50 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]' : 'border-border/70 bg-card/60', activeSection !== 'process' && "hidden")}>
-                    <div
-                      className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
-                      onClick={() => setActiveSection(activeSection === 'process' ? '' : 'process')}
-                    >
-                      <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
-                      <div className="flex items-center gap-1.5">
-                        {isProcessSelected && (
-                          <span className="text-xs font-semibold text-primary">{activeProcessDef?.label}</span>
-                        )}
-                        <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'process' && "rotate-180 text-primary")} />
-                      </div>
-                    </div>
-                    {activeSection === 'process' && (
-                      <>
-                        <div className="grid grid-cols-5 gap-1.5 mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
-                          {PROCESS_DEFINITIONS.map((proc) => {
-                            const isClickable = proc.enabled;
-
-                            return (
-                              <button
-                                key={proc.id}
-                                disabled={!isClickable}
-                                onClick={() => {
-                                  if (!isClickable) return;
-                                  setSelectedProcessId(proc.id);
-                                  // Real DB material for this process's family, not
-                                  // processConfig.ts's hardcoded catalog — see the
-                                  // processMaterials derivation above for why. A
-                                  // process with zero real materials (SLA/SLS/MJF
-                                  // today) correctly gets no default rather than an
-                                  // arbitrary fdm material silently substituted in.
-                                  const realDefaultMat = materials.find(
-                                    (m) => (m.family ?? 'fdm').toLowerCase() === proc.id.toLowerCase()
-                                  );
-                                  setSelectedProcessMaterialId(realDefaultMat?.id ?? null);
-                                  if (realDefaultMat) {
-                                    onConfigChange({
-                                      selectedProcessKey: proc.id,
-                                      materialId: realDefaultMat.id,
-                                      color: proc.colors[0] || 'White',
-                                    });
-                                  } else {
-                                    onConfigChange({
-                                      selectedProcessKey: proc.id,
-                                      color: proc.colors[0] || 'White',
-                                    });
-                                  }
-                                  setMaterialSearchQuery('');
-                                  setCalcResult(null);
-                                }}
-                                className={cn(
-                                  'relative px-1 py-2 rounded-lg text-[11px] font-semibold transition-all duration-200 text-center',
-                                  !proc.enabled
-                                    ? 'opacity-40 cursor-not-allowed bg-secondary/50 text-muted-foreground border border-border/50'
-                                    : selectedProcessId === proc.id
-                                      ? 'bg-primary text-primary-foreground shadow-[0_0_10px_hsl(var(--primary)/0.3)] border border-primary'
-                                      : 'bg-secondary/80 text-foreground border border-border hover:border-primary/50 hover:bg-secondary'
-                                )}
-                              >
-                                <div className="flex flex-col items-center justify-center gap-0.5">
-                                  <span>{proc.label}</span>
-                                  {!proc.enabled && (
-                                    <span className="text-[7px] px-1.5 py-[1px] rounded-full border border-primary/30 bg-primary/10 text-primary uppercase tracking-widest animate-pulse">
-                                      Soon
-                                    </span>
-                                  )}
-                                </div>
-                              </button>
-                            )
-                          })}
-                        </div>
-                        {renderWizardControls('process')}
-                      </>
-                    )}
-                  </div>
 
                   {/* ── Step 3: Material ── */}
                   {isProcessSelected && processSteps.includes('material') && (
