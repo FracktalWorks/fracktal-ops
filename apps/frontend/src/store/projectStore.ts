@@ -138,9 +138,11 @@ function generateProjectName(existingCount: number): string {
  * average", so this stays aligned with that threshold rather than its own.
  */
 function computeDfmFields(item: SavedProjectItem): Pick<SavedProjectItem, 'dfmScore' | 'dfmVerdict' | 'dfmCheckedAt'> {
+  // The legacy drop-time report (item.dfm) no longer exists for new parts
+  // (#326); the material-aware score from /pricing/calculate (0-100) does.
   const rawScore = item.dfm?.printability_score;
-  if (rawScore === undefined || rawScore === null) return {};
-  const dfmScore = Math.round(rawScore * 100);
+  const dfmScore = rawScore !== undefined && rawScore !== null ? Math.round(rawScore * 100) : item.dfmScore;
+  if (dfmScore === undefined || dfmScore === null) return {};
   const dfmVerdict = dfmScore >= 80 ? 'pass' : dfmScore >= 30 ? 'warn' : 'fail';
   return { dfmScore, dfmVerdict, dfmCheckedAt: new Date().toISOString() };
 }

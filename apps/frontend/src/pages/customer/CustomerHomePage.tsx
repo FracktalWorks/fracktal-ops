@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles, analyzeDFM, getAuthHeaders } from '@/lib/api';
+import { uploadFiles, getAuthHeaders } from '@/lib/api';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import { getMaterialsForProcess, type ProcessId } from '@/lib/processConfig';
@@ -394,24 +394,11 @@ export default function CustomerHomePage() {
         )
       );
 
-      // Run DFM in the background — the card is already visible with a real
-      // model preview and geometry by this point (local analysis above is
-      // synchronous/fast); DFM's network round-trip no longer blocks that.
-      // Patches the already-added job item once it resolves, or leaves it
-      // without a dfm badge on failure (matches the previous non-blocking
-      // intent, just no longer serialized in front of card creation).
-      if (ext === 'stl') {
-        analyzeDFM(fileWithStatus.file)
-          .then((dfmResult) => {
-            useCustomerJobStore.getState().updateFileInJob(fileWithStatus.id, {
-              dfm: dfmResult,
-              isManifold: dfmResult.manifold.is_manifold,
-            });
-          })
-          .catch((dfmErr) => {
-            console.warn('DFM analysis failed (non-blocking):', dfmErr);
-          });
-      }
+      // No DFM on drop (#326): it ran before any process/material was chosen
+      // and was superseded anyway. DFM runs once the customer has chosen:
+      // the card's material-aware check after the material step, and the
+      // server-side check inside /pricing/calculate (pricing.dfmVerdict /
+      // dfmScore), which is what every gate below uses.
 
       // 3. Save to local IndexedDB cache only — upload happens when the user
       //    clicks Confirm & Calculate in InlinePartCard (single-slice architecture,
@@ -937,6 +924,7 @@ export default function CustomerHomePage() {
         totalPrice: itemToHelp.pricing?.totalPrice,
         fileUrl: itemToHelp.config.fileUrl || (itemToHelp.file.url?.startsWith('http') ? itemToHelp.file.url : undefined),
         dfm: itemToHelp.file.dfm,
+        dfmScore: itemToHelp.pricing?.dfmScore,
         helpRequested: true,
       };
 
@@ -1298,6 +1286,7 @@ export default function CustomerHomePage() {
         triangleCount: i.file.triangleCount,
         slicer: i.file.slicer,
         dfm: i.file.dfm,
+        dfmScore: i.pricing?.dfmScore,
         helpRequested: Boolean((i.config as any)?.helpRequested),
       };
     });
@@ -1648,10 +1637,7 @@ export default function CustomerHomePage() {
                         isPlacingOrder ||
                         confirmingItemId !== null ||
                         jobItems.some(i => i.file.analysisStatus === 'needs_recalculation' || !i.pricing || i.pricing.totalPrice === undefined) ||
-                        jobItems.some(i => {
-                          const score = i.file.dfm?.printability_score;
-                          return score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
-                        })
+                        jobItems.some(i => i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult')
                       }
                       className="group relative inline-flex items-center gap-2 px-6 py-3 rounded-lg font-semibold text-sm transition-colors duration-200 bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                     >
