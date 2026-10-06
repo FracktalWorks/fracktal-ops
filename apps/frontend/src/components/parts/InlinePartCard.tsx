@@ -2064,9 +2064,34 @@ export function InlinePartCard({
                   )}
 
 
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Analyzing / Error state when step=done but status not ready */}
+            {step === 'done' && !isReady && (
+              <div className="flex flex-col items-center justify-center flex-1 p-8 gap-2">
+                {status === 'analyzing' && (
+                  <>
+                    <Loader2 className="h-8 w-8 text-primary animate-spin" />
+                    <p className="text-sm text-muted-foreground">Analyzing file…</p>
+                  </>
+                )}
+                {status === 'error' && (
+                  <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* ── Footer: Price + Place Order / Get Help ─── */}
+          {step === 'done' && isReady && (
+            <div className="mt-auto border-t border-border bg-card/90">
                   {/* Price breakdown mini-panel */}
                   {calcResult && (
-                    <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs">
+                    <div className="w-full bg-secondary/20 border-b border-border/50 px-4 py-3 text-xs">
                       <div
                         className="flex items-center justify-between cursor-pointer select-none -mx-2 -my-1 p-2 rounded-md hover:bg-white/5 transition-colors"
                         onClick={() => setIsPriceBreakdownExpanded(!isPriceBreakdownExpanded)}
@@ -2140,31 +2165,6 @@ export function InlinePartCard({
                       </div>
                         </div>
                       )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Analyzing / Error state when step=done but status not ready */}
-            {step === 'done' && !isReady && (
-              <div className="flex flex-col items-center justify-center flex-1 p-8 gap-2">
-                {status === 'analyzing' && (
-                  <>
-                    <Loader2 className="h-8 w-8 text-primary animate-spin" />
-                    <p className="text-sm text-muted-foreground">Analyzing file…</p>
-                  </>
-                )}
-                {status === 'error' && (
-                  <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* ── Footer: Price + Place Order / Get Help ─── */}
-          {step === 'done' && isReady && (
-            <div className="mt-auto border-t border-border bg-card/90">
 
               {/* Price row */}
               {calcResult && (
