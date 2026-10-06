@@ -11,6 +11,7 @@ import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer
 const ModelViewer = lazy(() =>
   import('@/components/quote/ModelViewer').then((m) => ({ default: m.ModelViewer }))
 );
+const preloadModelViewer = () => import('@/components/quote/ModelViewer').catch(() => {});
 import { DEFAULT_ORIENTATION_MODE, resolveRecommendedOrientation } from '@/lib/orientationUtils';
 export { DEFAULT_ORIENTATION_MODE };
 import {
@@ -1184,7 +1185,11 @@ export function InlinePartCard({
               ) : (
                 <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
                   <DialogTrigger asChild>
-                    <div className="w-full h-full cursor-pointer group/thumb relative">
+                    <div 
+                      className="w-full h-full cursor-pointer group/thumb relative"
+                      onMouseEnter={preloadModelViewer}
+                      onFocus={preloadModelViewer}
+                    >
                       <ModelThumbnail
                         modelUrl={thumbnailUrl}
                         className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden pointer-events-none"
