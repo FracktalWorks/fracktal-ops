@@ -2161,7 +2161,8 @@ export function InlinePartCard({
                       </div>
                         </div>
                       )}
-
+                    </div>
+                  )}
               {/* Price row */}
               {calcResult && (
                 <div
