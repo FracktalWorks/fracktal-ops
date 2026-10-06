@@ -2062,10 +2062,6 @@ export function InlinePartCard({
                       )}
                     </>
                   )}
-
-
-                    </div>
-                  )}
                 </div>
               </div>
             )}
