@@ -1110,16 +1110,16 @@ export function InlinePartCard({
                 <div
                   className={cn(
                     'px-2 py-1 rounded text-[10px] font-bold tracking-wider shadow-sm flex items-center gap-1.5 cursor-pointer backdrop-blur-sm transition-colors border',
-                    localDfm.score >= 80
+                    (dfmScore ?? 0) >= 80
                       ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
-                      : localDfm.score >= 30
+                      : (dfmScore ?? 0) >= 30
                       ? 'bg-amber-500/10 text-amber-400 border-amber-500/20 hover:bg-amber-500/20'
                       : 'bg-red-500/10 text-red-400 border-red-500/20 hover:bg-red-500/20'
                   )}
                   onClick={() => setActiveSection(activeSection === 'dfm' ? 'process' : 'dfm')}
                 >
                   <Activity className="h-3 w-3" />
-                  {localDfm.score}/100
+                  {dfmScore ?? 0}/100
                 </div>
               )}
             </div>
