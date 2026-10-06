@@ -1289,173 +1289,179 @@ export function InlinePartCard({
                   </div>
                 )}
 
-                {/* Recommendations & Disclaimer */}
-                {localDfm?.recommendations && localDfm.recommendations.length > 0 && (
-                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs space-y-2">
-                    <div className="flex items-center gap-2 text-foreground font-semibold">
-                      <Sparkles className="h-4 w-4 text-emerald-400" />
-                      <span>Recommendations</span>
+                {/* Unified DFM Analysis Block */}
+                <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
+                  <div
+                    className="flex items-center justify-between cursor-pointer p-2 -mx-2 -my-1 rounded-md hover:bg-white/5 transition-colors select-none"
+                    onClick={() => setIsDfmReportExpanded(!isDfmReportExpanded)}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className={cn(
+                        "font-semibold uppercase tracking-wider text-[11px]",
+                        dfmV2Report?.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : dfmV2Report?.checks.some(c => c.verdict !== 'pass') ? "text-amber-400" : "text-emerald-400"
+                      )}>
+                        DFM Analysis
+                      </span>
+                      {dfmV2Report && (
+                        dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
+                          <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : "text-amber-400")} />
+                        ) : (
+                          <Check className="h-4 w-4 text-emerald-400 animate-blink-fast" />
+                        )
+                      )}
                     </div>
-                    <ul className="space-y-1.5">
-                      {localDfm.recommendations.map((rec, i) => (
-                        <li key={i} className="text-muted-foreground">{rec}</li>
-                      ))}
-                    </ul>
-                    {localDfm.fdm_approximation_note && (
-                      <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
-                        {localDfm.fdm_approximation_note}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-
-                {/* Full DFM Report (apps/dfm's raw report) */}
-                {rawFile && (
-                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
-                    {dfmV2Loading ? (
-                      <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Running full DFM report…
-                      </div>
-                    ) : dfmV2Error ? (
-                      <p className="text-red-400">{dfmV2Error}</p>
-                    ) : dfmV2Report ? (
-                      <div className="space-y-2">
-                        <div
-                          className="flex items-center justify-between cursor-pointer p-2 -mx-2 rounded-md hover:bg-white/5 transition-colors select-none"
-                          onClick={() => setIsDfmReportExpanded(!isDfmReportExpanded)}
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className={cn(
-                              "font-semibold uppercase tracking-wider text-[11px]",
-                              dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-400" : "text-emerald-400"
-                            )}>
-                              DFM Analysis
-                            </span>
-                            {dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
-                              <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : "text-amber-400")} />
-                            ) : (
-                              <Check className="h-4 w-4 text-emerald-400 animate-blink-fast" />
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className={cn(
-                              'font-mono font-bold text-xs mr-1',
-                              dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 30 ? 'text-amber-400' : 'text-red-400',
-                            )}>
-                              {dfmV2Report.score}/100
-                            </span>
-                            <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isDfmReportExpanded ? "rotate-180" : "")} />
-                          </div>
+                    
+                    <div className="flex items-center gap-2">
+                      {dfmV2Loading ? (
+                        <div className="flex items-center gap-1.5 text-muted-foreground mr-1">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span className="text-[10px]">Analyzing</span>
                         </div>
-                        {isDfmReportExpanded && (
-                          <div className="space-y-1 border-t border-white/5 pt-2">
-                            {dfmV2Report.checks.map((c) => {
-                              const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
-                              return (
-                                <div key={c.name} className="flex flex-col text-muted-foreground">
-                                  <div
-                                    className={cn(
-                                      "flex items-center justify-between",
-                                      c.verdict !== 'pass' && "cursor-pointer hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
-                                    )}
-                                    onClick={() => {
-                                      if (c.verdict !== 'pass') {
-                                        setCollapsedChecks(prev => ({ ...prev, [c.name]: !collapsedChecks[c.name] }));
-                                      }
-                                    }}
-                                  >
-                                    <span className="flex items-center gap-1.5">
-                                      {c.name}
-                                      {c.verdict !== 'pass' && (
-                                        <ChevronDown
-                                          className={cn(
-                                            "h-3 w-3 transition-transform duration-200",
-                                            isExpanded ? "rotate-180" : ""
-                                          )}
-                                        />
-                                      )}
-                                    </span>
-                                    <span className={cn(
-                                      c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
-                                    )}>
-                                      {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
-                                    </span>
-                                  </div>
-                                  {isExpanded && (
-                                    <div className={cn(
-                                      "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
-                                      c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
-                                    )}>
-                                      {c.detail}
-                                      {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
-                                        <div className="mt-2 grid grid-cols-2 gap-2">
-                                          <div className="flex flex-col gap-1 items-center">
-                                            <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
-                                            <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
-                                              <ModelThumbnail
-                                                modelUrl={thumbnailUrl}
-                                                className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
-                                              />
-                                            </div>
-                                          </div>
-                                          <div className="flex flex-col gap-1 items-center">
-                                            <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
-                                            <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
-                                              <ModelThumbnail
-                                                modelUrl={thumbnailUrl}
-                                                className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
-                                                rotationDeg={[
-                                                  dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
-                                                  dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
-                                                  dfmV2Report.auto_orient.best_orientation.rotation_z_deg
-                                                ]}
-                                              />
-                                            </div>
-                                          </div>
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                    {/* ── Optimise Model button ── */}
-                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient &&
-                                      dfmV2Report.auto_orient.improvement_percent > 0 &&
-                                      recommendedOrientation && (
-                                        <div className="mt-3">
-                                          {bakeError && (
-                                            <p className="text-[10px] text-red-400 mb-1.5">{bakeError}</p>
-                                          )}
-                                          <button
-                                            id={`optimise-model-${id}`}
-                                            onClick={handleOptimiseModel}
-                                            disabled={isBakingRotation}
-                                            className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 hover:border-emerald-500/50 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
-                                          >
-                                            {isBakingRotation ? (
-                                              <>
-                                                <Loader2 className="h-3 w-3 animate-spin" />
-                                                Baking rotation…
-                                              </>
-                                            ) : (
-                                              <>
-                                                <Sparkles className="h-3 w-3" />
-                                                Optimise Model
-                                              </>
-                                            )}
-                                          </button>
-                                        </div>
-                                      )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
+                      ) : dfmV2Report ? (
+                        <span className={cn(
+                          'font-mono font-bold text-xs mr-1',
+                          dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 30 ? 'text-amber-400' : 'text-red-400',
+                        )}>
+                          {dfmV2Report.score}/100
+                        </span>
+                      ) : dfmV2Error ? (
+                        <span className="text-red-400 text-[10px] mr-1">Error</span>
+                      ) : null}
+                      <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isDfmReportExpanded ? "rotate-180" : "")} />
+                    </div>
                   </div>
-                )}
-                
+
+                  {isDfmReportExpanded && (
+                    <div className="space-y-4 border-t border-white/5 pt-3 mt-2">
+                      {/* Recommendations & Disclaimer */}
+                      {localDfm?.recommendations && localDfm.recommendations.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2 text-foreground font-semibold">
+                            <Sparkles className="h-4 w-4 text-emerald-400" />
+                            <span>Recommendations</span>
+                          </div>
+                          <ul className="space-y-1.5">
+                            {localDfm.recommendations.map((rec, i) => (
+                              <li key={i} className="text-muted-foreground">{rec}</li>
+                            ))}
+                          </ul>
+                          {localDfm.fdm_approximation_note && (
+                            <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
+                              {localDfm.fdm_approximation_note}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Full DFM Report Checks */}
+                      {dfmV2Report && (
+                        <div className="space-y-1">
+                          {localDfm?.recommendations && localDfm.recommendations.length > 0 && (
+                             <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2 pt-2 border-t border-white/5">Detailed Checks</div>
+                          )}
+                          {dfmV2Report.checks.map((c) => {
+                            const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
+                            return (
+                              <div key={c.name} className="flex flex-col text-muted-foreground">
+                                <div
+                                  className={cn(
+                                    "flex items-center justify-between",
+                                    c.verdict !== 'pass' && "cursor-pointer hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
+                                  )}
+                                  onClick={() => {
+                                    if (c.verdict !== 'pass') {
+                                      setCollapsedChecks(prev => ({ ...prev, [c.name]: !collapsedChecks[c.name] }));
+                                    }
+                                  }}
+                                >
+                                  <span className="flex items-center gap-1.5">
+                                    {c.name}
+                                    {c.verdict !== 'pass' && (
+                                      <ChevronDown
+                                        className={cn(
+                                          "h-3 w-3 transition-transform duration-200",
+                                          isExpanded ? "rotate-180" : ""
+                                        )}
+                                      />
+                                    )}
+                                  </span>
+                                  <span className={cn(
+                                    c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
+                                  )}>
+                                    {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
+                                  </span>
+                                </div>
+                                {isExpanded && (
+                                  <div className={cn(
+                                    "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
+                                    c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
+                                  )}>
+                                    {c.detail}
+                                    {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
+                                      <div className="mt-2 grid grid-cols-2 gap-2">
+                                        <div className="flex flex-col gap-1 items-center">
+                                          <span className="text-[8px] uppercase tracking-wider text-muted-foreground/80">Original</span>
+                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative">
+                                            <ModelThumbnail
+                                              modelUrl={thumbnailUrl}
+                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                            />
+                                          </div>
+                                        </div>
+                                        <div className="flex flex-col gap-1 items-center">
+                                          <span className="text-[8px] uppercase tracking-wider text-emerald-400/80">Optimized</span>
+                                          <div className="w-full aspect-square rounded overflow-hidden bg-black/20 relative border border-emerald-500/20">
+                                            <ModelThumbnail
+                                              modelUrl={thumbnailUrl}
+                                              className="w-full h-full rounded-none border-0 shadow-none hover:shadow-none hover:-translate-y-0 bg-transparent hover:border-transparent [&_.hud-corner]:hidden cursor-default pointer-events-none"
+                                              rotationDeg={[
+                                                dfmV2Report.auto_orient.best_orientation.rotation_x_deg,
+                                                dfmV2Report.auto_orient.best_orientation.rotation_y_deg,
+                                                dfmV2Report.auto_orient.best_orientation.rotation_z_deg
+                                              ]}
+                                            />
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                                  {/* ── Optimise Model button ── */}
+                                  {c.name === 'Auto Orientation' && dfmV2Report.auto_orient &&
+                                    dfmV2Report.auto_orient.improvement_percent > 0 &&
+                                    recommendedOrientation && (
+                                      <div className="mt-3">
+                                        {bakeError && (
+                                          <p className="text-[10px] text-red-400 mb-1.5">{bakeError}</p>
+                                        )}
+                                        <button
+                                          id={`optimise-model-${id}`}
+                                          onClick={handleOptimiseModel}
+                                          disabled={isBakingRotation}
+                                          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 hover:border-emerald-500/50 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
+                                        >
+                                          {isBakingRotation ? (
+                                            <>
+                                              <Loader2 className="h-3 w-3 animate-spin" />
+                                              Baking rotation…
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Sparkles className="h-3 w-3" />
+                                              Optimise Model
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
             {/* End of Header */}
