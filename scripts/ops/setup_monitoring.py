@@ -36,6 +36,8 @@ PROJECT = "calm-segment-184114"
 PROJECT_NUMBER = "317797157742"
 REGION = "asia-south1"
 SQL_INSTANCE = "fracktal-ops-db"
+SQL_TIER = "db-f1-micro"
+DB_MEMORY_BYTES = 644_000_000  # db-f1-micro: 0.6 GB (memory/usage reports 644 MB)
 PREFIX = "Fracktal: "
 API = f"https://monitoring.googleapis.com/v3/projects/{PROJECT}"
 
@@ -184,9 +186,9 @@ def main():
     }], "A Cloud Run service is returning server errors (5xx) at more than ~3 per minute. "
         "Check that service's logs; a deploy in the last hour is the usual cause.")
 
-    def sql(metric, limit, what):
+    def sql(metric, limit, what, label=None):
         return {
-            "displayName": f"Cloud SQL {what} above {int(limit * 100)}% for 10 min",
+            "displayName": f"Cloud SQL {what} above {label or f'{int(limit * 100)}%'} for 10 min",
             "conditionThreshold": {
                 "filter": (f'resource.type="cloudsql_database" AND metric.type="cloudsql.googleapis.com/database/{metric}" '
                            f'AND resource.label.database_id="{PROJECT}:{SQL_INSTANCE}"'),
@@ -198,7 +200,14 @@ def main():
 
     policy("database resources", [
         sql("cpu/utilization", 0.9, "CPU"),
-        sql("memory/utilization", 0.9, "memory"),
+        # NOT memory/utilization: on a shared-core tier (db-f1-micro) Cloud SQL
+        # reports it pinned at 1.0 (and memory/usage at the full 644 MB) no
+        # matter the load -- it fired the moment this policy was created
+        # (2026-10-06) while real use was ~150 MB. memory/total_usage is the
+        # real figure; alert at 85% of the tier's 644 MB. Re-set if the tier
+        # changes.
+        sql("memory/total_usage", 0.85 * DB_MEMORY_BYTES, "memory used",
+            label=f"{int(0.85 * DB_MEMORY_BYTES / 1e6)} MB (85% of {SQL_TIER})"),
         sql("disk/utilization", 0.85, "disk"),
     ], f"The production database ({SQL_INSTANCE}, db-f1-micro) is running out of CPU, memory or disk. "
        "Disk: storage auto-increase should be on; CPU/memory: consider a larger tier.")
