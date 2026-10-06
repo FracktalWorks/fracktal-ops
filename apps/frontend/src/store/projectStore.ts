@@ -138,9 +138,17 @@ function generateProjectName(existingCount: number): string {
  * average", so this stays aligned with that threshold rather than its own.
  */
 function computeDfmFields(item: SavedProjectItem): Pick<SavedProjectItem, 'dfmScore' | 'dfmVerdict' | 'dfmCheckedAt'> {
-  const rawScore = item.dfm?.printability_score;
-  if (rawScore === undefined || rawScore === null) return {};
-  const dfmScore = Math.round(rawScore * 100);
+  // The score is computed once, after process/material selection, by
+  // /pricing/calculate (already 0-100). item.dfm is legacy-only fallback for
+  // projects saved before the upload-time DFM call was removed.
+  let dfmScore: number;
+  if (item.dfmScore !== undefined && item.dfmScore !== null) {
+    dfmScore = item.dfmScore;
+  } else {
+    const rawScore = item.dfm?.printability_score;
+    if (rawScore === undefined || rawScore === null) return {};
+    dfmScore = Math.round(rawScore * 100);
+  }
   const dfmVerdict = dfmScore >= 80 ? 'pass' : dfmScore >= 30 ? 'warn' : 'fail';
   return { dfmScore, dfmVerdict, dfmCheckedAt: new Date().toISOString() };
 }
