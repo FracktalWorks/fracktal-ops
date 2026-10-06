@@ -769,3 +769,23 @@ deploys. To add a recipient, pass another `--email` and re-run. Not covered
 yet: the private estimator has no external uptime check (its failures show
 as backend fallbacks / 5xx), and application stack traces need Sentry —
 `apps/backend/main.py` sends them once `SENTRY_DSN` is set on the backend.
+
+## 14. Staging (since 2026-10-06)
+
+Every merge to `main` goes to staging first; production only receives the
+**same image** after it passes there (`.github/workflows/deploy.yml`).
+
+| Piece | Staging | Isolation from production |
+|---|---|---|
+| Services | `backend-staging`, `slicer-service-staging`, `dfm-staging`, `estimator-staging` (scale to zero, max 1–2 instances) | own env and secrets (`staging-*` in Secret Manager) |
+| Database | `fracktal_staging` on the shared `fracktal-ops-db` instance, role `staging_app` | `staging_app` is in no admin role and is denied on production tables (verified); no extra instance cost |
+| Uploads | `gs://calm-segment-184114-uploads-staging` | separate bucket, objects auto-deleted after 14 days |
+| Website | https://staging.fracktal-frontend.pages.dev (Cloudflare Pages branch `staging`) | built against the staging service URLs |
+| Payments / email | none configured | staging can't charge cards or email customers |
+
+Staff login for staging: `staging-admin@fracktal.local`, password in Secret
+Manager `staging-admin-password`. Re-seed or reset staging by running the
+seed scripts against `fracktal_staging` (as `staging_app`) through the
+Cloud SQL proxy; never point a staging tool at the `postgres` database.
+Every migration runs on staging first, destructive or not; production then
+applies only additive ones automatically (section "Deploy" in deploy.yml).

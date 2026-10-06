@@ -80,6 +80,7 @@ jobs:
           echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           echo "IMAGE=${REGISTRY}/${{ inputs.service }}:main-${GITHUB_SHA::8}" >> "$GITHUB_ENV"
           echo "PROD_URL=https://${{ inputs.service }}-${GCP_PROJECT_NUMBER}.${GCP_REGION}.run.app" >> "$GITHUB_ENV"
+          echo "STAGING_URL=https://${{ inputs.service }}-staging-${GCP_PROJECT_NUMBER}.${GCP_REGION}.run.app" >> "$GITHUB_ENV"
 
       - uses: google-github-actions/auth@v2
         with:
@@ -118,6 +119,33 @@ jobs:
             --gcs-source-staging-dir "gs://run-sources-${GCP_PROJECT}-${GCP_REGION}/ci-builds" \
             --quiet
 
+      # ---- staging: the same image, before production sees it ---------------
+      # <service>-staging has its own env/secrets (staging DB, bucket, keys);
+      # only the image changes. Staging has no users, so it takes 100% at
+      # once. A failed staging smoke test stops here: production untouched.
+      - name: Deploy the image to staging
+        run: |
+          gcloud run deploy "${{ inputs.service }}-staging" \
+            --project "$GCP_PROJECT" --region "$GCP_REGION" \
+            --image "$IMAGE" \
+            --revision-suffix "g${SHORT_SHA}-r${{ github.run_number }}-${{ github.run_attempt }}" \
+            --update-labels "git-sha=${SHORT_SHA},env=staging" \
+            ${{ inputs.extra_deploy_flags }} --quiet
+
+      - name: Identity token for staging
+        id: stgtoken
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
+          token_format: id_token
+          id_token_audience: ${{ env.STAGING_URL }}
+          id_token_include_email: true
+
+      - name: Smoke-test staging
+        run: bash scripts/ci/smoke-service.sh "${{ inputs.service }}" "$STAGING_URL" "${{ steps.stgtoken.outputs.id_token }}"
+
+      # ---- production -----------------------------------------------------
       # Traffic tags must be 3+ characters (Cloud Run rejected `rc`, 2026-10-05).
       - name: Deploy the new revision with 0% traffic
         run: |
