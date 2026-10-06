@@ -43,12 +43,6 @@ const ACCEPTED_EXTENSIONS = ['.stl'];
 const COMING_SOON_EXTENSIONS = ['.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
 const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches Supabase's real bucket cap; see upload.py's matching constant
-// Matches InlinePartCard's own isDfmFail threshold (printability_score is
-// 0.0-1.0, scaled to the same 0-100 int used there and by projects.py's
-// DFM_LEAD_THRESHOLD) — kept in sync manually since there is no shared
-// constant module yet. Lowered from 50 to 30 2026-08-04 per Pavan: no gate
-// at all above 30, hard block below it, no surcharge tier.
-const DFM_FAIL_THRESHOLD = 30;
 
 interface FileWithStatus {
   id: string;
@@ -394,11 +388,9 @@ export default function CustomerHomePage() {
         )
       );
 
-      // No DFM on drop (#326): it ran before any process/material was chosen
-      // and was superseded anyway. DFM runs once the customer has chosen:
-      // the card's material-aware check after the material step, and the
-      // server-side check inside /pricing/calculate (pricing.dfmVerdict /
-      // dfmScore), which is what every gate below uses.
+      // No DFM call here: the score depends on the process and material the
+      // customer picks, so it is computed once, server-side, by
+      // /pricing/calculate after that selection.
 
       // 3. Save to local IndexedDB cache only — upload happens when the user
       //    clicks Confirm & Calculate in InlinePartCard (single-slice architecture,
@@ -731,13 +723,9 @@ export default function CustomerHomePage() {
     // as the stale-badge issue on InlinePartCard's own Confirm button,
     // fixed the same way — but it lives here because THIS is the check
     // that actually gates a real order.
-    const failingDfmItems = itemsToConfirm.filter((i) => {
-      if (i.pricing?.dfmVerdict !== undefined) {
-        return i.pricing.dfmVerdict === 'block' || i.pricing.dfmVerdict === 'consult';
-      }
-      const score = i.file.dfm?.printability_score;
-      return score != null && Math.round(score * 100) < DFM_FAIL_THRESHOLD;
-    });
+    const failingDfmItems = itemsToConfirm.filter(
+      (i) => i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult'
+    );
     if (failingDfmItems.length > 0) {
       toast({
         title: 'Cannot place order yet',
@@ -924,6 +912,8 @@ export default function CustomerHomePage() {
         totalPrice: itemToHelp.pricing?.totalPrice,
         fileUrl: itemToHelp.config.fileUrl || (itemToHelp.file.url?.startsWith('http') ? itemToHelp.file.url : undefined),
         dfm: itemToHelp.file.dfm,
+        // The material-aware score (#326) -- what staff triage a help
+        // request by; the drop-time item.dfm no longer exists for new parts.
         dfmScore: itemToHelp.pricing?.dfmScore,
         helpRequested: true,
       };

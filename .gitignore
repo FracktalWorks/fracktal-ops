@@ -63,6 +63,7 @@ apps/backend/openapi.json
 *.gcode
 uploads/
 temp/
+apps/backend/local-db/
 
 # Agent tooling — local state (config files .mcp.json/codegraph.json/.claude are committed)
 .codegraph/
