@@ -1488,7 +1488,7 @@ export function InlinePartCard({
                             isPast ? "text-foreground hover:text-primary cursor-pointer" : "cursor-not-allowed"
                           )}
                         >
-                          {stepName === 'dfm' ? 'DFM Analysis' : stepName}
+                          {stepName === 'dfm' ? 'DFM ANALYSIS' : stepName.toUpperCase()}
                         </button>
                         {i < fullWizardSteps.length - 1 && <ChevronRight className="h-3 w-3 mx-0.5 opacity-30" />}
                       </div>
