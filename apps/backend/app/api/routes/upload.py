@@ -3,11 +3,10 @@ from pathlib import Path
 import hashlib
 import logging
 import asyncio
-from typing import List, Optional, Tuple
+from typing import List, Optional
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request, Depends
 from starlette.concurrency import run_in_threadpool
 from app.api.core.db import db
-from app.services.dfm_engine import analyze_with_dfm_engine
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.upload_limits import read_upload_capped
@@ -24,12 +23,6 @@ ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal; originally Supabase's bucket file_size_limit=50000000, kept as the product limit) — must match every other cap: dfm.py, apps/slicer-service, apps/dfm, and every frontend client-side cap. Was 100MB until 2026-08-12; that number was never actually deliverable — the Supabase storage bucket itself has always capped uploads well below it, so anything between 50-100MB passed every app-layer check and then 413'd invisibly at the one layer that actually enforced a limit.
 MAX_FILES_PER_UPLOAD = 50
 
-# The live DFM thresholds — apps/dfm's own /analyze defaults (0.4mm) differ
-# from these, so they must be passed explicitly on every call.
-DFM_OVERHANG_THRESHOLD_DEG = 45.0
-DFM_THIN_WALL_LIMIT_MM = 2.0
-
-
 # NOTE: analyze_slicer() was removed 2026-09-10 (single-slice architecture).
 # The upload endpoint no longer calls the slicer-service. Geometry extraction
 # happens once, at /pricing/calculate time, with the customer's real config.
@@ -37,23 +30,6 @@ DFM_THIN_WALL_LIMIT_MM = 2.0
 # PLA, 20% infill, 0.2mm) — producing geometry that was immediately stale the
 # moment the customer selected a different material, and added a full CuraEngine
 # slice per file regardless of whether the customer ever clicked Calculate.
-
-
-async def analyze_dfm(filename: str, content: bytes, content_type: str, ext: str) -> Tuple[Optional[dict], Optional[str]]:
-    """Forward STL files to the DFM engine (apps/dfm) for manufacturability
-    analysis, via the shared analyze_with_dfm_engine() helper — this reuses
-    the internal-key rate-limit exemption and the legacy-shape adapter, both
-    of which a hand-rolled direct call here would silently lack."""
-    if ext != ".stl":
-        return None, None
-    try:
-        dfm_result = await analyze_with_dfm_engine(
-            content, filename, content_type,
-            DFM_OVERHANG_THRESHOLD_DEG, DFM_THIN_WALL_LIMIT_MM, True,
-        )
-        return dfm_result, None
-    except RuntimeError as e:
-        return None, str(e)
 
 
 async def process_single_file(file: UploadFile, request: Request) -> dict:
@@ -103,12 +79,10 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     # None through to code that assumes a real filename string.
     filename = file.filename or unique_filename
 
-    # Run DFM analysis — slicer call removed (single-slice architecture 2026-09-10).
-    # Geometry is populated by /pricing/calculate on the first customer Calculate action.
-    dfm_result, dfm_error = await analyze_dfm(filename, content, content_type, ext)
-
-    if dfm_error:
-        logger.error(f"DFM analysis failed for {file.filename}: {dfm_error}")
+    # No DFM here (#326). Upload happens when the customer first clicks
+    # Calculate, and /pricing/calculate runs the material-aware DFM check on
+    # this same file moments later; an upload-time run had no material (so a
+    # generic 2 mm / 45 deg verdict), was never stored, and nothing read it.
 
     # Best-effort audit-trail row — never blocks the upload response if it fails.
     # Geometry fields are intentionally null at upload time; they are populated
@@ -146,8 +120,9 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
         "size": len(content),
         "uploadedFileId": uploaded_file_id,
         "geometryHash": geometry_hash,
-        "dfm": dfm_result,
-        "dfmError": dfm_error,
+        # Kept (always null) so older frontend builds reading them still work.
+        "dfm": None,
+        "dfmError": None,
     }
 
 

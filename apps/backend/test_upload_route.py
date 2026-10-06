@@ -60,8 +60,7 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
     async def test_put_upload_persists_null_geometry_and_pending_status(self):
         record = MagicMock(id="uploaded-1")
         with patch("app.api.routes.upload.storage_service") as mock_storage, \
-             patch("app.api.routes.upload.db") as mock_db, \
-             patch("app.api.routes.upload.analyze_with_dfm_engine", new=AsyncMock(return_value={"printability_score": 0.9})):
+             patch("app.api.routes.upload.db") as mock_db:
 
             mock_storage.store_deduped.return_value = (True, "quote/" + "cd" * 32 + ".stl", None)
             mock_db.uploadedfile.create = AsyncMock(return_value=record)
@@ -111,7 +110,6 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.api.routes.upload.storage_service", storage), \
              patch("app.api.routes.upload.db") as mock_db, \
-             patch("app.api.routes.upload.analyze_with_dfm_engine", new=AsyncMock(return_value=None)), \
              patch.object(ss._LocalProvider, "put", autospec=True, side_effect=ss._LocalProvider.put) as put:
             mock_db.uploadedfile.create = AsyncMock(side_effect=lambda **kw: MagicMock(id=next(ids)))
 
@@ -165,12 +163,14 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("not allowed", res.json()["detail"])
 
-    async def test_dfm_failure_does_not_block_upload(self):
-        """DFM is best-effort -- a failure there must not 500 the whole upload."""
+    async def test_upload_does_not_run_dfm(self):
+        """#326: DFM runs once, at /pricing/calculate with the chosen
+        material -- never at upload, where it had no material and its result
+        was never used."""
         record = MagicMock(id="uploaded-2")
         with patch("app.api.routes.upload.storage_service") as mock_storage, \
              patch("app.api.routes.upload.db") as mock_db, \
-             patch("app.api.routes.upload.analyze_with_dfm_engine", new=AsyncMock(side_effect=RuntimeError("dfm down"))):
+             patch("app.services.dfm_engine.analyze_with_dfm_engine", new=AsyncMock()) as dfm:
 
             mock_storage.store_deduped.return_value = (True, "quote/" + "cd" * 32 + ".stl", None)
             mock_db.uploadedfile.create = AsyncMock(return_value=record)
@@ -182,11 +182,11 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
                 )
 
         self.assertEqual(res.status_code, 200)
+        dfm.assert_not_awaited()
         file_result = res.json()["files"][0]
         self.assertIsNone(file_result["dfm"])
-        self.assertEqual(file_result["dfmError"], "dfm down")
+        self.assertIsNone(file_result["dfmError"])
         self.assertEqual(file_result["uploadedFileId"], "uploaded-2")
-
 
 if __name__ == "__main__":
     unittest.main()

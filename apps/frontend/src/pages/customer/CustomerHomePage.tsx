@@ -912,6 +912,9 @@ export default function CustomerHomePage() {
         totalPrice: itemToHelp.pricing?.totalPrice,
         fileUrl: itemToHelp.config.fileUrl || (itemToHelp.file.url?.startsWith('http') ? itemToHelp.file.url : undefined),
         dfm: itemToHelp.file.dfm,
+        // The material-aware score (#326) -- what staff triage a help
+        // request by; the drop-time item.dfm no longer exists for new parts.
+        dfmScore: itemToHelp.pricing?.dfmScore,
         helpRequested: true,
       };
 

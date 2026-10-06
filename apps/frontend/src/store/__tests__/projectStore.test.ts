@@ -83,3 +83,23 @@ describe('projectStore access token', () => {
     expect(useProjectStore.getState().projects[0].backendId).toBe('backend-2');
   });
 });
+
+describe('projectStore DFM fields (#326)', () => {
+  beforeEach(() => {
+    mocked.post.mockReset();
+    useProjectStore.setState({ projects: [], activeSessionProjectId: null });
+  });
+
+  it('sends staff the material-aware score when there is no drop-time DFM report', async () => {
+    // Parts no longer get a drop-time DFM report; the Calculate-time score
+    // (0-100) is what staff lead routing must see.
+    useProjectStore.setState({
+      projects: [{ ...base, items: [{ fileName: 'a.stl', quantity: 1, dfmScore: 25 }] }],
+    });
+    mocked.post.mockResolvedValue({ data: { project: { id: 'backend-1' }, accessToken: 'tok' } });
+
+    await useProjectStore.getState().syncToBackend('local-1');
+    const [, body] = mocked.post.mock.calls.at(-1)!;
+    expect((body as any).items[0]).toMatchObject({ dfmScore: 25, dfmVerdict: 'fail' });
+  });
+});
