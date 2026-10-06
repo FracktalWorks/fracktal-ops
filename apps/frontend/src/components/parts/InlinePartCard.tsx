@@ -253,6 +253,7 @@ export function InlinePartCard({
   const isInteractingViewerRef = useRef(false);
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
   const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
+  const [isRecommendationsExpanded, setIsRecommendationsExpanded] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -1291,19 +1292,29 @@ export function InlinePartCard({
 
                 {/* Recommendations & Disclaimer */}
                 {localDfm?.recommendations && localDfm.recommendations.length > 0 && (
-                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs space-y-2">
-                    <div className="flex items-center gap-2 text-foreground font-semibold">
-                      <Sparkles className="h-4 w-4 text-emerald-400" />
-                      <span>Recommendations</span>
+                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
+                    <div 
+                      className="flex items-center justify-between cursor-pointer -mx-2 -mt-1 p-2 rounded-md hover:bg-white/5 transition-colors select-none"
+                      onClick={() => setIsRecommendationsExpanded(!isRecommendationsExpanded)}
+                    >
+                      <div className="flex items-center gap-2 text-foreground font-semibold">
+                        <Sparkles className="h-4 w-4 text-emerald-400" />
+                        <span>Recommendations</span>
+                      </div>
+                      <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isRecommendationsExpanded ? "rotate-180" : "")} />
                     </div>
-                    <ul className="space-y-1.5">
-                      {localDfm.recommendations.map((rec, i) => (
-                        <li key={i} className="text-muted-foreground">{rec}</li>
-                      ))}
-                    </ul>
-                    {localDfm.fdm_approximation_note && (
-                      <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
-                        {localDfm.fdm_approximation_note}
+                    {isRecommendationsExpanded && (
+                      <div className="pt-2 mt-1 border-t border-white/5">
+                        <ul className="space-y-1.5">
+                          {localDfm.recommendations.map((rec, i) => (
+                            <li key={i} className="text-muted-foreground">{rec}</li>
+                          ))}
+                        </ul>
+                        {localDfm.fdm_approximation_note && (
+                          <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
+                            {localDfm.fdm_approximation_note}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
