@@ -59,7 +59,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 }
 
-function DefaultFallback({ onRetry }: { onRetry: () => void }) {
+export function DefaultFallback({ onRetry, error }: { onRetry?: () => void, error?: Error }) {
+  const isChunkError = error?.message?.match(/Failed to fetch dynamically imported module/i) || 
+                       error?.message?.match(/Importing a module script failed/i);
+                       
+  const title = isChunkError ? "App updated" : "Something went wrong";
+  const message = isChunkError 
+    ? "A new version of the app is available. Please reload the page to continue." 
+    : "This page hit an unexpected error. Try reloading — if it keeps happening, please let us know what you were doing when it broke.";
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted px-4">
       <div className="card-industrial max-w-md w-full p-8 text-center space-y-4">
@@ -67,10 +75,9 @@ function DefaultFallback({ onRetry }: { onRetry: () => void }) {
           <AlertTriangle className="h-6 w-6 text-destructive" />
         </div>
         <div>
-          <h1 className="text-xl font-bold text-foreground">Something went wrong</h1>
+          <h1 className="text-xl font-bold text-foreground">{title}</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            This page hit an unexpected error. Try reloading — if it keeps happening,
-            please let us know what you were doing when it broke.
+            {message}
           </p>
         </div>
         <button
