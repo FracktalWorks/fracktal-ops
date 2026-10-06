@@ -108,6 +108,14 @@ const slsMaterial = {
   family: 'SLS',
 };
 
+const fdmMaterial = {
+  id: 'mat-fdm-1',
+  name: 'PLA',
+  pricePerGram: 2,
+  density: 1.24,
+  family: 'FDM',
+};
+
 function baseProps(overrides: Partial<InlinePartCardProps> = {}): InlinePartCardProps {
   return {
     id: 'part-1',
@@ -120,13 +128,19 @@ function baseProps(overrides: Partial<InlinePartCardProps> = {}): InlinePartCard
     dfm: staleFailingDfm,
     materialId: '',
     materialName: '',
-    materials: [slsMaterial],
+    materials: [slsMaterial, fdmMaterial],
     color: 'White',
     colors: [],
-    infillPercent: 0,
+    infillPercent: 20,
+    infillOptions: [],
     precisionId: '2',
+    precisionOptionId: 'prec-standard',
+    precisionOptions: [],
     quantity: 1,
-    processes: [],
+    processes: [
+      { id: 'FDM', name: 'FDM', family: 'FDM', enabled: true } as any,
+      { id: 'SLS', name: 'SLS', family: 'SLS', enabled: true } as any,
+    ],
     applicationCategoryId: null,
     subApplicationId: null,
     selectedProcessKey: null,
@@ -142,10 +156,12 @@ function baseProps(overrides: Partial<InlinePartCardProps> = {}): InlinePartCard
  * shortest path with no resolution/density steps) up to the point where
  * "Calculate Price" is clickable, then clicks it and waits for a result. */
 async function driveToCalculatedResult(props: InlinePartCardProps) {
-  fireEvent.click(screen.getByText('SLS'));
+  fireEvent.click(screen.getByText('FDM'));
   fireEvent.click(screen.getByText('Next')); // process -> material
   fireEvent.click(screen.getByText('Next')); // material -> color
-  fireEvent.click(screen.getByText('Next')); // color -> quantity
+  fireEvent.click(screen.getByText('Next')); // color -> resolution
+  fireEvent.click(screen.getByText('Next')); // resolution -> density
+  fireEvent.click(screen.getByText('Next')); // density -> quantity
 
   const calcBtn = document.getElementById(`btn-calculate-${props.id}`) as HTMLButtonElement;
   expect(calcBtn).toBeTruthy();
@@ -165,6 +181,7 @@ import { useCustomerAuthStore } from '@/store/authStore';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useCustomerAuthStore.setState({ isAuthenticated: true, customer: { id: 'test-user', email: 'test@example.com' } } as any);
   useCustomerAuthStore.getState().setCredentials('mock-token', {
     id: 'user-1',
     name: 'Test Customer',
@@ -228,6 +245,7 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     const props = baseProps();
     render(<InlinePartCard {...props} />);
     await driveToCalculatedResult(props);
+    fireEvent.click(screen.getByText('Price Breakdown'));
     expect(screen.getByText('Supports (added automatically)')).toBeInTheDocument();
     expect(screen.getByText('12.3 g · 30 min')).toBeInTheDocument();
     expect(screen.getByText('₹42.50')).toBeInTheDocument();
@@ -238,6 +256,7 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     const props = baseProps();
     render(<InlinePartCard {...props} />);
     await driveToCalculatedResult(props);
+    fireEvent.click(screen.getByText('Price Breakdown'));
     expect(screen.getByText('None needed')).toBeInTheDocument();
   });
 
@@ -387,7 +406,7 @@ describe('InlinePartCard — material-aware DFM recheck (Task 2)', () => {
     });
     expect(mockAnalyzeDfm.mock.calls[0][0].materialKey).toBeUndefined();
 
-    fireEvent.click(screen.getByText('SLS')); // sets materialId via onConfigChange -> harness applies it
+    fireEvent.click(screen.getByText('FDM')); // sets materialId via onConfigChange -> harness applies it
     fireEvent.click(screen.getByText('Next')); // process -> material
     fireEvent.click(screen.getByText('Next')); // material -> color: steps OFF 'material'
 
@@ -398,7 +417,7 @@ describe('InlinePartCard — material-aware DFM recheck (Task 2)', () => {
     await waitFor(() => {
       expect(mockAnalyzeDfm.mock.calls.length).toBe(2);
     });
-    expect(mockAnalyzeDfm.mock.calls[1][0].materialKey).toBe(slsMaterial.name);
+    expect(mockAnalyzeDfm.mock.calls[1][0].materialKey).toBe(fdmMaterial.name);
   });
 });
 
@@ -487,7 +506,9 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
     const props = baseProps();
     render(<InlinePartCard {...props} />);
 
-    fireEvent.click(screen.getByText('SLS'));
+    fireEvent.click(screen.getByText('FDM'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));
@@ -583,7 +604,9 @@ describe('InlinePartCard — client-side pricing timeout (#195)', () => {
       render(<InlinePartCard {...props} />);
 
       // Advance wizard to quantity
-      fireEvent.click(screen.getByText('SLS'));
+      fireEvent.click(screen.getByText('FDM'));
+      fireEvent.click(screen.getByText('Next'));
+      fireEvent.click(screen.getByText('Next'));
       fireEvent.click(screen.getByText('Next'));
       fireEvent.click(screen.getByText('Next'));
       fireEvent.click(screen.getByText('Next'));
@@ -627,7 +650,9 @@ describe('InlinePartCard — client-side pricing timeout (#195)', () => {
     const props = baseProps();
     render(<InlinePartCard {...props} />);
 
-    fireEvent.click(screen.getByText('SLS'));
+    fireEvent.click(screen.getByText('FDM'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));

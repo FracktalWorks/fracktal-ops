@@ -252,8 +252,8 @@ export function InlinePartCard({
   // past the dialog's edge mid-orbit closed the modal.
   const isInteractingViewerRef = useRef(false);
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
-  const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
-  const [isRecommendationsExpanded, setIsRecommendationsExpanded] = useState(false);
+  const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(true);
+  const [isRecommendationsExpanded, setIsRecommendationsExpanded] = useState(true);
   const [isPriceBreakdownExpanded, setIsPriceBreakdownExpanded] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────
@@ -294,7 +294,7 @@ export function InlinePartCard({
   const [isHelpRequested, setIsHelpRequested] = useState(false);
   const pendingActionRef = useRef<(() => void) | null>(null);
 
-  const handleCalculateClick = () => {
+  const handleCalculateClick = () => { 
     const isAuthenticated = useCustomerAuthStore.getState().isAuthenticated;
     if (!isAuthenticated) {
       setAuthModalTitle('Sign In to Calculate Price');
@@ -675,6 +675,15 @@ export function InlinePartCard({
     }
   }, [precisionOptionId, precisionOptions]);
 
+  // Auto-select first available material for the chosen process if none is selected
+  useEffect(() => {
+    if (!selectedProcessMaterialId && processMaterials.length > 0) {
+      const firstMatId = processMaterials[0].id;
+      onConfigChangeRef.current({ materialId: firstMatId });
+      setSelectedProcessMaterialId(firstMatId);
+    }
+  }, [selectedProcessMaterialId, processMaterials]);
+
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
   const selectedSubApp = selectedCategory?.subApplications.find((s) => s.id === tempSubAppId) ?? null;
@@ -851,7 +860,7 @@ export function InlinePartCard({
   // Real pipeline: fetch/upload the file → real CuraEngine slice at the
   // selected config (material temps/density, layer height, infill) →
   // real /pricing/calculate (DB-configured engine). No client-side math.
-  const handleCalculate = async () => {
+  const handleCalculate = async () => { 
     // In-flight dedup — see isCalculatingRef's declaration above. Without
     // this, the orientation apply/revert flow (setAppliedOrientation ->
     // effect -> handleCalculate) plus a fast repeat click could overlap
@@ -1696,7 +1705,7 @@ export function InlinePartCard({
                         <div className="flex items-center gap-1.5">
                           {isResolutionSelected && precisionOptionId && (
                             <span className="text-xs font-semibold text-primary">
-                              {precisionOptions.find(o => o.id === precisionOptionId)?.name}
+                              {precisionOptions?.find(o => o.id === precisionOptionId)?.name}
                             </span>
                           )}
                           <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'resolution' && "rotate-180 text-primary")} />
@@ -1713,7 +1722,7 @@ export function InlinePartCard({
                               }}
                               className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
                             >
-                              {precisionOptions.map((opt) => (
+                              {precisionOptions?.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
                                   {opt.name} ({opt.layerHeight}mm)
                                 </option>
