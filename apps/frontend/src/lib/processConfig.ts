@@ -141,7 +141,7 @@ export const PROCESS_DEFINITIONS: ProcessDefinition[] = [
   {
     id: 'SLA',
     label: 'SLA',
-    enabled: true,
+    enabled: false,
     steps: ['material', 'color', 'quantity'],
     materials: SLA_MATERIALS,
     colors: SLA_COLORS,
@@ -149,7 +149,7 @@ export const PROCESS_DEFINITIONS: ProcessDefinition[] = [
   {
     id: 'SLS',
     label: 'SLS',
-    enabled: true,
+    enabled: false,
     steps: ['material', 'color', 'quantity'],
     materials: SLS_MATERIALS,
     colors: DEFAULT_COLORS,
@@ -157,7 +157,7 @@ export const PROCESS_DEFINITIONS: ProcessDefinition[] = [
   {
     id: 'MJF',
     label: 'MJF',
-    enabled: true,
+    enabled: false,
     steps: ['material', 'color', 'quantity'],
     materials: MJF_MATERIALS,
     colors: DEFAULT_COLORS,

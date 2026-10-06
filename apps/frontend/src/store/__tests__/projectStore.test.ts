@@ -48,7 +48,7 @@ describe('projectStore access token', () => {
     expect(saved.accessToken).toBe('tok-1');
 
     await useProjectStore.getState().patchBackend('local-1', { status: 'needs_help' });
-    const [url, , config] = mocked.patch.mock.calls.at(-1)!;
+    const [url, , config] = mocked.patch.mock.calls[mocked.patch.mock.calls.length - 1]!;
     expect(url).toMatch(/\/projects\/backend-1$/);
     expect((config as any).headers['X-Project-Token']).toBe('tok-1');
   });
@@ -58,7 +58,7 @@ describe('projectStore access token', () => {
     mocked.get.mockResolvedValue({ data: { project: { id: 'backend-1', name: 'Project Kestrel', status: 'configuring', items: [] } } });
 
     await useProjectStore.getState().fetchProjectFromBackend('local-1');
-    const [, config] = mocked.get.mock.calls.at(-1)!;
+    const [, config] = mocked.get.mock.calls[mocked.get.mock.calls.length - 1]!;
     expect((config as any).headers['X-Project-Token']).toBe('tok-1');
     expect(useProjectStore.getState().projects[0].accessToken).toBe('tok-1');
   });
@@ -67,7 +67,7 @@ describe('projectStore access token', () => {
     mocked.get.mockResolvedValue({ data: { project: { id: 'backend-9', name: 'Resumed', status: 'configuring', items: [] } } });
 
     await useProjectStore.getState().fetchProjectFromBackend('backend-9', 'tok-resume');
-    const [, config] = mocked.get.mock.calls.at(-1)!;
+    const [, config] = mocked.get.mock.calls[mocked.get.mock.calls.length - 1]!;
     expect((config as any).headers['X-Project-Token']).toBe('tok-resume');
     expect(useProjectStore.getState().projects[0].accessToken).toBe('tok-resume');
   });

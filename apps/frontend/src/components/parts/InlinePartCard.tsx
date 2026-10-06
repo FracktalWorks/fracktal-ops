@@ -1,7 +1,7 @@
 import { useRef, useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { storedUrlOf } from '@/lib/storedUpload';
 import { createPortal } from 'react-dom';
-import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye, Zap, RotateCw } from 'lucide-react';
+import { X, Loader2, ShoppingCart, Clock, Layers, Scale, Ruler, Sparkles, AlertCircle, AlertTriangle, Calculator, RefreshCw, ChevronLeft, ChevronRight, HelpCircle, Check, ChevronDown, Lock, Search, Eye, Zap, RotateCw, Activity } from 'lucide-react';
 import type { SlicerData, InfillOption, PrecisionOption } from '@/types/customer';
 // Lazy — ModelViewer pulls in three.js/@react-three/fiber/@react-three/drei,
 // and this card lives in the primary public/customer upload flow
@@ -252,7 +252,9 @@ export function InlinePartCard({
   // past the dialog's edge mid-orbit closed the modal.
   const isInteractingViewerRef = useRef(false);
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
-  const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
+  const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(true);
+  const [isRecommendationsExpanded, setIsRecommendationsExpanded] = useState(true);
+  const [isPriceBreakdownExpanded, setIsPriceBreakdownExpanded] = useState(false);
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -292,7 +294,7 @@ export function InlinePartCard({
   const [isHelpRequested, setIsHelpRequested] = useState(false);
   const pendingActionRef = useRef<(() => void) | null>(null);
 
-  const handleCalculateClick = () => {
+  const handleCalculateClick = () => { 
     const isAuthenticated = useCustomerAuthStore.getState().isAuthenticated;
     if (!isAuthenticated) {
       setAuthModalTitle('Sign In to Calculate Price');
@@ -673,6 +675,15 @@ export function InlinePartCard({
     }
   }, [precisionOptionId, precisionOptions]);
 
+  // Auto-select first available material for the chosen process if none is selected
+  useEffect(() => {
+    if (!selectedProcessMaterialId && processMaterials.length > 0) {
+      const firstMatId = processMaterials[0].id;
+      onConfigChangeRef.current({ materialId: firstMatId });
+      setSelectedProcessMaterialId(firstMatId);
+    }
+  }, [selectedProcessMaterialId, processMaterials]);
+
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
   const selectedSubApp = selectedCategory?.subApplications.find((s) => s.id === tempSubAppId) ?? null;
@@ -732,6 +743,7 @@ export function InlinePartCard({
   const isStepValid = (stepName: string) => {
     switch (stepName) {
       case 'process': return isProcessSelected;
+      case 'dfm': return true;
       case 'material': return isMaterialSelected;
       case 'color': return isColorSelected;
       case 'resolution': return isResolutionSelected;
@@ -848,7 +860,7 @@ export function InlinePartCard({
   // Real pipeline: fetch/upload the file → real CuraEngine slice at the
   // selected config (material temps/density, layer height, infill) →
   // real /pricing/calculate (DB-configured engine). No client-side math.
-  const handleCalculate = async () => {
+  const handleCalculate = async () => { 
     // In-flight dedup — see isCalculatingRef's declaration above. Without
     // this, the orientation apply/revert flow (setAppliedOrientation ->
     // effect -> handleCalculate) plus a fast repeat click could overlap
@@ -1082,17 +1094,35 @@ export function InlinePartCard({
         >
           {/* Header with thumbnail */}
           <div className="relative bg-secondary/10 flex flex-col items-center border-b border-border/50">
-            {/* Bulk Selection Checkbox (absolute top-left) */}
-            {onSelectForBulk && (
-              <div className="absolute top-3 left-3 z-10">
+            {/* Top-left controls: Bulk Select & DFM Badge */}
+            <div className="absolute top-3 left-3 z-10 flex flex-col gap-2 items-start">
+              {onSelectForBulk && (
                 <input
                   type="checkbox"
                   checked={isSelectedForBulk}
                   onChange={(e) => onSelectForBulk(e.target.checked)}
                   className="w-5 h-5 rounded border-gray-400 bg-black/20 text-primary focus:ring-primary cursor-pointer hover:ring-2 hover:ring-primary/50"
                 />
-              </div>
-            )}
+              )}
+              
+              {/* DFM Status Badge */}
+              {localDfm && (
+                <div
+                  className={cn(
+                    'px-2 py-1 rounded text-[10px] font-bold tracking-wider shadow-sm flex items-center gap-1.5 cursor-pointer backdrop-blur-sm transition-colors border',
+                    (dfmScore ?? 0) >= 80
+                      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
+                      : (dfmScore ?? 0) >= 30
+                      ? 'bg-amber-500/10 text-amber-400 border-amber-500/20 hover:bg-amber-500/20'
+                      : 'bg-red-500/10 text-red-400 border-red-500/20 hover:bg-red-500/20'
+                  )}
+                  onClick={() => setActiveSection(activeSection === 'dfm' ? 'process' : 'dfm')}
+                >
+                  <Activity className="h-3 w-3" />
+                  {dfmScore ?? 0}/100
+                </div>
+              )}
+            </div>
 
             {/* Remove button (absolute top-right) */}
             <div className="absolute top-3 right-3 z-10">
@@ -1220,19 +1250,11 @@ export function InlinePartCard({
                 </div>
               )}
             </div>
-            {/* End of Header */}
-          </div>
-
-          {/* Body */}
-          <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-
-
-            {/* Configuration Panel (shown when step === 'done') */}
-            {step === 'done' && isReady && (
-              <div className="p-3 space-y-2">
-
-                {/* DFM Orientation Recommendation Card (C1) */}
-                {recommendedOrientation && (
+            <div className="px-4 pb-3">
+                {/* ── DFM Analysis ── */}
+                <div className="space-y-2">
+                  {/* DFM Orientation Recommendation Card (C1) */}
+                  {recommendedOrientation && (
                   <div className="rounded-lg bg-primary/5 border border-primary/20 p-3 text-xs space-y-2">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-primary font-medium">
@@ -1296,30 +1318,37 @@ export function InlinePartCard({
                   </div>
                 )}
 
+
+
+                
+              </div>
+            </div>
                 {/* Recommendations & Disclaimer */}
-                {localDfm?.recommendations && localDfm.recommendations.length > 0 && (
-                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs space-y-2">
-                    <div className="flex items-center gap-2 text-foreground font-semibold">
+                {(localDfm?.recommendations?.length > 0 || localDfm?.fdm_approximation_note) && (
+                  <div className="w-full bg-secondary/50 border-t border-border/40 px-4 py-3 text-xs">
+                    <div className="flex items-center gap-2 text-foreground font-semibold mb-2">
                       <Sparkles className="h-4 w-4 text-emerald-400" />
                       <span>Recommendations</span>
                     </div>
-                    <ul className="space-y-1.5">
-                      {localDfm.recommendations.map((rec, i) => (
-                        <li key={i} className="text-muted-foreground">{rec}</li>
-                      ))}
-                    </ul>
-                    {localDfm.fdm_approximation_note && (
-                      <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
-                        {localDfm.fdm_approximation_note}
-                      </div>
-                    )}
+                    <div className="pt-2 border-t border-white/5">
+                      {localDfm?.recommendations?.length > 0 && (
+                        <ul className="space-y-1.5">
+                          {localDfm.recommendations.map((rec, i) => (
+                            <li key={i} className="text-muted-foreground">{rec}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {localDfm?.fdm_approximation_note && (
+                        <div className="mt-3 p-2 rounded-md bg-primary/10 text-primary border border-primary/20 font-medium">
+                          {localDfm.fdm_approximation_note}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
-
-
                 {/* Full DFM Report (apps/dfm's raw report) */}
                 {rawFile && (
-                  <div className="rounded-lg bg-secondary/50 border border-border p-3 text-xs">
+                  <div className="w-full bg-secondary/50 border-t border-border/40 px-4 py-3 text-xs">
                     {dfmV2Loading ? (
                       <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1339,6 +1368,7 @@ export function InlinePartCard({
                               dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-400" : "text-emerald-400"
                             )}>
                               DFM Analysis
+
                             </span>
                             {dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
                               <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : "text-amber-400")} />
@@ -1462,12 +1492,47 @@ export function InlinePartCard({
                     ) : null}
                   </div>
                 )}
+            {/* End of Header */}
+          </div>
+
+          {/* Body */}
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+
+
+            {/* Configuration Panel (shown when step === 'done') */}
+            {step === 'done' && isReady && (
+              <div className="p-3 space-y-2">
+
+                {/* ═══ Wizard Stepper ═══ */}
+                <div className="flex items-center gap-1.5 mb-4 overflow-x-auto pb-1 text-[10px] uppercase font-bold text-muted-foreground/50 no-scrollbar w-full">
+                  {fullWizardSteps.map((stepName, i) => {
+                    const isPast = activeStepIndex > i;
+                    const isActive = activeSection === stepName;
+                    const isClickable = isPast || (i > 0 && isStepValid(fullWizardSteps[i - 1]));
+                    return (
+                      <div key={stepName} className="flex items-center gap-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => isClickable && setActiveSection(stepName)}
+                          className={cn(
+                            "transition-colors duration-200 outline-none",
+                            isActive ? "text-primary border-b border-primary pb-0.5" :
+                            isPast ? "text-foreground hover:text-primary cursor-pointer" : "cursor-not-allowed"
+                          )}
+                        >
+                          {stepName === 'dfm' ? 'DFM ANALYSIS' : stepName.toUpperCase()}
+                        </button>
+                        {i < fullWizardSteps.length - 1 && <ChevronRight className="h-3 w-3 mx-0.5 opacity-30" />}
+                      </div>
+                    );
+                  })}
+                </div>
 
                 {/* ═══ Sequential Configuration Steps ═══ */}
-                <div className="space-y-1.5">
+                <div className="relative">
 
                   {/* ── Step 1: Process ── */}
-                  <div className={cn('rounded-lg border p-2.5 transition-all duration-300', activeSection === 'process' ? 'border-primary/50 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]' : 'border-border/70 bg-card/60')}>
+                  <div className={cn('rounded-lg border p-2.5 transition-all duration-300', activeSection === 'process' ? 'border-primary/50 bg-primary/[0.03] shadow-[0_0_12px_hsl(var(--primary)/0.08)]' : 'border-border/70 bg-card/60', activeSection !== 'process' && "hidden")}>
                     <div
                       className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                       onClick={() => setActiveSection(activeSection === 'process' ? '' : 'process')}
@@ -1544,9 +1609,12 @@ export function InlinePartCard({
                     )}
                   </div>
 
-                  {/* ── Step 2: Material ── */}
+
+
+
+                  {/* ── Step 3: Material ── */}
                   {isProcessSelected && processSteps.includes('material') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'material' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'material' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60', activeSection !== 'material' && "hidden")}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'material' ? '' : 'material')}
@@ -1598,9 +1666,9 @@ export function InlinePartCard({
                     </div>
                   )}
 
-                  {/* ── Step 3: Color ── */}
+                  {/* ── Step 4: Color ── */}
                   {isMaterialSelected && processSteps.includes('color') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'color' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'color' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60', activeSection !== 'color' && "hidden")}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'color' ? '' : 'color')}
@@ -1638,9 +1706,9 @@ export function InlinePartCard({
                     </div>
                   )}
 
-                  {/* ── Step 4: Resolution / Quality ── */}
+                  {/* ── Step 5: Resolution / Quality ── */}
                   {isColorSelected && processSteps.includes('resolution') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'resolution' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'resolution' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60', activeSection !== 'resolution' && "hidden")}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'resolution' ? '' : 'resolution')}
@@ -1649,7 +1717,7 @@ export function InlinePartCard({
                         <div className="flex items-center gap-1.5">
                           {isResolutionSelected && precisionOptionId && (
                             <span className="text-xs font-semibold text-primary">
-                              {precisionOptions.find(o => o.id === precisionOptionId)?.name}
+                              {precisionOptions?.find(o => o.id === precisionOptionId)?.name}
                             </span>
                           )}
                           <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'resolution' && "rotate-180 text-primary")} />
@@ -1666,7 +1734,7 @@ export function InlinePartCard({
                               }}
                               className="w-full bg-secondary/80 border border-border rounded text-[11px] p-2 text-foreground focus:ring-1 focus:ring-primary focus:border-primary outline-none"
                             >
-                              {precisionOptions.map((opt) => (
+                              {precisionOptions?.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
                                   {opt.name} ({opt.layerHeight}mm)
                                 </option>
@@ -1679,9 +1747,9 @@ export function InlinePartCard({
                     </div>
                   )}
 
-                  {/* ── Step 5: Density / Infill ── */}
+                  {/* ── Step 6: Density / Infill ── */}
                   {isResolutionSelected && processSteps.includes('density') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'density' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'density' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60', activeSection !== 'density' && "hidden")}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'density' ? '' : 'density')}
@@ -1759,7 +1827,7 @@ export function InlinePartCard({
 
                   {/* ── Final Step: Quantity ── */}
                   {((isFDM && isDensitySelected) || (!isFDM && isColorSelected)) && processSteps.includes('quantity') && (
-                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'quantity' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60')}>
+                    <div className={cn('step-reveal rounded-lg border p-2.5 transition-all duration-300', activeSection === 'quantity' ? 'border-primary/50 bg-primary/[0.03]' : 'border-border/70 bg-card/60', activeSection !== 'quantity' && "hidden")}>
                       <div
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'quantity' ? '' : 'quantity')}
@@ -2015,12 +2083,45 @@ export function InlinePartCard({
                       )}
                     </>
                   )}
+                </div>
+              </div>
+            )}
 
+            {/* Analyzing / Error state when step=done but status not ready */}
+            {step === 'done' && !isReady && (
+              <div className="flex flex-col items-center justify-center flex-1 p-8 gap-2">
+                {status === 'analyzing' && (
+                  <>
+                    <Loader2 className="h-8 w-8 text-primary animate-spin" />
+                    <p className="text-sm text-muted-foreground">Analyzing file…</p>
+                  </>
+                )}
+                {status === 'error' && (
+                  <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
+                )}
+              </div>
+            )}
+          </div>
 
+          {/* ── Footer: Price + Place Order / Get Help ─── */}
+          {step === 'done' && isReady && (
+            <div className="mt-auto border-t border-border bg-card/90">
                   {/* Price breakdown mini-panel */}
                   {calcResult && (
-                    <div className="rounded-lg bg-secondary/70 border border-border p-3 text-xs space-y-1.5">
-                      <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold mb-2">Price Breakdown</div>
+                    <div className="w-full bg-secondary/20 border-b border-border/50 px-4 py-3 text-xs">
+                      <div
+                        className="flex items-center justify-between cursor-pointer select-none -mx-2 -my-1 p-2 rounded-md hover:bg-white/5 transition-colors"
+                        onClick={() => setIsPriceBreakdownExpanded(!isPriceBreakdownExpanded)}
+                      >
+                        <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">Price Breakdown</div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-emerald-400 text-xs">₹{calcResult.unit_price.toFixed(2)}</span>
+                          <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", isPriceBreakdownExpanded ? "rotate-180" : "")} />
+                        </div>
+                      </div>
+                      
+                      {isPriceBreakdownExpanded && (
+                        <div className="pt-2 mt-2 border-t border-white/5 space-y-1.5">
                       {/* No "Machine" row here, deliberately — resolvedMachine is
                       staff-only (the backend never sends it to a customer/guest
                       caller at all, see pricing.py's _is_staff_caller) and this
@@ -2079,32 +2180,10 @@ export function InlinePartCard({
                         <span>Unit Price</span>
                         <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                       </div>
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
-              </div>
-            )}
-
-            {/* Analyzing / Error state when step=done but status not ready */}
-            {step === 'done' && !isReady && (
-              <div className="flex flex-col items-center justify-center flex-1 p-8 gap-2">
-                {status === 'analyzing' && (
-                  <>
-                    <Loader2 className="h-8 w-8 text-primary animate-spin" />
-                    <p className="text-sm text-muted-foreground">Analyzing file…</p>
-                  </>
-                )}
-                {status === 'error' && (
-                  <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* ── Footer: Price + Place Order / Get Help ─── */}
-          {step === 'done' && isReady && (
-            <div className="mt-auto border-t border-border bg-card/90">
-
               {/* Price row */}
               {calcResult && (
                 <div
