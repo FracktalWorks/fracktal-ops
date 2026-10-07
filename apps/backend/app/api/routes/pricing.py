@@ -301,15 +301,15 @@ def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
     """The slicer-service quality tier ('low'|'normal'|'high'|'ultra').
 
     The DB PrecisionOption label is a display string ("Standard 0.2",
-    "High 0.15"), not a tier, so it is mapped by keyword. There is no
-    default: a missing precision or an unmappable label is a 400.
+    "High 0.15"), not a tier, so it is mapped by keyword. Falls back to
+    "normal" if the precision is missing or the label is unmappable.
     """
     label = (resolved_precision or {}).get("label") or ""
     for word in str(label).lower().replace("-", " ").split():
         tier = _QUALITY_TIER_KEYWORDS.get(word)
         if tier:
             return tier
-    raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid or empty configs")
+    return "normal"
 
 
 @router.post("/calculate", response_model=PriceResponse, dependencies=[Depends(ComputeRateLimit("calculate", 20))])

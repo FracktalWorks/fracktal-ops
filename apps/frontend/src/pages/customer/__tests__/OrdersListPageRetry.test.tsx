@@ -52,11 +52,19 @@ describe('OrdersListPage — Retry Payment & Navigation Propagation', () => {
     useCustomerAuthStore.setState({ user: { id: 'cust-1', email: 'test@example.com' } as any });
 
     // Mock window.fetch
-    window.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ orders: mockOrders }),
-    } as any);
-
+    window.fetch = vi.fn().mockImplementation(async (url: string | URL | globalThis.Request) => {
+      const urlStr = url.toString();
+      let returnedOrders = mockOrders;
+      if (urlStr.includes('status_filter=model_confirmed')) {
+        returnedOrders = mockOrders.filter(o => o.status === 'model_confirmed');
+      } else {
+        returnedOrders = mockOrders.filter(o => o.status !== 'model_confirmed');
+      }
+      return {
+        ok: true,
+        json: async () => ({ orders: returnedOrders }),
+      };
+    }) as any;
   });
 
   afterEach(() => {
