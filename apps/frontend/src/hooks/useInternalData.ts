@@ -30,6 +30,7 @@ export const INTERNAL_QUERY_KEYS = {
   quotes: ['internal', 'quotes'] as const,
   quote: (id: string) => ['internal', 'quote', id] as const,
   orders: ['internal', 'orders'] as const,
+  awaitingCheckoutOrders: ['internal', 'orders', 'awaiting-checkout'] as const,
   order: (id: string) => ['internal', 'order', id] as const,
   projects: ['internal', 'projects'] as const,
   project: (id: string) => ['internal', 'project', id] as const,
@@ -57,6 +58,8 @@ export function useQuoteDetailQuery(id: string | undefined): UseQueryResult<any>
 }
 
 // ── Orders ───────────────────────────────────────────────────────────────
+// The default list excludes 'model_confirmed' (pre-checkout) server-side;
+// useAwaitingCheckoutOrdersQuery fetches exactly those.
 export function useOrdersQuery(): UseQueryResult<any[]> {
   return useQuery({
     queryKey: INTERNAL_QUERY_KEYS.orders,
@@ -65,6 +68,18 @@ export function useOrdersQuery(): UseQueryResult<any[]> {
       return data.orders || [];
     },
     staleTime: STALE_TIME,
+  });
+}
+
+export function useAwaitingCheckoutOrdersQuery(enabled = true): UseQueryResult<any[]> {
+  return useQuery({
+    queryKey: INTERNAL_QUERY_KEYS.awaitingCheckoutOrders,
+    queryFn: async () => {
+      const data = await fetchJson('/api/customers/orders/all?status_filter=model_confirmed&limit=200');
+      return data.orders || [];
+    },
+    staleTime: STALE_TIME,
+    enabled,
   });
 }
 

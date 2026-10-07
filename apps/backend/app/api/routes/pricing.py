@@ -284,23 +284,32 @@ def _slicer_material_key(resolved_material: Optional[dict[str, Any]]) -> str:
     return str(key).strip()
 
 
-def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
-    """The CuraEngine quality tier to send alongside layerHeight.
+_QUALITY_TIER_KEYWORDS: dict[str, str] = {
+    "ultra": "ultra",
+    "high": "high",
+    "fine": "high",
+    "standard": "normal",
+    "normal": "normal",
+    "medium": "normal",
+    "low": "low",
+    "draft": "low",
+    "fast": "low",
+}
 
-    Was a magic-number threshold on the raw mm value (`< 0.15` -> "high",
-    `> 0.25` -> "low") until 2026-09-17 — it only classified "High"
-    correctly because the DB's "High" PrecisionOption was itself wrong
-    (0.12mm instead of the real 0.15mm Cura reference). Correcting that
-    seed value alone would have flipped this threshold's own
-    classification of "High" to "normal" (0.15 < 0.15 is false), silently
-    downgrading every High-precision quote's actual CuraEngine tier.
-    Passes the resolved precision's own real label through directly
-    instead — nozzle_selector.py's `_QUALITY_ALIAS` already maps
-    "draft"/"standard"/"high"/"ultra" (and "low"/"normal"/"fine"/"fast"/
-    "medium" as synonyms) to the right canonical tier, so there's no
-    numeric guessing left to get wrong. Falls back to "normal" only when
-    nothing resolved at all (no precisionId sent)."""
-    return resolved_precision["label"].lower() if resolved_precision else "normal"
+
+def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
+    """The slicer-service quality tier ('low'|'normal'|'high'|'ultra').
+
+    The DB PrecisionOption label is a display string ("Standard 0.2",
+    "High 0.15"), not a tier, so it is mapped by keyword. There is no
+    default: a missing precision or an unmappable label is a 400.
+    """
+    label = (resolved_precision or {}).get("label") or ""
+    for word in str(label).lower().replace("-", " ").split():
+        tier = _QUALITY_TIER_KEYWORDS.get(word)
+        if tier:
+            return tier
+    raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid or empty configs")
 
 
 @router.post("/calculate", response_model=PriceResponse, dependencies=[Depends(ComputeRateLimit("calculate", 20))])
@@ -824,8 +833,16 @@ async def calculate_price_endpoint(
             raise
         except Exception as e:
             SLICER_SERVICE_BREAKER.record_failure()
-            logger.exception(f"Slicer service error for {uploaded_file.originalName}: {e}")
-            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {repr(e)}")
+            # Catch the known anyio connection-refused bug masquerading as an AttributeError
+            if isinstance(e, AttributeError) and "getpeername" in str(e):
+                error_msg = "Slicer service is unreachable (Connection Refused). Is it running on the correct port?"
+                status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+            else:
+                error_msg = f"Slicer service error: {repr(e)}"
+                status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+
+            logger.exception(f"Slicer service error for {uploaded_file.originalName}: {error_msg}")
+            raise HTTPException(status_code, error_msg)
 
     async def _run_dfm() -> "tuple[Optional[dict], Optional[str], Optional[str]]":
         try:

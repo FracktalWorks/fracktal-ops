@@ -102,7 +102,6 @@ export default function CustomerHomePage() {
     addProject,
     updateProject,
     removeProject,
-    markProjectOrdered,
     syncToBackend,
     activeSessionProjectId,
     setActiveSessionProject,
@@ -835,25 +834,21 @@ export default function CustomerHomePage() {
 
       const confirmedOrder = await res.json();
 
-      // Mark the ordered project status as 'ordered' immediately
-      const targetProj = useProjectStore.getState().projects.find((p) =>
-        (activeProjId && p.id === activeProjId) ||
-        (currentJob?.id && p.id === currentJob.id) ||
-        (projectName && p.name === projectName)
-      );
-      if (targetProj) {
-        markProjectOrdered(targetProj.id);
-      }
-
+      // Do not prematurely mark the project as 'ordered'. The project remains
+      // in its current state (e.g. 'configuring'/'quoted') until checkout
+      // completion, where CheckoutPage.tsx calls markProjectOrdered.
+      // Nothing is placed or paid yet -- the order is 'model_confirmed'
+      // (pre-checkout). Copy must not read like a placed order.
       toast({
-        title: targetItemId ? 'Order Confirmed' : 'Project Order Confirmed',
-        description: `Order ${confirmedOrder.orderNumber} has been confirmed. View it in "My Quotes".`,
+        title: targetItemId ? 'Model confirmed' : 'Project models confirmed',
+        description: `Continue to checkout to place order ${confirmedOrder.orderNumber}. It stays under "Awaiting checkout" in My Orders until you do.`,
       });
 
-      // Clear confirmed items from the configurator
-      for (const item of itemsToConfirm) {
-        handleRemoveFile(item.file.id);
-      }
+      // Do NOT clear confirmed items from the configurator here.
+      // If we remove them, the Project becomes empty ("No parts in this project")
+      // before they even complete checkout. The project should retain its items
+      // so they remain visible on the My Projects page. CheckoutPage will handle
+      // cleaning up the active session when the order is fully placed.
 
       navigate(`/checkout?orderId=${confirmedOrder.orderId}`);
     } catch (err: any) {

@@ -914,6 +914,12 @@ async def list_orders(
         UUIDs they already possess, e.g. from their own just-completed
         checkout) — never the full table. No ids -> empty result, not
         every customer's data.
+
+    Pre-checkout orders: a customer's Continue click creates an Order in
+    'model_confirmed' before any checkout or payment. Those are not placed
+    orders, so with no status_filter they are excluded from both the list
+    and `total` (internal Orders list, dashboard counts, customer My Orders).
+    Pass status_filter=model_confirmed to get them ("Awaiting checkout").
     """
     try:
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
@@ -921,6 +927,8 @@ async def list_orders(
         where: typing.Any = {}
         if status_filter:
             where["status"] = status_filter
+        else:
+            where["status"] = {"not": "model_confirmed"}
 
         if is_staff:
             pass

@@ -66,7 +66,9 @@ export default function InternalDashboard() {
     (sum, q) => sum + q.calculatedPrice + q.taxAmount + q.shippingPrice,
     0
   );
-  const activeOrders = orders.filter((o) => o.status !== 'delivered');
+  // model_confirmed (pre-checkout) is already excluded server-side from the
+  // default orders list; filtered here too so it never counts as active.
+  const activeOrders = orders.filter((o) => o.status !== 'delivered' && o.status !== 'model_confirmed');
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const quotesThisWeek = quotes.filter((q) => new Date(q.createdAt).getTime() >= weekAgo).length;
 

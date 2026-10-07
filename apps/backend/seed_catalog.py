@@ -266,13 +266,17 @@ async def main() -> None:
     backfilled = 0
     preserved = 0
 
-    # Process — FDM only. SLA/DLP/SLS/MJF/PolyJet/VacuumCasting deliberately
-    # not seeded here: they have no Machine rows and their cost parameters
-    # already live in ProcessParameter (seed_config.py), not a Process row.
+    # Process — FDM, SLS, SLA
     fdm_process = await db.process.find_first(where={"name": "FDM"})
     if fdm_process is None:
         fdm_process = await db.process.create(data={"name": "FDM", "family": "fdm", "isActive": True})
         inserted += 1
+
+    for p_name, p_fam in [("SLS", "sls"), ("SLA", "sla")]:
+        existing_p = await db.process.find_first(where={"name": p_name})
+        if existing_p is None:
+            await db.process.create(data={"name": p_name, "family": p_fam, "isActive": True})
+            inserted += 1
 
     for m in MACHINES:
         name = m["name"]
@@ -325,6 +329,19 @@ async def main() -> None:
             })
             inserted += 1
 
+    EXTRA_MATERIALS = ["ULTEM", "TPU", "PLA", "PETG", "PEEK", "PC", "Nylon", "ABS"]
+    for m_name in EXTRA_MATERIALS:
+        existing = await db.material.find_unique(where={"name": m_name})
+        if existing is None:
+            await db.material.create(data={
+                "name": m_name,
+                "pricePerGram": PLACEHOLDER_RATE_PER_GRAM,
+                "colors": ["Black", "White"],
+                "isActive": True,
+                "family": "fdm"
+            })
+            inserted += 1
+
     # Matches the already-restored EngineSetting precision_factor_* values —
     # not invented, just expressed as the customer-facing option rows they
     # were always meant to back.
@@ -352,9 +369,9 @@ async def main() -> None:
     #   )
     # -- run once, by hand, against the environment(s) that actually matter.
     for label, layer_height, setting_key in [
-        ("Draft", 0.3, "precision_factor_draft"),
-        ("Standard", 0.2, "precision_factor_standard"),
-        ("High", 0.15, "precision_factor_high"),
+        ("Low 0.3", 0.3, "precision_factor_draft"),
+        ("Standard 0.2", 0.2, "precision_factor_standard"),
+        ("High 0.15", 0.15, "precision_factor_high"),
     ]:
         existing = await db.precisionoption.find_unique(where={"label": label})
         if existing is None:
@@ -365,7 +382,7 @@ async def main() -> None:
             })
             inserted += 1
 
-    for label, percent in [("Light (10%)", 10), ("Standard (20%)", 20), ("Strong (50%)", 50), ("Solid (100%)", 100)]:
+    for label, percent in [("20%", 20), ("40%", 40), ("60%", 60), ("80%", 80)]:
         existing = await db.infilloption.find_unique(where={"label": label})
         if existing is None:
             await db.infilloption.create(data={"label": label, "percent": percent, "isActive": True})
