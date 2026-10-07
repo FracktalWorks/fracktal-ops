@@ -288,13 +288,14 @@ _QUALITY_TIER_KEYWORDS: dict[str, str] = {
     "ultra": "ultra",
     "high": "high",
     "fine": "high",
-    "standard": "normal",
+    "standard": "standard",
     "normal": "normal",
     "medium": "normal",
     "low": "low",
-    "draft": "low",
+    "draft": "draft",
     "fast": "low",
 }
+
 
 
 def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
