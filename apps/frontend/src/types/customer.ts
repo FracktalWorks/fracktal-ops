@@ -35,6 +35,22 @@ export interface SlicerData {
   skirtTimeS?: number;
 }
 
+export type AnalysisStatus =
+  | 'pending'
+  | 'analyzing'
+  | 'ready'
+  | 'error'
+  | 'needs_recalculation'
+  | 'needs_review';
+
+export interface AnalysisIssue {
+  code: string;
+  message: string;
+  requiresManualReview: boolean;
+  triangleCount?: number;
+  limit?: number;
+}
+
 export interface AnalyzedFile extends UploadedFile {
   geometryHash: string;
   volumeMm3: number;
@@ -42,8 +58,9 @@ export interface AnalyzedFile extends UploadedFile {
   boundingBox: [number, number, number]; // [x, y, z] in mm
   triangleCount: number;
   isManifold: boolean;
-  analysisStatus: 'pending' | 'analyzing' | 'ready' | 'error' | 'needs_recalculation';
+  analysisStatus: AnalysisStatus;
   analysisError?: string;
+  analysisIssue?: AnalysisIssue;
   slicer?: SlicerData;
   dfm?: import('@/lib/api').DFMAnalysisResult;
 }

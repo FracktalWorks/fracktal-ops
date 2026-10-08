@@ -358,6 +358,22 @@ export default function CustomerHomePage() {
       // 1. Run local geometry analysis (fast — milliseconds)
       const result = await analyzeSTLFile(fileWithStatus.file);
 
+      if (!result.ok) {
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === fileWithStatus.id
+              ? {
+                  ...f,
+                  status: 'error',
+                  error: result.error.message,
+                  progress: 100,
+                }
+              : f
+          )
+        );
+        return null;
+      }
+
       geometryHashes.current.add(result.geometryHash);
       const localBlobUrl = URL.createObjectURL(fileWithStatus.file);
       const ext = fileWithStatus.file.name.split('.').pop()?.toLowerCase();
@@ -1051,7 +1067,7 @@ export default function CustomerHomePage() {
           if (rawFile && hasZeroGeometry) {
             try {
               const localAnalysis = await analyzeSTLFile(rawFile);
-              if (localAnalysis.volumeMm3 > 0 && localAnalysis.triangleCount > 0) {
+              if (localAnalysis.ok && localAnalysis.volumeMm3 > 0 && localAnalysis.triangleCount > 0) {
                 volumeMm3 = localAnalysis.volumeMm3;
                 surfaceAreaMm2 = localAnalysis.surfaceAreaMm2;
                 boundingBox = localAnalysis.boundingBox;

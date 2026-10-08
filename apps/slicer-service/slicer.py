@@ -234,11 +234,13 @@ def _ground_stl(stl_path: str, mesh: Optional[Any] = None) -> Optional[str]:
             return None
 
     offset = mesh.bounds[0]
-    if all(abs(float(c)) <= _GROUNDING_TOLERANCE_MM for c in offset):
+    is_repaired = bool(getattr(mesh, "_is_repaired", False))
+    if not is_repaired and all(abs(float(c)) <= _GROUNDING_TOLERANCE_MM for c in offset):
         return None
 
     working_mesh = mesh.copy()
-    working_mesh.apply_translation(-offset)
+    if any(abs(float(c)) > _GROUNDING_TOLERANCE_MM for c in offset):
+        working_mesh.apply_translation(-offset)
 
     fd, grounded_path = tempfile.mkstemp(suffix='.stl', prefix='slicer_grounded_')
     os.close(fd)

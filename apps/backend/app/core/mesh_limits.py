@@ -27,6 +27,19 @@ class MeshTooComplexError(ValueError):
     explicit 422 mapping.
     """
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        triangle_count: Optional[int] = None,
+        limit: Optional[int] = None,
+        code: str = "MESH_TRIANGLE_LIMIT",
+    ):
+        super().__init__(message)
+        self.triangle_count = triangle_count
+        self.limit = limit
+        self.code = code
+
 
 def _scan_ascii_stream(stream: BinaryIO, max_triangles: int) -> int:
     """
@@ -46,7 +59,9 @@ def _scan_ascii_stream(stream: BinaryIO, max_triangles: int) -> int:
                 raise MeshTooComplexError(
                     f"This mesh has at least {count:,} triangles, above the "
                     f"{max_triangles:,}-triangle limit — please simplify/decimate the mesh, "
-                    "or contact support if this is a legitimate part that needs to be quoted."
+                    "or contact support if this is a legitimate part that needs to be quoted.",
+                    triangle_count=count,
+                    limit=max_triangles,
                 )
     return count
 
@@ -80,7 +95,9 @@ def _check_stream_complexity_preload(
             raise MeshTooComplexError(
                 f"This mesh specifies {raw_count:,} triangles, above the "
                 f"{max_triangles:,}-triangle limit — please simplify/decimate the mesh, "
-                "or contact support if this is a legitimate part that needs to be quoted."
+                "or contact support if this is a legitimate part that needs to be quoted.",
+                triangle_count=raw_count,
+                limit=max_triangles,
             )
         return raw_count
 
@@ -93,7 +110,9 @@ def _check_stream_complexity_preload(
             raise MeshTooComplexError(
                 f"This mesh specifies {raw_count:,} triangles, above the "
                 f"{max_triangles:,}-triangle limit — please simplify/decimate the mesh, "
-                "or contact support if this is a legitimate part that needs to be quoted."
+                "or contact support if this is a legitimate part that needs to be quoted.",
+                triangle_count=raw_count,
+                limit=max_triangles,
             )
         return raw_count
 
@@ -108,7 +127,9 @@ def _check_stream_complexity_preload(
             raise MeshTooComplexError(
                 f"This mesh specifies {raw_count:,} triangles, above the "
                 f"{max_triangles:,}-triangle limit — please simplify/decimate the mesh, "
-                "or contact support if this is a legitimate part that needs to be quoted."
+                "or contact support if this is a legitimate part that needs to be quoted.",
+                triangle_count=raw_count,
+                limit=max_triangles,
             )
         return raw_count
 

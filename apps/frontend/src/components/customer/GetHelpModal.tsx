@@ -22,6 +22,9 @@ export interface PartHelpDetails {
   totalPrice?: number;
   unitPrice?: number;
   dfmScore?: number;
+  triangleCount?: number;
+  isWatertight?: boolean;
+  complexityReason?: string;
 }
 
 export interface GetHelpModalProps {
@@ -126,6 +129,15 @@ export function GetHelpModal({
                 </div>
               )}
             </div>
+
+            {partDetails.complexityReason === 'DFM_TRIANGLE_LIMIT' && (
+              <div className="flex items-center gap-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs mt-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>
+                  High-complexity model {partDetails.triangleCount ? `(${partDetails.triangleCount.toLocaleString()} triangles)` : ''} requiring engineering review.
+                </span>
+              </div>
+            )}
           </div>
         )}
 

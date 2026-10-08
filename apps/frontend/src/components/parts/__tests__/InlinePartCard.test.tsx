@@ -100,13 +100,7 @@ const staleFailingDfm = {
   recommendations: [],
 } as any;
 
-const slsMaterial = {
-  id: 'mat-sls-1',
-  name: 'PA12',
-  pricePerGram: 10,
-  density: 1.02,
-  family: 'SLS',
-};
+
 
 const fdmMaterial = {
   id: 'mat-fdm-1',
@@ -128,7 +122,7 @@ function baseProps(overrides: Partial<InlinePartCardProps> = {}): InlinePartCard
     dfm: staleFailingDfm,
     materialId: '',
     materialName: '',
-    materials: [slsMaterial, fdmMaterial],
+    materials: [fdmMaterial],
     color: 'White',
     colors: [],
     infillPercent: 20,
@@ -139,7 +133,6 @@ function baseProps(overrides: Partial<InlinePartCardProps> = {}): InlinePartCard
     quantity: 1,
     processes: [
       { id: 'FDM', name: 'FDM', family: 'FDM', enabled: true } as any,
-      { id: 'SLS', name: 'SLS', family: 'SLS', enabled: true } as any,
     ],
     applicationCategoryId: null,
     subApplicationId: null,
@@ -152,8 +145,7 @@ function baseProps(overrides: Partial<InlinePartCardProps> = {}): InlinePartCard
   };
 }
 
-/** Drives the wizard (process=SLS -> material -> color -> quantity, the
- * shortest path with no resolution/density steps) up to the point where
+/** Drives the wizard (process=FDM -> material -> color -> resolution -> density -> quantity) up to the point where
  * "Calculate Price" is clickable, then clicks it and waits for a result. */
 async function driveToCalculatedResult(props: InlinePartCardProps) {
   fireEvent.click(screen.getByText('FDM'));

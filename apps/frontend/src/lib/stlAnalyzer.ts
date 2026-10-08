@@ -1,19 +1,41 @@
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
+import { preflightStlBuffer } from './stlPreflight';
 
-export interface STLAnalysisResult {
-  volumeMm3: number;
-  surfaceAreaMm2: number;
-  boundingBox: [number, number, number]; // [x, y, z] in mm
-  triangleCount: number;
-  isManifold: boolean;
-  geometryHash: string;
-}
+export type STLAnalysisErrorCode =
+  | 'PARSE_FAILED'
+  | 'EMPTY_FILE'
+  | 'TOO_SMALL'
+  | 'CORRUPTED_HEADER'
+  | 'TRIANGLE_LIMIT'
+  | 'DEGENERATE_GEOMETRY'
+  | 'UNSUPPORTED_FORMAT';
 
+export type STLAnalysisResult =
+  | {
+      ok: true;
+      volumeMm3: number;
+      surfaceAreaMm2: number;
+      boundingBox: [number, number, number]; // [x, y, z] in mm
+      triangleCount: number;
+      /**
+       * Legacy client heuristic: positive divergence volume indicates a closed orientation.
+       * NOTE: This is NOT authoritative topological manifoldness or watertightness.
+       */
+      isManifold: boolean;
+      geometryHash: string;
+    }
+  | {
+      ok: false;
+      error: {
+        code: STLAnalysisErrorCode;
+        message: string;
+      };
+    };
 
 /**
  * Generate a fast hash from geometry vertex data using a simple
- * FNV-1a–inspired accumulator.  Good enough for duplicate detection.
+ * FNV-1a–inspired accumulator. Good enough for duplicate detection.
  */
 function computeGeometryHash(positions: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): string {
   let h = 0x811c9dc5; // FNV offset basis
@@ -34,12 +56,12 @@ function computeGeometryHash(positions: THREE.BufferAttribute | THREE.Interleave
 }
 
 /**
- * Analyse an STL file (or any file the STLLoader can parse) and return
- * real geometric measurements.  For non-STL formats the function falls
- * back to reasonable dummy values so callers never break.
+ * Analyse an STL file with three.js STLLoader and return real geometric measurements.
+ * Validates file headers via shared preflight logic before full parsing.
+ * Never fabricates dummy or random dimensions on parsing failure.
  *
  * @param file  The raw `File` object dropped / selected by the user.
- * @returns     A promise that resolves with the analysis results.
+ * @returns     A promise that resolves with the discriminated union STLAnalysisResult.
  */
 export function analyzeSTLFile(file: File): Promise<STLAnalysisResult> {
   return new Promise((resolve) => {
@@ -47,28 +69,45 @@ export function analyzeSTLFile(file: File): Promise<STLAnalysisResult> {
 
     // Only STL files can be parsed client-side with STLLoader
     if (ext !== 'stl') {
-      // For non-STL formats return sensible dummy data
-      const dummyVolume = 1000 + Math.random() * 50000;
-      const dummyDim = Math.cbrt(dummyVolume);
       resolve({
-        volumeMm3: dummyVolume,
-        surfaceAreaMm2: dummyVolume * 0.6,
-        boundingBox: [
-          parseFloat((dummyDim * 0.8).toFixed(2)),
-          parseFloat((dummyDim * 1.2).toFixed(2)),
-          parseFloat((dummyDim).toFixed(2)),
-        ],
-        triangleCount: Math.floor(dummyVolume / 10),
-        isManifold: true,
-        geometryHash: crypto.randomUUID().slice(0, 12),
+        ok: false,
+        error: {
+          code: 'UNSUPPORTED_FORMAT',
+          message: `Client-side geometry analysis is not available for .${ext || 'unknown'} files.`,
+        },
       });
       return;
     }
 
     const reader = new FileReader();
+
     reader.onload = (event) => {
       try {
         const arrayBuffer = event.target?.result as ArrayBuffer;
+        if (!arrayBuffer) {
+          resolve({
+            ok: false,
+            error: {
+              code: 'EMPTY_FILE',
+              message: 'The file could not be read or is empty.',
+            },
+          });
+          return;
+        }
+
+        // Shared browser-safe preflight check
+        const preflight = preflightStlBuffer(arrayBuffer);
+        if (!preflight.ok) {
+          resolve({
+            ok: false,
+            error: {
+              code: preflight.errorCode || 'PARSE_FAILED',
+              message: preflight.errorMessage || 'Invalid STL file header.',
+            },
+          });
+          return;
+        }
+
         const loader = new STLLoader();
         const geometry = loader.parse(arrayBuffer);
 
@@ -76,6 +115,18 @@ export function analyzeSTLFile(file: File): Promise<STLAnalysisResult> {
         geometry.computeVertexNormals();
 
         const positions = geometry.getAttribute('position');
+        if (!positions || positions.count === 0) {
+          geometry.dispose();
+          resolve({
+            ok: false,
+            error: {
+              code: 'PARSE_FAILED',
+              message: 'The STL file has no vertices or faces.',
+            },
+          });
+          return;
+        }
+
         const triangleCount = positions.count / 3;
 
         // --- Bounding box (in original STL units, usually mm) ---
@@ -123,33 +174,35 @@ export function analyzeSTLFile(file: File): Promise<STLAnalysisResult> {
         }
         volume = Math.abs(volume); // mm³
 
-        // --- Manifold check (simple heuristic: positive volume means closed mesh) ---
+        // Legacy client heuristic (non-authoritative)
         const isManifold = volume > 0.001;
 
-        // --- Geometry hash for duplicate detection ---
+        // Geometry hash for duplicate detection
         const geometryHash = computeGeometryHash(positions);
 
-        // Clean up
+        // Clean up Three.js buffers
         geometry.dispose();
 
         const volumeMm3 = parseFloat(volume.toFixed(2));
         const surfaceAreaMm2 = parseFloat(surfaceArea.toFixed(2));
 
-        // Degenerate/self-intersecting real-world meshes (dental scans, CAD
-        // exports with zero-area or overlapping triangles) can drive this
-        // computation to NaN or Infinity. JSON.stringify silently turns
-        // either into `null` on the wire, which the pricing API's required
-        // float fields then reject with a 422 that looks unrelated to the
-        // actual cause. Fail loud here instead — same fallback path already
-        // used for unparseable files below — rather than pass bad numbers on.
         if (
-          !Number.isFinite(volumeMm3) || !Number.isFinite(surfaceAreaMm2) ||
+          !Number.isFinite(volumeMm3) ||
+          !Number.isFinite(surfaceAreaMm2) ||
           !boundingBox.every(Number.isFinite)
         ) {
-          throw new Error('Geometry computation produced a non-finite value (likely a degenerate or self-intersecting mesh).');
+          resolve({
+            ok: false,
+            error: {
+              code: 'DEGENERATE_GEOMETRY',
+              message: 'Geometry computation produced non-finite dimensions (degenerate or self-intersecting mesh).',
+            },
+          });
+          return;
         }
 
         resolve({
+          ok: true,
           volumeMm3,
           surfaceAreaMm2,
           boundingBox,
@@ -158,39 +211,24 @@ export function analyzeSTLFile(file: File): Promise<STLAnalysisResult> {
           geometryHash,
         });
       } catch (err) {
-        console.error('STL analysis failed, falling back to estimates:', err);
-        // If parsing fails, return fallback values
-        const fallbackVolume = 1000 + Math.random() * 50000;
-        const fallbackDim = Math.cbrt(fallbackVolume);
+        console.error('STL analysis failed:', err);
         resolve({
-          volumeMm3: fallbackVolume,
-          surfaceAreaMm2: fallbackVolume * 0.6,
-          boundingBox: [
-            parseFloat((fallbackDim * 0.8).toFixed(2)),
-            parseFloat((fallbackDim * 1.2).toFixed(2)),
-            parseFloat((fallbackDim).toFixed(2)),
-          ],
-          triangleCount: Math.floor(fallbackVolume / 10),
-          isManifold: true,
-          geometryHash: crypto.randomUUID().slice(0, 12),
+          ok: false,
+          error: {
+            code: 'PARSE_FAILED',
+            message: err instanceof Error ? err.message : 'Failed to parse STL geometry.',
+          },
         });
       }
     };
 
     reader.onerror = () => {
-      const fallbackVolume = 1000 + Math.random() * 50000;
-      const fallbackDim = Math.cbrt(fallbackVolume);
       resolve({
-        volumeMm3: fallbackVolume,
-        surfaceAreaMm2: fallbackVolume * 0.6,
-        boundingBox: [
-          parseFloat((fallbackDim * 0.8).toFixed(2)),
-          parseFloat((fallbackDim * 1.2).toFixed(2)),
-          parseFloat((fallbackDim).toFixed(2)),
-        ],
-        triangleCount: Math.floor(fallbackVolume / 10),
-        isManifold: true,
-        geometryHash: crypto.randomUUID().slice(0, 12),
+        ok: false,
+        error: {
+          code: 'PARSE_FAILED',
+          message: 'FileReader failed to read the file.',
+        },
       });
     };
 

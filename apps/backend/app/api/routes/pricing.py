@@ -588,7 +588,7 @@ async def calculate_price_endpoint(
     # calls below since it depends only on already-resolved process/material
     # context (not on the slicer's response), so both calls can start with
     # everything they need.
-    from app.services.dfm_engine import analyze_with_dfm_engine
+    from app.services.dfm_engine import analyze_with_dfm_engine, DfmComplexityNotice
     from app.services.config import get_config, dfm_rules_for
 
     db_config = await get_config()
@@ -827,7 +827,7 @@ async def calculate_price_endpoint(
             logger.exception(f"Slicer service error for {uploaded_file.originalName}: {e}")
             raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {repr(e)}")
 
-    async def _run_dfm() -> "tuple[Optional[dict], Optional[str]]":
+    async def _run_dfm() -> "tuple[Optional[dict], Optional[str], Optional[str]]":
         try:
             result = await analyze_with_dfm_engine(
                 content, uploaded_file.originalName, "application/octet-stream",
@@ -843,10 +843,13 @@ async def calculate_price_endpoint(
                 rotation_y_deg=request.config.rotationYDeg,
                 rotation_z_deg=request.config.rotationZDeg,
             )
-            return result, None
+            return result, None, None
+        except DfmComplexityNotice as e:
+            logger.info(f"DFM skipped for {uploaded_file.originalName}: {e.code} ({e.triangle_count} > {e.limit})")
+            return None, str(e), e.code
         except Exception as e:
             logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
-            return None, str(e)
+            return None, str(e), "DFM_UNAVAILABLE"
 
 
     async def _refresh_retention() -> None:
@@ -866,14 +869,14 @@ async def calculate_price_endpoint(
     estimate_resp: Optional[dict] = None
     legacy_result: Optional[dict] = None
     if estimator_client.is_configured():
-        estimate_resp, (dfm_result, dfm_error), _ = await asyncio.gather(
+        estimate_resp, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
             _run_estimate(), _run_dfm(), _refresh_retention()
         )
         if estimate_resp is None:
             logger.warning(f"Estimator unavailable for {uploaded_file.originalName}; pricing from slicer-service directly")
             legacy_result = await _run_legacy_slicer()
     else:
-        legacy_result, (dfm_result, dfm_error), _ = await asyncio.gather(
+        legacy_result, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
             _run_legacy_slicer(), _run_dfm(), _refresh_retention()
         )
         estimate_resp = None
@@ -1087,12 +1090,22 @@ async def calculate_price_endpoint(
         }]
     elif dfm_score is None and dfm_verdict not in ("block", "consult"):
         dfm_verdict = "consult"
-        dfm_violations = dfm_violations + [{
-            "check": "dfm_service",
-            "action": "consult",
-            "severity": "hard",
-            "message": "DFM analysis failed or timed out. Manual review required."
-        }]
+        if dfm_error_code == "DFM_TRIANGLE_LIMIT":
+            dfm_violations = dfm_violations + [{
+                "check": "dfm_complexity",
+                "action": "consult",
+                "severity": "hard",
+                "code": "DFM_TRIANGLE_LIMIT",
+                "message": "Automatic DFM analysis was skipped because this mesh exceeds the DFM complexity limit. Manual engineering review required.",
+            }]
+        else:
+            dfm_violations = dfm_violations + [{
+                "check": "dfm_service",
+                "action": "consult",
+                "severity": "hard",
+                "code": dfm_error_code or "DFM_UNAVAILABLE",
+                "message": "DFM analysis failed or timed out. Manual review required."
+            }]
 
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
@@ -1211,7 +1224,11 @@ async def calculate_price_endpoint(
     if dfm_result:
         quote_data["dfmAnalysisJson"] = Json(dfm_result)
     elif dfm_error:
-        quote_data["dfmAnalysisJson"] = Json({"status": "failed", "error": dfm_error})
+        quote_data["dfmAnalysisJson"] = Json({
+            "status": "failed",
+            "error": dfm_error,
+            **({"code": dfm_error_code} if dfm_error_code else {}),
+        })
 
     quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
 
