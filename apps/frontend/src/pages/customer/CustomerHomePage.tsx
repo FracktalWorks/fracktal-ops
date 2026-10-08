@@ -91,11 +91,20 @@ export default function CustomerHomePage() {
   const {
     materials,
     processes,
-    infillOptions,
-    precisionOptions,
+    infillOptions: rawInfillOptions,
+    precisionOptions: rawPrecisionOptions,
     isLoading: refDataLoading,
     isError: refDataError,
   } = useAllReferenceData();
+
+  const infillOptions = useMemo(
+    () => rawInfillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent })),
+    [rawInfillOptions]
+  );
+  const precisionOptions = useMemo(
+    () => rawPrecisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight })),
+    [rawPrecisionOptions]
+  );
   const configsLoaded = !refDataLoading && !refDataError;
   const {
     projects,
@@ -1569,10 +1578,10 @@ export default function CustomerHomePage() {
                             colors={colors}
                             infillPercent={item.config.infillPercent}
                             infillOptionId={item.config.infillOptionId ?? null}
-                            infillOptions={infillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent }))}
+                            infillOptions={infillOptions}
                             precisionId={item.config.precisionId}
                             precisionOptionId={item.config.precisionOptionId ?? null}
-                            precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
+                            precisionOptions={precisionOptions}
                             quantity={item.config.quantity}
                             processes={processes}
                             applicationCategoryId={item.config.applicationCategoryId ?? null}

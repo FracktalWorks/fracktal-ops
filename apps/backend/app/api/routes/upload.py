@@ -91,27 +91,31 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     geometry_hash = hashlib.sha256(content).hexdigest()
     try:
         import typing
-        record = await db.uploadedfile.create(
-            data=typing.cast(typing.Any, {
-                "originalName": file.filename or unique_filename,
-                "fileUrl": proxy_url,
-                "fileSizeBytes": len(content),
-                "fileType": ext,
-                "geometryHash": geometry_hash,
-                # Geometry fields left null — populated at /pricing/calculate time.
-                "volumeMm3": None,
-                "surfaceAreaMm2": None,
-                "boundingBoxX": None,
-                "boundingBoxY": None,
-                "boundingBoxZ": None,
-                "triangleCount": None,
-                "isManifold": None,
-                "analysisStatus": "pending",
-            })
-        )
-        uploaded_file_id = record.id
+        existing = await db.uploadedfile.find_first(where={"geometryHash": geometry_hash})
+        if existing:
+            uploaded_file_id = existing.id
+        else:
+            record = await db.uploadedfile.create(
+                data=typing.cast(typing.Any, {
+                    "originalName": file.filename or unique_filename,
+                    "fileUrl": proxy_url,
+                    "fileSizeBytes": len(content),
+                    "fileType": ext,
+                    "geometryHash": geometry_hash,
+                    # Geometry fields left null — populated at /pricing/calculate time.
+                    "volumeMm3": None,
+                    "surfaceAreaMm2": None,
+                    "boundingBoxX": None,
+                    "boundingBoxY": None,
+                    "boundingBoxZ": None,
+                    "triangleCount": None,
+                    "isManifold": None,
+                    "analysisStatus": "pending",
+                })
+            )
+            uploaded_file_id = record.id
     except Exception as e:
-        logger.error(f"Failed to persist UploadedFile record for {file.filename}: {str(e)}")
+        logger.error(f"Failed to persist/lookup UploadedFile record for {file.filename}: {str(e)}")
 
     return {
         "original_name": file.filename,
