@@ -8,7 +8,7 @@ import logging
 from typing import List, Literal, Optional, Any
 from datetime import datetime
 import uuid
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel, Field
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
@@ -412,6 +412,7 @@ async def list_quote_line_items(
     customer_id: Optional[str] = None,
     order_id: Optional[str] = None,
     project_id: Optional[str] = None,
+    include_self_serve_drafts: bool = Query(False, alias="includeSelfServeDrafts"),
     limit: int = 100,
     offset: int = 0,
 ):
@@ -442,6 +443,10 @@ async def list_quote_line_items(
         if project_id:
             params.append(project_id)
             conditions.append(f'q."projectId" = ${len(params)}::uuid')
+        
+        if not include_self_serve_drafts:
+            conditions.append('(q.status != \'draft\' OR q."orderId" IS NOT NULL OR q."projectId" IS NOT NULL OR q."sentAt" IS NOT NULL)')
+
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
         params.append(limit)
@@ -453,7 +458,7 @@ async def list_quote_line_items(
             f'''
             SELECT
                 q.id, q."quoteGroupId", q."orderId", q."calculatedPrice", q."taxAmount",
-                q."shippingPrice", q."createdAt", q.quantity,
+                q."shippingPrice", q."createdAt", q.quantity, q.status,
                 c.name as "customerName", c.company as "customerCompany", c.email as "customerEmail",
                 o.id as "orderIdJoined", o."orderNumber" as "orderNumber",
                 p.id as "projectIdJoined", p.name as "projectName", p.status as "projectStatus",
@@ -481,6 +486,7 @@ async def list_quote_line_items(
                 "shippingPrice": r["shippingPrice"],
                 "createdAt": r["createdAt"].isoformat() if hasattr(r["createdAt"], "isoformat") else r["createdAt"],
                 "quantity": r["quantity"],
+                "status": r["status"],
                 "customer": {"name": r["customerName"], "company": r["customerCompany"], "email": r["customerEmail"]} if r["customerName"] else None,
                 "order": {"id": r["orderIdJoined"], "orderNumber": r["orderNumber"]} if r["orderIdJoined"] else None,
                 "project": {"id": r["projectIdJoined"], "name": r["projectName"], "status": r["projectStatus"]} if r["projectIdJoined"] else None,

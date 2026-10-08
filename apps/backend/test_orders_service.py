@@ -93,6 +93,8 @@ class TestCreateOrderFromQuoteLinesRaceFix(unittest.IsolatedAsyncioTestCase):
             mock_db.tx = MagicMock(return_value=_FakeTx(transaction))
             mock_db.order.update = AsyncMock(return_value=items_order_result)
             mock_db.quotelineitem.update = AsyncMock()
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            mock_db.quotelineitem.find_first = AsyncMock(return_value=None)
 
             result = await create_order_from_quote_lines([quote_id], project_id=project_id)
 
