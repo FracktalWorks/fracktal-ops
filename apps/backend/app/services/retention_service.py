@@ -14,7 +14,7 @@ class RetentionService:
         val = await get_app_setting(
             "quote_retention_days", 
             default="35", 
-            description="Days to retain files for quotes. This must stay synced with scripts/gcs/lifecycle.json (daysSinceCustomTime)."
+            description="Days to retain files for quotes. GCS lifecycle rule acts as a 90-day fail-safe."
         )
         try:
             return int(val)
@@ -131,7 +131,13 @@ class RetentionService:
         # keeps this cheap enough to execute sequentially without memory bloat. If
         # batch_limit is substantially increased later, the query strategy must be redesigned.
         candidates = await db.uploadedfile.find_many(
-            where={"uploadedAt": {"lt": cutoff}},
+            where={
+                "uploadedAt": {"lt": cutoff},
+                "OR": [
+                    {"retentionCheckedAt": None},
+                    {"retentionCheckedAt": {"lt": now - timedelta(days=1)}}
+                ]
+            },
             take=batch_limit,
             order=[
                 {"retentionCheckedAt": {"sort": "asc", "nulls": "first"}},
@@ -164,7 +170,13 @@ class RetentionService:
                 skipped_count += len(files)
                 # If retained, touch it so its retentionCheckedAt moves forward, 
                 # preventing the loop stall problem by paginating past it without mutating uploadedAt.
+                # Crucially, we must also touch the storage object to update its customTime,
+                # preventing the GCS fail-safe lifecycle rule from deleting it.
                 if not dry_run:
+                    try:
+                        await run_in_threadpool(storage_service.touch, key)
+                    except Exception as e:
+                        logger.error(f"Failed to touch storage object {key}: {e}")
                     for f in files:
                         try:
                             await db.uploadedfile.update(
@@ -186,10 +198,12 @@ class RetentionService:
                 failed_count += len(files)
                 continue
 
-            for f in files:
+            all_files_to_delete = await db.uploadedfile.find_many(where={"fileUrl": file_url})
+            for f in all_files_to_delete:
                 try:
                     await db.dfmshadowresult.delete_many(where={"uploadedFileId": f.id})
                     await db.uploadedfile.delete(where={"id": f.id})
+                    # Use deleted_count to reflect actual deleted DB rows across all batches
                     deleted_count += 1
                 except Exception as e:
                     logger.error(f"Failed to delete UploadedFile {f.id}: {e}", exc_info=True)
