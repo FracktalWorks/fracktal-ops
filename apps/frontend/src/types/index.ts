@@ -46,6 +46,8 @@ export interface PricingBreakdown {
     action: string;
     severity: number;
     threshold?: number;
+    code?: string;
+    message?: string;
   }>;
   /** Which real machine this price is actually based on (auto-selected by
    *  build-volume fit + material temperature compatibility, or an

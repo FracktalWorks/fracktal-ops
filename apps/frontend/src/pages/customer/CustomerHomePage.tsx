@@ -359,13 +359,14 @@ export default function CustomerHomePage() {
       const result = await analyzeSTLFile(fileWithStatus.file);
 
       if (!result.ok) {
+        const errorMsg = result.error?.message || 'Failed to parse STL geometry';
         setFiles((prev) =>
           prev.map((f) =>
             f.id === fileWithStatus.id
               ? {
                   ...f,
                   status: 'error',
-                  error: result.error.message,
+                  error: errorMsg,
                   progress: 100,
                 }
               : f

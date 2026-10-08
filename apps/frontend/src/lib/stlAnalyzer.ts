@@ -24,6 +24,7 @@ export type STLAnalysisResult =
        */
       isManifold: boolean;
       geometryHash: string;
+      error?: undefined;
     }
   | {
       ok: false;

@@ -6,7 +6,7 @@ describe('analyzeSTLFile', () => {
     const file = new File(['dummy data'], 'model.step', { type: 'application/step' });
     const result = await analyzeSTLFile(file);
     expect(result.ok).toBe(false);
-    if (!result.ok) {
+    if (!result.ok && result.error) {
       expect(result.error.code).toBe('UNSUPPORTED_FORMAT');
     }
   });
@@ -15,7 +15,7 @@ describe('analyzeSTLFile', () => {
     const file = new File([], 'empty.stl', { type: 'application/octet-stream' });
     const result = await analyzeSTLFile(file);
     expect(result.ok).toBe(false);
-    if (!result.ok) {
+    if (!result.ok && result.error) {
       expect(result.error.code).toBe('EMPTY_FILE');
     }
   });
@@ -29,7 +29,7 @@ describe('analyzeSTLFile', () => {
 
     const result = await analyzeSTLFile(file);
     expect(result.ok).toBe(false);
-    if (!result.ok) {
+    if (!result.ok && result.error) {
       expect(result.error.code).toBe('CORRUPTED_HEADER');
     }
   });

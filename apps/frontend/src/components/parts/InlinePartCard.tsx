@@ -2443,7 +2443,7 @@ export function InlinePartCard({
           totalPrice: displayTotal,
           unitPrice: displayUnit,
           dfmScore,
-          triangleCount: triangleCount || calcResult?.geometry?.triangleCount,
+          triangleCount: triangleCount ?? (typeof calcResult?.geometry?.triangleCount === 'number' ? calcResult.geometry.triangleCount : undefined),
           isWatertight: isManifold,
           complexityReason: calcResult?.fitReport?.some((v: any) => v.code === 'DFM_TRIANGLE_LIMIT') ? 'DFM_TRIANGLE_LIMIT' : undefined,
         }}
