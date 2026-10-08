@@ -37,11 +37,11 @@ export const INTERNAL_QUERY_KEYS = {
 };
 
 // ── Quotes ───────────────────────────────────────────────────────────────
-export function useQuotesQuery(): UseQueryResult<any[]> {
+export function useQuotesQuery(includeSelfServeDrafts = false): UseQueryResult<any[]> {
   return useQuery({
-    queryKey: INTERNAL_QUERY_KEYS.quotes,
+    queryKey: [...INTERNAL_QUERY_KEYS.quotes, includeSelfServeDrafts],
     queryFn: async () => {
-      const data = await fetchJson('/api/quotes/?limit=200');
+      const data = await fetchJson(`/api/quotes/?limit=200&includeSelfServeDrafts=${includeSelfServeDrafts}`);
       return data.quotes || [];
     },
     staleTime: STALE_TIME,

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FileText, Plus, ArrowRight, AlertCircle } from 'lucide-react';
 import { useQuotesQuery } from '@/hooks/useInternalData';
@@ -23,12 +24,15 @@ interface QuoteItem {
   createdAt: string;
   material: { name: string } | null;
   quantity: number;
+  status: string;
 }
 
 export default function InternalQuotesList() {
+  const [showSelfServeDrafts, setShowSelfServeDrafts] = useState(false);
+
   // Shares its cache with InternalDashboard (same query key) — see
   // useInternalData.ts.
-  const { data, isLoading: loading, error: queryError } = useQuotesQuery();
+  const { data, isLoading: loading, error: queryError } = useQuotesQuery(showSelfServeDrafts);
   const quotes = (data || []) as QuoteItem[];
   const error = queryError ? (queryError as Error).message || 'Failed to load quote items' : null;
 
@@ -92,6 +96,23 @@ export default function InternalQuotesList() {
       render: (q) => <span className="text-sm text-muted-foreground">{new Date(q.createdAt).toLocaleDateString()}</span>,
     },
     {
+      key: 'status',
+      header: 'Status',
+      render: (q) => {
+        let badgeColor = 'bg-muted text-muted-foreground';
+        if (q.status === 'draft') badgeColor = 'bg-amber-500/10 text-amber-500';
+        if (q.status === 'sent') badgeColor = 'bg-blue-500/10 text-blue-500';
+        if (q.status === 'accepted') badgeColor = 'bg-success/10 text-success';
+        if (q.status === 'rejected') badgeColor = 'bg-destructive/10 text-destructive';
+        
+        return (
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium capitalize ${badgeColor}`}>
+            {q.status}
+          </span>
+        );
+      },
+    },
+    {
       key: 'actions',
       header: '',
       render: (q) => (
@@ -109,11 +130,22 @@ export default function InternalQuotesList() {
         title="All Quotes"
         subtitle="Manage internal quotes"
         actions={
-          <Link to="/dashboard/quote/new" className="btn-primary group">
-            <Plus className="h-4 w-4" />
-            New Quote
-            <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
-          </Link>
+          <div className="flex items-center gap-4">
+            <label className="flex items-center gap-2 text-sm cursor-pointer hover:text-primary transition-colors text-muted-foreground">
+              <input
+                type="checkbox"
+                className="w-4 h-4 rounded border-border bg-card text-primary focus:ring-primary focus:ring-offset-background"
+                checked={showSelfServeDrafts}
+                onChange={(e) => setShowSelfServeDrafts(e.target.checked)}
+              />
+              Show self-serve drafts
+            </label>
+            <Link to="/dashboard/quote/new" className="btn-primary group">
+              <Plus className="h-4 w-4" />
+              New Quote
+              <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
+            </Link>
+          </div>
         }
       />
 
