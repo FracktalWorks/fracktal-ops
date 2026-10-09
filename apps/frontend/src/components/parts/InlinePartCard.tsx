@@ -385,19 +385,11 @@ export function InlinePartCard({
     return resolveRecommendedOrientation(bestOrientSource);
   }, [bestOrientSource]);
 
-<<<<<<< HEAD
-  const hasAutoAppliedOrientationRef = useRef(false);
-  // Mode A (auto-apply) effect
-  useEffect(() => {
-    if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation && !hasAutoAppliedOrientationRef.current) {
-      hasAutoAppliedOrientationRef.current = true;
-=======
   const hasAutoSelectedOrientationRef = useRef(false);
   // Mode A (auto-apply) effect
   useEffect(() => {
     if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation && !hasAutoSelectedOrientationRef.current) {
       hasAutoSelectedOrientationRef.current = true;
->>>>>>> origin/main
       setAppliedOrientation(recommendedOrientation);
       // Same persistence as handleApplyOrientation below — this effect
       // sets the local state directly rather than calling that handler,

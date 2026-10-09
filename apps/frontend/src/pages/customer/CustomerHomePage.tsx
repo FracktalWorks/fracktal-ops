@@ -1628,7 +1628,6 @@ export default function CustomerHomePage() {
                   )}
                 </div>
 
-<<<<<<< HEAD
                 <div className="pr-2 pb-6 space-y-10">
                   {readyItems.length > 0 && (
                     <div>
@@ -1654,84 +1653,6 @@ export default function CustomerHomePage() {
                       </div>
                     </div>
                   )}
-=======
-                <div className="pr-2 pb-6">
-                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-                    {jobItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((item) => {
-                      const isSelected = item.id === selectedItemId;
-                      return (
-                        <div
-                          key={item.id}
-                          id={`part-card-${item.id}`}
-                          className={cn(
-                            'transition-all duration-500 rounded-xl',
-                            enteringCardIds.has(item.id) && 'animate-part-card-enter',
-                            isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
-                          )}
-                        >
-                          <InlinePartCard
-                            id={item.id}
-                            name={item.file.name.replace(/\.[^/.]+$/, '')}
-                            thumbnailUrl={item.file.url}
-                            fileUrl={item.config.fileUrl}
-                            // Calculate uploads the file; record the stored URL on the
-                            // part itself too, so Get quote / Get help / a later
-                            // recalculation reuse it instead of uploading again (#317).
-                            onFileUploaded={(url) => useCustomerJobStore.getState().updateFileInJob(item.file.id, { url })}
-                            rawFile={item.file.rawFile}
-                            status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
-                            boundingBox={item.file.boundingBox}
-                            volumeMm3={item.file.volumeMm3}
-                            isManifold={item.file.isManifold}
-                            slicer={item.file.slicer}
-                            dfm={item.file.dfm}
-                            materialId={item.config.materialId}
-                            materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
-                            materials={materials}
-                            color={item.config.color}
-                            colors={colors}
-                            infillPercent={item.config.infillPercent}
-                            infillOptionId={item.config.infillOptionId ?? null}
-                            infillOptions={infillOptions}
-                            precisionId={item.config.precisionId}
-                            precisionOptionId={item.config.precisionOptionId ?? null}
-                            precisionOptions={precisionOptions}
-                            quantity={item.config.quantity}
-                            processes={processes}
-                            applicationCategoryId={item.config.applicationCategoryId ?? null}
-                            subApplicationId={item.config.subApplicationId ?? null}
-                            selectedProcessKey={item.config.selectedProcessKey ?? null}
-                            rotationXDeg={item.config.rotationXDeg}
-                            rotationYDeg={item.config.rotationYDeg}
-                            rotationZDeg={item.config.rotationZDeg}
-                            unitPrice={item.pricing?.unitPrice}
-                            totalPrice={item.pricing?.totalPrice}
-                            isHelpRequested={
-                              Boolean((item.config as any)?.helpRequested) ||
-                              helpRequestedItemIds.has(item.id) ||
-                              helpRequestedItemIds.has(item.file.id) ||
-                              Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id || pi.fileName === item.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested))
-                            }
-                            onRemove={() => handleRemoveFile(item.file.id)}
-                            onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
-                            onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
-                            onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
-                            onPlaceOrder={() => handlePlaceSingleOrder(item.id)}
-                            isConfirmLoading={confirmingItemId === item.id || isPlacingOrder}
-                            onGetHelp={(description) => handleGetHelp(item.id, description)}
-                            isHelpLoading={submittingHelpId === item.id}
-                            show3D={active3DId === item.id}
-                            onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
-                            onRetry={() => handleRetryAnalysis(item.id)}
-                            isSelectedForBulk={selectedForBulk.has(item.id)}
-                            onSelectForBulk={(selected) => handleToggleBulkSelect(item.id, selected)}
-                            onFileIdChange={(newId, originalId) => swapFileIdInJob(item.id, newId, originalId)}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
->>>>>>> origin/main
                   {jobItems.length > ITEMS_PER_PAGE && (
                     <div className="flex items-center justify-center gap-4 mt-8 pb-4">
                       <button
