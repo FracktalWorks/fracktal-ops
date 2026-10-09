@@ -68,7 +68,8 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
                 continue
             await run_in_threadpool(storage_service.promote_to_order, key)
             
-            # Optional cleanup: remove the quote/ file if no other un-ordered quotes depend on it
+            # Optional cleanup: remove the quote/ file if no other un-ordered quotes depend on it.
+            # This is safe to do because file reads fall back from quote/ to order/ if the quote/ file is missing.
             if key.startswith("quote/"):
                 active_quotes_using_file = await db.quotelineitem.find_first(
                     where={
