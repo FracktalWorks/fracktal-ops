@@ -499,13 +499,18 @@ def _estimate_from_path(req: EstimateRequest, path: str, started: float, bg_acti
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     mesh = geo.apply_scale(raw, geo.scale_factor(req.scale.model_dump()))
+    if geo.ENABLE_MESH_BOUNDED_REPAIR and not mesh.is_watertight:
+        repaired = geo.attempt_bounded_repair(mesh)
+        if repaired is not None:
+            mesh = repaired
     # Gate and key on the CHEAP facts first. The full summary includes a
     # convex hull and an oriented bounding box (~3 s on a 327k-triangle
     # mesh); computing it before the cache lookup made a cache hit on that
     # part cost 7.9 s, which defeats the cache.
     try:
         geo.check_feasibility(
-            {"triangleCount": int(len(mesh.faces)), "isWatertight": bool(mesh.is_watertight)}
+            {"triangleCount": int(len(mesh.faces)), "isWatertight": bool(mesh.is_watertight)},
+            mesh=mesh,
         )
     except geo.MeshTooComplexError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc

@@ -89,8 +89,10 @@ export function CustomerLayout() {
   const fetchQuotesCount = async () => {
     try {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+      // Pre-checkout orders are 'model_confirmed' since #321 ('confirmed' now
+      // means staff-confirmed, a fulfilment stage).
       const res = await fetch(
-        `${BACKEND}/api/customers/orders/all?status_filter=confirmed&limit=200${guestOrderIdsQueryParam()}`,
+        `${BACKEND}/api/customers/orders/all?status_filter=model_confirmed&limit=200${guestOrderIdsQueryParam()}`,
         { headers: getAuthHeaders() },
       );
       if (res.ok) {

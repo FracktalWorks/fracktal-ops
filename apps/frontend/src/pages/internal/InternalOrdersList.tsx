@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Package, Filter, AlertCircle } from 'lucide-react';
-import { useOrdersQuery } from '@/hooks/useInternalData';
+import { useAwaitingCheckoutOrdersQuery, useOrdersQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { StatusBadge } from '@/components/shared/StatusBadge';
@@ -42,23 +42,37 @@ const STATUS_LABELS: Record<string, string> = {
   delivered: 'Delivered',
 };
 
+// Filter value for pre-checkout orders. The default orders query excludes
+// 'model_confirmed' server-side, so this view reads its own query.
+const AWAITING_CHECKOUT = 'awaiting_checkout';
+
 export default function InternalOrdersList() {
   // Shares its cache with InternalDashboard (same query key) — see
   // useInternalData.ts.
-  const { data, isLoading: loading, error: queryError } = useOrdersQuery();
-  const orders = (data || []) as Order[];
-  const error = queryError ? (queryError as Error).message || 'Failed to load orders' : null;
+  const { data, isLoading: ordersLoading, error: ordersError } = useOrdersQuery();
+  const {
+    data: awaitingData,
+    isLoading: awaitingLoading,
+    error: awaitingError,
+  } = useAwaitingCheckoutOrdersQuery();
+  const orders = useMemo(() => (data || []) as Order[], [data]);
+  const awaitingOrders = useMemo(() => (awaitingData || []) as Order[], [awaitingData]);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const showingAwaiting = statusFilter === AWAITING_CHECKOUT;
+
+  const loading = showingAwaiting ? awaitingLoading : ordersLoading;
+  const queryError = showingAwaiting ? awaitingError : ordersError;
+  const error = queryError ? (queryError as Error).message || 'Failed to load orders' : null;
 
   const statusesPresent = useMemo(
     () => Array.from(new Set(orders.map((o) => o.status))),
     [orders]
   );
 
-  const filteredOrders = useMemo(
-    () => (statusFilter === 'all' ? orders : orders.filter((o) => o.status === statusFilter)),
-    [orders, statusFilter]
-  );
+  const filteredOrders = useMemo(() => {
+    if (showingAwaiting) return awaitingOrders;
+    return statusFilter === 'all' ? orders : orders.filter((o) => o.status === statusFilter);
+  }, [orders, awaitingOrders, statusFilter, showingAwaiting]);
 
   const columns: DataTableColumn<Order>[] = [
     {
@@ -163,6 +177,9 @@ export default function InternalOrdersList() {
                   {STATUS_LABELS[status] || status}
                 </option>
               ))}
+              <option value={AWAITING_CHECKOUT}>
+                Awaiting checkout ({awaitingOrders.length})
+              </option>
             </select>
           </div>
         }
@@ -193,7 +210,13 @@ export default function InternalOrdersList() {
           getRowKey={(o) => o.id}
           loading={loading}
           loadingMessage="Loading orders..."
-          emptyMessage={statusFilter === 'all' ? 'No orders yet' : `No ${STATUS_LABELS[statusFilter] || statusFilter} orders`}
+          emptyMessage={
+            statusFilter === 'all'
+              ? 'No orders yet'
+              : showingAwaiting
+                ? 'No orders awaiting checkout'
+                : `No ${STATUS_LABELS[statusFilter] || statusFilter} orders`
+          }
           searchPlaceholder="Search orders..."
           searchKeys={(o) => [o.orderNumber, o.customer?.name, o.customer?.company, o.status]}
         />

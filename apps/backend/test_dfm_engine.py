@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch, AsyncMock, MagicMock
-from app.services.dfm_engine import analyze_with_dfm_engine
+from app.services.dfm_engine import analyze_with_dfm_engine, clear_dfm_cache
 
 
 def _make_mock_response(score: int = 100) -> AsyncMock:
@@ -22,6 +22,9 @@ def _make_mock_response(score: int = 100) -> AsyncMock:
 
 
 class TestDfmEngine(unittest.IsolatedAsyncioTestCase):
+
+    def setUp(self):
+        clear_dfm_cache()  # each test asserts on a real engine call
 
     async def test_analyze_with_dfm_engine_passes_process_family(self):
         """Pre-existing: processFamily is forwarded when supplied."""
@@ -109,6 +112,9 @@ class TestDfmEngine(unittest.IsolatedAsyncioTestCase):
 
 
 class TestDfmTriangleCap(unittest.IsolatedAsyncioTestCase):
+
+    def setUp(self):
+        clear_dfm_cache()  # each test asserts on a real engine call
     """#203: a legal 996k-triangle upload OOM-killed DFM. The backend applies
     DFM's own cap (not the slicer's 3M) and never sends it such a file."""
 
@@ -118,12 +124,17 @@ class TestDfmTriangleCap(unittest.IsolatedAsyncioTestCase):
         return b"\x00" * 80 + struct.pack("<I", triangles) + b"\x00" * (50 * triangles)
 
     async def test_over_the_dfm_cap_is_not_sent_to_dfm(self):
-        from app.services.dfm_engine import DFM_MAX_TRIANGLES
+        from app.services.dfm_engine import DFM_MAX_TRIANGLES, DfmComplexityNotice
         with patch("httpx.AsyncClient.post") as mock_post:
-            with self.assertRaises(RuntimeError) as ctx:
+            with self.assertRaises(DfmComplexityNotice) as ctx:
                 await analyze_with_dfm_engine(content=self._binary_stl(DFM_MAX_TRIANGLES + 1), filename="big.stl")
             mock_post.assert_not_called()
         self.assertIn("limit", str(ctx.exception))
+        self.assertEqual(ctx.exception.code, "DFM_TRIANGLE_LIMIT")
+        self.assertEqual(ctx.exception.triangle_count, DFM_MAX_TRIANGLES + 1)
+        self.assertEqual(ctx.exception.limit, DFM_MAX_TRIANGLES)
+        self.assertTrue(ctx.exception.requires_manual_review)
+        self.assertIsInstance(ctx.exception, RuntimeError)
 
     async def test_at_the_cap_is_sent(self):
         from app.services.dfm_engine import DFM_MAX_TRIANGLES

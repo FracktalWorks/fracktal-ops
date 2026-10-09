@@ -271,5 +271,106 @@ class SlidingWindow(unittest.TestCase):
         self.assertTrue(all(r.is_empty for r in sliding_window_intersections(regions, 0, 1)))
 
 
+class TestMeshDiagnostics(unittest.TestCase):
+    def test_watertight_box(self):
+        m = box(extents=[10, 10, 10])
+        diag = geo.inspect_mesh_diagnostics(m)
+        self.assertEqual(diag["triangleCount"], 12)
+        self.assertEqual(diag["uniqueEdgeCount"], 18)
+        self.assertEqual(diag["openEdgeCount"], 0)
+        self.assertEqual(diag["openEdgeRatio"], 0.0)
+        self.assertEqual(diag["nonManifoldEdgeCount"], 0)
+        self.assertEqual(diag["bodyCount"], 1)
+        self.assertTrue(diag["isWatertight"])
+
+    def test_open_mesh_boundary_edges(self):
+        m = box(extents=[10, 10, 10])
+        m.faces = m.faces[:-1]  # remove 1 triangle
+        diag = geo.inspect_mesh_diagnostics(m)
+        self.assertEqual(diag["triangleCount"], 11)
+        self.assertEqual(diag["openEdgeCount"], 3)
+        self.assertGreater(diag["openEdgeRatio"], 0.0)
+        self.assertEqual(diag["nonManifoldEdgeCount"], 0)
+        self.assertFalse(diag["isWatertight"])
+
+    def test_non_manifold_edges(self):
+        verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]], dtype=float)
+        faces = np.array([[0, 1, 2], [0, 1, 3], [0, 1, 4]])
+        m = trimesh.Trimesh(vertices=verts, faces=faces)
+        diag = geo.inspect_mesh_diagnostics(m)
+        self.assertEqual(diag["triangleCount"], 3)
+        self.assertEqual(diag["nonManifoldEdgeCount"], 1)
+        self.assertEqual(diag["openEdgeCount"], 6)
+        self.assertFalse(diag["isWatertight"])
+
+    def test_empty_mesh(self):
+        m = trimesh.Trimesh()
+        diag = geo.inspect_mesh_diagnostics(m)
+        self.assertEqual(diag["triangleCount"], 0)
+        self.assertEqual(diag["uniqueEdgeCount"], 0)
+        self.assertEqual(diag["openEdgeCount"], 0)
+        self.assertEqual(diag["openEdgeRatio"], 0.0)
+        self.assertEqual(diag["nonManifoldEdgeCount"], 0)
+        self.assertFalse(diag["isWatertight"])
+
+    def test_feasibility_gate_with_mesh_diagnostics(self):
+        m = box(extents=[10, 10, 10])
+        m.faces = m.faces[:-1]
+        # Should not raise for small open mesh, and logs diagnostics safely
+        geo.check_feasibility({"triangleCount": 11, "isWatertight": False}, mesh=m)
+
+
+class TestBoundedRepair(unittest.TestCase):
+    def test_flag_enabled_by_default(self):
+        self.assertTrue(geo.ENABLE_MESH_BOUNDED_REPAIR)
+
+    def test_watertight_mesh_returns_itself(self):
+        m = box(extents=[10, 10, 10])
+        repaired = geo.attempt_bounded_repair(m)
+        self.assertIs(repaired, m)
+
+    def test_eligible_mesh_repairs_to_watertight(self):
+        # 20k-triangle sphere with 1 face removed has ratio < 0.001
+        m = trimesh.creation.icosphere(subdivisions=5)
+        orig_vol = float(m.volume)
+        orig_ext = list(m.extents)
+        m.faces = m.faces[:-1]
+        self.assertFalse(m.is_watertight)
+
+        repaired = geo.attempt_bounded_repair(m, force=True)
+        self.assertIsNotNone(repaired)
+        self.assertTrue(repaired.is_watertight)
+        # Verify delta invariants
+        self.assertLessEqual(
+            max(geo.relative_delta(repaired.extents[i], orig_ext[i]) for i in range(3)),
+            geo.MAX_BBOX_DELTA_RATIO,
+        )
+        self.assertLessEqual(
+            geo.relative_delta(float(repaired.volume), orig_vol),
+            geo.MAX_VOLUME_DELTA_RATIO,
+        )
+
+    def test_non_manifold_mesh_rejected(self):
+        verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]], dtype=float)
+        faces = np.array([[0, 1, 2], [0, 1, 3], [0, 1, 4]])
+        m = trimesh.Trimesh(vertices=verts, faces=faces)
+        self.assertIsNone(geo.attempt_bounded_repair(m, force=True))
+
+    def test_excessive_open_edges_rejected(self):
+        # Box has 12 faces, removing 1 leaves 3 open edges out of 18 (ratio = 0.166 > 0.001)
+        m = box(extents=[10, 10, 10])
+        m.faces = m.faces[:-1]
+        self.assertIsNone(geo.attempt_bounded_repair(m, force=True))
+
+    def test_multi_component_mesh_rejected(self):
+        b1 = box(extents=[10, 10, 10])
+        b2 = box(extents=[10, 10, 10])
+        b2.apply_translation([30, 0, 0])
+        two = trimesh.util.concatenate([b1, b2])
+        two.faces = two.faces[:-1]  # make open
+        self.assertIsNone(geo.attempt_bounded_repair(two, force=True))
+
+
 if __name__ == "__main__":
     unittest.main()
+

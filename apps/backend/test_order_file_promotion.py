@@ -62,6 +62,7 @@ class TestOrderCreationPromotesFiles(unittest.IsolatedAsyncioTestCase):
         mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
         mock_db.uploadedfile.find_first = AsyncMock(return_value=uploaded_file)
         mock_db.uploadedfile.find_many = AsyncMock(return_value=[uploaded_file] if uploaded_file else [])
+        mock_db.quotelineitem.find_first = AsyncMock(return_value=None)
         return mock_db
 
     async def test_order_creation_promotes_the_items_file(self):

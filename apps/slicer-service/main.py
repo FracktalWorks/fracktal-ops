@@ -15,6 +15,8 @@ from geometry import (
     analyze_geometry_from_mesh,
     parse_print_statistics,
     check_slicing_feasibility,
+    attempt_bounded_repair,
+    ENABLE_MESH_BOUNDED_REPAIR,
     MeshTooComplexError,
 )
 from materials import load_material
@@ -173,6 +175,7 @@ async def analyze_file(
     if not filename_lower.endswith(".stl"):
         raise HTTPException(status_code=400, detail="Only STL files are supported")
 
+
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds the 50MB limit.")
@@ -212,6 +215,10 @@ async def analyze_file(
         # below, instead of _rotate_stl() re-parsing the same file from disk
         # a second time moments later in the same request.
         mesh = load_mesh(temp_path)
+        if ENABLE_MESH_BOUNDED_REPAIR and not mesh.is_watertight:
+            repaired = attempt_bounded_repair(mesh)
+            if repaired is not None:
+                mesh = repaired
         geometry_data = analyze_geometry_from_mesh(mesh)
 
         # Pre-gate (FC-2 / issues #219, #203): reject a mesh that would hit

@@ -17,7 +17,8 @@ import {
   CreditCard,
   Factory,
   Loader2,
-  FolderOpen
+  FolderOpen,
+  ShoppingCart
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
@@ -133,6 +134,51 @@ export default function OrderPage() {
   const copyOrderNumber = () => {
     navigator.clipboard.writeText(order.orderNumber);
   };
+
+  // Pre-checkout: the customer confirmed the model(s) but hasn't checked
+  // out or paid. Not a placed order, so no success header or timeline.
+  if (order.status === 'model_confirmed') {
+    const itemCount = order.items?.length || 0;
+    return (
+      <div className="max-w-2xl mx-auto py-12">
+        <div className="rounded-md border border-border bg-card p-8 text-center">
+          <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-md border border-border bg-muted">
+            <ShoppingCart className="h-7 w-7 text-muted-foreground" />
+          </div>
+          <h1 className="text-2xl font-bold text-foreground">Awaiting checkout</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            You confirmed {itemCount === 1 ? 'this model' : 'these models'}, but the order isn't placed yet.
+            Complete checkout to send it to production.
+          </p>
+          <div className="mt-6 inline-flex items-center gap-3 rounded-md border border-border px-4 py-2">
+            <span className="font-mono text-sm font-semibold text-foreground">{order.orderNumber}</span>
+            <span className="text-sm text-muted-foreground">
+              {itemCount} {itemCount === 1 ? 'item' : 'items'}
+            </span>
+            <span className="font-mono text-sm font-semibold text-foreground">
+              ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+            </span>
+          </div>
+          {order.projectName && (
+            <p className="mt-3 text-sm font-semibold text-primary">Project: {order.projectName}</p>
+          )}
+          <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <button
+              id="order-continue-to-checkout"
+              onClick={() => navigate(`/checkout?orderId=${order.id}`)}
+              className="btn-primary inline-flex items-center gap-2"
+            >
+              Continue to checkout
+              <ArrowRight className="h-4 w-4" />
+            </button>
+            <Link to="/orders" className="btn-secondary">
+              Back to My Orders
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">

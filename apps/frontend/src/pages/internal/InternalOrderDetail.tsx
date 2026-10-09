@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
-  Truck, CreditCard, Clock, CheckCircle,
+  Truck, CreditCard, Clock,
   Loader2, AlertCircle, MapPin, Eye,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -260,26 +260,6 @@ export default function InternalOrderDetail() {
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
         <div className="flex items-center gap-3">
-          {order.status === 'placed' && (
-            <button
-              onClick={() => handleStatusUpdate('confirmed')}
-              disabled={updating}
-              className="btn-secondary flex items-center gap-1.5 text-sm"
-              title="Confirm this order and move it to the Confirmed stage"
-            >
-              <CheckCircle className="h-4 w-4 text-blue-500" />
-              Confirm Order
-            </button>
-          )}
-          {!order.sentToProductionAt && !order.reviewedByStaff && (
-            <span
-              className="text-[11px] text-amber-600 flex items-center gap-1"
-              title="No staff member has reanalyzed or requoted this order yet"
-            >
-              <AlertCircle className="h-3.5 w-3.5" />
-              Not yet reviewed
-            </span>
-          )}
           <button
             onClick={handleSendToProduction}
             disabled={sending}

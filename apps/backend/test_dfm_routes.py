@@ -57,6 +57,41 @@ class TestDfmRoutes(unittest.TestCase):
         _, kwargs = mock_analyze.call_args
         self.assertEqual(kwargs.get("process_family"), "sls")
 
+    @patch("app.api.routes.dfm.analyze_with_dfm_engine")
+    def test_dfm_analyze_route_complexity_notice_returns_422(self, mock_analyze):
+        from app.services.dfm_engine import DfmComplexityNotice
+        mock_analyze.side_effect = DfmComplexityNotice("Mesh exceeds DFM limit", triangle_count=309223, limit=250000)
+
+        response = client.post(
+            "/api/dfm/analyze",
+            files={"file": ("complex.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+        )
+
+        self.assertEqual(response.status_code, 422)
+        data = response.json()
+        self.assertIn("detail", data)
+        detail = data["detail"]
+        self.assertEqual(detail["code"], "DFM_TRIANGLE_LIMIT")
+        self.assertEqual(detail["triangleCount"], 309223)
+        self.assertEqual(detail["limit"], 250000)
+        self.assertTrue(detail["requiresManualReview"])
+
+    @patch("app.api.routes.dfm.analyze_with_dfm_engine")
+    def test_dfm_analyze_route_runtime_error_returns_502(self, mock_analyze):
+        mock_analyze.side_effect = RuntimeError("DFM service connection refused")
+
+        response = client.post(
+            "/api/dfm/analyze",
+            files={"file": ("error.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+        )
+
+        self.assertEqual(response.status_code, 502)
+        data = response.json()
+        self.assertIn("detail", data)
+        self.assertIn("DFM service connection refused", data["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

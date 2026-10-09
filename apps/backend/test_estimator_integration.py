@@ -550,6 +550,8 @@ class TestProvisionalOrderGate(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.orders.db") as db, \
              patch("app.services.config.get_config", new=AsyncMock(return_value=cfg)):
             db.quotelineitem.find_unique = AsyncMock(return_value=quote)
+            db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            db.quotelineitem.find_first = AsyncMock(return_value=None)
             db.quotelineitem.update = AsyncMock()
             db.orderitem.find_first = AsyncMock(return_value=None)
             db.order.create = AsyncMock(side_effect=_ReachedOrderCreation())

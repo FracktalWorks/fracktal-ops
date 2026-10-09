@@ -28,7 +28,6 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/api';
 import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';

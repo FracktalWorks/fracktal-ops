@@ -80,6 +80,7 @@ export interface InlinePartCardProps {
   boundingBox?: [number, number, number];
   volumeMm3?: number;
   isManifold?: boolean;
+  triangleCount?: number;
   slicer?: SlicerData;
   dfm?: DFMAnalysisResult;
 
@@ -202,6 +203,7 @@ export function InlinePartCard({
   boundingBox,
   volumeMm3,
   isManifold,
+  triangleCount,
   slicer,
   dfm,
   materialId,
@@ -383,11 +385,19 @@ export function InlinePartCard({
     return resolveRecommendedOrientation(bestOrientSource);
   }, [bestOrientSource]);
 
+<<<<<<< HEAD
   const hasAutoAppliedOrientationRef = useRef(false);
   // Mode A (auto-apply) effect
   useEffect(() => {
     if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation && !hasAutoAppliedOrientationRef.current) {
       hasAutoAppliedOrientationRef.current = true;
+=======
+  const hasAutoSelectedOrientationRef = useRef(false);
+  // Mode A (auto-apply) effect
+  useEffect(() => {
+    if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation && !hasAutoSelectedOrientationRef.current) {
+      hasAutoSelectedOrientationRef.current = true;
+>>>>>>> origin/main
       setAppliedOrientation(recommendedOrientation);
       // Same persistence as handleApplyOrientation below — this effect
       // sets the local state directly rather than calling that handler,
@@ -547,6 +557,7 @@ export function InlinePartCard({
         file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
         rotationXDeg: appliedOrientation?.[0], rotationYDeg: appliedOrientation?.[1], rotationZDeg: appliedOrientation?.[2],
         processFamily: selectedProcessId || 'fdm',
+        viaBackend: true,
       });
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
@@ -576,11 +587,10 @@ export function InlinePartCard({
     }
   };
 
-  useEffect(() => {
-    if (rawFile && !dfmV2Requested && !dfmV2Loading && !dfmV2Report && !dfmV2Error) {
-      runFullDfmReport();
-    }
-  }, [rawFile, dfmV2Requested, dfmV2Loading, dfmV2Report, dfmV2Error]);
+  // No DFM run when the file is dropped (#340): no process or material is
+  // chosen yet, so it could only score against generic thresholds and was
+  // always superseded. The first run happens when the customer leaves the
+  // material step (effect below).
 
   // Re-score the DFM report when orientation is applied/reverted (issue
   // #176) — mirrors the material-change re-check effect further down.
@@ -641,9 +651,10 @@ export function InlinePartCard({
   // Sourcing directly from real materials makes this structurally
   // impossible: materialId IS the real DB id from the moment it's
   // selected, no name-matching or fallback step exists anymore.
-  const processMaterials = materials
+  const processMaterials = useMemo(() => materials
     .filter((m) => (m.family ?? 'fdm').toLowerCase() === (selectedProcessId ?? '').toLowerCase())
-    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram }));
+    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram })),
+    [materials, selectedProcessId]);
   const processColors = getColorsForProcess(selectedProcessId);
   const isFDM = isFDMProcess(selectedProcessId);
 
@@ -681,6 +692,7 @@ export function InlinePartCard({
 
   const hasAutoSelectedMaterialRef = useRef(false);
   // Auto-select first available material for the chosen process if none is selected
+  const hasAutoSelectedMaterialRef = useRef(false);
   useEffect(() => {
     if (!selectedProcessMaterialId && processMaterials.length > 0 && !hasAutoSelectedMaterialRef.current) {
       hasAutoSelectedMaterialRef.current = true;
@@ -2269,10 +2281,18 @@ export function InlinePartCard({
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
                       <HelpCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-amber-400 flex-1">
-                        <p className="font-semibold">Manual Review Required</p>
-                        <p>This design requires manual consulting. Please use <span className="font-semibold">Get Help</span> to submit for review.</p>
+                        <p className="font-semibold">
+                          {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
+                            ? 'Complex Model — Engineering Review Required'
+                            : 'Manual Review Required'}
+                        </p>
+                        <p>
+                          {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
+                            ? 'This sculpted/organic model exceeds automated DFM limits. A price has been estimated, but our engineering team will inspect the geometry before production.'
+                            : 'This design requires manual consulting. Please use Get Help to submit for review.'}
+                        </p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'consult').map((v, idx) => (
-                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' (action: consult)</p>
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {v.message || `Check '${v.check}' (action: consult)`}</p>
                         ))}
                       </div>
                     </div>
@@ -2433,6 +2453,9 @@ export function InlinePartCard({
           totalPrice: displayTotal,
           unitPrice: displayUnit,
           dfmScore,
+          triangleCount: triangleCount ?? (typeof calcResult?.geometry?.triangleCount === 'number' ? calcResult.geometry.triangleCount : undefined),
+          isWatertight: isManifold,
+          complexityReason: calcResult?.fitReport?.some((v: any) => v.code === 'DFM_TRIANGLE_LIMIT') ? 'DFM_TRIANGLE_LIMIT' : undefined,
         }}
       />
     </div>

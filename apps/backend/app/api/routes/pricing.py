@@ -284,23 +284,33 @@ def _slicer_material_key(resolved_material: Optional[dict[str, Any]]) -> str:
     return str(key).strip()
 
 
-def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
-    """The CuraEngine quality tier to send alongside layerHeight.
+_QUALITY_TIER_KEYWORDS: dict[str, str] = {
+    "ultra": "ultra",
+    "high": "high",
+    "fine": "high",
+    "standard": "standard",
+    "normal": "normal",
+    "medium": "normal",
+    "low": "low",
+    "draft": "draft",
+    "fast": "low",
+}
 
-    Was a magic-number threshold on the raw mm value (`< 0.15` -> "high",
-    `> 0.25` -> "low") until 2026-09-17 — it only classified "High"
-    correctly because the DB's "High" PrecisionOption was itself wrong
-    (0.12mm instead of the real 0.15mm Cura reference). Correcting that
-    seed value alone would have flipped this threshold's own
-    classification of "High" to "normal" (0.15 < 0.15 is false), silently
-    downgrading every High-precision quote's actual CuraEngine tier.
-    Passes the resolved precision's own real label through directly
-    instead — nozzle_selector.py's `_QUALITY_ALIAS` already maps
-    "draft"/"standard"/"high"/"ultra" (and "low"/"normal"/"fine"/"fast"/
-    "medium" as synonyms) to the right canonical tier, so there's no
-    numeric guessing left to get wrong. Falls back to "normal" only when
-    nothing resolved at all (no precisionId sent)."""
-    return resolved_precision["label"].lower() if resolved_precision else "normal"
+
+
+def _resolve_quality_type(resolved_precision: Optional[dict[str, Any]]) -> str:
+    """The slicer-service quality tier ('low'|'normal'|'high'|'ultra').
+
+    The DB PrecisionOption label is a display string ("Standard 0.2",
+    "High 0.15"), not a tier, so it is mapped by keyword. Falls back to
+    "normal" if the precision is missing or the label is unmappable.
+    """
+    label = (resolved_precision or {}).get("label") or ""
+    for word in str(label).lower().replace("-", " ").split():
+        tier = _QUALITY_TIER_KEYWORDS.get(word)
+        if tier:
+            return tier
+    return "normal"
 
 
 @router.post("/calculate", response_model=PriceResponse, dependencies=[Depends(ComputeRateLimit("calculate", 20))])
@@ -588,7 +598,7 @@ async def calculate_price_endpoint(
     # calls below since it depends only on already-resolved process/material
     # context (not on the slicer's response), so both calls can start with
     # everything they need.
-    from app.services.dfm_engine import analyze_with_dfm_engine
+    from app.services.dfm_engine import analyze_with_dfm_engine, DfmComplexityNotice
     from app.services.config import get_config, dfm_rules_for
 
     db_config = await get_config()
@@ -824,10 +834,18 @@ async def calculate_price_endpoint(
             raise
         except Exception as e:
             SLICER_SERVICE_BREAKER.record_failure()
-            logger.exception(f"Slicer service error for {uploaded_file.originalName}: {e}")
-            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service error: {repr(e)}")
+            # Catch the known anyio connection-refused bug masquerading as an AttributeError
+            if isinstance(e, AttributeError) and "getpeername" in str(e):
+                error_msg = "Slicer service is unreachable (Connection Refused). Is it running on the correct port?"
+                status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+            else:
+                error_msg = f"Slicer service error: {repr(e)}"
+                status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
 
-    async def _run_dfm() -> "tuple[Optional[dict], Optional[str]]":
+            logger.exception(f"Slicer service error for {uploaded_file.originalName}: {error_msg}")
+            raise HTTPException(status_code, error_msg)
+
+    async def _run_dfm() -> "tuple[Optional[dict], Optional[str], Optional[str]]":
         try:
             result = await analyze_with_dfm_engine(
                 content, uploaded_file.originalName, "application/octet-stream",
@@ -843,10 +861,13 @@ async def calculate_price_endpoint(
                 rotation_y_deg=request.config.rotationYDeg,
                 rotation_z_deg=request.config.rotationZDeg,
             )
-            return result, None
+            return result, None, None
+        except DfmComplexityNotice as e:
+            logger.info(f"DFM skipped for {uploaded_file.originalName}: {e.code} ({e.triangle_count} > {e.limit})")
+            return None, str(e), e.code
         except Exception as e:
             logger.error(f"DFM analysis failed for {uploaded_file.originalName}: {e}")
-            return None, str(e)
+            return None, str(e), "DFM_UNAVAILABLE"
 
 
     async def _refresh_retention() -> None:
@@ -866,14 +887,14 @@ async def calculate_price_endpoint(
     estimate_resp: Optional[dict] = None
     legacy_result: Optional[dict] = None
     if estimator_client.is_configured():
-        estimate_resp, (dfm_result, dfm_error), _ = await asyncio.gather(
+        estimate_resp, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
             _run_estimate(), _run_dfm(), _refresh_retention()
         )
         if estimate_resp is None:
             logger.warning(f"Estimator unavailable for {uploaded_file.originalName}; pricing from slicer-service directly")
             legacy_result = await _run_legacy_slicer()
     else:
-        legacy_result, (dfm_result, dfm_error), _ = await asyncio.gather(
+        legacy_result, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
             _run_legacy_slicer(), _run_dfm(), _refresh_retention()
         )
         estimate_resp = None
@@ -1087,12 +1108,22 @@ async def calculate_price_endpoint(
         }]
     elif dfm_score is None and dfm_verdict not in ("block", "consult"):
         dfm_verdict = "consult"
-        dfm_violations = dfm_violations + [{
-            "check": "dfm_service",
-            "action": "consult",
-            "severity": "hard",
-            "message": "DFM analysis failed or timed out. Manual review required."
-        }]
+        if dfm_error_code == "DFM_TRIANGLE_LIMIT":
+            dfm_violations = dfm_violations + [{
+                "check": "dfm_complexity",
+                "action": "consult",
+                "severity": "hard",
+                "code": "DFM_TRIANGLE_LIMIT",
+                "message": "Automatic DFM analysis was skipped because this mesh exceeds the DFM complexity limit. Manual engineering review required.",
+            }]
+        else:
+            dfm_violations = dfm_violations + [{
+                "check": "dfm_service",
+                "action": "consult",
+                "severity": "hard",
+                "code": dfm_error_code or "DFM_UNAVAILABLE",
+                "message": "DFM analysis failed or timed out. Manual review required."
+            }]
 
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
@@ -1211,7 +1242,11 @@ async def calculate_price_endpoint(
     if dfm_result:
         quote_data["dfmAnalysisJson"] = Json(dfm_result)
     elif dfm_error:
-        quote_data["dfmAnalysisJson"] = Json({"status": "failed", "error": dfm_error})
+        quote_data["dfmAnalysisJson"] = Json({
+            "status": "failed",
+            "error": dfm_error,
+            **({"code": dfm_error_code} if dfm_error_code else {}),
+        })
 
     quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
 

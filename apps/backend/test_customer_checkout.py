@@ -462,6 +462,8 @@ class TestCustomerConfirmOrderAndCheckoutDfmGate(unittest.IsolatedAsyncioTestCas
         with patch("app.services.orders.db") as mock_orders_db, \
              patch("app.services.config.get_config", new=AsyncMock(return_value={"settings": {"DFM_MIN_SCORE": 30.0}})):
             mock_orders_db.quotelineitem.find_unique = AsyncMock(return_value=quote_mock)
+            mock_orders_db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            mock_orders_db.quotelineitem.find_first = AsyncMock(return_value=None)
             mock_orders_db.orderitem.find_first = AsyncMock(return_value=None)
             mock_orders_db.order.find_first = AsyncMock(return_value=None)
             mock_orders_db.order.create = AsyncMock(return_value=fake_order)
@@ -508,6 +510,8 @@ class TestCustomerConfirmOrderAndCheckoutDfmGate(unittest.IsolatedAsyncioTestCas
         with patch("app.services.orders.db") as mock_orders_db, \
              patch("app.services.config.get_config", new=AsyncMock(return_value={"settings": {"DFM_MIN_SCORE": 30.0}})):
             mock_orders_db.quotelineitem.find_unique = AsyncMock(return_value=quote_failed)
+            mock_orders_db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            mock_orders_db.quotelineitem.find_first = AsyncMock(return_value=None)
             mock_orders_db.orderitem.find_first = AsyncMock(return_value=None)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
@@ -556,6 +560,8 @@ class TestCustomerConfirmOrderAndCheckoutDfmGate(unittest.IsolatedAsyncioTestCas
              patch("app.services.config.get_config", new=AsyncMock(return_value={"settings": {"DFM_MIN_SCORE": 30.0}})):
             mock_auth_db.user.find_unique = AsyncMock(return_value=MagicMock(id="staff-user-id", role="internal"))
             mock_orders_db.quotelineitem.find_unique = AsyncMock(return_value=quote_failed)
+            mock_orders_db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            mock_orders_db.quotelineitem.find_first = AsyncMock(return_value=None)
             mock_orders_db.orderitem.find_first = AsyncMock(return_value=None)
             mock_orders_db.order.find_first = AsyncMock(return_value=None)
             mock_orders_db.order.create = AsyncMock(return_value=fake_order)

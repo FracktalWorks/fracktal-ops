@@ -12,10 +12,11 @@ enforcement (Issue #199) to prevent compute/memory exhaustion attacks.
 """
 
 import logging
+from typing import Optional
 
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Request, Depends
 
-from app.services.dfm_engine import analyze_with_dfm_engine
+from app.services.dfm_engine import analyze_with_dfm_engine, analyze_raw_with_dfm_engine, DfmComplexityNotice
 from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.upload_limits import read_upload_capped
 
@@ -29,9 +30,18 @@ MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal) — see upload.py's matching 
 async def analyze_dfm(
     request: Request,
     file: UploadFile = File(...),
-    overhangThreshold: float = Form(45.0),
-    thinWallLimit: float = Form(2.0),
+    # None = let apps/dfm resolve thresholds from materialKey. Without a
+    # material the legacy defaults (45 deg / 2 mm) still apply.
+    overhangThreshold: Optional[float] = Form(None),
+    thinWallLimit: Optional[float] = Form(None),
     autoOrient: bool = Form(True),
+    materialKey: Optional[str] = Form(None),
+    rotationXDeg: float = Form(0.0),
+    rotationYDeg: float = Form(0.0),
+    rotationZDeg: float = Form(0.0),
+    # True: apps/dfm's own report shape, as the part card renders it (#340).
+    # False: the legacy adapted shape this route always returned.
+    raw: bool = Form(False),
     processFamily: str = Form(
         "fdm",
         description="e.g. 'fdm', 'sla', 'sls', 'mjf' — routes to the correct per-process DFM checks",
@@ -55,8 +65,13 @@ async def analyze_dfm(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    if materialKey is None:
+        overhangThreshold = 45.0 if overhangThreshold is None else overhangThreshold
+        thinWallLimit = 2.0 if thinWallLimit is None else thinWallLimit
+
+    analyze = analyze_raw_with_dfm_engine if raw else analyze_with_dfm_engine
     try:
-        return await analyze_with_dfm_engine(
+        return await analyze(
             content,
             file.filename,
             file.content_type or "application/octet-stream",
@@ -64,6 +79,21 @@ async def analyze_dfm(
             thinWallLimit,
             autoOrient,
             process_family=processFamily,
+            material_key=materialKey,
+            rotation_x_deg=rotationXDeg,
+            rotation_y_deg=rotationYDeg,
+            rotation_z_deg=rotationZDeg,
+        )
+    except DfmComplexityNotice as e:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": e.code,
+                "message": str(e),
+                "triangleCount": e.triangle_count,
+                "limit": e.limit,
+                "requiresManualReview": True,
+            },
         )
     except RuntimeError as e:
         logger.error(f"DFM analysis failed for {file.filename}: {e}")

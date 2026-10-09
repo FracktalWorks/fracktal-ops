@@ -67,6 +67,18 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
                 logger.warning(f"No stored file to promote for quote {quote.id} (no UploadedFile/folderPath).")
                 continue
             await run_in_threadpool(storage_service.promote_to_order, key)
+            
+            # Optional cleanup: remove the quote/ file if no other un-ordered quotes depend on it.
+            # This is safe to do because file reads fall back from quote/ to order/ if the quote/ file is missing.
+            if key.startswith("quote/"):
+                active_quotes_using_file = await db.quotelineitem.find_first(
+                    where={
+                        "uploadedFileId": quote.uploadedFileId,
+                        "orderId": None
+                    }
+                )
+                if not active_quotes_using_file:
+                    await run_in_threadpool(storage_service.delete, key)
         except Exception as e:
             logger.error(
                 f"Failed to promote file '{key}' for quote {quote.id} to order storage "
