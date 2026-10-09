@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch, AsyncMock, MagicMock
-from app.services.dfm_engine import analyze_with_dfm_engine
+from app.services.dfm_engine import analyze_with_dfm_engine, clear_dfm_cache
 
 
 def _make_mock_response(score: int = 100) -> AsyncMock:
@@ -22,6 +22,9 @@ def _make_mock_response(score: int = 100) -> AsyncMock:
 
 
 class TestDfmEngine(unittest.IsolatedAsyncioTestCase):
+
+    def setUp(self):
+        clear_dfm_cache()  # each test asserts on a real engine call
 
     async def test_analyze_with_dfm_engine_passes_process_family(self):
         """Pre-existing: processFamily is forwarded when supplied."""
@@ -109,6 +112,9 @@ class TestDfmEngine(unittest.IsolatedAsyncioTestCase):
 
 
 class TestDfmTriangleCap(unittest.IsolatedAsyncioTestCase):
+
+    def setUp(self):
+        clear_dfm_cache()  # each test asserts on a real engine call
     """#203: a legal 996k-triangle upload OOM-killed DFM. The backend applies
     DFM's own cap (not the slicer's 3M) and never sends it such a file."""
 
