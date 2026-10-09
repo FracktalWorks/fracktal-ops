@@ -3,6 +3,10 @@
     {
       "action": { "type": "Delete" },
       "condition": { "matchesPrefix": ["quote/"], "daysSinceCustomTime": 90 }
+    },
+    {
+      "action": { "type": "Delete" },
+      "condition": { "matchesPrefix": ["order/"], "daysSinceCustomTime": 365 }
     }
   ]
 }

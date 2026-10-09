@@ -284,7 +284,9 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         
         self.assertEqual(res["ordered_inspected"], 1)
         self.assertEqual(res["ordered_eligible"], 1)
-        self.mock_storage.delete.assert_called_once_with("quote/sha256_delivered_old.stl")
+        self.mock_storage.delete.assert_any_call("quote/sha256_delivered_old.stl")
+        self.mock_storage.delete.assert_any_call("order/sha256_delivered_old.stl")
+        self.assertEqual(self.mock_storage.delete.call_count, 2)
         self.mock_db.uploadedfile.delete.assert_called_once_with(where={"id": file_id})
 
     async def test_pagination_over_retained_files_does_not_mutate_uploaded_at(self):
@@ -313,10 +315,18 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         
         async def mock_find_many(**kwargs):
             if "take" in kwargs:
-                # We mock pagination by slicing based on skip and cursor... or simply returning sequentially.
-                # The logic passes a cursor if last_id is present.
-                if "cursor" in kwargs:
-                    last_id = kwargs["cursor"]["id"]
+                where = kwargs.get("where", {})
+                last_id = None
+                
+                # Extract last_id from the new OR logic
+                or_clause = where.get("OR", [])
+                for cond in or_clause:
+                    if "AND" in cond:
+                        for sub_cond in cond["AND"]:
+                            if "id" in sub_cond and "gt" in sub_cond["id"]:
+                                last_id = sub_cond["id"]["gt"]
+                
+                if last_id:
                     try:
                         idx = next(i for i, r in enumerate(all_rows) if r.id == last_id)
                         return all_rows[idx+1:idx+1+kwargs["take"]]

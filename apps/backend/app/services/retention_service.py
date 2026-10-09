@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import List, Any, Tuple
 from app.api.core.db import db
-from app.services.storage_service import storage_service, key_from_file_url
+from app.services.storage_service import storage_service, key_from_file_url, order_key_for
 
 logger = logging.getLogger("uvicorn")
 
@@ -136,7 +136,8 @@ class RetentionService:
             "quote_eligible": 0,
             "ordered_inspected": 0,
             "ordered_eligible": 0,
-            "saved_project_skipped": 0,
+            "saved_project_inspected": 0,
+            "saved_project_eligible": 0,
             "storage_deleted": 0,
             "db_deleted": 0,
             "errors": 0
@@ -144,22 +145,41 @@ class RetentionService:
 
         total_processed = 0
         last_id = None
+        last_checked = None
         
         from starlette.concurrency import run_in_threadpool
+
+        checked_before = now - timedelta(hours=1)
 
         while total_processed < batch_limit:
             chunk_size = min(100, batch_limit - total_processed)
             
-            kwargs = {
-                "where": {
-                    "uploadedAt": {"lt": cutoff}
-                },
-                "take": chunk_size,
-                "order": [{"id": "asc"}]
+            where = {
+                "uploadedAt": {"lt": cutoff}
             }
-            if last_id:
-                kwargs["cursor"] = {"id": last_id}
-                kwargs["skip"] = 1
+            
+            if last_id is not None:
+                if last_checked is None:
+                    where["OR"] = [
+                        {"AND": [{"retentionCheckedAt": None}, {"id": {"gt": last_id}}]},
+                        {"retentionCheckedAt": {"lt": checked_before}}
+                    ]
+                else:
+                    where["OR"] = [
+                        {"AND": [{"retentionCheckedAt": {"gt": last_checked}}, {"retentionCheckedAt": {"lt": checked_before}}]},
+                        {"AND": [{"retentionCheckedAt": last_checked}, {"id": {"gt": last_id}}]}
+                    ]
+            else:
+                where["OR"] = [
+                    {"retentionCheckedAt": None},
+                    {"retentionCheckedAt": {"lt": checked_before}}
+                ]
+                
+            kwargs = {
+                "where": where,
+                "take": chunk_size,
+                "order": [{"retentionCheckedAt": "asc"}, {"id": "asc"}]
+            }
                 
             candidates = await db.uploadedfile.find_many(**kwargs)
             if not candidates:
@@ -168,10 +188,11 @@ class RetentionService:
             url_to_candidates = {}
             for c in candidates:
                 last_id = c.id
+                last_checked = c.retentionCheckedAt
                 if not c.fileUrl:
                     continue
                 # If we updated retentionCheckedAt today, we can skip it to avoid re-evaluating in the same run if somehow repeated
-                if c.retentionCheckedAt and c.retentionCheckedAt > now - timedelta(hours=1):
+                if c.retentionCheckedAt and c.retentionCheckedAt > checked_before:
                     continue
                 url_to_candidates.setdefault(c.fileUrl, []).append(c)
 
@@ -192,7 +213,7 @@ class RetentionService:
                 elif file_type == "ordered":
                     stats["ordered_inspected"] += len(files)
                 elif file_type == "saved_project":
-                    stats["saved_project_skipped"] += len(files)
+                    stats["saved_project_inspected"] += len(files)
 
                 if retained:
                     logger.debug(f"File {file_url} is still retained")
@@ -216,10 +237,17 @@ class RetentionService:
                     stats["quote_eligible"] += len(files)
                 elif file_type == "ordered":
                     stats["ordered_eligible"] += len(files)
-                # saved projects are never eligible according to current policy
+                elif file_type == "saved_project":
+                    stats["saved_project_eligible"] += len(files)
                 
                 if dry_run:
-                    logger.info(f"DRY RUN: would delete storage key {key} and {len(files)} DB rows")
+                    msg = f"DRY RUN: would delete storage key {key}"
+                    if file_type == "ordered":
+                        order_key = order_key_for(key)
+                        if order_key != key:
+                            msg += f" and {order_key}"
+                    msg += f" and {len(files)} DB rows"
+                    logger.info(msg)
                     stats["storage_deleted"] += 1
                     stats["db_deleted"] += len(files)
                     continue
@@ -231,6 +259,15 @@ class RetentionService:
                     stats["errors"] += 1
                     continue
                     
+                if file_type == "ordered":
+                    order_key = order_key_for(key)
+                    if order_key != key:
+                        order_success = await run_in_threadpool(storage_service.delete, order_key)
+                        if not order_success:
+                            logger.warning(f"Storage deletion failed for order key {order_key}, not deleting DB rows")
+                            stats["errors"] += 1
+                            continue
+                            
                 stats["storage_deleted"] += 1
 
                 # Delete from DB

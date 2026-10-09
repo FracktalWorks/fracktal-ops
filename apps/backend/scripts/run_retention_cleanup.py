@@ -54,9 +54,11 @@ through Cloud Scheduler.
         print(f"quote files eligible for deletion: {stats.get('quote_eligible', 0)}")
         print(f"ordered files inspected: {stats.get('ordered_inspected', 0)}")
         print(f"ordered files eligible for deletion: {stats.get('ordered_eligible', 0)}")
-        print(f"saved-project files skipped: {stats.get('saved_project_skipped', 0)}")
-        print(f"storage objects that would be deleted: {stats.get('storage_deleted', 0)}")
-        print(f"database rows that would be deleted: {stats.get('db_deleted', 0)}")
+        print(f"saved-project files inspected: {stats.get('saved_project_inspected', 0)}")
+        print(f"saved-project files eligible for deletion: {stats.get('saved_project_eligible', 0)}")
+        action_word = "would be deleted" if args.dry_run else "deleted"
+        print(f"storage objects that {action_word}: {stats.get('storage_deleted', 0)}")
+        print(f"database rows that {action_word}: {stats.get('db_deleted', 0)}")
         print(f"errors: {stats.get('errors', 0)}")
 
         if not args.dry_run:
