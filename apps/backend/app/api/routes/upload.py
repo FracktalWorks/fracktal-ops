@@ -111,7 +111,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
         )
         uploaded_file_id = record.id
     except Exception as e:
-        logger.error(f"Failed to persist UploadedFile record for {file.filename}: {str(e)}")
+        logger.error(f"Failed to persist/lookup UploadedFile record for {file.filename}: {str(e)}")
 
     return {
         "original_name": file.filename,

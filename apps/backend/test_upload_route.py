@@ -64,6 +64,7 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
 
             mock_storage.store_deduped.return_value = (True, "quote/" + "cd" * 32 + ".stl", None)
             mock_db.uploadedfile.create = AsyncMock(return_value=record)
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=None)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.put(
@@ -112,6 +113,7 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.upload.db") as mock_db, \
              patch.object(ss._LocalProvider, "put", autospec=True, side_effect=ss._LocalProvider.put) as put:
             mock_db.uploadedfile.create = AsyncMock(side_effect=lambda **kw: MagicMock(id=next(ids)))
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=None)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 first = await client.put("/api/files/upload", files={"files": ("Part.STL", content, "application/octet-stream")})
@@ -123,8 +125,10 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(f1["url"], f2["url"])
         self.assertTrue(f1["url"].endswith(f"/api/files/{expected_key}"), f1["url"])
         self.assertEqual(put.call_count, 1, "second identical upload must not write again")
-        # ...but each upload still gets its own DB row
-        self.assertEqual((f1["uploadedFileId"], f2["uploadedFileId"]), ("row-1", "row-2"))
+        # Two distinct DB rows are returned for the two uploads, but they share the fileUrl
+        self.assertNotEqual(f1["uploadedFileId"], f2["uploadedFileId"])
+        self.assertEqual(f1["original_name"], "Part.STL")
+        self.assertEqual(f2["original_name"], "copy-of-part.stl")
         self.assertEqual(mock_db.uploadedfile.create.await_count, 2)
         for call in mock_db.uploadedfile.create.call_args_list:
             self.assertTrue(call.kwargs["data"]["fileUrl"].endswith(expected_key))
@@ -174,6 +178,7 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
 
             mock_storage.store_deduped.return_value = (True, "quote/" + "cd" * 32 + ".stl", None)
             mock_db.uploadedfile.create = AsyncMock(return_value=record)
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=None)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.put(

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight, FileText } from 'lucide-react';
+import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight, FileText, ShoppingCart } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { getAuthHeaders } from '@/lib/api';
@@ -84,6 +84,9 @@ export default function OrdersListPage() {
   const navigate = useNavigate();
   const { user } = useCustomerAuthStore();
   const [orders, setOrders] = useState<Order[]>([]);
+  // 'model_confirmed' orders: the customer pressed Continue but never
+  // finished checkout. Not placed orders, so kept apart from `orders`.
+  const [awaitingOrders, setAwaitingOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
@@ -91,7 +94,7 @@ export default function OrdersListPage() {
   const handleRetryPayment = async (orderId: string) => {
     try {
       setRetryingOrderId(orderId);
-      
+
       const success = await processPaymentRetry(
         orderId,
         `${BACKEND}/api`,
@@ -109,6 +112,16 @@ export default function OrdersListPage() {
     }
   };
 
+  const fetchOrderList = async (statusQuery: string): Promise<Order[]> => {
+    const res = await fetch(
+      `${BACKEND}/api/customers/orders/all?limit=200${statusQuery}${guestOrderIdsQueryParam()}`,
+      { headers: getAuthHeaders() },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    return data.orders || [];
+  };
+
   const fetchOrders = async () => {
     try {
       setLoading(true);
@@ -118,19 +131,17 @@ export default function OrdersListPage() {
       // without one, only orders whose id this browser already knows about
       // (guestOrderIdsQueryParam, recorded at checkout) are returned. No more
       // "show everyone's orders" fallback.
-      const res = await fetch(
-        `${BACKEND}/api/customers/orders/all?limit=200${guestOrderIdsQueryParam()}`,
-        { headers: getAuthHeaders() },
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      //
+      // The default list excludes 'model_confirmed' (pre-checkout) server-side;
+      // those are fetched separately for the "Awaiting checkout" section.
+      const [placed, awaiting] = await Promise.all([
+        fetchOrderList(''),
+        fetchOrderList('&status_filter=model_confirmed'),
+      ]);
 
       // Filter out draft / unplaced cart orders
-      const validOrders = (data.orders || []).filter((o: any) => {
-        return o.status !== 'draft';
-      });
-      
-      setOrders(validOrders);
+      setOrders(placed.filter((o) => o.status !== 'draft'));
+      setAwaitingOrders(awaiting);
     } catch (err: any) {
       setError(err.message || 'Failed to load orders');
     } finally {
@@ -182,7 +193,7 @@ export default function OrdersListPage() {
     );
   }
 
-  if (orders.length === 0) {
+  if (orders.length === 0 && awaitingOrders.length === 0) {
     return (
       <div className="py-6 w-full">
         <div className="group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-border/80 p-10 sm:p-16 text-center shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
@@ -247,6 +258,74 @@ export default function OrdersListPage() {
           </div>
         </div>
       </div>
+
+      {awaitingOrders.length > 0 && (
+        <section aria-labelledby="awaiting-checkout-heading" className="mb-8">
+          <div className="mb-3">
+            <h2 id="awaiting-checkout-heading" className="text-base font-bold text-foreground">
+              Awaiting checkout
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Models you confirmed but haven't checked out. These are not orders yet.
+            </p>
+          </div>
+          <div className="space-y-3">
+            {awaitingOrders.map((order) => {
+              const itemCount = order.items?.length || 0;
+              const goToCheckout = () => navigate(`/checkout?orderId=${order.id}`);
+              return (
+                <div
+                  key={order.id}
+                  id={`awaiting-checkout-${order.id}`}
+                  onClick={goToCheckout}
+                  className="bg-card rounded-md border border-dashed border-border p-4 hover:border-primary/60 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="font-mono text-sm font-semibold text-foreground">{order.orderNumber}</p>
+                      {order.projectName && (
+                        <p className="text-xs font-semibold text-primary mt-1">{order.projectName}</p>
+                      )}
+                      <p className="text-xs text-muted-foreground mt-1">
+                        {itemCount} {itemCount === 1 ? 'item' : 'items'} · Confirmed on{' '}
+                        {new Date(order.placedAt).toLocaleDateString('en-IN', {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 border border-border bg-muted text-muted-foreground shrink-0">
+                      <ShoppingCart className="h-3.5 w-3.5" />
+                      Awaiting checkout
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between pt-3 mt-3 border-t border-border">
+                    <div className="text-base font-bold text-foreground font-mono">
+                      ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                    </div>
+                    <button
+                      id={`continue-to-checkout-${order.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        goToCheckout();
+                      }}
+                      className="px-3 py-1.5 rounded-md bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors flex items-center gap-1.5"
+                    >
+                      Continue to checkout
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {orders.length === 0 && (
+        <p className="text-sm text-muted-foreground text-center py-6">No orders placed yet.</p>
+      )}
 
       <div className="space-y-4">
         {orders.map((order) => {

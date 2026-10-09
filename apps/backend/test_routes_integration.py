@@ -550,6 +550,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+            mock_db.uploadedfile.update = AsyncMock()
             mock_ref_db.process.find_many = AsyncMock(return_value=[default_proc])
             mock_ref_db.material.find_many = AsyncMock(return_value=[pla])
             mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
@@ -672,6 +673,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+            mock_db.uploadedfile.update = AsyncMock()
             mock_ref_db.process.find_many = AsyncMock(return_value=[default_proc])
             mock_ref_db.material.find_many = AsyncMock(return_value=[pla])
             mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
@@ -720,6 +722,8 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.orders.db") as mock_order_db, \
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
             mock_order_db.quotelineitem.find_unique = AsyncMock(return_value=fake_quote_failed)
+            mock_order_db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            mock_order_db.quotelineitem.find_first = AsyncMock(return_value=None)
             mock_order_db.orderitem.find_first = AsyncMock(return_value=None)
 
             # 1. Blocked without override
@@ -845,6 +849,7 @@ class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
                 return resp
 
         mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+        mock_db.uploadedfile.update = AsyncMock()
         mock_ref_db.process.find_many = AsyncMock(return_value=[default_proc])
         mock_ref_db.material.find_many = AsyncMock(return_value=[pla])
         mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])
@@ -1171,6 +1176,7 @@ class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+            mock_db.uploadedfile.update = AsyncMock()
             mock_ref_db.process.find_many = AsyncMock(return_value=[default_proc])
             mock_ref_db.material.find_many = AsyncMock(return_value=[pla])
             mock_ref_db.precisionoption.find_many = AsyncMock(return_value=[])

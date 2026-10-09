@@ -643,9 +643,10 @@ export function InlinePartCard({
   // Sourcing directly from real materials makes this structurally
   // impossible: materialId IS the real DB id from the moment it's
   // selected, no name-matching or fallback step exists anymore.
-  const processMaterials = materials
+  const processMaterials = useMemo(() => materials
     .filter((m) => (m.family ?? 'fdm').toLowerCase() === (selectedProcessId ?? '').toLowerCase())
-    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram }));
+    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram })),
+    [materials, selectedProcessId]);
   const processColors = getColorsForProcess(selectedProcessId);
   const isFDM = isFDMProcess(selectedProcessId);
 

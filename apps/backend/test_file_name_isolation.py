@@ -145,6 +145,8 @@ class TestOrderItemNameDoesNotComeFromAnotherCustomer(unittest.IsolatedAsyncioTe
         with patch("app.services.orders.db") as mock_db, \
              patch("app.services.orders.storage_service"):
             mock_db.quotelineitem.find_unique = AsyncMock(return_value=quote)
+            mock_db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            mock_db.quotelineitem.find_first = AsyncMock(return_value=None)
             mock_db.orderitem.find_first = AsyncMock(return_value=None)
             mock_db.order.create = AsyncMock(return_value=MagicMock(id="o1"))
             mock_db.order.update = AsyncMock(return_value=MagicMock(id="o1", orderNumber="FW-1"))
