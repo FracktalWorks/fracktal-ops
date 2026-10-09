@@ -15,7 +15,7 @@ import logging
 
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Request, Depends
 
-from app.services.dfm_engine import analyze_with_dfm_engine
+from app.services.dfm_engine import analyze_with_dfm_engine, DfmComplexityNotice
 from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.upload_limits import read_upload_capped
 
@@ -64,6 +64,17 @@ async def analyze_dfm(
             thinWallLimit,
             autoOrient,
             process_family=processFamily,
+        )
+    except DfmComplexityNotice as e:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": e.code,
+                "message": str(e),
+                "triangleCount": e.triangle_count,
+                "limit": e.limit,
+                "requiresManualReview": True,
+            },
         )
     except RuntimeError as e:
         logger.error(f"DFM analysis failed for {file.filename}: {e}")

@@ -80,6 +80,7 @@ export interface InlinePartCardProps {
   boundingBox?: [number, number, number];
   volumeMm3?: number;
   isManifold?: boolean;
+  triangleCount?: number;
   slicer?: SlicerData;
   dfm?: DFMAnalysisResult;
 
@@ -202,6 +203,7 @@ export function InlinePartCard({
   boundingBox,
   volumeMm3,
   isManifold,
+  triangleCount,
   slicer,
   dfm,
   materialId,
@@ -383,9 +385,11 @@ export function InlinePartCard({
     return resolveRecommendedOrientation(bestOrientSource);
   }, [bestOrientSource]);
 
+  const hasAutoSelectedOrientationRef = useRef(false);
   // Mode A (auto-apply) effect
   useEffect(() => {
-    if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation) {
+    if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation && !hasAutoSelectedOrientationRef.current) {
+      hasAutoSelectedOrientationRef.current = true;
       setAppliedOrientation(recommendedOrientation);
       // Same persistence as handleApplyOrientation below — this effect
       // sets the local state directly rather than calling that handler,
@@ -669,15 +673,19 @@ export function InlinePartCard({
   useEffect(() => {
     onConfigChangeRef.current = onConfigChange;
   });
+  const hasAutoSelectedPrecisionRef = useRef(false);
   useEffect(() => {
-    if (!precisionOptionId && precisionOptions && precisionOptions.length > 0) {
+    if (!precisionOptionId && precisionOptions && precisionOptions.length > 0 && !hasAutoSelectedPrecisionRef.current) {
+      hasAutoSelectedPrecisionRef.current = true;
       onConfigChangeRef.current({ precisionOptionId: precisionOptions[0].id });
     }
   }, [precisionOptionId, precisionOptions]);
 
   // Auto-select first available material for the chosen process if none is selected
+  const hasAutoSelectedMaterialRef = useRef(false);
   useEffect(() => {
-    if (!selectedProcessMaterialId && processMaterials.length > 0) {
+    if (!selectedProcessMaterialId && processMaterials.length > 0 && !hasAutoSelectedMaterialRef.current) {
+      hasAutoSelectedMaterialRef.current = true;
       const firstMatId = processMaterials[0].id;
       onConfigChangeRef.current({ materialId: firstMatId });
       setSelectedProcessMaterialId(firstMatId);
@@ -2263,10 +2271,18 @@ export function InlinePartCard({
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
                       <HelpCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-amber-400 flex-1">
-                        <p className="font-semibold">Manual Review Required</p>
-                        <p>This design requires manual consulting. Please use <span className="font-semibold">Get Help</span> to submit for review.</p>
+                        <p className="font-semibold">
+                          {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
+                            ? 'Complex Model — Engineering Review Required'
+                            : 'Manual Review Required'}
+                        </p>
+                        <p>
+                          {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
+                            ? 'This sculpted/organic model exceeds automated DFM limits. A price has been estimated, but our engineering team will inspect the geometry before production.'
+                            : 'This design requires manual consulting. Please use Get Help to submit for review.'}
+                        </p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'consult').map((v, idx) => (
-                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' (action: consult)</p>
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {v.message || `Check '${v.check}' (action: consult)`}</p>
                         ))}
                       </div>
                     </div>
@@ -2427,6 +2443,9 @@ export function InlinePartCard({
           totalPrice: displayTotal,
           unitPrice: displayUnit,
           dfmScore,
+          triangleCount: triangleCount ?? (typeof calcResult?.geometry?.triangleCount === 'number' ? calcResult.geometry.triangleCount : undefined),
+          isWatertight: isManifold,
+          complexityReason: calcResult?.fitReport?.some((v: any) => v.code === 'DFM_TRIANGLE_LIMIT') ? 'DFM_TRIANGLE_LIMIT' : undefined,
         }}
       />
     </div>

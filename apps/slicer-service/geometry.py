@@ -1,14 +1,19 @@
 import io
+import logging
 import math
 import os
 import re
 import struct
+from collections import defaultdict
 from pathlib import Path
 from typing import BinaryIO, Optional, Union
 
+import numpy as np
 import trimesh
 
 from transforms import rotation_matrix_3x3
+
+logger = logging.getLogger("slicer_service.geometry")
 
 # M83 = relative extrusion mode. Matched as its own G-code word (not a
 # substring of some other Mxxx code) with an optional trailing comment.
@@ -50,6 +55,13 @@ NON_WATERTIGHT_TRIANGLE_LIMIT = 20_000
 # memory/CPU time on the shared --concurrency=2 container (issue #203's OOM
 # concern) for the pathological tail beyond what any real part should need.
 MAX_TRIANGLE_COUNT = 3_000_000
+
+# Mesh bounded repair configuration (Issue #350)
+ENABLE_MESH_BOUNDED_REPAIR = os.environ.get("ENABLE_MESH_BOUNDED_REPAIR", "true").lower() == "true"
+MAX_REPAIRABLE_OPEN_EDGE_RATIO = float(os.environ.get("MESH_REPAIR_MAX_OPEN_EDGE_RATIO", "0.001"))
+MAX_REPAIRABLE_COMPONENTS = int(os.environ.get("MESH_REPAIR_MAX_COMPONENTS", "1"))
+MAX_BBOX_DELTA_RATIO = float(os.environ.get("MESH_REPAIR_MAX_BBOX_DELTA_RATIO", "0.001"))
+MAX_VOLUME_DELTA_RATIO = float(os.environ.get("MESH_REPAIR_MAX_VOLUME_DELTA_RATIO", "0.005"))
 
 
 class MeshTooComplexError(ValueError):
@@ -275,6 +287,283 @@ def analyze_geometry(stl_path: str) -> dict:
     return analyze_geometry_from_mesh(mesh)
 
 
+def _count_mesh_bodies(mesh: "trimesh.Trimesh") -> int:
+    """
+    Computes connected component count. Uses trimesh.body_count (scipy)
+    if available, otherwise falls back to union-find over face_adjacency.
+    """
+    try:
+        return int(mesh.body_count)
+    except Exception:
+        pass
+    num_faces = len(mesh.faces)
+    if num_faces == 0:
+        return 0
+    adj = mesh.face_adjacency
+    if len(adj) == 0:
+        return num_faces
+    parent = list(range(num_faces))
+
+    def find(i: int) -> int:
+        path = []
+        while parent[i] != i:
+            path.append(i)
+            i = parent[i]
+        for node in path:
+            parent[node] = i
+        return i
+
+    for u, v in adj:
+        root_u = find(int(u))
+        root_v = find(int(v))
+        if root_u != root_v:
+            parent[root_u] = root_v
+
+    return len({find(i) for i in range(num_faces)})
+
+
+def inspect_mesh_diagnostics(mesh: "trimesh.Trimesh") -> dict:
+    """
+    Computes precise topological diagnostics without heavy O(n^2) self-intersection passes.
+    Separates boundary (open) edges from true non-manifold edges.
+    """
+    unique_edges = mesh.edges_unique
+    unique_edge_count = len(unique_edges)
+
+    if unique_edge_count == 0 or len(mesh.faces) == 0:
+        return {
+            "triangleCount": int(len(mesh.faces)),
+            "uniqueEdgeCount": 0,
+            "openEdgeCount": 0,
+            "openEdgeRatio": 0.0,
+            "nonManifoldEdgeCount": 0,
+            "bodyCount": 0,
+            "isWatertight": False,
+        }
+
+    edge_counts = np.bincount(mesh.edges_unique_inverse)
+    open_edge_count = int(np.count_nonzero(edge_counts == 1))
+    open_edge_ratio = float(open_edge_count / unique_edge_count) if unique_edge_count > 0 else 0.0
+    non_manifold_edge_count = int(np.count_nonzero(edge_counts >= 3))
+    body_count = _count_mesh_bodies(mesh)
+
+    return {
+        "triangleCount": int(len(mesh.faces)),
+        "uniqueEdgeCount": unique_edge_count,
+        "openEdgeCount": open_edge_count,
+        "openEdgeRatio": open_edge_ratio,
+        "nonManifoldEdgeCount": non_manifold_edge_count,
+        "bodyCount": body_count,
+        "isWatertight": bool(mesh.is_watertight),
+    }
+
+
+def relative_delta(new: float, old: float, absolute_floor: float = 1e-9) -> float:
+    """Safe relative delta with floor to prevent zero-division."""
+    denominator = max(abs(old), absolute_floor)
+    return abs(new - old) / denominator
+
+
+def fill_mesh_holes(mesh: "trimesh.Trimesh") -> bool:
+    """
+    Attempts to fill boundary holes in-place.
+    Uses trimesh.repair.fill_holes if networkx is available,
+    otherwise uses topological boundary cycle traversal.
+    """
+    if len(mesh.faces) < 3:
+        return False
+    if mesh.is_watertight:
+        return True
+
+    # 1. Try trimesh's built-in fill_holes
+    try:
+        import trimesh.repair
+        if trimesh.repair.fill_holes(mesh):
+            return True
+    except Exception:
+        pass
+
+    # 2. Cycle-based hole filling fallback
+    edge_counts = np.bincount(mesh.edges_unique_inverse)
+    boundary_edges = mesh.edges_unique[edge_counts == 1]
+    if len(boundary_edges) < 3:
+        return False
+
+    adj = defaultdict(list)
+    for u, v in boundary_edges:
+        adj[int(u)].append(int(v))
+        adj[int(v)].append(int(u))
+
+    visited = set()
+    cycles = []
+    for start in list(adj.keys()):
+        if start in visited:
+            continue
+        curr = start
+        prev = None
+        cycle = [curr]
+        visited.add(curr)
+        while True:
+            neighbors = [n for n in adj[curr] if n != prev]
+            if not neighbors:
+                break
+            nxt = neighbors[0]
+            if nxt == start:
+                if len(cycle) >= 3:
+                    cycles.append(cycle)
+                break
+            if nxt in visited:
+                break
+            visited.add(nxt)
+            cycle.append(nxt)
+            prev = curr
+            curr = nxt
+
+    if not cycles:
+        return False
+
+    new_faces = []
+    for c in cycles:
+        if len(c) == 3:
+            new_faces.append(c)
+        elif len(c) > 3:
+            for i in range(1, len(c) - 1):
+                new_faces.append([c[0], c[i], c[i + 1]])
+
+    if not new_faces:
+        return False
+
+    new_faces_arr = np.array(new_faces, dtype=np.int64)
+
+    test_mesh = mesh.copy()
+    test_mesh.extend_faces(new_faces_arr)
+    if test_mesh.is_watertight:
+        mesh.extend_faces(new_faces_arr)
+        return True
+
+    test_mesh_rev = mesh.copy()
+    test_mesh_rev.extend_faces(np.fliplr(new_faces_arr))
+    if test_mesh_rev.is_watertight:
+        mesh.extend_faces(np.fliplr(new_faces_arr))
+        return True
+
+    test_mesh.fix_normals()
+    if test_mesh.is_watertight:
+        mesh.extend_faces(new_faces_arr)
+        mesh.fix_normals()
+        return True
+
+    return bool(mesh.is_watertight)
+
+
+def attempt_bounded_repair(
+    mesh: "trimesh.Trimesh",
+    *,
+    force: bool = False,
+) -> Optional["trimesh.Trimesh"]:
+    """
+    Attempts bounded in-memory repair of small topological boundary defects.
+    Validates strict invariants before and after repair. Returns the repaired
+    mesh if all criteria and invariants pass, or None otherwise.
+    """
+    if not (ENABLE_MESH_BOUNDED_REPAIR or force):
+        return None
+
+    if mesh.is_watertight:
+        return mesh
+
+    diag = inspect_mesh_diagnostics(mesh)
+
+    # 1. Non-manifold edges must never be repaired automatically
+    if diag["nonManifoldEdgeCount"] > 0:
+        logger.info(
+            "Bounded repair skipped: non-manifold edges present (%d)",
+            diag["nonManifoldEdgeCount"],
+        )
+        return None
+
+    # 2. Multiple components must not be merged
+    if diag["bodyCount"] > MAX_REPAIRABLE_COMPONENTS:
+        logger.info(
+            "Bounded repair skipped: component count %d exceeds max %d",
+            diag["bodyCount"],
+            MAX_REPAIRABLE_COMPONENTS,
+        )
+        return None
+
+    # 3. Defect boundary ratio must be bounded
+    if diag["openEdgeRatio"] > MAX_REPAIRABLE_OPEN_EDGE_RATIO:
+        logger.info(
+            "Bounded repair skipped: open edge ratio %.5f exceeds limit %.5f",
+            diag["openEdgeRatio"],
+            MAX_REPAIRABLE_OPEN_EDGE_RATIO,
+        )
+        return None
+
+    # 4. Must actually have boundary open edges to repair
+    if diag["openEdgeCount"] == 0:
+        return None
+
+    # Perform repair on in-memory clone
+    repaired = mesh.copy()
+    if not fill_mesh_holes(repaired):
+        logger.info("Bounded repair hole-filling failed to achieve watertightness")
+        return None
+
+    if not repaired.is_watertight:
+        return None
+
+    if len(repaired.faces) > MAX_TRIANGLE_COUNT:
+        return None
+
+    # Post-condition validations
+    try:
+        rep_vol = abs(float(repaired.volume))
+    except Exception:
+        rep_vol = 0.0
+
+    if not math.isfinite(rep_vol) or rep_vol <= 0 or not math.isfinite(repaired.area):
+        return None
+
+    try:
+        orig_vol = abs(float(mesh.volume))
+    except Exception:
+        orig_vol = 0.0
+
+    if orig_vol > 0:
+        vol_delta = relative_delta(rep_vol, orig_vol)
+        if vol_delta > MAX_VOLUME_DELTA_RATIO:
+            logger.info(
+                "Bounded repair rejected by volume delta invariant: %.5f > max %.5f",
+                vol_delta,
+                MAX_VOLUME_DELTA_RATIO,
+            )
+            return None
+
+    orig_extents = mesh.extents
+    rep_extents = repaired.extents
+    bbox_deltas = [
+        relative_delta(float(rep_extents[i]), float(orig_extents[i]))
+        for i in range(3)
+    ]
+    max_bbox_delta = max(bbox_deltas)
+    if max_bbox_delta > MAX_BBOX_DELTA_RATIO:
+        logger.info(
+            "Bounded repair rejected by bbox delta invariant: %.5f > max %.5f",
+            max_bbox_delta,
+            MAX_BBOX_DELTA_RATIO,
+        )
+        return None
+
+    repaired._is_repaired = True
+    logger.info(
+        "Bounded repair successful: repaired %d open boundary edges (ratio %.5f). Watertight=True",
+        diag["openEdgeCount"],
+        diag["openEdgeRatio"],
+    )
+    return repaired
+
+
 def check_slicing_feasibility(
     geometry: dict,
     support_enabled: bool = False,
@@ -306,6 +595,18 @@ def check_slicing_feasibility(
             f"{MAX_TRIANGLE_COUNT:,}-triangle limit this service can slice — "
             "please simplify/decimate the mesh, or contact support if this "
             "is a legitimate part that needs to be quoted."
+        )
+
+    if mesh is not None and not is_watertight:
+        diag = inspect_mesh_diagnostics(mesh)
+        logger.info(
+            "Mesh non-watertight diagnostics: triangles=%d, open_edges=%d (ratio=%.4f), "
+            "non_manifold_edges=%d, body_count=%d",
+            diag["triangleCount"],
+            diag["openEdgeCount"],
+            diag["openEdgeRatio"],
+            diag["nonManifoldEdgeCount"],
+            diag["bodyCount"],
         )
 
     if not is_watertight and triangle_count > NON_WATERTIGHT_TRIANGLE_LIMIT:

@@ -59,6 +59,21 @@ DFM_MAX_TRIANGLES = int(os.environ.get("DFM_MAX_TRIANGLES", "250000"))
 logger = logging.getLogger("uvicorn")
 
 
+class DfmComplexityNotice(RuntimeError):
+    """
+    DFM could not analyze the mesh because it exceeded its safe triangle cap (DFM_MAX_TRIANGLES).
+    Subclasses RuntimeError for backwards-compatibility with callers treating DFM failures as generic errors.
+    """
+
+    code = "DFM_TRIANGLE_LIMIT"
+    requires_manual_review = True
+
+    def __init__(self, message: str, triangle_count: Optional[int] = None, limit: Optional[int] = None):
+        super().__init__(message)
+        self.triangle_count = triangle_count
+        self.limit = limit
+
+
 async def analyze_with_dfm_engine(
     content: bytes,
     filename: str,
@@ -142,7 +157,11 @@ async def analyze_with_dfm_engine(
         check_mesh_complexity_preload(content, max_triangles=DFM_MAX_TRIANGLES)
     except MeshTooComplexError as e:
         logger.warning(f"DFM pre-check rejected mesh {filename}: {e}")
-        raise RuntimeError(str(e))
+        raise DfmComplexityNotice(
+            str(e),
+            triangle_count=e.triangle_count,
+            limit=e.limit or DFM_MAX_TRIANGLES,
+        ) from e
 
     # Circuit breaker: after repeated consecutive failures, fail fast
     # instead of waiting out the full `timeout` on a service that's
