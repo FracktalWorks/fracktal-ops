@@ -2,7 +2,7 @@
   "rule": [
     {
       "action": { "type": "Delete" },
-      "condition": { "matchesPrefix": ["quote/"], "daysSinceCustomTime": 35 }
+      "condition": { "matchesPrefix": ["quote/"], "daysSinceCustomTime": 90 }
     },
     {
       "action": { "type": "Delete" },

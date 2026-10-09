@@ -52,7 +52,8 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         
         self.mock_db.uploadedfile.find_many.side_effect = [
             [mock_file], # candidates
-            [mock_file]  # _is_file_url_retained all_files
+            [mock_file], # _is_file_url_retained all_files
+            [mock_file]  # all_files_to_delete
         ]
         self.mock_db.quotelineitem.find_many.return_value = []
         self.mock_db.orderitem.find_many.return_value = []
@@ -259,6 +260,7 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         
         self.mock_db.uploadedfile.find_many.side_effect = [
             [mock_file],
+            [mock_file],
             [mock_file]
         ]
         
@@ -366,7 +368,7 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         file_id = str(uuid.uuid4())
         mock_file = MockModel(id=file_id, fileUrl="https://host/api/files/quote/proj.stl",
                               uploadedAt=now - timedelta(days=90), geometryHash="proj")
-        self.mock_db.uploadedfile.find_many.side_effect = [[mock_file], [mock_file]]
+        self.mock_db.uploadedfile.find_many.side_effect = [[mock_file], [mock_file], [mock_file]]
         self.mock_db.quotelineitem.find_many.return_value = []
         self.mock_db.orderitem.find_many.return_value = []
         project = MockModel(updatedAt=now - timedelta(days=days_since_project_update))
