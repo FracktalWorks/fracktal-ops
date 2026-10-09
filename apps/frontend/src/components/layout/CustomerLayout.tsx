@@ -44,7 +44,6 @@ import {
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 
 const customerNavItems = [
-  { icon: Upload, label: 'Upload', path: '/' },
   { icon: FileText, label: 'My Quotes', path: '/quotes' },
   { icon: Package, label: 'My Orders', path: '/orders' },
 ];
@@ -240,26 +239,27 @@ export function CustomerLayout() {
             <div
               className={cn(
                 'group flex items-center justify-between rounded-lg text-sm transition-all',
-                location.pathname === '/'
+                location.pathname === '/projects' || location.pathname === '/'
                   ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold border border-sidebar-border/30'
                   : 'text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground border border-transparent'
               )}
             >
               <NavLink
-                to="/"
+                to="/projects"
                 onClick={() => {
-                  // Keep active session intact, just navigate back to '/' page
+                  // Keep active session intact
                 }}
-                className={cn(
+                className={({ isActive }) => cn(
                   'flex flex-1 items-center px-3 py-2 text-sm',
-                  collapsed && 'justify-center px-2'
+                  collapsed && 'justify-center px-2',
+                  isActive ? 'text-sidebar-accent-foreground' : ''
                 )}
               >
                 <div className="flex items-center">
-                  <Upload className="h-5 w-5 shrink-0" />
+                  <FolderOpen className="h-5 w-5 shrink-0" />
                   {!collapsed && (
                     <span className="ml-3 transition-all duration-300 whitespace-nowrap">
-                      Upload
+                      My Projects
                     </span>
                   )}
                 </div>
@@ -472,39 +472,7 @@ export function CustomerLayout() {
             )}
           </div>
 
-          {/* My Projects NavLink */}
-          <div className="pt-3">
-            <div className="sidebar-divider mx-3 mb-3" />
-            <NavLink
-              to="/projects"
-              className={({ isActive }) =>
-                cn(
-                  'nav-item group relative flex items-center justify-between',
-                  isActive && 'nav-item-active',
-                  collapsed && 'justify-center px-2'
-                )
-              }
-            >
-              <div className="flex items-center">
-                <FolderOpen className="h-5 w-5 shrink-0" />
-                {!collapsed && (
-                  <span className="transition-all duration-300 whitespace-nowrap ml-3">
-                    My Projects
-                  </span>
-                )}
-              </div>
-              {!collapsed && projects.length > 0 && (
-                <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 mr-2">
-                  {projects.length}
-                </span>
-              )}
-              {collapsed && (
-                <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  My Projects ({projects.length})
-                </div>
-              )}
-            </NavLink>
-          </div>
+
 
           {/* Support Requests NavLink removed per user request */}
 

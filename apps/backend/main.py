@@ -96,7 +96,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 _cors_env = os.getenv("CORS_ALLOWED_ORIGINS", "")
-_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["http://localhost:8080"]
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["http://localhost:8080", "http://localhost:8081", "http://localhost:8082", "http://localhost:5173", "http://localhost:5174"]
 # Optional pattern on top of the exact list. Set on backend-staging only, so
 # per-PR preview sites (https://pr-<n>.fracktal-quotes.pages.dev, see
 # .github/workflows/frontend-preview.yml) can call it. Unset in production.

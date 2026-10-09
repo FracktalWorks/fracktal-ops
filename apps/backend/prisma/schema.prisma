@@ -567,8 +567,12 @@ model QuoteLineItem {
   dfmVerdict         String?
   dfmScore           Int?
   dfmAnalysisJson    Json?
+  dfmOverrideReason  String?
+  dfmReviewedAt      DateTime?
+  dfmReviewedById    String?     @db.Uuid
 
   orderItems       OrderItem[]
+  projectItems     ProjectItem[]
 
   // customerId/orderId/projectId are all real, grep-confirmed filter
   // params on GET /api/quotes/ (quotes.py's list_quote_line_items) —
@@ -722,6 +726,13 @@ model ProjectItem {
   dfmScore            Int?
   dfmVerdict          String? // "pass" | "warn" | "fail" (>=80 / 50-79 / <50)
   dfmCheckedAt        DateTime?
+  quoteLineId         String?   @db.Uuid
+  quoteLine           QuoteLineItem? @relation(fields: [quoteLineId], references: [id])
+  helpRequested       Boolean   @default(false)
+  helpDescription     String?
+  helpRequestedAt     DateTime?
+  dfmReasonsJson      Json?
+  originalPosition    Int?
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 

@@ -84,36 +84,38 @@ class DfmState(str, Enum):
 
 def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
     """
-    Classify a QuoteLineItem into one of four distinct DFM states:
-    1. NOT_ATTEMPTED: DFM was never run (e.g., manual staff quotes created via POST /api/quotes/).
-       Both dfmScore and dfmVerdict are None.
-    2. FAILED_OR_TIMED_OUT: DFM analysis was attempted, but failed or timed out.
-       dfmScore is None, but dfmVerdict is set (e.g., "consult", "block") or dfmAnalysisJson indicates an error/attempt.
-    3. BELOW_THRESHOLD: DFM was attempted and produced a score, but score < dfm_threshold (or dfmVerdict is "block").
-    4. PASSED: DFM was attempted and produced a score >= dfm_threshold (and dfmVerdict != "block").
+    Classify a QuoteLineItem into one of four distinct DFM states.
+    Authoritative classification (Issue #343):
+    - FAILED_OR_TIMED_OUT: verdict is "consult", "block", "failed" or analysis status is failed.
+      A numeric score above threshold does NOT override a consult or block verdict.
+    - BELOW_THRESHOLD: score < dfm_threshold (when verdict is not explicit block/consult).
+    - PASSED: verdict is "pass", "warn", "surcharge" AND score >= dfm_threshold.
+    - NOT_ATTEMPTED: DFM never run.
     """
+    verdict = getattr(quote, "dfmVerdict", None)
     score = getattr(quote, "dfmScore", None)
-    # Check if dfmScore is a concrete number
+    analysis = getattr(quote, "dfmAnalysisJson", None)
+
+    verdict_str = verdict.lower() if isinstance(verdict, str) else None
+
+    # 1. Explicit needs-review verdicts ALWAYS fail the gate regardless of score
+    if verdict_str in ("consult", "block", "failed", "fail"):
+        return DfmState.FAILED_OR_TIMED_OUT
+    
+    has_failed_analysis = isinstance(analysis, dict) and (analysis.get("status") == "failed" or "error" in analysis)
+    if has_failed_analysis:
+        return DfmState.FAILED_OR_TIMED_OUT
+
+    # 2. explicit pass verdicts
+    if verdict_str in ("pass", "warn", "surcharge"):
+        if isinstance(score, (int, float)) and score < dfm_threshold:
+            return DfmState.BELOW_THRESHOLD
+        return DfmState.PASSED
+        
+    # 3. fallback to numeric score if verdict is missing or unknown
     if isinstance(score, (int, float)):
         if score < dfm_threshold:
             return DfmState.BELOW_THRESHOLD
-        verdict = getattr(quote, "dfmVerdict", None)
-        if isinstance(verdict, str) and verdict.lower() == "block":
-            return DfmState.BELOW_THRESHOLD
-        return DfmState.PASSED
-
-    # dfmScore is None (or non-numeric):
-    verdict = getattr(quote, "dfmVerdict", None)
-    analysis = getattr(quote, "dfmAnalysisJson", None)
-
-    # Check if DFM was attempted and failed/timed out
-    has_failed_verdict = isinstance(verdict, str) and verdict.lower() in ("consult", "block", "failed", "fail")
-    has_failed_analysis = isinstance(analysis, dict) and (analysis.get("status") == "failed" or "error" in analysis)
-
-    if has_failed_verdict or has_failed_analysis:
-        return DfmState.FAILED_OR_TIMED_OUT
-
-    if isinstance(verdict, str) and verdict.lower() in ("pass", "warn", "surcharge"):
         return DfmState.PASSED
 
     return DfmState.NOT_ATTEMPTED

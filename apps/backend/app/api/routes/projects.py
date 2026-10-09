@@ -59,7 +59,12 @@ class ProjectItemCreate(BaseModel):
     dfmScore: Optional[int] = None       # 0-100 composite score from analyzeDFM()
     dfmVerdict: Optional[str] = None     # "pass" | "warn" | "fail"
     dfmCheckedAt: Optional[datetime] = None
-
+    quoteLineId: Optional[str] = None
+    helpRequested: bool = False
+    helpDescription: Optional[str] = None
+    helpRequestedAt: Optional[datetime] = None
+    dfmReasonsJson: Optional[typing.Any] = None
+    originalPosition: Optional[int] = None
 
 class ProjectCreate(BaseModel):
     name: str
@@ -541,3 +546,96 @@ async def delete_project(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to delete project: {str(e)}",
         )
+
+
+class ProjectRequestHelp(BaseModel):
+    scope: str = "project"  # 'project' or 'items'
+    description: Optional[str] = None
+    itemIds: List[str] = []
+
+@router.post("/{project_id}/request-help", status_code=status.HTTP_200_OK)
+async def request_help(
+    project_id: str,
+    body: ProjectRequestHelp,
+    request: Request,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """
+    Submit a project or specific items for staff review (Get Help / Project Quote).
+    Does NOT create an Order or Payment.
+    """
+    try:
+        # 1. Verify project ownership/access
+        project = await db.project.find_unique(
+            where={"id": project_id},
+            include={"items": True}
+        )
+        if not project:
+            raise _project_not_found(project_id)
+            
+        _assert_project_access(project, request, current_user)
+        
+        if not project.items:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Project has no items.")
+
+        # 2. Recompute/resolve authoritative grade and validate pricing
+        # All items must have a quoteLineId and be priced if we are submitting the whole project.
+        # Wait, if scope == 'project', all items must be priced.
+        # If scope == 'items', only those items need to be validated? The prompt says "Reject the request if any item is still unpriced or has no quote line."
+        # This implies ALL items in the project must be priced for a project-wide quote. 
+        # For per-part help, we only require the requested items to be uploaded? 
+        # Prompt says: "Reject the request if any item is still unpriced or has no quote line." - maybe applies to the requested items, or the whole project?
+        # Let's check requested items if scope == 'items', or all items if scope == 'project'.
+        
+        target_item_ids = set(body.itemIds) if body.scope == "items" else set(item.id for item in project.items)
+        if not target_item_ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "No items specified for help request.")
+            
+        target_items = [item for item in project.items if item.id in target_item_ids]
+        if len(target_items) != len(target_item_ids):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "One or more specified items do not belong to this project.")
+            
+        for item in target_items:
+            if not getattr(item, "quoteLineId", None):
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Item {item.fileName} is still pricing or unpriced (missing quote line).")
+
+        # 3. Mark the requested ProjectItems as help-requested and set project status
+        from app.services.orders import get_dfm_state, DfmState
+        
+        # We will update items in a transaction if possible, or sequentially.
+        now = datetime.now(timezone.utc)
+        
+        async with db.tx() as transaction:
+            for item in target_items:
+                await transaction.projectitem.update(
+                    where={"id": item.id},
+                    data={
+                        "helpRequested": True,
+                        "helpDescription": body.description,
+                        "helpRequestedAt": now
+                    }
+                )
+            
+            # Set project status to needs_help
+            updated_project = await transaction.project.update(
+                where={"id": project_id},
+                data={"status": "needs_help"},
+                include={"items": True}
+            )
+            
+        return {
+            "message": "Help requested successfully",
+            "project": updated_project,
+            "created": True,
+            "alreadyRequested": False
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to request help for project {project_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to request help: {str(e)}",
+        )
+

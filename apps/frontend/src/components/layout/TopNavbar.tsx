@@ -14,7 +14,7 @@ interface TopNavbarProps {
 }
 
 const routeLabels: Record<string, string> = {
-  "/": "Upload Parts",
+  "/": "Project Workspace",
   "/projects": "My Projects",
   "/quotes": "My Quotes",
   "/orders": "My Orders",

@@ -592,6 +592,7 @@ export default function CustomerHomePage() {
   };
 
   const handleConfigChange = (itemId: string, config: any, options?: { skipRecalc?: boolean }) => {
+    console.trace('handleConfigChange called', itemId, config);
     updateItemConfig(itemId, config);
     // Auto-recalc on config change removed (single-slice architecture, 2026-09-10).
     // Slicer-service is called ONLY when the user clicks Confirm & Calculate in the
@@ -863,82 +864,37 @@ export default function CustomerHomePage() {
 
   const handlePlaceSingleOrder = (itemId: string) => handleConfirmOrder(itemId);
 
-  // ── Get Help → sync project to backend ────
-  const handleGetHelp = async (itemId: string, description?: string) => {
-    setSubmittingHelpId(itemId);
-    setHelpRequestedItemIds((prev) => new Set(prev).add(itemId));
-    updateItemConfig(itemId, { helpRequested: true } as any);
+  // ── Get Help → attach to existing project ────
+  const submitHelpRequest = async (itemIds: string[], description?: string) => {
+    if (itemIds.length > 0) setSubmittingHelpId(itemIds[0]); // UX simplicity for bulk
+    itemIds.forEach(id => setHelpRequestedItemIds((prev) => new Set(prev).add(id)));
+    itemIds.forEach(id => updateItemConfig(id, { helpRequested: true } as any));
+    
     try {
-      const { useCustomerAuthStore } = await import('@/store/authStore');
-      const authedUser = useCustomerAuthStore.getState().user;
-
-      const store = useCustomerJobStore.getState();
-      const job = store.currentJob;
-      const itemToHelp = job?.items.find((i) => i.id === itemId || i.file.id === itemId);
-
-      if (!itemToHelp) return;
-
-      // Ensure pending background uploads are finished for this item!
-      if (adoptStoredUrl(itemToHelp, store.updateFileInJob)) {
-        // Already uploaded by Calculate: nothing to upload (#317).
-      } else if (itemToHelp.file.url?.startsWith('blob:') && itemToHelp.file.rawFile) {
-        try {
-          const res = await uploadFiles([itemToHelp.file.rawFile]);
-          const persistentUrl = res.files?.[0]?.url;
-          if (persistentUrl) {
-            store.updateFileInJob(itemToHelp.file.id, { url: persistentUrl });
-            store.updateItemConfig(itemToHelp.file.id, { fileUrl: persistentUrl } as any);
-            itemToHelp.file.url = persistentUrl;
-            itemToHelp.config.fileUrl = persistentUrl;
-          }
-        } catch (e) {
-          console.warn('Failed to finalize upload on Get Help:', e);
-        }
+      const activeProjId = useProjectStore.getState().activeSessionProjectId;
+      if (!activeProjId) {
+        toast({ title: 'No active project', description: 'Cannot request help without an active project.', variant: 'destructive' });
+        return;
       }
-
-      const mat = materials.find((m) => m.id === itemToHelp.config.materialId);
-
-      const projectItem = {
-        id: itemToHelp.id,
-        fileName: itemToHelp.file.name.replace(/\.[^/.]+$/, ''),
-        materialName: mat?.name ?? 'PLA',
-        processName: 'FDM',
-        applicationCategory: itemToHelp.config.applicationCategoryId ?? undefined,
-        subApplication: itemToHelp.config.subApplicationId ?? undefined,
-        color: itemToHelp.config.color,
-        infillPercent: itemToHelp.config.infillPercent,
-        quantity: itemToHelp.config.quantity,
-        unitPrice: itemToHelp.pricing?.unitPrice,
-        totalPrice: itemToHelp.pricing?.totalPrice,
-        fileUrl: itemToHelp.config.fileUrl || (itemToHelp.file.url?.startsWith('http') ? itemToHelp.file.url : undefined),
-        dfm: itemToHelp.file.dfm,
-        // The material-aware score (#326) -- what staff triage a help
-        // request by; the drop-time item.dfm no longer exists for new parts.
-        dfmScore: itemToHelp.pricing?.dfmScore,
-        helpRequested: true,
-      };
-
-      const helpProjectId = addProject({
-        name: `${job?.name || 'Project'} - Support Request`,
-        status: 'needs_help',
-        items: [projectItem],
-        totalPrice: projectItem.totalPrice || 0,
-        customerEmail: authedUser?.email || undefined,
-        notes: description || undefined,
+      
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+      const { getAuthHeaders } = await import('@/lib/api');
+      const res = await fetch(`${BACKEND}/api/projects/${activeProjId}/request-help`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ scope: 'items', description, itemIds })
       });
-
-      await syncToBackend(helpProjectId);
-
-
-
+      
+      if (!res.ok) {
+        throw new Error(`Server returned HTTP ${res.status}`);
+      }
+      
       toast({
         title: 'Help Request Submitted',
-        description: 'Your request for this part has been submitted to our support team.',
+        description: 'Your request has been submitted to our support team.',
       });
-
-      // Remove the part from the current configuration session
-      handleRemoveFile(itemToHelp.file.id);
-
+      
+      // Do not remove items! They stay in the project per Issue 343
     } catch (err) {
       console.error('Failed to submit help request:', err);
       toast({
@@ -950,6 +906,9 @@ export default function CustomerHomePage() {
       setSubmittingHelpId(null);
     }
   };
+
+  const handleGetHelp = (itemId: string, description?: string) => submitHelpRequest([itemId], description);
+  // We need handleGetHelpForProject later for the project action
 
   // ── Animation helpers ────────────────────────────────────────
   const colors = ['White', 'Black', 'Red', 'Blue', 'Green', 'Yellow', 'Orange'];
@@ -1300,6 +1259,134 @@ export default function CustomerHomePage() {
     }
   }, [currentJob, materials]);
 
+  // Memoize grouped items
+  const { readyItems, needsReviewItems, pricingItems } = useMemo(() => {
+    const ready: typeof jobItems = [];
+    const review: typeof jobItems = [];
+    const pricing: typeof jobItems = [];
+
+    jobItems.forEach(item => {
+      const isPricing = !item.pricing || item.pricing.totalPrice === undefined || !item.pricing.quoteLineId || item.file.analysisStatus === 'needs_recalculation' || item.file.analysisStatus === 'analyzing';
+      
+      const isHelpRequested = Boolean((item.config as any)?.helpRequested) ||
+                              helpRequestedItemIds.has(item.id) ||
+                              helpRequestedItemIds.has(item.file.id) ||
+                              Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id || pi.fileName === item.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested));
+
+      const isBlockOrConsult = item.pricing?.dfmVerdict === 'block' || item.pricing?.dfmVerdict === 'consult';
+
+      if (isPricing) {
+        pricing.push(item);
+      } else if (isBlockOrConsult || isHelpRequested) {
+        review.push(item);
+      } else {
+        ready.push(item);
+      }
+    });
+
+    ready.sort((a, b) => {
+      const scoreA = a.pricing?.dfmScore ?? a.file.dfm?.printability_score ?? 0;
+      const scoreB = b.pricing?.dfmScore ?? b.file.dfm?.printability_score ?? 0;
+      return scoreB - scoreA;
+    });
+
+    return { readyItems: ready, needsReviewItems: review, pricingItems: pricing };
+  }, [jobItems, helpRequestedItemIds, activeProj]);
+
+  const handleGetHelpForProject = () => {
+    const ids = needsReviewItems.map(i => i.id);
+    if (ids.length > 0) submitHelpRequest(ids, "Project-wide review requested");
+  };
+
+  let projectActionText = 'Get Quote for Entire Project';
+  if (pricingItems.length > 0) {
+    projectActionText = 'Please wait for pricing...';
+  } else if (readyItems.length > 0 && needsReviewItems.length > 0) {
+    projectActionText = `Get Quote for ${readyItems.length} Ready Parts`;
+  } else if (readyItems.length === 0 && needsReviewItems.length > 0) {
+    projectActionText = 'Submit Project for Help';
+  }
+
+  const handleProjectAction = () => {
+    if (pricingItems.length > 0) return;
+    if (readyItems.length > 0) {
+      handleConfirmOrder(undefined, readyItems.map(i => i.id));
+    } else if (needsReviewItems.length > 0) {
+      handleGetHelpForProject();
+    }
+  };
+
+  const renderItemCard = (item: any) => {
+    const isSelected = item.id === selectedItemId;
+    return (
+      <div
+        key={item.id}
+        id={`part-card-${item.id}`}
+        className={cn(
+          'transition-all duration-500 rounded-xl',
+          enteringCardIds.has(item.id) && 'animate-part-card-enter',
+          isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
+        )}
+      >
+        <InlinePartCard
+          id={item.id}
+          name={item.file.name.replace(/\.[^/.]+$/, '')}
+          thumbnailUrl={item.file.url}
+          fileUrl={item.config.fileUrl}
+          onFileUploaded={(url) => useCustomerJobStore.getState().updateFileInJob(item.file.id, { url })}
+          rawFile={item.file.rawFile}
+          status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
+          boundingBox={item.file.boundingBox}
+          volumeMm3={item.file.volumeMm3}
+          isManifold={item.file.isManifold}
+          slicer={item.file.slicer}
+          dfm={item.file.dfm}
+          materialId={item.config.materialId}
+          materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
+          materials={materials}
+          color={item.config.color}
+          colors={colors}
+          infillPercent={item.config.infillPercent}
+          infillOptionId={item.config.infillOptionId ?? null}
+          infillOptions={infillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent }))}
+          precisionId={item.config.precisionId}
+          precisionOptionId={item.config.precisionOptionId ?? null}
+          precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
+          quantity={item.config.quantity}
+          processes={processes}
+          applicationCategoryId={item.config.applicationCategoryId ?? null}
+          subApplicationId={item.config.subApplicationId ?? null}
+          selectedProcessKey={item.config.selectedProcessKey ?? null}
+          rotationXDeg={item.config.rotationXDeg}
+          rotationYDeg={item.config.rotationYDeg}
+          rotationZDeg={item.config.rotationZDeg}
+          unitPrice={item.pricing?.unitPrice}
+          totalPrice={item.pricing?.totalPrice}
+          isHelpRequested={
+            Boolean((item.config as any)?.helpRequested) ||
+            helpRequestedItemIds.has(item.id) ||
+            helpRequestedItemIds.has(item.file.id) ||
+            Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id || pi.fileName === item.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested))
+          }
+          onRemove={() => handleRemoveFile(item.file.id)}
+          onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
+          onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
+          onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
+          onPlaceOrder={() => handlePlaceSingleOrder(item.id)}
+          isConfirmLoading={confirmingItemId === item.id || isPlacingOrder}
+          onGetHelp={(description) => handleGetHelp(item.id, description)}
+          isHelpLoading={submittingHelpId === item.id}
+          show3D={active3DId === item.id}
+          onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
+          onRetry={() => handleRetryAnalysis(item.id)}
+          isSelectedForBulk={selectedForBulk.has(item.id)}
+          onSelectForBulk={(selected) => handleToggleBulkSelect(item.id, selected)}
+          onFileIdChange={(newId, originalId) => swapFileIdInJob(item.id, newId, originalId)}
+        />
+      </div>
+    );
+  };
+
   return (
     <div className="min-h-screen bg-transparent pb-32 transition-colors duration-300">
 
@@ -1520,82 +1607,31 @@ export default function CustomerHomePage() {
                   )}
                 </div>
 
-                <div className="pr-2 pb-6">
-                  <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-                    {jobItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map((item) => {
-                      const isSelected = item.id === selectedItemId;
-                      return (
-                        <div
-                          key={item.id}
-                          id={`part-card-${item.id}`}
-                          className={cn(
-                            'transition-all duration-500 rounded-xl',
-                            enteringCardIds.has(item.id) && 'animate-part-card-enter',
-                            isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
-                          )}
-                        >
-                          <InlinePartCard
-                            id={item.id}
-                            name={item.file.name.replace(/\.[^/.]+$/, '')}
-                            thumbnailUrl={item.file.url}
-                            fileUrl={item.config.fileUrl}
-                            // Calculate uploads the file; record the stored URL on the
-                            // part itself too, so Get quote / Get help / a later
-                            // recalculation reuse it instead of uploading again (#317).
-                            onFileUploaded={(url) => useCustomerJobStore.getState().updateFileInJob(item.file.id, { url })}
-                            rawFile={item.file.rawFile}
-                            status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
-                            boundingBox={item.file.boundingBox}
-                            volumeMm3={item.file.volumeMm3}
-                            isManifold={item.file.isManifold}
-                            slicer={item.file.slicer}
-                            dfm={item.file.dfm}
-                            materialId={item.config.materialId}
-                            materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
-                            materials={materials}
-                            color={item.config.color}
-                            colors={colors}
-                            infillPercent={item.config.infillPercent}
-                            infillOptionId={item.config.infillOptionId ?? null}
-                            infillOptions={infillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent }))}
-                            precisionId={item.config.precisionId}
-                            precisionOptionId={item.config.precisionOptionId ?? null}
-                            precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
-                            quantity={item.config.quantity}
-                            processes={processes}
-                            applicationCategoryId={item.config.applicationCategoryId ?? null}
-                            subApplicationId={item.config.subApplicationId ?? null}
-                            selectedProcessKey={item.config.selectedProcessKey ?? null}
-                            rotationXDeg={item.config.rotationXDeg}
-                            rotationYDeg={item.config.rotationYDeg}
-                            rotationZDeg={item.config.rotationZDeg}
-                            unitPrice={item.pricing?.unitPrice}
-                            totalPrice={item.pricing?.totalPrice}
-                            isHelpRequested={
-                              Boolean((item.config as any)?.helpRequested) ||
-                              helpRequestedItemIds.has(item.id) ||
-                              helpRequestedItemIds.has(item.file.id) ||
-                              Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id || pi.fileName === item.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested))
-                            }
-                            onRemove={() => handleRemoveFile(item.file.id)}
-                            onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
-                            onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
-                            onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
-                            onPlaceOrder={() => handlePlaceSingleOrder(item.id)}
-                            isConfirmLoading={confirmingItemId === item.id || isPlacingOrder}
-                            onGetHelp={(description) => handleGetHelp(item.id, description)}
-                            isHelpLoading={submittingHelpId === item.id}
-                            show3D={active3DId === item.id}
-                            onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
-                            onRetry={() => handleRetryAnalysis(item.id)}
-                            isSelectedForBulk={selectedForBulk.has(item.id)}
-                            onSelectForBulk={(selected) => handleToggleBulkSelect(item.id, selected)}
-                            onFileIdChange={(newId, originalId) => swapFileIdInJob(item.id, newId, originalId)}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
+                <div className="pr-2 pb-6 space-y-10">
+                  {readyItems.length > 0 && (
+                    <div>
+                      <h3 className="text-md font-semibold text-foreground mb-4 border-b border-border pb-2">Ready ({readyItems.length})</h3>
+                      <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+                        {readyItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map(item => renderItemCard(item))}
+                      </div>
+                    </div>
+                  )}
+                  {needsReviewItems.length > 0 && (
+                    <div>
+                      <h3 className="text-md font-semibold text-foreground mb-4 border-b border-border pb-2">Needs Review ({needsReviewItems.length})</h3>
+                      <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+                        {needsReviewItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map(item => renderItemCard(item))}
+                      </div>
+                    </div>
+                  )}
+                  {pricingItems.length > 0 && (
+                    <div>
+                      <h3 className="text-md font-semibold text-foreground mb-4 border-b border-border pb-2">Still Pricing ({pricingItems.length})</h3>
+                      <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
+                        {pricingItems.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE).map(item => renderItemCard(item))}
+                      </div>
+                    </div>
+                  )}
                   {jobItems.length > ITEMS_PER_PAGE && (
                     <div className="flex items-center justify-center gap-4 mt-8 pb-4">
                       <button
@@ -1622,17 +1658,16 @@ export default function CustomerHomePage() {
                 {jobItems.length > 0 && (
                   <div className="mt-8 pt-6 border-t border-border flex justify-end px-2">
                     <button
-                      onClick={handlePlaceProjectOrder}
+                      onClick={handleProjectAction}
                       disabled={
                         isPlacingOrder ||
                         confirmingItemId !== null ||
-                        jobItems.some(i => i.file.analysisStatus === 'needs_recalculation' || !i.pricing || i.pricing.totalPrice === undefined) ||
-                        jobItems.some(i => i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult')
+                        pricingItems.length > 0
                       }
                       className="group relative inline-flex items-center gap-2 px-6 py-3 rounded-lg font-semibold text-sm transition-colors duration-200 bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {isPlacingOrder ? <Loader2 className="h-4 w-4 animate-spin" /> : <Package className="h-4 w-4" />}
-                      <span>{isPlacingOrder ? 'Processing...' : 'Get Quote for Entire Project'}</span>
+                      <span>{isPlacingOrder ? 'Processing...' : projectActionText}</span>
                       {!isPlacingOrder && <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />}
                     </button>
                   </div>
