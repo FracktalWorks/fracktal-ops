@@ -28,6 +28,9 @@ name: Deploy (production)
 # allow_destructive_migrations once someone has reviewed it.
 #
 # Pushes queue (one deploy at a time) and never cancel each other mid-deploy.
+# A queued run can still be replaced by a newer one, so each run deploys
+# everything changed since the last SUCCESSFUL deploy (#358), not just its
+# own commit.
 #
 # Required repository secrets: GCP_WORKLOAD_IDENTITY_PROVIDER,
 # GCP_DEPLOY_SERVICE_ACCOUNT, PROD_DATABASE_URL, PROD_DIRECT_URL,
@@ -55,6 +58,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read # find the last successful deploy (changes job, #358)
   id-token: write # Workload Identity Federation (keyless GCP auth)
   pull-requests: read
 
@@ -81,9 +85,35 @@ jobs:
       dfm: ${{ steps.out.outputs.dfm }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the diff base below can be several commits back
+      # What changed is measured against the last SUCCESSFUL deploy, not the
+      # push's previous commit (#358). GitHub keeps one pending run per
+      # concurrency group, so merging PRs back to back can cancel a queued
+      # run; diffing against `before` would then drop that run's services
+      # from every later run. Same for a failed run: its services are
+      # retried by the next one instead of being silently skipped.
+      - name: Find the last successfully deployed commit
+        id: base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          sha=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow deploy.yml --branch main \
+                --status success --limit 1 --json headSha -q '.[0].headSha' 2>/dev/null || true)
+          if [ -n "$sha" ] && git cat-file -e "${sha}^{commit}" 2>/dev/null \
+             && git merge-base --is-ancestor "$sha" HEAD; then
+            echo "Changes since the last successful deploy: ${sha}..${GITHUB_SHA}"
+          else
+            echo "::warning::No usable successful deploy found; comparing with the previous commit only."
+            sha="$BEFORE"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          [ -n "$sha" ] && git diff --name-only "$sha" HEAD | sed 's/^/  changed: /' | head -100 || true
       - uses: dorny/paths-filter@v3
         id: filter
         with:
+          base: ${{ steps.base.outputs.sha }}
           filters: |
             backend:
               - 'apps/backend/**'
