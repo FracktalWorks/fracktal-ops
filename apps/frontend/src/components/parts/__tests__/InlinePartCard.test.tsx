@@ -384,32 +384,27 @@ function StatefulMaterialHarness(props: InlinePartCardProps) {
 }
 
 describe('InlinePartCard — material-aware DFM recheck (Task 2)', () => {
-  it('re-fires the real, material-aware DFM check when the customer steps off the material wizard step', async () => {
+  it('runs DFM once, with the real material, when the customer leaves the material step, and never on drop (#340)', async () => {
     const onConfigChange = vi.fn();
     const props = baseProps({ onConfigChange });
     render(<StatefulMaterialHarness {...props} />);
 
-    // The mount-time effect fires one automatic "Full DFM Report" call —
-    // materialId is '' at mount (no real material resolves), so this call
-    // carries no materialKey. This is the existing, never-refreshes
-    // behavior the bug report describes.
-    await waitFor(() => {
-      expect(mockAnalyzeDfm).toHaveBeenCalledTimes(1);
-    });
-    expect(mockAnalyzeDfm.mock.calls[0][0].materialKey).toBeUndefined();
+    // Dropping a file no longer runs DFM: no material is chosen yet, so it
+    // could only use generic thresholds.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mockAnalyzeDfm).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByText('FDM')); // sets materialId via onConfigChange -> harness applies it
     fireEvent.click(screen.getByText('Next')); // process -> material
     fireEvent.click(screen.getByText('Next')); // material -> color: steps OFF 'material'
 
-    // A fresh recheck should fire the moment the material step is left,
-    // using the same analyzeDfm()/dfmCheckerApi call the "Full DFM Report"
-    // button already uses, and it should now carry the customer's real,
-    // resolved material — superseding the stale, material-blind badge.
+    // One run, carrying the customer's material, routed through the backend
+    // so /pricing/calculate reuses it instead of running the engine again.
     await waitFor(() => {
-      expect(mockAnalyzeDfm.mock.calls.length).toBe(2);
+      expect(mockAnalyzeDfm).toHaveBeenCalledTimes(1);
     });
-    expect(mockAnalyzeDfm.mock.calls[1][0].materialKey).toBe(fdmMaterial.name);
+    expect(mockAnalyzeDfm.mock.calls[0][0].materialKey).toBe(fdmMaterial.name);
+    expect(mockAnalyzeDfm.mock.calls[0][0].viaBackend).toBe(true);
   });
 });
 

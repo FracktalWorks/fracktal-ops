@@ -12,6 +12,10 @@ import axios from 'axios';
 const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
 
 const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
+// The quote flow goes through apps/backend instead (viaBackend): its DFM cache
+// lets /pricing/calculate reuse this exact report rather than running the
+// engine a second time (#340). The public /dfm-check tool stays direct.
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 export type Verdict = 'pass' | 'warn' | 'fail';
 
@@ -196,6 +200,9 @@ export interface AnalyzeParams {
   /** e.g. 'fdm', 'sla', 'sls', 'mjf' — routes to the correct per-process
    * DFM checks. Defaults to 'fdm' if omitted (backward-compatible). */
   processFamily?: string;
+  /** Route through apps/backend (/api/dfm/analyze, raw report) so the
+   * following /pricing/calculate reuses this run instead of repeating it. */
+  viaBackend?: boolean;
 }
 
 export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
@@ -220,9 +227,15 @@ export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
   if (params.rotationZDeg) formData.append('rotationZDeg', String(params.rotationZDeg));
   if (params.processFamily) formData.append('processFamily', params.processFamily);
 
-  const response = await dfmClient.post<DFMReport>('/analyze', formData, {
+  const config = {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 120_000, // generous margin for large/complex meshes up to the 50MB cap
-  });
+  };
+  if (params.viaBackend) {
+    formData.append('raw', 'true');
+    const response = await axios.post<DFMReport>(`${BACKEND_URL}/api/dfm/analyze`, formData, config);
+    return response.data;
+  }
+  const response = await dfmClient.post<DFMReport>('/analyze', formData, config);
   return response.data;
 };

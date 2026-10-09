@@ -36,8 +36,12 @@ was a real "investigate before inventing a fix" case, and the audit's
 concern turned out to be unfounded.
 """
 
+import copy
+import hashlib
 import logging
 import os
+import time
+from collections import OrderedDict
 from typing import Optional
 
 import httpx
@@ -58,6 +62,71 @@ DFM_MAX_TRIANGLES = int(os.environ.get("DFM_MAX_TRIANGLES", "250000"))
 
 logger = logging.getLogger("uvicorn")
 
+# One DFM engine run per unique (file, material, process, pose, thresholds)
+# (#340). The part card asks for the full report as soon as the customer
+# leaves the material step; /pricing/calculate asks again moments later with
+# the same file and settings, and again on every recalculation after a
+# quantity/colour change, none of which can change the result. Cached here,
+# in the backend that both calls go through, so only the first one reaches
+# the engine. In-process and best-effort (the backend runs one instance; a
+# miss just costs one extra engine run). Only successful reports are cached.
+DFM_CACHE_TTL_S = float(os.environ.get("DFM_CACHE_TTL_S", "900"))
+DFM_CACHE_MAX_ENTRIES = int(os.environ.get("DFM_CACHE_MAX_ENTRIES", "64"))
+# key -> (stored_at, had_auto_orient, raw engine report)
+_raw_report_cache: "OrderedDict[str, tuple[float, bool, dict]]" = OrderedDict()
+
+
+def clear_dfm_cache() -> None:
+    _raw_report_cache.clear()
+
+
+def _dfm_cache_key(
+    content: bytes,
+    material_key: Optional[str],
+    process_family: Optional[str],
+    overhang_threshold: Optional[float],
+    thin_wall_limit: Optional[float],
+    trapped_volume_limit: Optional[float],
+    powder_escape_limit: Optional[float],
+    rotation: "tuple[Optional[float], Optional[float], Optional[float]]",
+) -> str:
+    def num(v: Optional[float]) -> str:
+        return "-" if v is None else f"{float(v):.3f}"
+
+    return "|".join([
+        hashlib.sha256(content).hexdigest(),
+        (material_key or "").strip().lower(),
+        (process_family or "fdm").strip().lower(),
+        num(overhang_threshold), num(thin_wall_limit),
+        num(trapped_volume_limit), num(powder_escape_limit),
+        *(num(r or 0.0) for r in rotation),
+    ])
+
+
+def _cache_get(key: str, need_auto_orient: bool) -> Optional[dict]:
+    hit = _raw_report_cache.get(key)
+    if not hit:
+        return None
+    stored_at, had_auto_orient, report = hit
+    if time.monotonic() - stored_at > DFM_CACHE_TTL_S:
+        _raw_report_cache.pop(key, None)
+        return None
+    # A report computed with auto-orient answers a later call without it
+    # (pricing), never the reverse (the card needs the orientation data).
+    if need_auto_orient and not had_auto_orient:
+        return None
+    _raw_report_cache.move_to_end(key)
+    return copy.deepcopy(report)
+
+
+def _cache_put(key: str, had_auto_orient: bool, report: dict) -> None:
+    if DFM_CACHE_TTL_S <= 0:
+        return
+    _raw_report_cache[key] = (time.monotonic(), had_auto_orient, copy.deepcopy(report))
+    _raw_report_cache.move_to_end(key)
+    while len(_raw_report_cache) > DFM_CACHE_MAX_ENTRIES:
+        _raw_report_cache.popitem(last=False)
+
 
 class DfmComplexityNotice(RuntimeError):
     """
@@ -74,7 +143,13 @@ class DfmComplexityNotice(RuntimeError):
         self.limit = limit
 
 
-async def analyze_with_dfm_engine(
+async def analyze_with_dfm_engine(*args, **kwargs) -> dict:
+    """analyze_raw_with_dfm_engine(), adapted to the legacy quote-flow shape
+    (pricing.py and the legacy /api/dfm/analyze response). Same arguments."""
+    return adapt_dfm_response_to_legacy_shape(await analyze_raw_with_dfm_engine(*args, **kwargs))
+
+
+async def analyze_raw_with_dfm_engine(
     content: bytes,
     filename: str,
     content_type: str = "application/octet-stream",
@@ -98,7 +173,9 @@ async def analyze_with_dfm_engine(
     rotation_z_deg: float = 0.0,
 ) -> dict:
     """Calls apps/dfm's /analyze with the internal-key exemption and
-    returns the adapted, legacy-shaped result. Always raises RuntimeError
+    returns apps/dfm's own report (the part card's shape; see
+    analyze_with_dfm_engine for the legacy one), through the cache above.
+    Always raises RuntimeError
     with a fully-formed message on failure — callers decide whether that's
     fatal or best-effort.
 
@@ -163,6 +240,15 @@ async def analyze_with_dfm_engine(
             limit=e.limit or DFM_MAX_TRIANGLES,
         ) from e
 
+    cache_key = _dfm_cache_key(
+        content, material_key, process_family, overhang_threshold, thin_wall_limit,
+        trapped_volume_limit, powder_escape_limit, (rotation_x_deg, rotation_y_deg, rotation_z_deg),
+    )
+    cached = _cache_get(cache_key, need_auto_orient=auto_orient)
+    if cached is not None:
+        logger.info(f"DFM cache hit for {filename} (no engine call)")
+        return cached
+
     # Circuit breaker: after repeated consecutive failures, fail fast
     # instead of waiting out the full `timeout` on a service that's
     # already known to be down — this already turned one real DFM-service
@@ -203,4 +289,6 @@ async def analyze_with_dfm_engine(
         raise RuntimeError(f"DFM service returned {response.status_code}: {detail}")
 
     DFM_SERVICE_BREAKER.record_success()
-    return adapt_dfm_response_to_legacy_shape(response.json())
+    report = response.json()
+    _cache_put(cache_key, auto_orient, report)
+    return report

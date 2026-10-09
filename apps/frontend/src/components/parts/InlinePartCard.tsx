@@ -549,6 +549,7 @@ export function InlinePartCard({
         file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
         rotationXDeg: appliedOrientation?.[0], rotationYDeg: appliedOrientation?.[1], rotationZDeg: appliedOrientation?.[2],
         processFamily: selectedProcessId || 'fdm',
+        viaBackend: true,
       });
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;
@@ -578,11 +579,10 @@ export function InlinePartCard({
     }
   };
 
-  useEffect(() => {
-    if (rawFile && !dfmV2Requested && !dfmV2Loading && !dfmV2Report && !dfmV2Error) {
-      runFullDfmReport();
-    }
-  }, [rawFile, dfmV2Requested, dfmV2Loading, dfmV2Report, dfmV2Error]);
+  // No DFM run when the file is dropped (#340): no process or material is
+  // chosen yet, so it could only score against generic thresholds and was
+  // always superseded. The first run happens when the customer leaves the
+  // material step (effect below).
 
   // Re-score the DFM report when orientation is applied/reverted (issue
   // #176) — mirrors the material-change re-check effect further down.
