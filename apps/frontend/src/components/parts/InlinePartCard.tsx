@@ -383,9 +383,11 @@ export function InlinePartCard({
     return resolveRecommendedOrientation(bestOrientSource);
   }, [bestOrientSource]);
 
+  const hasAutoAppliedOrientationRef = useRef(false);
   // Mode A (auto-apply) effect
   useEffect(() => {
-    if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation) {
+    if (recommendedOrientation && orientationMode === 'auto' && !appliedOrientation && !hasAutoAppliedOrientationRef.current) {
+      hasAutoAppliedOrientationRef.current = true;
       setAppliedOrientation(recommendedOrientation);
       // Same persistence as handleApplyOrientation below — this effect
       // sets the local state directly rather than calling that handler,
@@ -669,15 +671,19 @@ export function InlinePartCard({
   useEffect(() => {
     onConfigChangeRef.current = onConfigChange;
   });
+  const hasAutoSelectedPrecisionRef = useRef(false);
   useEffect(() => {
-    if (!precisionOptionId && precisionOptions && precisionOptions.length > 0) {
+    if (!precisionOptionId && precisionOptions && precisionOptions.length > 0 && !hasAutoSelectedPrecisionRef.current) {
+      hasAutoSelectedPrecisionRef.current = true;
       onConfigChangeRef.current({ precisionOptionId: precisionOptions[0].id });
     }
   }, [precisionOptionId, precisionOptions]);
 
+  const hasAutoSelectedMaterialRef = useRef(false);
   // Auto-select first available material for the chosen process if none is selected
   useEffect(() => {
-    if (!selectedProcessMaterialId && processMaterials.length > 0) {
+    if (!selectedProcessMaterialId && processMaterials.length > 0 && !hasAutoSelectedMaterialRef.current) {
+      hasAutoSelectedMaterialRef.current = true;
       const firstMatId = processMaterials[0].id;
       onConfigChangeRef.current({ materialId: firstMatId });
       setSelectedProcessMaterialId(firstMatId);
