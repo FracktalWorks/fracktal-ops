@@ -611,14 +611,12 @@ enum UserRole {
 //   confirmed       -- staff confirmed a placed order (fulfilment stage)
 enum OrderStatus {
   placed
-  order_placed
   confirmed
   model_confirmed
   quote_approved
   in_production
   quality_check
   ready
-  ready_for_dispatch
   shipped
   delivered
   pending_payment
@@ -751,7 +749,6 @@ enum ProjectStatus {
   quote_accepted
   quote_rejected
   ordered
-  converted_to_order
   closed
   cancelled
 }

@@ -12,10 +12,9 @@ VALID_PROJECT_TRANSITIONS = {
     },
     ProjectStatus.waiting_for_customer: {ProjectStatus.in_review, ProjectStatus.cancelled, ProjectStatus.closed},
     ProjectStatus.quoted: {ProjectStatus.quote_accepted, ProjectStatus.quote_rejected, ProjectStatus.cancelled},
-    ProjectStatus.quote_accepted: {ProjectStatus.converted_to_order, ProjectStatus.cancelled, ProjectStatus.ordered},
+    ProjectStatus.quote_accepted: {ProjectStatus.ordered, ProjectStatus.cancelled},
     ProjectStatus.quote_rejected: {ProjectStatus.in_review, ProjectStatus.closed, ProjectStatus.cancelled},
     ProjectStatus.ordered: set(),
-    ProjectStatus.converted_to_order: set(),
     ProjectStatus.closed: {ProjectStatus.in_review},
     ProjectStatus.cancelled: set(),
 }
@@ -23,6 +22,8 @@ VALID_PROJECT_TRANSITIONS = {
 CUSTOMER_ALLOWED_PROJECT_TRANSITIONS = {
     (ProjectStatus.configuring, ProjectStatus.needs_help),
     (ProjectStatus.waiting_for_customer, ProjectStatus.in_review),
+    (ProjectStatus.quoted, ProjectStatus.quote_accepted),
+    (ProjectStatus.quoted, ProjectStatus.quote_rejected),
     (ProjectStatus.needs_help, ProjectStatus.cancelled),
     (ProjectStatus.waiting_for_customer, ProjectStatus.cancelled),
 }
@@ -48,15 +49,15 @@ CUSTOMER_ALLOWED_QUOTE_TRANSITIONS = {
 
 # Order transitions
 VALID_ORDER_TRANSITIONS = {
+    OrderStatus.model_confirmed: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.placed, OrderStatus.cancelled},
+    OrderStatus.quote_approved: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.confirmed, OrderStatus.cancelled},
     OrderStatus.pending_payment: {OrderStatus.paid, OrderStatus.cancelled},
-    OrderStatus.paid: {OrderStatus.confirmed, OrderStatus.cancelled, OrderStatus.refunded},
-    OrderStatus.placed: {OrderStatus.confirmed, OrderStatus.cancelled, OrderStatus.pending_payment, OrderStatus.paid},
-    OrderStatus.order_placed: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.confirmed, OrderStatus.cancelled},
+    OrderStatus.paid: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.refunded},
+    OrderStatus.placed: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.pending_payment, OrderStatus.paid},
     OrderStatus.confirmed: {OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.refunded},
     OrderStatus.in_production: {OrderStatus.quality_check, OrderStatus.cancelled, OrderStatus.refunded},
-    OrderStatus.quality_check: {OrderStatus.ready, OrderStatus.ready_for_dispatch, OrderStatus.in_production},
-    OrderStatus.ready: {OrderStatus.shipped, OrderStatus.ready_for_dispatch},
-    OrderStatus.ready_for_dispatch: {OrderStatus.shipped},
+    OrderStatus.quality_check: {OrderStatus.ready, OrderStatus.in_production, OrderStatus.cancelled},
+    OrderStatus.ready: {OrderStatus.shipped, OrderStatus.cancelled},
     OrderStatus.shipped: {OrderStatus.delivered},
     OrderStatus.delivered: set(),
     OrderStatus.cancelled: set(),
