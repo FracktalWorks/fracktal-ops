@@ -53,8 +53,11 @@ token_status() {
     -H "Authorization: Bearer $(gcloud auth print-identity-token)" "$SLICER_URL/health"
 }
 backend_slices() { # backend -> slicer, using the backend's own identity token
+  # A random infill avoids the backend's slice cache, so this really reaches
+  # the slicer (a cached answer would pass even if the backend were locked out).
   curl -s -o /dev/null -w '%{http_code}' -m 300 -X POST "$BACKEND_URL/api/slicer/analyze" \
-    -F "file=@$STL" -F printerId=julia_250 -F qualityType=normal -F infillPercent=20 -F materialKey=pla
+    -F "file=@$STL" -F printerId=julia_250 -F qualityType=normal \
+    -F "infillPercent=$((21 + RANDOM % 70))" -F materialKey=pla
 }
 
 echo "== $SVC: before"
@@ -75,10 +78,17 @@ echo "== removing allUsers"
 run run services remove-iam-policy-binding "$SVC" --region "$REGION" \
   --member=allUsers --role=roles/run.invoker >/dev/null
 
-echo "== waiting 30 s for IAM to apply"
-sleep 30
+# IAM takes 1-3 minutes to apply (measured 2026-10-12: ~2 min). Until
+# anonymous calls are refused, the backend check below would prove nothing.
+echo "== waiting for IAM to apply (up to 5 min)"
+anon=$(anon_status)
+for _ in $(seq 1 30); do
+  [ "$anon" = "403" ] && break
+  sleep 10
+  anon=$(anon_status)
+done
 
-anon=$(anon_status); tok=$(token_status); be=$(backend_slices)
+tok=$(token_status); be=$(backend_slices)
 echo "== $SVC: after"
 echo "  anonymous /health:        $anon   (want 403)"
 echo "  your identity token:      $tok   (want 200)"
@@ -90,7 +100,9 @@ if [ "$be" != "200" ]; then
   exit 1
 fi
 if [ "$anon" != "403" ]; then
-  echo "!! Anonymous calls still get $anon (IAM can take a minute). Re-check: curl -s -o /dev/null -w '%{http_code}' $SLICER_URL/health"
+  echo "!! Anonymous calls still get $anon after 5 min: not private yet. Check the IAM policy:"
+  echo "   gcloud run services get-iam-policy $SVC --region $REGION --project $PROJECT"
+  exit 1
 fi
 if [ "$ENV" = "production" ]; then
   echo "== running the warm-up job once"
