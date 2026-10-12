@@ -746,7 +746,8 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
               </div>
             }
           >
-            <Canvas shadows style={{ width: '100%', height: '100%' }}>
+            {/* touchAction none: on phones a drag rotates the model instead of scrolling the page. */}
+            <Canvas shadows style={{ width: '100%', height: '100%', touchAction: 'none' }}>
               <Suspense fallback={null}>
                 <SceneContent
                   geometry={geometry}
