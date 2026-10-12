@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelper, GizmoViewcube, GizmoViewport, Html } from '@react-three/drei';
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
-import { Maximize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
+import { Maximize2, Minimize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { loadStlSafely } from '@/lib/safeStlLoad';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
@@ -287,7 +287,8 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
     if (isTemp) {
       tempGeometry.dispose();
     }
-  }, [geometry, camera, canvasSize.width, canvasSize.height, resetTrigger]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [geometry, resetTrigger]); // Deliberately omit canvasSize so we don't snap camera on fullscreen resize
 
   // Zoom In Effect
   useEffect(() => {
@@ -458,7 +459,41 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
   const [zoomInTrigger, setZoomInTrigger] = useState(0);
   const [zoomOutTrigger, setZoomOutTrigger] = useState(0);
 
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [remountKey, setRemountKey] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const isFs = !!document.fullscreenElement;
+      setIsFullscreen(isFs);
+      
+      // The browser layout transition out of fullscreen often trips up R3F's ResizeObserver.
+      // We force a complete remount of the Canvas wrapper when returning to the normal view
+      // to guarantee the WebGL renderer initializes with the exact, final dimensions.
+      if (!isFs) {
+        setRemountKey(prev => prev + 1);
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  // Prevent Dialog/Modal from closing when pressing Esc to exit fullscreen
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // If we are currently in fullscreen (or just exiting), stop Escape from bubbling up
+      // to parent modals (like Radix Dialog) so they don't close simultaneously.
+      if (e.key === 'Escape' && document.fullscreenElement) {
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => document.removeEventListener('keydown', handleKeyDown, { capture: true });
+  }, []);
 
   const handleFullscreen = () => {
     if (!containerRef.current) return;
@@ -467,19 +502,27 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         console.error('Error entering fullscreen:', err);
       });
     } else {
-      document.exitFullscreen();
+      document.exitFullscreen().catch((err) => {
+        console.error('Error exiting fullscreen:', err);
+      });
     }
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('button') || target.closest('a') || target.closest('input')) {
+      return;
+    }
     if (document.fullscreenElement) {
-      const target = e.target as HTMLElement;
-      if (target.closest('button') || target.closest('a') || target.closest('input')) {
-        return;
-      }
       document.exitFullscreen().catch((err) => {
         console.error('Error exiting fullscreen:', err);
       });
+    } else {
+      if (containerRef.current) {
+        containerRef.current.requestFullscreen().catch((err) => {
+          console.error('Error entering fullscreen:', err);
+        });
+      }
     }
   };
 
@@ -650,14 +693,22 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
             </button>
             <button 
               onClick={handleFullscreen}
-              title="Fullscreen"
+              title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
               className="p-1.5 rounded hover:bg-muted/50 text-muted-foreground hover:text-foreground transition-colors shrink-0"
             >
-              <Maximize2 className="h-4 w-4" />
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </button>
             {onClose && (
               <button 
-                onClick={onClose}
+                onClick={() => {
+                  if (document.fullscreenElement) {
+                    document.exitFullscreen().catch(() => {}).finally(() => {
+                      setTimeout(onClose, 50);
+                    });
+                  } else {
+                    onClose();
+                  }
+                }}
                 title="Close Viewer"
                 className="p-1.5 rounded hover:bg-destructive/20 text-muted-foreground hover:text-destructive transition-colors shrink-0 border border-border/40 ml-1"
               >
@@ -668,7 +719,10 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         </div>
 
         {/* 3D Canvas */}
-        <div className="flex-1 min-h-0 w-full relative">
+        <div 
+          key={`canvas-wrap-${remountKey}`}
+          className="flex-1 min-h-0 w-full relative"
+        >
           {isLoading && <LoadingSpinner />}
           {/* Narrow boundary around the 3D content specifically: this renders
               arbitrary user-uploaded geometry, a realistic crash site (a
