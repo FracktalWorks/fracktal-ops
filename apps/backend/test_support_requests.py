@@ -260,6 +260,27 @@ class SupportRequestsTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(r_invalid.status_code, 400)
 
+    async def test_staff_transition_note_is_never_shown_to_the_customer(self):
+        """A staff note on a status change goes to internalNotes; its activity
+        log entry must be internal too, or the customer reads it there."""
+        import json as _json
+        from app.api.routes.support import _serialize_support_request
+
+        self._as(make_user(STAFF_ID, "admin"))
+        proj = make_project(PID, CUSTOMER_ID, status=ProjectStatus.needs_help)
+        db_mock = mock_db_for_support(proj)
+        r = await self._request(db_mock, "POST", f"/api/support-requests/{PID}/transition",
+                                json={"status": "in_review", "note": "Customer is price sensitive"})
+        self.assertEqual(r.status_code, 200, r.text)
+        details = _json.loads(db_mock.activitylog.create.await_args.kwargs["data"]["details"])
+        self.assertTrue(details["internal"])
+
+        # As the customer would receive it:
+        logged = SimpleNamespace(id="act-x", projectId=PID, quoteLineId=None, orderId=None, userId=STAFF_ID,
+                                 action="status_changed", details=_json.dumps(details), createdAt=datetime.now(), user=None)
+        seen = _serialize_support_request(SimpleNamespace(**{**vars(proj), "activityLogs": [logged]}), is_staff=False)
+        self.assertNotIn("price sensitive", _json.dumps(seen, default=str))
+
     async def test_customer_transitions_are_restricted(self):
         """Customer can perform authorized transitions (e.g. waiting_for_customer -> in_review), but not staff ones."""
         self._as(make_user(CUSTOMER_ID, "customer"))

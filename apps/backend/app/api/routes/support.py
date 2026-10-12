@@ -279,7 +279,9 @@ async def transition_support_request(
         project_id=id,
         action="status_changed",
         user_id=_get_user_id(user),
-        details={"from": project.status, "to": target_status, "note": body.note}
+        # A staff note goes to internalNotes, so its log entry is internal too:
+        # customers read activity logs (GET /{id}, /{id}/activity).
+        details={"from": project.status, "to": target_status, "note": body.note, "internal": is_staff}
     )
 
     return _serialize_support_request(updated, is_staff=is_staff)
