@@ -59,7 +59,6 @@ export interface SavedProjectItem {
   helpRequested?: boolean;
   helpRequestedAt?: string;
   quoteLineId?: string;
-  fileId?: string;
   dfmReasons?: any;
 }
 
