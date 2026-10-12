@@ -733,11 +733,23 @@ model ProjectItem {
   dfmVerdict          String? // "pass" | "warn" | "fail" (>=80 / 50-79 / <50)
   dfmCheckedAt        DateTime?
 
+  // Issue #343 workflow fields
+  fileId              String?   @db.Uuid
+  quoteLineId         String?   @db.Uuid
+  helpRequested       Boolean   @default(false)
+  helpRequestedAt     DateTime?
+  configuration       Json?
+  dfmReasons          Json?
+  reviewStatus        String?
+  staffDecision       String?
+  staffDecisionReason String?
+
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   // projectId: real, grep-confirmed usage — projects.py deletes/reads a
   // project's items via delete_many/find_many(where={"projectId": ...}).
   @@index([projectId])
+  @@index([quoteLineId])
   @@map("project_items")
 }
 

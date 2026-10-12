@@ -56,17 +56,40 @@ class ProjectItemCreate(BaseModel):
     quantity: int = 1
     unitPrice: Optional[float] = None
     totalPrice: Optional[float] = None
-    dfmScore: Optional[int] = None       # 0-100 composite score from analyzeDFM()
-    dfmVerdict: Optional[str] = None     # "pass" | "warn" | "fail"
+    dfmScore: Optional[int] = None       # 0-100 composite score from analyzeDFM() or quote line
+    dfmVerdict: Optional[str] = None     # "pass" | "warn" | "fail" | "consult" | "block"
     dfmCheckedAt: Optional[datetime] = None
+    fileId: Optional[str] = None
+    quoteLineId: Optional[str] = None
+    helpRequested: Optional[bool] = False
+    helpRequestedAt: Optional[datetime] = None
+    configuration: Optional[typing.Any] = None
+    dfmReasons: Optional[typing.Any] = None
+    reviewStatus: Optional[str] = None
+    staffDecision: Optional[str] = None
+    staffDecisionReason: Optional[str] = None
+
+
+class ProjectQuoteRequest(BaseModel):
+    customerEmail: Optional[EmailStr] = None
+    customerName: Optional[str] = None
+    customerPhone: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class ProjectItemHelpRequest(BaseModel):
+    itemId: Optional[str] = None
+    fileId: Optional[str] = None
+    quoteLineId: Optional[str] = None
+    fileName: Optional[str] = None
+    description: Optional[str] = None
+    customerEmail: Optional[EmailStr] = None
+    customerName: Optional[str] = None
+    customerPhone: Optional[str] = None
 
 
 class ProjectCreate(BaseModel):
     name: str
-    # Optional[EmailStr], not Optional[str] -- same unvalidated-email gap
-    # as CheckoutRequest.customer.email (customer.py, fixed 2026-09-02):
-    # this is the one contact detail a "Get Help" lead is followed up on,
-    # and nothing enforced it was a real email address at all.
     customerEmail: Optional[EmailStr] = None
     status: Optional[str] = "configuring"
     totalPrice: Optional[float] = None
@@ -144,6 +167,19 @@ async def create_project(
         # once that page is wired to real data (see
         # docs/ORDER-QUOTE-FLOW-AUDIT-2026-09-02.md, Finding 1/2).
         user_id = current_user.get("id") if current_user and current_user.get("role") == "customer" else None
+        item_creates = []
+        for item in body.items:
+            item_dict = item.model_dump(exclude_none=True)
+            if item.quoteLineId:
+                quote_line = await db.quotelineitem.find_unique(where={"id": item.quoteLineId})
+                if quote_line:
+                    item_dict["dfmVerdict"] = quote_line.dfmVerdict
+                    item_dict["dfmScore"] = quote_line.dfmScore
+                    if quote_line.calculatedPrice is not None:
+                        item_dict["unitPrice"] = quote_line.calculatedPrice
+                        item_dict["totalPrice"] = quote_line.calculatedPrice * item.quantity
+            item_creates.append(item_dict)
+
         project = await db.project.create(
             data=typing.cast(typing.Any, {
                 "name":                body.name,
@@ -153,7 +189,7 @@ async def create_project(
                 "totalPrice":          body.totalPrice,
                 "notes":               body.notes,
                 "items": {
-                    "create": [item.model_dump(exclude_none=True) for item in body.items]
+                    "create": item_creates
                 }
             }),
             include={"items": True}
@@ -444,6 +480,22 @@ async def update_project(
         # transaction makes the replace atomic so concurrent PATCHes serialize
         # instead of interleaving.
         if items_to_create is not None:
+            resolved_items = []
+            for item in items_to_create:
+                item_dict = dict(item) if isinstance(item, dict) else item.model_dump(exclude_none=True)
+                quote_line_id = item_dict.get("quoteLineId")
+                if quote_line_id:
+                    quote_line = await db.quotelineitem.find_unique(where={"id": quote_line_id})
+                    if quote_line:
+                        item_dict["dfmVerdict"] = quote_line.dfmVerdict
+                        item_dict["dfmScore"] = quote_line.dfmScore
+                        if quote_line.calculatedPrice is not None:
+                            qty = item_dict.get("quantity", 1)
+                            item_dict["unitPrice"] = quote_line.calculatedPrice
+                            item_dict["totalPrice"] = quote_line.calculatedPrice * qty
+                resolved_items.append(item_dict)
+            items_to_create = resolved_items
+
             # max_wait raised from Prisma's 2s default -- the frontend now
             # serializes overlapping PATCHes to the same project client-side
             # (projectStore.ts's _inFlightPatches), but two different tabs/
@@ -541,3 +593,205 @@ async def delete_project(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to delete project: {str(e)}",
         )
+
+
+# ──────────────────────────────────────────────
+# POST  /{project_id}/request-quote  — Request whole-project quote (Issue #343)
+# ──────────────────────────────────────────────
+
+@router.post("/{project_id}/request-quote")
+async def request_project_quote(
+    project_id: str,
+    request: Request,
+    body: Optional[ProjectQuoteRequest] = None,
+    current_user: typing.Optional[dict] = Depends(get_current_user_optional),
+):
+    """
+    Submit an entire project for internal engineering review and quote preparation.
+    Always available when all parts have finished pricing, even if some have consult/block verdicts.
+    NEVER creates an order and NEVER creates a payment intent.
+    Idempotent: updates existing project to needs_help rather than duplicating.
+    """
+    try:
+        project = await db.project.find_unique(where={"id": project_id}, include={"items": True})
+        if not project:
+            raise _project_not_found(project_id)
+        _assert_project_access(project, request, current_user)
+
+        if not project.items:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Project contains no parts to quote. Please configure at least one part.",
+            )
+
+        # Validate that all items are priced
+        unpriced_items = [
+            item for item in project.items
+            if item.totalPrice is None and item.unitPrice is None and not item.quoteLineId
+        ]
+        if unpriced_items:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Project contains {len(unpriced_items)} unpriced part(s). All parts must complete pricing before requesting a project quote.",
+            )
+
+        update_data: dict = {
+            "status": "needs_help",
+        }
+        if body:
+            if body.customerEmail and not project.customerEmail:
+                update_data["customerEmail"] = body.customerEmail
+            if body.customerName and not project.customerName:
+                update_data["customerName"] = body.customerName
+            if body.customerPhone and not project.customerPhone:
+                update_data["customerPhone"] = body.customerPhone
+            if body.notes:
+                current_notes = project.notes or ""
+                update_data["notes"] = f"{current_notes}\n{body.notes}".strip() if current_notes else body.notes
+
+        updated_project = await db.project.update(
+            where={"id": project_id},
+            data=update_data,
+            include={"items": True},
+        )
+
+        user_id = current_user.get("id") if current_user else None
+        try:
+            await db.activitylog.create(
+                data={
+                    "projectId": project_id,
+                    "userId": user_id,
+                    "action": "PROJECT_QUOTE_REQUESTED",
+                    "details": {
+                        "itemCount": len(project.items),
+                        "totalPrice": project.totalPrice,
+                        "notes": body.notes if body else None,
+                    },
+                }
+            )
+        except Exception as log_err:
+            logger.warning(f"Failed to record activity log for project {project_id}: {log_err}")
+
+        return {
+            "message": "Project quote requested successfully. Our engineering team will review your project.",
+            "project": updated_project,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to request project quote for {project_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to request project quote: {str(e)}",
+        )
+
+
+# ──────────────────────────────────────────────
+# POST  /{project_id}/request-help  — Request help for part in project (Issue #343)
+# ──────────────────────────────────────────────
+
+@router.post("/{project_id}/request-help")
+async def request_project_help(
+    project_id: str,
+    body: ProjectItemHelpRequest,
+    request: Request,
+    current_user: typing.Optional[dict] = Depends(get_current_user_optional),
+):
+    """
+    Request engineering help for a specific part (or entire project).
+    Attaches help request to the specified project without creating a new project.
+    Sets helpRequested: true on the target item and updates project status to needs_help.
+    Idempotent: safe to call repeatedly for same or different parts.
+    """
+    try:
+        project = await db.project.find_unique(where={"id": project_id}, include={"items": True})
+        if not project:
+            raise _project_not_found(project_id)
+        _assert_project_access(project, request, current_user)
+
+        target_item = None
+        now_dt = datetime.now(timezone.utc)
+
+        # Find target item if specified
+        if project.items:
+            for item in project.items:
+                if (
+                    (body.itemId and item.id == body.itemId)
+                    or (body.fileId and item.fileId == body.fileId)
+                    or (body.quoteLineId and item.quoteLineId == body.quoteLineId)
+                    or (body.fileName and (item.fileName == body.fileName or item.fileName == body.fileName.replace('.stl', '')))
+                ):
+                    target_item = item
+                    break
+
+        if target_item:
+            await db.projectitem.update(
+                where={"id": target_item.id},
+                data={
+                    "helpRequested": True,
+                    "helpRequestedAt": now_dt,
+                },
+            )
+        elif len(project.items) == 1 and not body.itemId:
+            target_item = project.items[0]
+            await db.projectitem.update(
+                where={"id": target_item.id},
+                data={
+                    "helpRequested": True,
+                    "helpRequestedAt": now_dt,
+                },
+            )
+        elif body.itemId:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Item '{body.itemId}' not found in project '{project_id}'",
+            )
+
+        project_updates: dict = {"status": "needs_help"}
+        if body.customerEmail and not project.customerEmail:
+            project_updates["customerEmail"] = body.customerEmail
+        if body.customerName and not project.customerName:
+            project_updates["customerName"] = body.customerName
+        if body.customerPhone and not project.customerPhone:
+            project_updates["customerPhone"] = body.customerPhone
+        if body.description:
+            item_desc = f"Help requested for {target_item.fileName if target_item else 'part'}: {body.description}"
+            current_notes = project.notes or ""
+            project_updates["notes"] = f"{current_notes}\n{item_desc}".strip() if current_notes else item_desc
+
+        updated_project = await db.project.update(
+            where={"id": project_id},
+            data=project_updates,
+            include={"items": True},
+        )
+
+        user_id = current_user.get("id") if current_user else None
+        try:
+            await db.activitylog.create(
+                data={
+                    "projectId": project_id,
+                    "userId": user_id,
+                    "action": "PART_HELP_REQUESTED",
+                    "details": {
+                        "itemId": target_item.id if target_item else body.itemId,
+                        "fileName": target_item.fileName if target_item else body.fileName,
+                        "description": body.description,
+                    },
+                }
+            )
+        except Exception as log_err:
+            logger.warning(f"Failed to record activity log for project {project_id}: {log_err}")
+
+        return {
+            "message": "Help request recorded successfully. Our team will review this part.",
+            "project": updated_project,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to record help request for {project_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to record help request: {str(e)}",
+        )
+
