@@ -1331,7 +1331,7 @@ export default function CustomerHomePage() {
   const handleProjectAction = () => {
     if (pricingItems.length > 0) return;
     if (readyItems.length > 0) {
-      handleConfirmOrder(undefined, readyItems.map(i => i.id));
+      handleConfirmOrder(undefined, readyItems);
     } else if (needsReviewItems.length > 0) {
       handleGetHelpForProject();
     }

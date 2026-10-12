@@ -25,9 +25,8 @@ before deleting its corresponding database metadata. Missing storage objects are
 treated idempotently as successfully deleted, and storage failures leave database
 metadata intact for retry.
 
-While quote objects may also be covered by the GCS lifecycle rule as a safety net,
-order/ objects are not handled by the GCS lifecycle rule and are exclusively
-deleted by this cleanup job.
+Both quote/ and order/ objects are also covered by GCS lifecycle rules (90d and 365d)
+as outer safety nets.
 
 This script is intended to run as a Cloud Run Job triggered externally, such as
 through Cloud Scheduler.

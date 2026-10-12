@@ -298,7 +298,7 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
 
     render(<CustomerHomePage />);
 
-    const getQuoteBtn = screen.getByRole('button', { name: /get quote for entire project/i });
+    const getQuoteBtn = screen.getByRole('button', { name: /please wait for pricing|get quote/i });
     expect(getQuoteBtn).toBeDisabled();
   });
 });

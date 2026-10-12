@@ -682,7 +682,6 @@ export function InlinePartCard({
     }
   }, [precisionOptionId, precisionOptions]);
 
-  const hasAutoSelectedMaterialRef = useRef(false);
   // Auto-select first available material for the chosen process if none is selected
   const hasAutoSelectedMaterialRef = useRef(false);
   useEffect(() => {
