@@ -85,7 +85,11 @@ COPY --from=cura-extractor /out/libs/ /app/bin/libs/
 ENV LD_LIBRARY_PATH="/app/bin/libs"
 
 # ── Python dependencies ──────────────────────────────────────────────────────
-COPY pyproject.toml uv.lock ./
+# .python-version pins the interpreter uv installs. Without it uv picks the
+# newest Python that satisfies requires-python (>=3.11); when 3.15.0 shipped
+# that had no numpy wheel, uv tried to compile numpy from source, and this
+# image has no C compiler, so every slicer deploy failed (2026-10-12).
+COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen
 
 # ── Fracktal resources ───────────────────────────────────────────────────────
