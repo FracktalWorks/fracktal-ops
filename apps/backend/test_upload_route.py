@@ -193,5 +193,175 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(file_result["dfmError"])
         self.assertEqual(file_result["uploadedFileId"], "uploaded-2")
 
+    async def test_same_bytes_same_filename_reuses_uploaded_file_record(self):
+        """
+        Case A: Same bytes, same original filename.
+        Repeated upload reuses the existing UploadedFile metadata record rather than
+        creating redundant equivalent rows.
+        """
+        import hashlib
+        import tempfile
+        import shutil
+        from app.services.storage_service import StorageService
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        storage = StorageService(upload_dir=tmp, backend="local")
+        content = b"identical model bytes"
+
+        stored_rows = []
+
+        async def fake_find_first(where=None, **kw):
+            url = where.get("fileUrl") if where else None
+            name = where.get("originalName") if where else None
+            for r in stored_rows:
+                r_url = getattr(r, "fileUrl", "")
+                r_name = getattr(r, "originalName", "")
+                url_match = False
+                if isinstance(url, dict) and "endswith" in url:
+                    url_match = r_url.endswith(url["endswith"])
+                elif url:
+                    url_match = (r_url == url)
+                if url_match and r_name == name:
+                    return r
+            return None
+
+        async def fake_create(data=None, **kw):
+            row = MagicMock(id=f"row-{len(stored_rows)+1}", **data)
+            stored_rows.append(row)
+            return row
+
+        mock_db = MagicMock()
+        mock_db.uploadedfile.find_first = AsyncMock(side_effect=fake_find_first)
+        mock_db.uploadedfile.create = AsyncMock(side_effect=fake_create)
+
+        with patch("app.api.routes.upload.storage_service", storage), \
+             patch("app.api.routes.upload.db", mock_db):
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res1 = await client.put("/api/files/upload", files={"files": ("part.stl", content, "application/octet-stream")})
+                res2 = await client.put("/api/files/upload", files={"files": ("part.stl", content, "application/octet-stream")})
+
+        self.assertEqual(res1.status_code, 200)
+        self.assertEqual(res2.status_code, 200)
+        f1 = res1.json()["files"][0]
+        f2 = res2.json()["files"][0]
+
+        # Same uploadedFileId reused!
+        self.assertEqual(f1["uploadedFileId"], "row-1")
+        self.assertEqual(f2["uploadedFileId"], "row-1")
+        self.assertEqual(f1["original_name"], "part.stl")
+        self.assertEqual(f2["original_name"], "part.stl")
+        # create was called only once across both uploads
+        self.assertEqual(mock_db.uploadedfile.create.await_count, 1)
+
+    async def test_same_bytes_different_filename_preserves_filename_isolation(self):
+        """
+        Case B: Same bytes, different original filename.
+        Customer B's upload must NOT reuse Customer A's row with Customer A's originalName,
+        preserving filename isolation.
+        """
+        import tempfile
+        import shutil
+        from app.services.storage_service import StorageService
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        storage = StorageService(upload_dir=tmp, backend="local")
+        content = b"shared geometry bytes"
+
+        stored_rows = []
+
+        async def fake_find_first(where=None, **kw):
+            url = where.get("fileUrl") if where else None
+            name = where.get("originalName") if where else None
+            for r in stored_rows:
+                r_url = getattr(r, "fileUrl", "")
+                r_name = getattr(r, "originalName", "")
+                url_match = False
+                if isinstance(url, dict) and "endswith" in url:
+                    url_match = r_url.endswith(url["endswith"])
+                elif url:
+                    url_match = (r_url == url)
+                if url_match and r_name == name:
+                    return r
+            return None
+
+        async def fake_create(data=None, **kw):
+            row = MagicMock(id=f"row-{len(stored_rows)+1}", **data)
+            stored_rows.append(row)
+            return row
+
+        mock_db = MagicMock()
+        mock_db.uploadedfile.find_first = AsyncMock(side_effect=fake_find_first)
+        mock_db.uploadedfile.create = AsyncMock(side_effect=fake_create)
+
+        with patch("app.api.routes.upload.storage_service", storage), \
+             patch("app.api.routes.upload.db", mock_db):
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res_a = await client.put("/api/files/upload", files={"files": ("customer_a_part.stl", content, "application/octet-stream")})
+                res_b = await client.put("/api/files/upload", files={"files": ("secret_project_b.stl", content, "application/octet-stream")})
+
+        self.assertEqual(res_a.status_code, 200)
+        self.assertEqual(res_b.status_code, 200)
+        fa = res_a.json()["files"][0]
+        fb = res_b.json()["files"][0]
+
+        # Distinct metadata rows created for distinct filenames
+        self.assertNotEqual(fa["uploadedFileId"], fb["uploadedFileId"])
+        self.assertEqual(fa["original_name"], "customer_a_part.stl")
+        self.assertEqual(fb["original_name"], "secret_project_b.stl")
+        self.assertEqual(mock_db.uploadedfile.create.await_count, 2)
+
+    async def test_same_geometry_hash_with_legacy_storage_key_does_not_merge(self):
+        """
+        Case C: Same geometry hash, different storage keys.
+        A legacy row with a flat UUID key sharing geometryHash must NOT be merged with a
+        new quote/<sha> content-addressed key.
+        """
+        from app.api.routes.upload import persist_uploaded_file_metadata
+
+        content_hash = "abc" * 21 + "a"
+        mock_db = MagicMock()
+        mock_db.uploadedfile.find_first = AsyncMock(return_value=None)
+        mock_db.uploadedfile.create = AsyncMock(return_value=MagicMock(id="new-row-1"))
+
+        new_url = f"https://api.example.com/api/files/quote/{content_hash}.stl"
+        file_id = await persist_uploaded_file_metadata(
+            mock_db,
+            original_name="bracket.stl",
+            file_url=new_url,
+            file_size_bytes=1000,
+            file_type=".stl",
+            geometry_hash=content_hash,
+            stored_key=f"quote/{content_hash}.stl",
+        )
+
+        self.assertEqual(file_id, "new-row-1")
+        mock_db.uploadedfile.create.assert_awaited_once()
+
+    async def test_persist_uploaded_file_metadata_handles_concurrency_race(self):
+        """
+        Case E: Concurrent uploads race on create; retry recovers existing row cleanly.
+        """
+        from app.api.routes.upload import persist_uploaded_file_metadata
+
+        existing_row = MagicMock(id="row-winner")
+        mock_db = MagicMock()
+        mock_db.uploadedfile.find_first = AsyncMock(side_effect=[None, existing_row])
+        mock_db.uploadedfile.create = AsyncMock(side_effect=RuntimeError("Unique constraint violation"))
+
+        file_id = await persist_uploaded_file_metadata(
+            mock_db,
+            original_name="part.stl",
+            file_url="https://api.example.com/api/files/quote/123.stl",
+            file_size_bytes=500,
+            file_type=".stl",
+            geometry_hash="123",
+            stored_key="quote/123.stl",
+        )
+
+        self.assertEqual(file_id, "row-winner")
+
 if __name__ == "__main__":
     unittest.main()
+
