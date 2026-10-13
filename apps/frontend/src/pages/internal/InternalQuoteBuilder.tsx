@@ -358,6 +358,9 @@ export default function InternalQuoteBuilder() {
   // real analysis path an order/project-loaded item goes through, not a
   // separate one.
   const [isUploading, setIsUploading] = useState(false);
+  // Built from a customer's portal order or request: their details and part
+  // list are theirs (#371, #373). Offline quotes are built by staff.
+  const isPortalQuote = Boolean(orderId || projectId);
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
@@ -564,8 +567,18 @@ export default function InternalQuoteBuilder() {
     // used to skip that endpoint entirely, so no customer was ever emailed
     // and reviewedByStaff (customer.py:705, derived from statusActorId)
     // could never become true. See docs/TEAM-TASKS.md's 2026-08-13 entry.
+    // Offline quote (not from a portal order/project): save the customer
+    // staff typed in -- it used to live only in this page (#371).
+    const offlineContact = !isPortalQuote && currentInternalQuote.customer?.email?.trim()
+      ? {
+          name: currentInternalQuote.customer.name || undefined,
+          email: currentInternalQuote.customer.email.trim(),
+          company: currentInternalQuote.customer.company || undefined,
+        }
+      : undefined;
     const payload = currentInternalQuote.items.map(i => ({
       customerId: customerId,
+      customerContact: customerId ? undefined : offlineContact,
       orderId: orderId || undefined,
       projectId: projectId || orderProjectId || undefined,
       status: 'draft',
@@ -854,9 +867,11 @@ export default function InternalQuoteBuilder() {
     updateItemPricing(firstItem.id, {
       ...firstItem.pricing,
       breakdown: newBreakdown as any,
-      calculatedPrice: Math.max(0, firstItem.pricing.calculatedPrice + (diffFinalPerUnit * qty)),
+      // calculatedPrice and margin_price are PER UNIT; finalPrice is the
+      // line total. Multiplying the unit fields by qty inflated them (#374).
+      calculatedPrice: Math.max(0, firstItem.pricing.calculatedPrice + diffFinalPerUnit),
       finalPrice: Math.max(0, firstItem.pricing.finalPrice + (diffFinalPerUnit * qty)),
-      margin_price: Math.max(0, firstItem.pricing.margin_price + (diffPerUnit * (firstItem.pricing.marginPercent / 100) * qty))
+      margin_price: Math.max(0, firstItem.pricing.margin_price + (diffPerUnit * (firstItem.pricing.marginPercent / 100)))
     });
     
     setTimeout(() => {
@@ -918,6 +933,11 @@ export default function InternalQuoteBuilder() {
               <User className="h-4 w-4 text-primary" />
               Customer Information
             </h2>
+            {isPortalQuote && (
+              <p className="text-xs text-muted-foreground -mt-2">
+                From the customer's own {orderId ? 'order' : 'request'}; they keep these details up to date in their account.
+              </p>
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="text-sm font-medium text-foreground">
@@ -931,7 +951,8 @@ export default function InternalQuoteBuilder() {
                       customer: { ...currentInternalQuote.customer, name: e.target.value },
                     })
                   }
-                  className="input-field mt-1.5"
+                  readOnly={isPortalQuote}
+                  className={cn('input-field mt-1.5', isPortalQuote && 'opacity-70 cursor-not-allowed')}
                   placeholder="John Doe"
                 />
               </div>
@@ -945,7 +966,8 @@ export default function InternalQuoteBuilder() {
                       customer: { ...currentInternalQuote.customer, company: e.target.value },
                     })
                   }
-                  className="input-field mt-1.5"
+                  readOnly={isPortalQuote}
+                  className={cn('input-field mt-1.5', isPortalQuote && 'opacity-70 cursor-not-allowed')}
                   placeholder="ACME Corp"
                 />
               </div>
@@ -959,7 +981,8 @@ export default function InternalQuoteBuilder() {
                       customer: { ...currentInternalQuote.customer, email: e.target.value },
                     })
                   }
-                  className="input-field mt-1.5"
+                  readOnly={isPortalQuote}
+                  className={cn('input-field mt-1.5', isPortalQuote && 'opacity-70 cursor-not-allowed')}
                   placeholder="customer@example.com"
                 />
               </div>
@@ -973,21 +996,25 @@ export default function InternalQuoteBuilder() {
                 <Package className="h-4 w-4 text-primary" />
                 Parts ({currentInternalQuote.items.length})
               </h2>
-              <label className={cn('btn-secondary text-xs cursor-pointer', isUploading && 'opacity-50 pointer-events-none')}>
-                {isUploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
-                Add Part
-                <input
-                  type="file"
-                  multiple
-                  accept={ACCEPTED_TYPES.join(',')}
-                  className="hidden"
-                  disabled={isUploading}
-                  onChange={(e) => {
-                    if (e.target.files?.length) handleFilesSelected(e.target.files);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
+              {/* A portal order's parts are the customer's; staff add parts only
+                  to offline quotes (#373). */}
+              {!isPortalQuote && (
+                <label className={cn('btn-secondary text-xs cursor-pointer', isUploading && 'opacity-50 pointer-events-none')}>
+                  {isUploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                  Add Part
+                  <input
+                    type="file"
+                    multiple
+                    accept={ACCEPTED_TYPES.join(',')}
+                    className="hidden"
+                    disabled={isUploading}
+                    onChange={(e) => {
+                      if (e.target.files?.length) handleFilesSelected(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              )}
             </div>
 
             {/* Job Items */}
@@ -1288,8 +1315,13 @@ export default function InternalQuoteBuilder() {
                   )}
                 </div>
 
-                {/* Totals */}
+                {/* Totals: margin is already inside the prices, so it is
+                    shown under the total, not as a line that adds up (#374). */}
                 <div className="space-y-2 text-sm pt-4 border-t border-border">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Subtotal</span>
+                    <span className="font-mono">₹{currentInternalQuote.subtotal.toLocaleString()}</span>
+                  </div>
                   {currentInternalQuote.discount > 0 && (
                     <div className="flex justify-between text-success">
                       <span>Discount ({currentInternalQuote.discountPercent}%)</span>
@@ -1302,13 +1334,6 @@ export default function InternalQuoteBuilder() {
                     <span className="text-muted-foreground">GST (18%)</span>
                     <span className="font-mono">₹{currentInternalQuote.tax.toLocaleString()}</span>
                   </div>
-                  <div className="flex justify-between text-success">
-                    <span>Margin</span>
-                    <span className="font-mono">
-                      ₹{currentInternalQuote.margin.toLocaleString()} (
-                      {currentInternalQuote.marginPercent.toFixed(0)}%)
-                    </span>
-                  </div>
                 </div>
 
                 <div className="pt-4 border-t border-border">
@@ -1316,6 +1341,18 @@ export default function InternalQuoteBuilder() {
                     <span className="font-semibold text-foreground">Total</span>
                     <span className="font-mono font-bold text-2xl text-foreground">
                       ₹{currentInternalQuote.total.toLocaleString()}
+                    </span>
+                  </div>
+                  <div
+                    className={cn(
+                      'mt-2 flex justify-between text-xs',
+                      currentInternalQuote.margin < 0 ? 'text-destructive' : 'text-success'
+                    )}
+                    title="Already included in the prices above. After any discount; % is a markup on cost."
+                  >
+                    <span>Your margin (included in the price{currentInternalQuote.discount > 0 ? ', after discount' : ''})</span>
+                    <span className="font-mono">
+                      ₹{currentInternalQuote.margin.toLocaleString()} ({currentInternalQuote.marginPercent.toFixed(0)}% on cost)
                     </span>
                   </div>
                 </div>
