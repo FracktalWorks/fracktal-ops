@@ -3,6 +3,7 @@ import { queryClient } from '@/lib/queryClient';
 import { QUERY_KEYS } from '@/hooks/useReferenceData';
 import { calculatePrice } from '@/lib/api';
 import { GST_RATE } from '@/lib/money';
+import { computeQuoteTotals } from '@/lib/quoteTotals';
 import type {
   InternalQuote,
   InternalQuoteItem,
@@ -528,35 +529,23 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const { currentInternalQuote } = get();
       if (!currentInternalQuote) return;
 
-      const itemsTotal = currentInternalQuote.items.reduce(
-        (sum, item) => sum + item.pricing.finalPrice,
-        0
-      );
       const customTotal = currentInternalQuote.customLineItems.reduce(
         (sum, item) => sum + item.totalPrice,
         0
       );
-
-      const subtotal = itemsTotal + customTotal;
-      const discount = subtotal * (currentInternalQuote.discountPercent / 100);
-      const afterDiscount = subtotal - discount;
-      const tax = afterDiscount * GST_RATE;
-      const total = afterDiscount + tax;
-
-      const totalMargin = currentInternalQuote.items.reduce(
-        (sum, item) => sum + item.pricing.margin_price,
-        0
+      // Per-unit margin x quantity, minus the discount; % is a markup on
+      // cost like each part's own -- see lib/quoteTotals.ts (#374).
+      const totals = computeQuoteTotals(
+        currentInternalQuote.items.map((item) => ({
+          quantity: item.config.quantity || 1,
+          finalPrice: item.pricing.finalPrice,
+          marginPerUnit: item.pricing.margin_price,
+        })),
+        customTotal,
+        currentInternalQuote.discountPercent,
       );
-      const marginPercent = subtotal > 0 ? (totalMargin / subtotal) * 100 : 0;
 
-      get().updateQuote({
-        subtotal,
-        discount,
-        tax,
-        total,
-        margin: totalMargin,
-        marginPercent,
-      });
+      get().updateQuote(totals);
     },
 
     // Quote actions

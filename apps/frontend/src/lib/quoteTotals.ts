@@ -1,0 +1,55 @@
+/**
+ * Totals for a staff quote (#374). Mirrors the pricing engine's definitions
+ * (apps/backend/app/services/pricing_engine.py):
+ *   - margin_price is PER UNIT, and is already inside the unit price;
+ *   - marginPercent is a markup on COST (margin / cost), not a share of price.
+ * The old totals summed per-unit margins against quantity-inclusive prices
+ * (so 5 pcs showed a fifth of the margin), divided by price instead of cost,
+ * and ignored that a discount comes straight out of the margin.
+ */
+import { GST_RATE } from '@/lib/money';
+
+export interface TotalsItem {
+  quantity: number;
+  /** Total for this line (unit price × quantity) */
+  finalPrice: number;
+  /** Per-unit margin, as returned by /pricing/calculate */
+  marginPerUnit: number;
+}
+
+export interface QuoteTotals {
+  /** Parts + custom lines, before discount and tax (margin included) */
+  subtotal: number;
+  discount: number;
+  tax: number;
+  total: number;
+  /** What the shop keeps after the discount (can go negative) */
+  margin: number;
+  /** margin as a markup on the parts' cost, like each part's own % */
+  marginPercent: number;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+export function computeQuoteTotals(
+  items: TotalsItem[],
+  customLineTotal: number,
+  discountPercent: number,
+): QuoteTotals {
+  const partsTotal = items.reduce((s, i) => s + (i.finalPrice || 0), 0);
+  const partsMargin = items.reduce((s, i) => s + (i.marginPerUnit || 0) * (i.quantity || 1), 0);
+  const subtotal = partsTotal + (customLineTotal || 0);
+  const discount = subtotal * ((discountPercent || 0) / 100);
+  const afterDiscount = subtotal - discount;
+  const tax = afterDiscount * GST_RATE;
+  const margin = partsMargin - discount;
+  const cost = partsTotal - partsMargin;
+  return {
+    subtotal: round2(subtotal),
+    discount: round2(discount),
+    tax: round2(tax),
+    total: round2(afterDiscount + tax),
+    margin: round2(margin),
+    marginPercent: cost > 0 ? (margin / cost) * 100 : 0,
+  };
+}

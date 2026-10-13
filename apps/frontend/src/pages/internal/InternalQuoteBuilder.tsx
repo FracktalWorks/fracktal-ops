@@ -854,9 +854,11 @@ export default function InternalQuoteBuilder() {
     updateItemPricing(firstItem.id, {
       ...firstItem.pricing,
       breakdown: newBreakdown as any,
-      calculatedPrice: Math.max(0, firstItem.pricing.calculatedPrice + (diffFinalPerUnit * qty)),
+      // calculatedPrice and margin_price are PER UNIT; finalPrice is the
+      // line total. Multiplying the unit fields by qty inflated them (#374).
+      calculatedPrice: Math.max(0, firstItem.pricing.calculatedPrice + diffFinalPerUnit),
       finalPrice: Math.max(0, firstItem.pricing.finalPrice + (diffFinalPerUnit * qty)),
-      margin_price: Math.max(0, firstItem.pricing.margin_price + (diffPerUnit * (firstItem.pricing.marginPercent / 100) * qty))
+      margin_price: Math.max(0, firstItem.pricing.margin_price + (diffPerUnit * (firstItem.pricing.marginPercent / 100)))
     });
     
     setTimeout(() => {
@@ -1288,8 +1290,13 @@ export default function InternalQuoteBuilder() {
                   )}
                 </div>
 
-                {/* Totals */}
+                {/* Totals: margin is already inside the prices, so it is
+                    shown under the total, not as a line that adds up (#374). */}
                 <div className="space-y-2 text-sm pt-4 border-t border-border">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Subtotal</span>
+                    <span className="font-mono">₹{currentInternalQuote.subtotal.toLocaleString()}</span>
+                  </div>
                   {currentInternalQuote.discount > 0 && (
                     <div className="flex justify-between text-success">
                       <span>Discount ({currentInternalQuote.discountPercent}%)</span>
@@ -1302,13 +1309,6 @@ export default function InternalQuoteBuilder() {
                     <span className="text-muted-foreground">GST (18%)</span>
                     <span className="font-mono">₹{currentInternalQuote.tax.toLocaleString()}</span>
                   </div>
-                  <div className="flex justify-between text-success">
-                    <span>Margin</span>
-                    <span className="font-mono">
-                      ₹{currentInternalQuote.margin.toLocaleString()} (
-                      {currentInternalQuote.marginPercent.toFixed(0)}%)
-                    </span>
-                  </div>
                 </div>
 
                 <div className="pt-4 border-t border-border">
@@ -1316,6 +1316,18 @@ export default function InternalQuoteBuilder() {
                     <span className="font-semibold text-foreground">Total</span>
                     <span className="font-mono font-bold text-2xl text-foreground">
                       ₹{currentInternalQuote.total.toLocaleString()}
+                    </span>
+                  </div>
+                  <div
+                    className={cn(
+                      'mt-2 flex justify-between text-xs',
+                      currentInternalQuote.margin < 0 ? 'text-destructive' : 'text-success'
+                    )}
+                    title="Already included in the prices above. After any discount; % is a markup on cost."
+                  >
+                    <span>Your margin (included in the price{currentInternalQuote.discount > 0 ? ', after discount' : ''})</span>
+                    <span className="font-mono">
+                      ₹{currentInternalQuote.margin.toLocaleString()} ({currentInternalQuote.marginPercent.toFixed(0)}% on cost)
                     </span>
                   </div>
                 </div>
