@@ -84,10 +84,33 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
 }
 
 export type ItemGroup = 'ready' | 'review' | 'pricing';
+export type ProjectItemGroup = 'configuring' | 'ready' | 'review';
 
 export function normalizeScore(score?: number): number | undefined {
   if (score === undefined || score === null) return undefined;
   return score <= 1 ? Math.round(score * 100) : Math.round(score);
+}
+
+export function getProjectItemGroup(pricing?: { dfmVerdict?: string; dfmScore?: number }): ProjectItemGroup {
+  const verdict = pricing?.dfmVerdict;
+
+  if (!verdict) {
+    return 'configuring';
+  }
+
+  if (verdict === 'consult' || verdict === 'block') {
+    return 'review';
+  }
+
+  if (
+    verdict === 'pass' ||
+    verdict === 'warn' ||
+    verdict === 'surcharge'
+  ) {
+    return 'ready';
+  }
+
+  return 'configuring';
 }
 
 export function classifyJobItem(item: any): ItemGroup {
@@ -109,12 +132,13 @@ export function classifyJobItem(item: any): ItemGroup {
   // the server lets through (pass/warn/surcharge) is orderable whatever its
   // score.
   if (item.file?.analysisStatus === 'error') return 'review';
-  const verdict = item.pricing.dfmVerdict;
   // A price without a server verdict or quote line (e.g. restored from an old
   // saved project) can't be ordered: it needs a fresh Calculate, not engineers.
-  if (!verdict || !item.pricing.quoteLineId) return 'pricing';
-  if (verdict === 'pass' || verdict === 'warn' || verdict === 'surcharge') return 'ready';
-  // consult / block, or no verdict (DFM unavailable): engineers decide.
+  if (!item.pricing.dfmVerdict || !item.pricing.quoteLineId) return 'pricing';
+
+  const group = getProjectItemGroup(item.pricing);
+  if (group === 'ready') return 'ready';
+  // consult / block: engineers decide.
   return 'review';
 }
 

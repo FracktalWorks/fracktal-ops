@@ -100,3 +100,4 @@ jobs:
           test_seed_catalog.py
           test_payments_route.py
           test_support_requests.py
+          test_mixed_projects.py
