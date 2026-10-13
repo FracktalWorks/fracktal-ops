@@ -17,6 +17,7 @@ import type { OrderItem } from '@/types/internal';
 
 interface QuoteItem {
   id: string;
+  status: string;
   orderId: string | null;
   customer: { name: string; company?: string } | null;
   calculatedPrice: number;
@@ -46,6 +47,10 @@ const orderStatusColors: Record<string, string> = {
   ready: 'bg-success/10 text-success',
   shipped: 'bg-indigo-500/10 text-indigo-500',
   delivered: 'bg-success/10 text-success',
+  pending_payment: 'bg-amber-500/10 text-amber-500',
+  paid: 'bg-emerald-500/10 text-emerald-500',
+  cancelled: 'bg-muted text-muted-foreground',
+  refunded: 'bg-muted text-muted-foreground',
 };
 
 const quoteNumber = (q: QuoteItem) => `QI-${q.id.slice(0, 8).toUpperCase()}`;
@@ -60,17 +65,23 @@ export default function InternalDashboard() {
   const orders = (ordersData || []) as Order[];
   const loading = quotesLoading || ordersLoading;
 
-  // A quote line item not yet linked to an order is still "pending".
-  const pendingQuotes = quotes.filter((q) => !q.orderId);
+  // Pending sales work = quotes sent to a customer and not yet ordered.
+  // Drafts (staff work in progress) aren't waiting on the customer yet.
+  const pendingQuotes = quotes.filter((q) => q.status === 'sent' && !q.orderId);
   const pipelineValue = pendingQuotes.reduce(
     (sum, q) => sum + q.calculatedPrice + q.taxAmount + q.shippingPrice,
     0
   );
   // model_confirmed (pre-checkout) is already excluded server-side from the
   // default orders list; filtered here too so it never counts as active.
-  const activeOrders = orders.filter((o) => o.status !== 'delivered' && o.status !== 'model_confirmed');
+  // Finished or abandoned orders (delivered, cancelled, refunded) aren't active either.
+  const activeOrders = orders.filter(
+    (o) => !['delivered', 'cancelled', 'refunded', 'model_confirmed'].includes(o.status)
+  );
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-  const quotesThisWeek = quotes.filter((q) => new Date(q.createdAt).getTime() >= weekAgo).length;
+  const quotesThisWeek = quotes.filter(
+    (q) => q.status === 'sent' && new Date(q.createdAt).getTime() >= weekAgo
+  ).length;
 
   return (
     <>

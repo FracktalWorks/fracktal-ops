@@ -99,3 +99,4 @@ jobs:
           test_fix_high_precision_204.py
           test_seed_catalog.py
           test_payments_route.py
+          test_support_requests.py

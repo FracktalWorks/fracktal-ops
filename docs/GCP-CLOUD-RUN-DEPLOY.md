@@ -184,6 +184,13 @@ identity tokens *before* the service stops accepting anonymous calls;
 otherwise every warm-up ping 403s (cold starts silently return, FC-3) and
 every quote falls over until they are.
 
+**Use the script:** `bash scripts/ops/make_slicer_private.sh staging`, then
+`… production`. It does steps 2–4 below, checks before and after
+(anonymous → 403, token → 200, and the backend still slices through it), and
+restores public access by itself if the backend can't slice.
+`… production --rollback` re-opens it by hand. The manual steps, for
+reference:
+
 ```bash
 # 1. Deploy a backend (and estimator) revision that sends tokens (#199's code).
 # 2. Give the warm-up ping a token (it had none):

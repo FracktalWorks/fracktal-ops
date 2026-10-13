@@ -152,142 +152,78 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     });
   });
 
-  it('sends exactly 1 POST to /api/customers/confirm-order with items length 1, correct quoteLineId, and createNewOrder: false', async () => {
+  // #343: the page acts once for the whole project. These keep #152's
+  // guarantees (one confirm-order, correct payload, no double submit) for the
+  // single Continue that replaced the per-card Confirm buttons.
+  const openAndConfirm = async () => {
+    fireEvent.click(screen.getByRole('button', { name: /^continue to checkout$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^confirm$/i }));
+  };
+
+  it('Continue sends exactly 1 POST to /api/customers/confirm-order with every ticked ready part and createNewOrder: false', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true,
       status: 200,
-      json: async () => ({
-        id: 'ord-101',
-        orderId: 'ord-101',
-        orderNumber: 'ORD-101',
-      }),
+      json: async () => ({ id: 'ord-101', orderId: 'ord-101', orderNumber: 'ORD-101' }),
     } as any);
 
     render(<CustomerHomePage />);
+    await openAndConfirm();
 
-    const confirmBtn1 = screen.getByTestId('btn-confirm-item-1');
-    expect(confirmBtn1).toBeInTheDocument();
-
-    fireEvent.click(confirmBtn1);
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-    });
-
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
     const [calledUrl, calledOptions] = fetchSpy.mock.calls[0];
     expect(calledUrl).toContain('/api/customers/confirm-order');
     expect(calledOptions?.method).toBe('POST');
-
     const body = JSON.parse(calledOptions?.body as string);
     expect(body.createNewOrder).toBe(false);
-    expect(body.items).toHaveLength(1);
-    expect(body.items[0]).toEqual({
-      quoteLineId: 'ql-item-1',
-      quantity: 1,
-    });
-
-    await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-101');
-    });
+    expect(body.items).toEqual([
+      { quoteLineId: 'ql-item-1', quantity: 1 },
+      { quoteLineId: 'ql-item-2', quantity: 1 },
+    ]);
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-101'));
   });
 
-  it('rapid triple-click on the Confirm button still sends exactly 1 request', async () => {
-    // Delay resolution slightly to ensure any unblocked subsequent clicks would overlap
+  it('clicking again while the order is in flight still sends exactly 1 request', async () => {
     let resolveResponse: (val: any) => void;
-    const pendingPromise = new Promise((resolve) => {
-      resolveResponse = resolve;
-    });
-
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(() => pendingPromise as any);
+    const pending = new Promise((resolve) => { resolveResponse = resolve; });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(() => pending as any);
 
     render(<CustomerHomePage />);
+    await openAndConfirm();
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
 
-    const confirmBtn1 = screen.getByTestId('btn-confirm-item-1');
+    // In flight: Continue is disabled, so more clicks do nothing.
+    const continueBtn = document.getElementById('btn-project-continue') as HTMLButtonElement;
+    expect(continueBtn).toBeDisabled();
+    fireEvent.click(continueBtn);
+    fireEvent.click(continueBtn);
 
-    // Fire 3 clicks rapidly
-    fireEvent.click(confirmBtn1);
-    fireEvent.click(confirmBtn1);
-    fireEvent.click(confirmBtn1);
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-    });
-
-    // Complete the in-flight request
-    resolveResponse!({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        id: 'ord-101',
-        orderId: 'ord-101',
-        orderNumber: 'ORD-101',
-      }),
-    });
-
-    await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-101');
-    });
-
+    resolveResponse!({ ok: true, status: 200, json: async () => ({ id: 'ord-101', orderId: 'ord-101', orderNumber: 'ORD-101' }) });
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-101'));
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('confirming two different parts sends two separate single-item requests with different quoteLineIds', async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          id: 'ord-item-1',
-          orderId: 'ord-item-1',
-          orderNumber: 'ORD-101',
-        }),
-      } as any)
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          id: 'ord-item-2',
-          orderId: 'ord-item-2',
-          orderNumber: 'ORD-102',
-        }),
-      } as any);
+  it('an unticked part is left out of the single request', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 'ord-102', orderId: 'ord-102', orderNumber: 'ORD-102' }),
+    } as any);
 
     render(<CustomerHomePage />);
+    fireEvent.click(screen.getByRole('checkbox', { name: /include gear/i }));
+    await openAndConfirm();
 
-    // Confirm Part 1
-    const confirmBtn1 = screen.getByTestId('btn-confirm-item-1');
-    fireEvent.click(confirmBtn1);
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-    });
-
-    const body1 = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
-    expect(body1.createNewOrder).toBe(false);
-    expect(body1.items).toHaveLength(1);
-    expect(body1.items[0].quoteLineId).toBe('ql-item-1');
-
-    // Confirm Part 2
-    const confirmBtn2 = screen.getByTestId('btn-confirm-item-2');
-    fireEvent.click(confirmBtn2);
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
-    });
-
-    const body2 = JSON.parse(fetchSpy.mock.calls[1][1]?.body as string);
-    expect(body2.createNewOrder).toBe(false);
-    expect(body2.items).toHaveLength(1);
-    expect(body2.items[0].quoteLineId).toBe('ql-item-2');
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    const body = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
+    expect(body.items.map((i: any) => i.quoteLineId)).toEqual(['ql-item-1']);
   });
 
-  it('disables "Get Quote for Entire Project" when any item needs recalculation', () => {
+  it('disables Continue when any item needs recalculation', () => {
     const items = [
       makeMockJobItem('item-1', 'ql-1', 'Part 1.stl'),
-      makeMockJobItem('item-2', 'ql-2', 'Part 2.stl')
+      makeMockJobItem('item-2', 'ql-2', 'Part 2.stl'),
     ];
-    // Mark one as needs_recalculation
     items[1].file.analysisStatus = 'needs_recalculation' as any;
 
     useCustomerJobStore.getState().setCurrentJob({
@@ -298,7 +234,6 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
 
     render(<CustomerHomePage />);
 
-    const getQuoteBtn = screen.getByRole('button', { name: /please wait for pricing|get quote/i });
-    expect(getQuoteBtn).toBeDisabled();
+    expect(document.getElementById('btn-project-continue')).toBeDisabled();
   });
 });

@@ -88,6 +88,32 @@ class JobConfig(BaseModel):
     supportEnabled: Optional[bool] = Field(
         default=None, description="Deprecated: use supportMode. Staff only; false = 'off'.")
     color: Optional[str] = Field(default=None, description="Color name or hex code")
+    fileName: Optional[str] = Field(
+        default=None, max_length=255,
+        description="The customer's own name for this file. Snapshotted on the quote line so "
+                    "quotes, orders and the staff views show it, not the storage hash.")
+
+
+def quote_display_name(requested: Optional[str], uploaded_file: Any, file_id: str) -> Optional[str]:
+    """The file name to snapshot on a quote line (configJson["fileName"]).
+
+    The caller's own name for the file wins: it's their name for their part,
+    so it can't leak anyone else's. The customer UI sends the stored file's
+    URL as uploadedFileId, and a URL is shared by every upload of identical
+    bytes (content-addressed storage), so the UploadedFile row found by URL
+    may belong to another customer -- its originalName is used only when the
+    row was looked up by its own id. Without either, nothing is snapshotted
+    and services/file_names.py decides (which can end at the geometry hash:
+    the "06c56dc2...ce" names seen on quotes and orders before this).
+    """
+    if requested:
+        name = requested.replace("\\", "/").split("/")[-1]
+        name = "".join(ch for ch in name if ch.isprintable()).strip()[:255]
+        if name:
+            return name
+    if not file_id.startswith("http") and getattr(uploaded_file, "originalName", None):
+        return uploaded_file.originalName
+    return None
 
 
 class DfmMeasurements(BaseModel):
@@ -1229,8 +1255,8 @@ async def calculate_price_endpoint(
         # (services/file_names.py). Not snapshotted when the row was found by
         # fileUrl (ambiguous which customer's row that is).
         "configJson": Json({
-            **request.config.model_dump(),
-            **({"fileName": uploaded_file.originalName} if not file_id.startswith("http") and uploaded_file.originalName else {}),
+            **request.config.model_dump(exclude={"fileName"}),
+            **({"fileName": display_name} if (display_name := quote_display_name(request.config.fileName, uploaded_file, file_id)) else {}),
         }),
         "engineSnapshotJson": Json(engine_snapshot),
         "engineVersion": PRICING_ENGINE_VERSION,

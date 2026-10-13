@@ -681,3 +681,12 @@ describe('InlinePartCard — cleanup', () => {
     expect(true).toBe(true);
   });
 });
+
+describe('InlinePartCard — the real file name reaches the quote', () => {
+  it('sends the customer file name with Calculate, so quotes and orders never show the storage hash', async () => {
+    const props = baseProps();
+    render(<InlinePartCard {...props} />);
+    await driveToCalculatedResult(props);
+    expect(mockCalculatePrice.mock.calls[0][0].config.fileName).toBe('bracket.stl');
+  });
+});

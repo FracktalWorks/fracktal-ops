@@ -68,4 +68,12 @@ describe('extractErrorMessage', () => {
     const err = { message: 'The request timed out while contacting slicer' };
     expect(extractErrorMessage(err)).toBe('Request timed out, please retry');
   });
+
+  it('reads a structured detail message (#355) instead of the generic status-code text', () => {
+    const err = {
+      message: 'Request failed with status code 422',
+      response: { status: 422, data: { detail: { code: 'DFM_TRIANGLE_LIMIT', message: 'This mesh specifies 309,223 triangles.', triangleCount: 309223 } } },
+    };
+    expect(extractErrorMessage(err)).toBe('This mesh specifies 309,223 triangles.');
+  });
 });
