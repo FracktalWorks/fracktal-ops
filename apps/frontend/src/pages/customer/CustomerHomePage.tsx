@@ -1914,7 +1914,7 @@ export default function CustomerHomePage() {
                   // its group (committedGroupMap) until it's priced again.
                   const renderGroupItem = (item: (typeof jobItems)[0], variant: 'ready' | 'review') =>
                     expandedItemId === item.id ? (
-                      <div key={item.id} className="space-y-2 md:col-span-2 xl:col-span-3">
+                      <div key={item.id} className="space-y-2 w-full max-w-md">
                         <div className="flex justify-end">
                           <button
                             type="button"
