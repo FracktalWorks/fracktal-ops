@@ -76,6 +76,8 @@ export interface SavedProject {
   notes?: string;
   /** ISO timestamp of last save */
   savedAt: string;
+  /** ISO timestamp of creation -- the day in the project's display name */
+  createdAt?: string;
   /** Backend ID once synced (may differ from local id) */
   backendId?: string;
   /** Proof of ownership of the backend project, sent as X-Project-Token */
@@ -207,6 +209,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           id,
           name: input.name?.trim() || generateProjectName(get().projects.length),
           savedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
         };
         set((state) => ({ projects: [...state.projects, project] }));
         // Auto-sync to backend (fire-and-forget)
@@ -395,6 +398,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               totalPrice: projectData.totalPrice || undefined,
               notes: projectData.notes || undefined,
               savedAt: projectData.updatedAt || projectData.createdAt || new Date().toISOString(),
+              createdAt: projectData.createdAt || undefined,
               backendId: projectData.id,
               // Carried over, not refetched: the backend never returns it
               // again, and losing it would 404 the next save.

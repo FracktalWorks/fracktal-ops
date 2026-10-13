@@ -4,12 +4,17 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import { useProjectStore, type SavedProject } from '@/store/projectStore';
 import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 
+// A project's label comes from its own part ("project_2 · 13 Oct") and never
+// renumbers when another project is ordered.
+const label = (n: number) => `project_${n} · 13 Oct (1 part)`;
+
 function createTestProject(id: string, name: string, status: SavedProject['status'] = 'configuring'): SavedProject {
   return {
     id,
     name,
     status,
     savedAt: new Date().toISOString(),
+    createdAt: '2026-10-13T06:00:00Z', // 13 Oct in India
     items: [
       {
         id: `item-${id}`,
@@ -121,7 +126,7 @@ describe('ProjectDropdownIntegration - Issue #165 Component & Integration Flows'
     });
   });
 
-  it('starts with 3 projects, orders first, verifies first removed and remaining become Project 1 and Project 2', async () => {
+  it('starts with 3 projects, orders first: it is removed and the others keep their names', async () => {
     const p1 = createTestProject('proj-uuid-1', 'Project 1');
     const p2 = createTestProject('proj-uuid-2', 'Project 2');
     const p3 = createTestProject('proj-uuid-3', 'Project 3');
@@ -135,11 +140,11 @@ describe('ProjectDropdownIntegration - Issue #165 Component & Integration Flows'
 
     expect(options).toHaveLength(3);
     expect(options[0].value).toBe('proj-uuid-1');
-    expect(options[0].textContent).toBe('Project 1 (1 part)');
+    expect(options[0].textContent).toBe(label(1));
     expect(options[1].value).toBe('proj-uuid-2');
-    expect(options[1].textContent).toBe('Project 2 (1 part)');
+    expect(options[1].textContent).toBe(label(2));
     expect(options[2].value).toBe('proj-uuid-3');
-    expect(options[2].textContent).toBe('Project 3 (1 part)');
+    expect(options[2].textContent).toBe(label(3));
 
     // Order the first project (Project 1)
     const orderBtn1 = screen.getByTestId('order-btn-proj-uuid-1');
@@ -147,20 +152,17 @@ describe('ProjectDropdownIntegration - Issue #165 Component & Integration Flows'
       fireEvent.click(orderBtn1);
     });
 
-    // Verify Project 1 is removed and remaining projects are re-sequenced sequentially
+    // Project 1 is removed; the others are not renumbered
     const updatedOptions = Array.from(select.querySelectorAll('option'));
     expect(updatedOptions).toHaveLength(2);
 
-    // Old Project 2 (proj-uuid-2) -> new Project 1
     expect(updatedOptions[0].value).toBe('proj-uuid-2');
-    expect(updatedOptions[0].textContent).toBe('Project 1 (1 part)');
-
-    // Old Project 3 (proj-uuid-3) -> new Project 2
+    expect(updatedOptions[0].textContent).toBe(label(2));
     expect(updatedOptions[1].value).toBe('proj-uuid-3');
-    expect(updatedOptions[1].textContent).toBe('Project 2 (1 part)');
+    expect(updatedOptions[1].textContent).toBe(label(3));
   });
 
-  it('orders middle item and verifies correct reindexing with zero gaps', async () => {
+  it('orders the middle item: the others keep their names', async () => {
     const p1 = createTestProject('proj-uuid-1', 'Project 1');
     const p2 = createTestProject('proj-uuid-2', 'Project 2');
     const p3 = createTestProject('proj-uuid-3', 'Project 3');
@@ -180,13 +182,10 @@ describe('ProjectDropdownIntegration - Issue #165 Component & Integration Flows'
     const updatedOptions = Array.from(select.querySelectorAll('option'));
     expect(updatedOptions).toHaveLength(2);
 
-    // Project 1 (proj-uuid-1) stays Project 1
     expect(updatedOptions[0].value).toBe('proj-uuid-1');
-    expect(updatedOptions[0].textContent).toBe('Project 1 (1 part)');
-
-    // Old Project 3 (proj-uuid-3) becomes new Project 2 (zero gaps!)
+    expect(updatedOptions[0].textContent).toBe(label(1));
     expect(updatedOptions[1].value).toBe('proj-uuid-3');
-    expect(updatedOptions[1].textContent).toBe('Project 2 (1 part)');
+    expect(updatedOptions[1].textContent).toBe(label(3));
   });
 
   it('on order API failure, does not remove or relabel; keeps prior state and shows error', async () => {
@@ -217,11 +216,11 @@ describe('ProjectDropdownIntegration - Issue #165 Component & Integration Flows'
     const optionsAfterFail = Array.from(select.querySelectorAll('option'));
     expect(optionsAfterFail).toHaveLength(3);
     expect(optionsAfterFail[0].value).toBe('proj-uuid-1');
-    expect(optionsAfterFail[0].textContent).toBe('Project 1 (1 part)');
+    expect(optionsAfterFail[0].textContent).toBe(label(1));
     expect(optionsAfterFail[1].value).toBe('proj-uuid-2');
-    expect(optionsAfterFail[1].textContent).toBe('Project 2 (1 part)');
+    expect(optionsAfterFail[1].textContent).toBe(label(2));
     expect(optionsAfterFail[2].value).toBe('proj-uuid-3');
-    expect(optionsAfterFail[2].textContent).toBe('Project 3 (1 part)');
+    expect(optionsAfterFail[2].textContent).toBe(label(3));
   });
 
   it('handles empty state when all projects are ordered', async () => {
@@ -271,8 +270,8 @@ describe('ProjectDropdownIntegration - Issue #165 Component & Integration Flows'
 
     let opts = Array.from(select.querySelectorAll('option'));
     expect(opts.map((o) => ({ id: o.value, text: o.textContent }))).toEqual([
-      { id: 'uuid-beta', text: 'Project 1 (1 part)' },
-      { id: 'uuid-gamma', text: 'Project 2 (1 part)' },
+      { id: 'uuid-beta', text: label(2) },
+      { id: 'uuid-gamma', text: label(3) },
     ]);
 
     // Order new first (beta)
@@ -282,7 +281,7 @@ describe('ProjectDropdownIntegration - Issue #165 Component & Integration Flows'
 
     opts = Array.from(select.querySelectorAll('option'));
     expect(opts.map((o) => ({ id: o.value, text: o.textContent }))).toEqual([
-      { id: 'uuid-gamma', text: 'Project 1 (1 part)' },
+      { id: 'uuid-gamma', text: label(3) },
     ]);
 
     // Order final (gamma)

@@ -41,6 +41,8 @@ interface ProjectItem {
 interface Project {
   id: string;
   name: string;
+  /** Content-based name from the backend (lib/projectName.ts rule) */
+  displayName?: string;
   customerEmail?: string;
   status: string;
   totalPrice?: number;
@@ -139,7 +141,7 @@ export default function InternalProjectDetail() {
             </div>
             <div>
               <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-bold text-foreground">{project.name}</h1>
+                <h1 className="text-2xl font-bold text-foreground">{project.displayName || project.name}</h1>
                 <StatusBadge domain="project" status={project.status} />
               </div>
               <p className="text-sm text-muted-foreground">

@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
+import { projectDisplayName } from '@/lib/projectName';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
@@ -591,7 +592,10 @@ export default function CheckoutPage() {
 
       const { projects, updateProject } = useProjectStore.getState();
       const currentProject = projects.find((p) => p.id === currentJob?.id);
-      const activeProjectName = currentProject?.name;
+      // The name the customer sees (and staff see), not the stored "Project <n>".
+      const activeProjectName = currentProject
+        ? projectDisplayName(currentProject.name, currentProject.items.map((i) => i.fileName), currentProject.createdAt || currentProject.savedAt)
+        : undefined;
       const checkoutProjectName = activeProjectName || fetchedOrder?.projectName;
       // Use backendId if the project has been synced, otherwise the local id
       const checkoutProjectId = currentProject?.backendId || currentProject?.id || undefined;

@@ -2,15 +2,18 @@ import { describe, it, expect } from 'vitest';
 import { buildProjectDropdownOptions, buildProjectDisplayNames } from '../projectDropdownUtils';
 import type { SavedProject } from '@/store/projectStore';
 
+const CREATED = '2026-10-13T06:00:00Z'; // 13 Oct in India
+
 function createMockProject(id: string, name: string, status: SavedProject['status'] = 'configuring', partCount = 1): SavedProject {
   return {
     id,
     name,
     status,
     savedAt: new Date().toISOString(),
+    createdAt: CREATED,
     items: Array.from({ length: partCount }, (_, i) => ({
       id: `item-${id}-${i}`,
-      fileName: `part_${i}.stl`,
+      fileName: `${id}-part_${i}.stl`,
       quantity: 1,
     })),
   };
@@ -30,160 +33,69 @@ describe('projectDropdownUtils - buildProjectDropdownOptions (Issue #165)', () =
     expect(options.some((opt) => opt.id === 'id-2')).toBe(false);
     expect(options[0]).toEqual({
       id: 'id-1',
-      label: 'Project 1',
+      label: 'id-1-part_0 + 1 part · 13 Oct',
       partCount: 2,
-      displayText: 'Project 1 (2 parts)',
+      displayText: 'id-1-part_0 + 1 part · 13 Oct (2 parts)',
       project: projects[0],
     });
-    expect(options[1]).toEqual({
-      id: 'id-3',
-      label: 'Project 2',
-      partCount: 3,
-      displayText: 'Project 2 (3 parts)',
-      project: projects[2],
-    });
+    expect(options[1]).toMatchObject({ id: 'id-3', label: 'id-3-part_0 + 2 parts · 13 Oct', partCount: 3 });
   });
 
-  it('relabeling works after removing first item', () => {
-    // Initial 3 projects
-    const p1 = createMockProject('proj-1', 'Project 1', 'configuring');
-    const p2 = createMockProject('proj-2', 'Project 2', 'configuring');
-    const p3 = createMockProject('proj-3', 'Project 3', 'configuring');
+  it('ordering one project never renames the others (first, middle or last)', () => {
+    const p1 = createMockProject('proj-1', 'Project 1');
+    const p2 = createMockProject('proj-2', 'Project 2');
+    const p3 = createMockProject('proj-3', 'Project 3');
+    const label = (list: SavedProject[]) =>
+      Object.fromEntries(buildProjectDropdownOptions(list).map((o) => [o.id, o.label]));
 
-    const initial = buildProjectDropdownOptions([p1, p2, p3]);
-    expect(initial.map((o) => ({ id: o.id, label: o.label }))).toEqual([
-      { id: 'proj-1', label: 'Project 1' },
-      { id: 'proj-2', label: 'Project 2' },
-      { id: 'proj-3', label: 'Project 3' },
-    ]);
-
-    // First item ordered: p1 becomes ordered
-    const afterFirstOrdered = [
-      { ...p1, status: 'ordered' as const },
-      p2,
-      p3,
-    ];
-
-    const updated = buildProjectDropdownOptions(afterFirstOrdered);
-    expect(updated).toHaveLength(2);
-    // Old Project 2 -> new Project 1, old Project 3 -> new Project 2
-    expect(updated[0]).toMatchObject({
-      id: 'proj-2',
-      label: 'Project 1',
-    });
-    expect(updated[1]).toMatchObject({
-      id: 'proj-3',
-      label: 'Project 2',
-    });
+    const before = label([p1, p2, p3]);
+    for (const ordered of ['proj-1', 'proj-2', 'proj-3']) {
+      const after = label([p1, p2, p3].map((p) => (p.id === ordered ? { ...p, status: 'ordered' as const } : p)));
+      expect(Object.keys(after)).toHaveLength(2);
+      expect(after[ordered]).toBeUndefined();
+      for (const [id, name] of Object.entries(after)) expect(name).toBe(before[id]);
+    }
   });
 
-  it('relabeling works after removing middle item', () => {
-    const p1 = createMockProject('proj-1', 'Project 1', 'configuring');
-    const p2 = createMockProject('proj-2', 'Project 2', 'configuring');
-    const p3 = createMockProject('proj-3', 'Project 3', 'configuring');
-
-    // Middle item ordered: p2 becomes ordered
-    const afterMiddleOrdered = [
-      p1,
-      { ...p2, status: 'ordered' as const },
-      p3,
-    ];
-
-    const updated = buildProjectDropdownOptions(afterMiddleOrdered);
-    expect(updated).toHaveLength(2);
-    expect(updated[0]).toMatchObject({
-      id: 'proj-1',
-      label: 'Project 1',
-    });
-    expect(updated[1]).toMatchObject({
-      id: 'proj-3',
-      label: 'Project 2',
-    });
-  });
-
-  it('relabeling works after removing last/only item', () => {
-    const p1 = createMockProject('proj-1', 'Project 1', 'configuring');
-    const p2 = createMockProject('proj-2', 'Project 2', 'configuring');
-    const p3 = createMockProject('proj-3', 'Project 3', 'configuring');
-
-    // Removing last item: p3 becomes ordered
-    const afterLastOrdered = [
-      p1,
-      p2,
-      { ...p3, status: 'ordered' as const },
-    ];
-
-    const updated = buildProjectDropdownOptions(afterLastOrdered);
-    expect(updated).toHaveLength(2);
-    expect(updated[0]).toMatchObject({
-      id: 'proj-1',
-      label: 'Project 1',
-    });
-    expect(updated[1]).toMatchObject({
-      id: 'proj-2',
-      label: 'Project 2',
-    });
-
-    // Single item project list: p1 ordered -> returns empty list
-    const singleProjectList = [{ ...p1, status: 'ordered' as const }];
-    expect(buildProjectDropdownOptions(singleProjectList)).toEqual([]);
-
-    // Edge cases: null/undefined/empty array
+  it('returns an empty list when nothing is left to show', () => {
+    expect(buildProjectDropdownOptions([{ ...createMockProject('p1', 'Project 1'), status: 'ordered' }])).toEqual([]);
     expect(buildProjectDropdownOptions([])).toEqual([]);
     expect(buildProjectDropdownOptions(null)).toEqual([]);
     expect(buildProjectDropdownOptions(undefined)).toEqual([]);
   });
 
-  it('preserves stable IDs as identity while updating display labels', () => {
-    const pA = createMockProject('stable-uuid-a', 'Project 1');
-    const pB = createMockProject('stable-uuid-b', 'Project 2');
-    const pC = createMockProject('stable-uuid-c', 'Project 3');
-
-    // Ordering A
+  it('uses stable IDs as identity', () => {
     const remaining = buildProjectDropdownOptions([
-      { ...pA, status: 'ordered' },
-      pB,
-      pC,
+      { ...createMockProject('stable-uuid-a', 'Project 1'), status: 'ordered' },
+      createMockProject('stable-uuid-b', 'Project 2'),
+      createMockProject('stable-uuid-c', 'Project 3'),
     ]);
-
-    // Option 0 must have stable UUID for B, but label "Project 1"
-    expect(remaining[0].id).toBe('stable-uuid-b');
-    expect(remaining[0].label).toBe('Project 1');
-
-    // Option 1 must have stable UUID for C, but label "Project 2"
-    expect(remaining[1].id).toBe('stable-uuid-c');
-    expect(remaining[1].label).toBe('Project 2');
+    expect(remaining.map((o) => o.id)).toEqual(['stable-uuid-b', 'stable-uuid-c']);
+    expect(remaining[0].label).toBe('stable-uuid-b-part_0 · 13 Oct');
   });
 
   it('formats singular and plural part counts correctly', () => {
-    const p1 = createMockProject('p1', 'Project 1', 'configuring', 1);
-    const p2 = createMockProject('p2', 'Project 2', 'configuring', 0);
-    const p3 = createMockProject('p3', 'Project 3', 'configuring', 4);
-
-    const options = buildProjectDropdownOptions([p1, p2, p3]);
-    expect(options[0].displayText).toBe('Project 1 (1 part)');
-    expect(options[1].displayText).toBe('Project 2 (0 parts)');
-    expect(options[2].displayText).toBe('Project 3 (4 parts)');
+    const options = buildProjectDropdownOptions([
+      createMockProject('p1', 'Project 1', 'configuring', 1),
+      createMockProject('p2', 'Project 2', 'configuring', 0),
+      createMockProject('p3', 'Project 3', 'configuring', 4),
+    ]);
+    expect(options[0].displayText).toBe('p1-part_0 · 13 Oct (1 part)');
+    expect(options[1].displayText).toBe('Untitled project · 13 Oct (0 parts)');
+    expect(options[2].displayText).toBe('p3-part_0 + 3 parts · 13 Oct (4 parts)');
   });
 });
 
 describe('buildProjectDisplayNames (#313, #314): one name per project, everywhere', () => {
-  it('shows gap-free positions for auto-generated names, not the stored number', () => {
-    // Stored numbers have gaps after deletions ("Project 6", "Project 7").
-    const names = buildProjectDisplayNames([
-      createMockProject('a', 'Project 6'),
-      createMockProject('b', 'Project 7'),
-    ]);
-    expect(names).toEqual({ a: 'Project 1', b: 'Project 2' });
+  it('names auto-named projects from their content, ignoring the stored number', () => {
+    const names = buildProjectDisplayNames([createMockProject('a', 'Project 6'), createMockProject('b', 'Project 7')]);
+    expect(names).toEqual({ a: 'a-part_0 · 13 Oct', b: 'b-part_0 · 13 Oct' });
   });
 
-  it('shows a customer-chosen name as-is, and it does not shift the numbering of others', () => {
-    const names = buildProjectDisplayNames([
-      createMockProject('a', 'Project 4'),
-      createMockProject('b', 'Marketing Site'),
-      createMockProject('c', 'Project 9'),
-    ]);
-    expect(names).toEqual({ a: 'Project 1', b: 'Marketing Site', c: 'Project 3' });
+  it('shows a customer-chosen name as-is', () => {
+    const names = buildProjectDisplayNames([createMockProject('a', 'Project 4'), createMockProject('b', 'Marketing Site')]);
+    expect(names.b).toBe('Marketing Site');
+    expect(names.a).toBe('a-part_0 · 13 Oct');
   });
 
   it('the dropdown/sidebar label and the Projects page name are the same string', () => {
@@ -196,16 +108,15 @@ describe('buildProjectDisplayNames (#313, #314): one name per project, everywher
     for (const opt of buildProjectDropdownOptions(projects)) {
       expect(opt.label).toBe(names[opt.id]);
     }
-    // Ordered projects are not in the sidebar; they keep their stored name.
-    expect(names.a).toBe('Project 3');
+    // Ordered projects keep the same name too (orders and staff see it).
+    expect(names.a).toBe('a-part_0 · 13 Oct');
   });
 
-  it('a rename is visible under the same project in every view', () => {
+  it('a rename is visible under the same project in every view, and changes no other name', () => {
     const before = [createMockProject('a', 'Project 6'), createMockProject('b', 'Project 7')];
     const after = [before[0], { ...before[1], name: 'Marketing Site' }];
     expect(buildProjectDisplayNames(after).b).toBe('Marketing Site');
     expect(buildProjectDropdownOptions(after).find((o) => o.id === 'b')?.label).toBe('Marketing Site');
-    // ...and the other project's label doesn't change because of it.
-    expect(buildProjectDisplayNames(after).a).toBe('Project 1');
+    expect(buildProjectDisplayNames(after).a).toBe(buildProjectDisplayNames(before).a);
   });
 });

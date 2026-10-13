@@ -16,6 +16,8 @@ from app.services.money import to_paise, DEFAULT_GST_RATE
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
+from app.services.project_names import project_display_name
+from types import SimpleNamespace
 import typing
 from prisma import Json
 from prisma.enums import QuoteStatus
@@ -463,6 +465,9 @@ async def list_quote_line_items(
                 c.name as "customerName", c.company as "customerCompany", c.email as "customerEmail",
                 o.id as "orderIdJoined", o."orderNumber" as "orderNumber",
                 p.id as "projectIdJoined", p.name as "projectName", p.status as "projectStatus",
+                p."createdAt" as "projectCreatedAt",
+                (SELECT array_agg(pi."fileName") FROM "project_items" pi WHERE pi."projectId" = p.id) as "projectFileNames",
+                q."configJson"->>'fileName' as "fileNameSnapshot", q."folderPath",
                 m.name as "materialName"
             FROM "quote_line_items" q
             LEFT JOIN "customers" c ON c.id = q."customerId"
@@ -476,6 +481,18 @@ async def list_quote_line_items(
             *params,
         )
 
+        # Each line's own file name (snapshot, else an unambiguous upload name;
+        # never another customer's) -- the staff list groups lines by project
+        # and shows the parts.
+        file_names = await resolve_file_names(db, [
+            SimpleNamespace(
+                id=r["id"],
+                configJson={"fileName": r["fileNameSnapshot"]} if r["fileNameSnapshot"] else None,
+                folderPath=r["folderPath"],
+            )
+            for r in rows
+        ])
+
         result = []
         for r in rows:
             result.append({
@@ -488,9 +505,13 @@ async def list_quote_line_items(
                 "createdAt": r["createdAt"].isoformat() if hasattr(r["createdAt"], "isoformat") else r["createdAt"],
                 "quantity": r["quantity"],
                 "status": r["status"],
+                "fileName": file_names.get(r["id"]),
                 "customer": {"name": r["customerName"], "company": r["customerCompany"], "email": r["customerEmail"]} if r["customerName"] else None,
                 "order": {"id": r["orderIdJoined"], "orderNumber": r["orderNumber"]} if r["orderIdJoined"] else None,
-                "project": {"id": r["projectIdJoined"], "name": r["projectName"], "status": r["projectStatus"]} if r["projectIdJoined"] else None,
+                "project": {
+                    "id": r["projectIdJoined"], "name": r["projectName"], "status": r["projectStatus"],
+                    "displayName": project_display_name(r["projectName"], r["projectFileNames"] or [], r["projectCreatedAt"]),
+                } if r["projectIdJoined"] else None,
                 "material": {"name": r["materialName"]} if r["materialName"] else None,
             })
 
