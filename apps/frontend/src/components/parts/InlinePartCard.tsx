@@ -702,8 +702,10 @@ export function InlinePartCard({
   const isProcessSelected = !!selectedProcessId && (activeProcessDef?.enabled ?? false);
   const isMaterialSelected = isProcessSelected && !!selectedProcessMaterialId;
   const isColorSelected = isMaterialSelected && !!color;
-  const isResolutionSelected = !isFDM || (isColorSelected && !!precisionOptionId);
-  const isDensitySelected = !isFDM || (isResolutionSelected && infillPercent > 0);
+  // Each step needs the previous one, for every process (from #387: with
+  // `!isFDM ||` first, non-FDM steps counted as done before a colour was picked).
+  const isResolutionSelected = isColorSelected && (!isFDM || !!precisionOptionId);
+  const isDensitySelected = isResolutionSelected && (!isFDM || infillPercent > 0);
   const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isResolutionSelected && isDensitySelected;
 
   // Sync default precision option from database if it is null.
@@ -1606,7 +1608,8 @@ export function InlinePartCard({
                     >
                       <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
                       <div className="flex items-center gap-1.5">
-                        {isProcessSelected && (
+                        {/* Badge only when collapsed: the open section already shows it (#387). */}
+                        {activeSection !== 'process' && isProcessSelected && (
                           <span className="text-xs font-semibold text-primary">{activeProcessDef?.label}</span>
                         )}
                         <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'process' && "rotate-180 text-primary")} />
