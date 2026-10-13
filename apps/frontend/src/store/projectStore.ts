@@ -57,6 +57,9 @@ export interface SavedProjectItem {
   dfmVerdict?: string;
   dfmCheckedAt?: string;
   helpRequested?: boolean;
+  helpRequestedAt?: string;
+  quoteLineId?: string;
+  dfmReasons?: any;
 }
 
 export interface SavedProject {
@@ -107,6 +110,10 @@ interface ProjectActions {
   deleteFromBackend: (id: string) => Promise<void>;
   /** accessTokenOverride: a token just issued by /projects/resume, for a project not stored locally yet */
   fetchProjectFromBackend: (idOrBackendId: string, accessTokenOverride?: string) => Promise<SavedProject | null>;
+  /** Request whole-project engineering quote (Issue #343) */
+  requestProjectQuote: (id: string, notes?: string) => Promise<SavedProject | null>;
+  /** Request help for a specific item in the project (Issue #343) */
+  requestItemHelp: (projectId: string, itemId: string, description?: string) => Promise<SavedProject | null>;
 
   // Legacy compat — kept so existing callers still compile (updated for items array)
   saveProject: (input: {
@@ -138,19 +145,40 @@ function generateProjectName(existingCount: number): string {
  * average", so this stays aligned with that threshold rather than its own.
  */
 function computeDfmFields(item: SavedProjectItem): Pick<SavedProjectItem, 'dfmScore' | 'dfmVerdict' | 'dfmCheckedAt'> {
-  // The score is computed once, after process/material selection, by
-  // /pricing/calculate (already 0-100). item.dfm is legacy-only fallback for
-  // projects saved before the upload-time DFM call was removed.
-  let dfmScore: number;
-  if (item.dfmScore !== undefined && item.dfmScore !== null) {
-    dfmScore = item.dfmScore;
-  } else {
+  let dfmScore = item.dfmScore;
+  if (dfmScore === undefined || dfmScore === null) {
     const rawScore = item.dfm?.printability_score;
-    if (rawScore === undefined || rawScore === null) return {};
-    dfmScore = Math.round(rawScore * 100);
+    if (rawScore !== undefined && rawScore !== null) {
+      dfmScore = Math.round(rawScore * 100);
+    }
   }
-  const dfmVerdict = dfmScore >= 80 ? 'pass' : dfmScore >= 30 ? 'warn' : 'fail';
-  return { dfmScore, dfmVerdict, dfmCheckedAt: new Date().toISOString() };
+  const dfmVerdict = item.dfmVerdict || (dfmScore !== undefined ? (dfmScore >= 80 ? 'pass' : dfmScore >= 30 ? 'warn' : 'fail') : undefined);
+  return {
+    ...(dfmScore !== undefined ? { dfmScore } : {}),
+    ...(dfmVerdict ? { dfmVerdict } : {}),
+    dfmCheckedAt: item.dfmCheckedAt || new Date().toISOString(),
+  };
+}
+
+function serializeProjectItem(item: SavedProjectItem) {
+  return {
+    id: item.id,
+    fileId: item.fileId,
+    quoteLineId: item.quoteLineId,
+    fileName: item.fileName,
+    fileUrl: item.fileUrl,
+    materialName: item.materialName,
+    processName: item.processName,
+    applicationCategory: item.applicationCategory,
+    subApplication: item.subApplication,
+    color: item.color,
+    infillPercent: item.infillPercent,
+    quantity: item.quantity,
+    unitPrice: item.unitPrice,
+    totalPrice: item.totalPrice,
+    helpRequested: Boolean(item.helpRequested),
+    ...computeDfmFields(item),
+  };
 }
 
 // Debounce timers for auto-patching backend on updateProject
@@ -199,20 +227,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           const project = get().projects.find((p) => p.id === id);
           if (project) {
             get().patchBackend(id, {
-              items: project.items.map((item) => ({
-                fileName: item.fileName,
-                fileUrl: item.fileUrl,
-                materialName: item.materialName,
-                processName: item.processName,
-                applicationCategory: item.applicationCategory,
-                subApplication: item.subApplication,
-                color: item.color,
-                infillPercent: item.infillPercent,
-                quantity: item.quantity,
-                unitPrice: item.unitPrice,
-                totalPrice: item.totalPrice,
-                ...computeDfmFields(item),
-              })),
+              items: project.items.map((item) => serializeProjectItem(item)),
             });
           }
           return;
@@ -224,20 +239,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           // Send full current items + relevant fields
           const patchPayload: Record<string, unknown> = {};
           if (updates.items !== undefined) {
-            patchPayload.items = project.items.map((item) => ({
-              fileName: item.fileName,
-              fileUrl: item.fileUrl,
-              materialName: item.materialName,
-              processName: item.processName,
-              applicationCategory: item.applicationCategory,
-              subApplication: item.subApplication,
-              color: item.color,
-              infillPercent: item.infillPercent,
-              quantity: item.quantity,
-              unitPrice: item.unitPrice,
-              totalPrice: item.totalPrice,
-              ...computeDfmFields(item),
-            }));
+            patchPayload.items = project.items.map((item) => serializeProjectItem(item));
           }
           if (updates.totalPrice !== undefined) patchPayload.totalPrice = project.totalPrice;
           if (updates.status !== undefined) patchPayload.status = project.status;
@@ -296,18 +298,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
             status: project.status,
             totalPrice: project.totalPrice,
             notes: project.notes,
-            items: project.items.map(item => ({
-              fileName: item.fileName,
-              fileUrl: item.fileUrl,
-              materialName: item.materialName,
-              processName: item.processName,
-              applicationCategory: item.applicationCategory,
-              subApplication: item.subApplication,
-              color: item.color,
-              infillPercent: item.infillPercent,
-              quantity: item.quantity,
-              ...computeDfmFields(item),
-            })),
+            items: project.items.map(item => serializeProjectItem(item)),
           }, { headers: getAuthHeaders() });
           const backendId = res.data?.project?.id;
           const accessToken: string | undefined = res.data?.accessToken;
@@ -510,6 +501,50 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
             items: [newItem],
           });
           set({ activeSessionProjectId: newId });
+        }
+      },
+      
+      requestProjectQuote: async (id, notes) => {
+        const project = get().projects.find((p) => p.id === id);
+        const backendId = project?.backendId || id;
+        try {
+          const res = await axios.post(`${BACKEND_BASE_URL}/projects/${backendId}/request-quote`, {
+            notes,
+          }, {
+            headers: projectHeaders(project?.accessToken),
+          });
+          const updated = res.data?.project;
+          if (updated) {
+            get().updateProject(id, { status: 'needs_help', notes: updated.notes });
+          }
+          return updated;
+        } catch (err) {
+          console.error('Failed to request project quote:', err);
+          throw err;
+        }
+      },
+
+      requestItemHelp: async (projectId, itemId, description) => {
+        const project = get().projects.find((p) => p.id === projectId);
+        const backendId = project?.backendId || projectId;
+        try {
+          const res = await axios.post(`${BACKEND_BASE_URL}/projects/${backendId}/request-help`, {
+            itemId,
+            description,
+          }, {
+            headers: projectHeaders(project?.accessToken),
+          });
+          const updated = res.data?.project;
+          if (updated) {
+            get().updateProject(projectId, {
+              status: 'needs_help',
+              items: project ? project.items.map((i) => i.id === itemId ? { ...i, helpRequested: true } : i) : [],
+            });
+          }
+          return updated;
+        } catch (err) {
+          console.error('Failed to request item help:', err);
+          throw err;
         }
       },
       

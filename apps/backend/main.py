@@ -57,6 +57,7 @@ from app.api.routes import customer
 from app.api.routes import quotes
 from app.api.routes import auth
 from app.api.routes import pricing
+from app.api.routes import support
 # engine_config.py was split 2026-09-12 (752-line "God router" flagged in
 # the API surface audit) into 4 files by real resource, all still mounted
 # at /api/internal/engine below — plus machine_materials.py, which moved
@@ -155,6 +156,7 @@ app.include_router(estimates.router,      prefix="/api/internal/estimates", tags
 app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])
 app.include_router(payments.webhook_router, prefix="/api/webhooks",       tags=["payments"])
 app.include_router(calibration.router,      prefix="/api",                tags=["calibration"])
+app.include_router(support.router,          prefix="/api/support-requests", tags=["support-requests"])
 
 def main():
     print("Hello from Backend")

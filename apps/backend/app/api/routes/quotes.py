@@ -20,6 +20,7 @@ import typing
 from prisma import Json
 from prisma.enums import QuoteStatus
 import json
+from app.services.workflow_service import validate_quote_transition
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -1085,8 +1086,12 @@ async def update_quote_group_status(
                 await _assert_quote_owner(item, current_user)
             
         target_status = payload.status
-        if target_status not in ["accepted", "rejected"]:
-            raise HTTPException(status_code=400, detail="Invalid status. Must be accepted or rejected")
+        try:
+            target_status_enum = QuoteStatus(target_status)
+            for item in items:
+                validate_quote_transition(QuoteStatus(item.status), target_status_enum, user_role == "customer")
+        except (ValueError, KeyError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
             
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         now = datetime.utcnow()
@@ -1094,10 +1099,6 @@ async def update_quote_group_status(
         # Check if all items are already in target status
         if all(item.status == target_status for item in items):
             return {"items": [_serialize_line_item(item, for_customer=(user_role == "customer")) for item in items]}
-            
-        for item in items:
-            if item.status != "sent":
-                raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
 
         if target_status == "accepted":
             # Check if any item has an order ID
@@ -1193,15 +1194,14 @@ async def update_quote_status(
         if user_role == "customer":
             await _assert_quote_owner(item, current_user)
             
-        target_status = payload.status
-        if target_status not in ["accepted", "rejected"]:
-            raise HTTPException(status_code=400, detail="Invalid status. Must be accepted or rejected")
-            
-        if item.status == target_status:
+        target_status = QuoteStatus(payload.status)
+        try:
+            validate_quote_transition(QuoteStatus(item.status), target_status, user_role == "customer")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+        if item.status == payload.status:
             return _serialize_line_item(item, for_customer=(user_role == "customer")) # idempotent
-            
-        if item.status != "sent":
-            raise HTTPException(status_code=400, detail=f"Cannot transition to {target_status} from {item.status}")
 
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
 

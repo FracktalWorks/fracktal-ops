@@ -30,6 +30,12 @@ interface ProjectItem {
   dfmScore?: number;
   dfmVerdict?: string;
   dfmCheckedAt?: string;
+  dfmReasons?: string[];
+  helpRequested?: boolean;
+  helpRequestedAt?: string;
+  reviewStatus?: string;
+  staffDecision?: string;
+  staffDecisionReason?: string;
 }
 
 interface Project {
@@ -47,6 +53,9 @@ interface Project {
 const verdictColor: Record<string, string> = {
   pass: 'text-success',
   warn: 'text-warning',
+  surcharge: 'text-warning',
+  consult: 'text-amber-500',
+  block: 'text-destructive',
   fail: 'text-destructive',
 };
 
@@ -213,10 +222,28 @@ export default function InternalProjectDetail() {
                             .filter(Boolean).join(' • ')}
                         </p>
                         {item.dfmVerdict && (
-                          <p className={cn('text-xs font-medium mt-0.5', verdictColor[item.dfmVerdict])}>
-                            DFM score: {item.dfmScore}/100
-                            {item.dfmVerdict === 'fail' && ' — needs review'}
-                          </p>
+                          <div className="mt-1">
+                            <span className={cn('text-xs font-semibold px-2 py-0.5 rounded-full inline-block', {
+                              'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20': item.dfmVerdict === 'pass',
+                              'bg-amber-500/10 text-amber-500 border border-amber-500/20': item.dfmVerdict === 'warn' || item.dfmVerdict === 'surcharge' || item.dfmVerdict === 'consult',
+                              'bg-destructive/10 text-destructive border border-destructive/20': item.dfmVerdict === 'block' || item.dfmVerdict === 'fail',
+                            })}>
+                              DFM {item.dfmVerdict.toUpperCase()}{item.dfmScore != null ? ` (${item.dfmScore}/100)` : ''}
+                            </span>
+                            {item.dfmReasons && item.dfmReasons.length > 0 && (
+                              <ul className="text-[11px] text-muted-foreground list-disc list-inside mt-1 space-y-0.5">
+                                {item.dfmReasons.map((r, idx) => (
+                                  <li key={idx}>{r}</li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+                        {item.helpRequested && (
+                          <div className="mt-1.5 flex items-center gap-1.5 text-xs text-amber-500 font-medium bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-md w-fit">
+                            <HelpCircle className="h-3.5 w-3.5 shrink-0" />
+                            <span>Customer requested engineering review</span>
+                          </div>
                         )}
                       </div>
                       <div className="text-right shrink-0">

@@ -347,7 +347,8 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
 
         existing_row = MagicMock(id="row-winner")
         mock_db = MagicMock()
-        mock_db.uploadedfile.find_first = AsyncMock(side_effect=[None, existing_row])
+        # No row by URL, none by key suffix; create loses the race; the retry finds the winner.
+        mock_db.uploadedfile.find_first = AsyncMock(side_effect=[None, None, existing_row])
         mock_db.uploadedfile.create = AsyncMock(side_effect=RuntimeError("Unique constraint violation"))
 
         file_id = await persist_uploaded_file_metadata(
@@ -361,6 +362,32 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(file_id, "row-winner")
+        mock_db.uploadedfile.create.assert_awaited_once()
+
+    async def test_a_reused_row_is_aged_from_today_for_retention(self):
+        """Reusing an old UploadedFile row must reset its retention clock:
+        the cleanup job ages files by uploadedAt, and a 40-day-old row reused
+        today would otherwise have its file deleted mid-configuration."""
+        from datetime import datetime, timedelta, timezone
+        from app.api.routes.upload import persist_uploaded_file_metadata
+
+        old_row = MagicMock(id="row-old", fileUrl="https://api.example.com/api/files/quote/123.stl",
+                            uploadedAt=datetime.now(timezone.utc) - timedelta(days=40))
+        mock_db = MagicMock()
+        mock_db.uploadedfile.find_first = AsyncMock(return_value=old_row)
+        mock_db.uploadedfile.update = AsyncMock()
+        mock_db.uploadedfile.create = AsyncMock()
+
+        file_id = await persist_uploaded_file_metadata(
+            mock_db, original_name="part.stl", file_url=old_row.fileUrl, file_size_bytes=500,
+            file_type=".stl", geometry_hash="123", stored_key="quote/123.stl",
+        )
+
+        self.assertEqual(file_id, "row-old")
+        mock_db.uploadedfile.create.assert_not_awaited()
+        data = mock_db.uploadedfile.update.call_args.kwargs["data"]
+        self.assertLess(datetime.now(timezone.utc) - data["uploadedAt"], timedelta(minutes=1))
+        self.assertIsNone(data["retentionCheckedAt"])
 
 if __name__ == "__main__":
     unittest.main()

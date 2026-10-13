@@ -4,6 +4,7 @@ import hashlib
 import logging
 import asyncio
 import typing
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request, Depends
 from starlette.concurrency import run_in_threadpool
@@ -84,6 +85,14 @@ async def persist_uploaded_file_metadata(
             )
 
         if existing:
+            # A reuse is a new upload as far as retention is concerned: the
+            # cleanup job (retention_service) ages files by uploadedAt, so an
+            # old row reused today must not look 40 days old and get its file
+            # deleted while the customer is still configuring it.
+            await db_client.uploadedfile.update(
+                where={"id": existing.id},
+                data={"uploadedAt": datetime.now(timezone.utc), "retentionCheckedAt": None},
+            )
             logger.info(
                 f"Reusing existing UploadedFile {existing.id} for '{original_name}' (fileUrl: {existing.fileUrl})"
             )

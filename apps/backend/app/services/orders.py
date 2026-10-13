@@ -10,7 +10,6 @@ no Order was ever created or linked, unlike what docs/contracts/orders.md
 originally described.
 """
 
-import inspect
 import logging
 from enum import Enum
 import time
@@ -63,11 +62,7 @@ async def has_live_quote_references_for_storage_key(
 
     try:
         # Step 1: Find all UploadedFile rows matching this exact physical storage key
-        fn_uf_many = getattr(getattr(client, "uploadedfile", None), "find_many", None)
-        uploaded_rows = []
-        if callable(fn_uf_many):
-            raw_uf = fn_uf_many(where={"fileUrl": {"endswith": storage_key}})
-            uploaded_rows = (await raw_uf) if inspect.isawaitable(raw_uf) else (raw_uf if isinstance(raw_uf, list) else [])
+        uploaded_rows = await client.uploadedfile.find_many(where={"fileUrl": {"endswith": storage_key}})
 
         matching_file_ids = {
             r.id for r in uploaded_rows
@@ -81,11 +76,7 @@ async def has_live_quote_references_for_storage_key(
         if matching_file_ids:
             or_clauses.append({"uploadedFileId": {"in": list(matching_file_ids)}})
 
-        fn_ql_many = getattr(getattr(client, "quotelineitem", None), "find_many", None)
-        candidates = []
-        if callable(fn_ql_many):
-            raw_ql = fn_ql_many(where={"orderId": None, "OR": or_clauses})
-            candidates = (await raw_ql) if inspect.isawaitable(raw_ql) else (raw_ql if isinstance(raw_ql, list) else [])
+        candidates = await client.quotelineitem.find_many(where={"orderId": None, "OR": or_clauses})
 
         for q in candidates:
             if getattr(q, "id", None) in exclude_set:
@@ -99,11 +90,7 @@ async def has_live_quote_references_for_storage_key(
                 continue
 
             # Verify if this quote line has already been consumed by an order item
-            fn_oi_first = getattr(getattr(client, "orderitem", None), "find_first", None)
-            consumed = None
-            if callable(fn_oi_first):
-                raw_oi = fn_oi_first(where={"quoteLineId": q.id})
-                consumed = (await raw_oi) if inspect.isawaitable(raw_oi) else (raw_oi if not getattr(raw_oi, "__class__", None).__name__.startswith("MagicMock") else None)
+            consumed = await client.orderitem.find_first(where={"quoteLineId": q.id})
             if not consumed:
                 logger.info(
                     f"Live quote reference found: quote {getattr(q, 'id', '')} references storage key '{storage_key}'."
@@ -247,21 +234,20 @@ def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
        Both dfmScore and dfmVerdict are None.
     2. FAILED_OR_TIMED_OUT: DFM analysis was attempted, but failed or timed out.
        dfmScore is None, but dfmVerdict is set (e.g., "consult", "block") or dfmAnalysisJson indicates an error/attempt.
-    3. BELOW_THRESHOLD: DFM was attempted and produced a score, but score < dfm_threshold (or dfmVerdict is "block").
-    4. PASSED: DFM was attempted and produced a score >= dfm_threshold (and dfmVerdict != "block").
+    3. BELOW_THRESHOLD: DFM was attempted and produced a score, but score < dfm_threshold (or dfmVerdict is "block" or "consult").
+    4. PASSED: DFM was attempted and produced a score >= dfm_threshold (and dfmVerdict not in ("block", "consult")).
     """
     score = getattr(quote, "dfmScore", None)
+    verdict = getattr(quote, "dfmVerdict", None)
     # Check if dfmScore is a concrete number
     if isinstance(score, (int, float)):
         if score < dfm_threshold:
             return DfmState.BELOW_THRESHOLD
-        verdict = getattr(quote, "dfmVerdict", None)
-        if isinstance(verdict, str) and verdict.lower() == "block":
+        if isinstance(verdict, str) and verdict.lower() in ("block", "consult"):
             return DfmState.BELOW_THRESHOLD
         return DfmState.PASSED
 
     # dfmScore is None (or non-numeric):
-    verdict = getattr(quote, "dfmVerdict", None)
     analysis = getattr(quote, "dfmAnalysisJson", None)
 
     # Check if DFM was attempted and failed/timed out
@@ -384,6 +370,12 @@ async def create_order_from_quote_lines(
                 await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
                 quote_notes = new_notes
             else:
+                verdict_str = getattr(quote, "dfmVerdict", None)
+                if isinstance(verdict_str, str) and verdict_str.lower() in ("block", "consult") and quote.dfmScore is not None and quote.dfmScore >= dfm_threshold:
+                    raise HTTPException(
+                        status.HTTP_400_BAD_REQUEST,
+                        f"Quote '{quote_id}' requires manual review (DFM verdict '{verdict_str}').",
+                    )
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"Quote '{quote_id}' failed DFM (score {quote.dfmScore} < {dfm_threshold}).",
