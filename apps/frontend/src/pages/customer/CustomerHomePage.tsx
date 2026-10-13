@@ -8,6 +8,17 @@ import { useProjectStore } from '@/store/projectStore';
 import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 import type { AnalyzedFile } from '@/types/customer';
 import { InlinePartCard } from '@/components/parts/InlinePartCard';
+import { PartLine } from '@/components/parts/PartLine';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import {
   Upload,
   FileText,
@@ -89,21 +100,14 @@ export function classifyJobItem(item: any): ItemGroup {
     return 'pricing';
   }
 
+  // Grouping follows the server's material-aware verdict only, the same rule
+  // checkout enforces (#343). A score is shown, never used to group: a part
+  // the server lets through (pass/warn/surcharge) is orderable whatever its
+  // score.
+  if (item.file?.analysisStatus === 'error') return 'review';
   const verdict = item.pricing.dfmVerdict;
-  const score = normalizeScore(item.pricing.dfmScore ?? item.file?.dfm?.printability_score);
-
-  if (verdict === 'block' || verdict === 'consult' || (score !== undefined && score < 80)) {
-    return 'review';
-  }
-
-  if (item.file?.analysisStatus === 'error') {
-    return 'review';
-  }
-
-  if (verdict === 'pass' || verdict === 'warn' || verdict === 'surcharge' || (score !== undefined && score >= 80)) {
-    return 'ready';
-  }
-
+  if (verdict === 'pass' || verdict === 'warn' || verdict === 'surcharge') return 'ready';
+  // consult / block, or no verdict (DFM unavailable): engineers decide.
   return 'review';
 }
 
@@ -124,9 +128,6 @@ export function extractDfmReasons(item: any): string[] {
   }
   if (dfm?.manifold?.is_manifold === false) {
     reasons.push('Mesh is non-manifold (has holes or self-intersections)');
-  }
-  if (score !== undefined && score < 80 && reasons.length === 0) {
-    reasons.push(`DFM score is ${score}/100 (below automated threshold of 80)`);
   }
   if (reasons.length === 0) {
     reasons.push('This geometry requires engineering review before manufacturing');
@@ -214,7 +215,12 @@ export default function CustomerHomePage() {
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null);
   const [helpRequestedItemIds, setHelpRequestedItemIds] = useState<Set<string>>(new Set());
-  const [isRequestingProjectQuote, setIsRequestingProjectQuote] = useState(false);
+  const [isSubmittingProject, setIsSubmittingProject] = useState(false);
+  const [isContinueDialogOpen, setIsContinueDialogOpen] = useState(false);
+  // ✎ on a part line re-opens its full card; null = every priced part collapsed.
+  const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
+  // Part lines are ticked by default; this holds the ones the customer unticked.
+  const [excludedItemIds, setExcludedItemIds] = useState<Set<string>>(new Set());
   const [committedGroupMap, setCommittedGroupMap] = useState<Record<string, ItemGroup>>({});
   const ITEMS_PER_PAGE = 10;
 
@@ -1017,74 +1023,95 @@ export default function CustomerHomePage() {
     }
   };
 
-  // Action 1: "Order ready parts" -- confirms only parts in the ready group
-  const handleOrderReadyParts = async () => {
-    if (readyItems.length === 0) return;
-    await handleConfirmOrder(undefined, readyItems);
+  // ── One Continue for the whole project (#343) ────────────────
+  // Ticked ready parts -> one order (checkout); ticked flagged parts -> one
+  // engineering request on this project. Nothing is ordered or paid for a
+  // flagged part; the server enforces that too (confirm-order DFM gate).
+  const isItemHelpRequested = (item: (typeof jobItems)[0]) =>
+    Boolean((item.config as any)?.helpRequested) ||
+    helpRequestedItemIds.has(item.id) ||
+    helpRequestedItemIds.has(item.file.id) ||
+    Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id) && (pi as any).helpRequested));
+
+  const selectedReady = readyItems.filter((i) => !excludedItemIds.has(i.id));
+  const selectedReview = reviewItems.filter((i) => !excludedItemIds.has(i.id) && !isItemHelpRequested(i));
+  const selectedReadyTotal = selectedReady.reduce((sum, i) => sum + (i.pricing?.totalPrice ?? 0), 0);
+  const isProjectBusy = isPlacingOrder || isSubmittingProject || confirmingItemId !== null;
+  const canContinue = !isProjectBusy && pricingItems.length === 0 && selectedReady.length + selectedReview.length > 0;
+  const continueLabel =
+    selectedReview.length === 0 ? 'Continue to checkout'
+      : selectedReady.length === 0 ? 'Send to our engineers'
+        : 'Continue';
+  const plural = (n: number) => (n === 1 ? '' : 's');
+  const formatInr = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+  const toggleItemSelected = (itemId: string, selected: boolean) => {
+    setExcludedItemIds((prev) => {
+      const next = new Set(prev);
+      if (selected) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
   };
 
-  // Action 2: "Get quote for entire project" -- submits whole project for engineering review
-  // Creates NO order and NO payment intent!
-  const handleRequestWholeProjectQuote = async () => {
-    if (!currentJob || currentJob.items.length === 0 || isRequestingProjectQuote) return;
-    setIsRequestingProjectQuote(true);
-    try {
-      const store = useCustomerJobStore.getState();
-      const job = store.currentJob;
-
-      if (job) {
-        for (const item of job.items) {
-          if (adoptStoredUrl(item, store.updateFileInJob)) {
-            // Already uploaded by Calculate
-          } else if (item.file.url?.startsWith('blob:') && item.file.rawFile) {
-            try {
-              const res = await uploadFiles([item.file.rawFile]);
-              const persistentUrl = res.files?.[0]?.url;
-              if (persistentUrl) {
-                store.updateFileInJob(item.file.id, { url: persistentUrl });
-                store.updateItemConfig(item.file.id, { fileUrl: persistentUrl } as any);
-                item.file.url = persistentUrl;
-                item.config.fileUrl = persistentUrl;
-              }
-            } catch (e) {
-              console.warn('Failed to finalize upload on Request Quote:', e);
-            }
-          }
-        }
+  // Make sure a part's file is in storage before staff need it.
+  const ensureStoredUpload = async (item: (typeof jobItems)[0]) => {
+    const store = useCustomerJobStore.getState();
+    if (adoptStoredUrl(item, store.updateFileInJob)) return;
+    if (item.file.url?.startsWith('blob:') && item.file.rawFile) {
+      const res = await uploadFiles([item.file.rawFile]);
+      const persistentUrl = res.files?.[0]?.url;
+      if (persistentUrl) {
+        store.updateFileInJob(item.file.id, { url: persistentUrl });
+        store.updateItemConfig(item.file.id, { fileUrl: persistentUrl } as any);
       }
-
-      const activeProjId = useProjectStore.getState().activeSessionProjectId;
-      if (!activeProjId) {
-        toast({
-          title: 'Project not saved',
-          description: 'Unable to locate active project session. Please try again.',
-          variant: 'destructive',
-        });
-        return;
-      }
-
-      await useProjectStore.getState().syncToBackend(activeProjId);
-      await useProjectStore.getState().requestProjectQuote(activeProjId);
-
-      toast({
-        title: 'Quote Request Submitted',
-        description: 'Your entire project has been submitted for engineering review. Our team will prepare a formal quote within 1 business day.',
-      });
-    } catch (err: any) {
-      console.error('Failed to request project quote:', err);
-      toast({
-        title: 'Quote Request Failed',
-        description: err?.message || 'Failed to submit quote request. Please try again.',
-        variant: 'destructive',
-      });
-    } finally {
-      setIsRequestingProjectQuote(false);
     }
   };
 
-  const handlePlaceProjectOrder = handleRequestWholeProjectQuote;
+  const handleContinue = async () => {
+    setIsContinueDialogOpen(false);
+    const ready = selectedReady;
+    const review = selectedReview;
 
-  const handlePlaceSingleOrder = (itemId: string) => handleConfirmOrder(itemId);
+    if (review.length > 0) {
+      setIsSubmittingProject(true);
+      try {
+        for (const item of review) {
+          try {
+            await ensureStoredUpload(item);
+          } catch (e) {
+            console.warn('Failed to finalize upload before engineering review:', e);
+          }
+        }
+        const activeProjId = useProjectStore.getState().activeSessionProjectId;
+        if (!activeProjId) throw new Error('We could not find your project. Please try again.');
+        await useProjectStore.getState().syncToBackend(activeProjId);
+        for (const item of review) {
+          await useProjectStore.getState().requestItemHelp(activeProjId, item.id);
+          setHelpRequestedItemIds((prev) => new Set(prev).add(item.id));
+          updateItemConfig(item.id, { helpRequested: true } as any);
+        }
+        toast({
+          title: `${review.length} part${plural(review.length)} sent to our engineers`,
+          description: "You'll get a quote by email, usually within 1 business day.",
+        });
+      } catch (err: any) {
+        console.error('Failed to send parts for engineering review:', err);
+        toast({
+          title: 'Could not send parts for review',
+          description: err?.message || 'Please try again.',
+          variant: 'destructive',
+        });
+        setIsSubmittingProject(false);
+        return; // don't go to checkout with half the request unsent
+      }
+      setIsSubmittingProject(false);
+    }
+
+    if (ready.length > 0) {
+      await handleConfirmOrder(undefined, ready);
+    }
+  };
 
   // ── Unified per-part Get Help ────
   const handleGetHelp = async (itemId: string, description?: string) => {
@@ -1770,7 +1797,8 @@ export default function CustomerHomePage() {
                           onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
                           onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
                           onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
-                          onPlaceOrder={() => handlePlaceSingleOrder(item.id)}
+                          onPlaceOrder={() => {}}
+                          hideOrderActions
                           isConfirmLoading={confirmingItemId === item.id || isPlacingOrder}
                           onGetHelp={(description) => handleGetHelp(item.id, description)}
                           isHelpLoading={submittingHelpId === item.id}
@@ -1798,6 +1826,47 @@ export default function CustomerHomePage() {
                     );
                   };
 
+                  const renderPartLine = (item: (typeof jobItems)[0], variant: 'ready' | 'review') => {
+                    const materialName = materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA';
+                    return (
+                      <PartLine
+                        key={item.id}
+                        id={item.id}
+                        name={item.file.name.replace(/\.[^/.]+$/, '')}
+                        summary={`${materialName} · ${item.config.color || 'Default'} · ×${item.config.quantity ?? 1}`}
+                        variant={variant}
+                        dfmScore={normalizeScore(item.pricing?.dfmScore ?? item.file.dfm?.printability_score)}
+                        totalPrice={item.pricing?.totalPrice}
+                        reasons={variant === 'review' ? extractDfmReasons(item) : []}
+                        selected={!excludedItemIds.has(item.id)}
+                        helpRequested={variant === 'review' && isItemHelpRequested(item)}
+                        onToggle={(selected) => toggleItemSelected(item.id, selected)}
+                        onEdit={() => setExpandedItemId(item.id)}
+                        onAskEngineer={variant === 'ready' ? () => handleGetHelp(item.id) : undefined}
+                      />
+                    );
+                  };
+
+                  // A part being edited shows its full card in place; it keeps
+                  // its group (committedGroupMap) until it's priced again.
+                  const renderGroupItem = (item: (typeof jobItems)[0], variant: 'ready' | 'review') =>
+                    expandedItemId === item.id ? (
+                      <div key={item.id} className="space-y-2 md:col-span-2 xl:col-span-3">
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedItemId(null)}
+                            className="text-xs font-medium text-muted-foreground hover:text-foreground"
+                          >
+                            Done editing
+                          </button>
+                        </div>
+                        {renderPartCard(item, variant === 'review')}
+                      </div>
+                    ) : (
+                      renderPartLine(item, variant)
+                    );
+
                   return (
                     <div className="pr-2 pb-6 space-y-8">
                       {/* Ready to Order Group */}
@@ -1816,11 +1885,11 @@ export default function CustomerHomePage() {
                               </span>
                             </div>
                             <p className="text-xs text-muted-foreground hidden sm:block">
-                              Passed automated DFM checks • Ready for immediate production
+                              Passed manufacturing checks • Priced and ready
                             </p>
                           </div>
-                          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-                            {readyItems.map((item) => renderPartCard(item, false))}
+                          <div className="space-y-2">
+                            {readyItems.map((item) => renderGroupItem(item, 'ready'))}
                           </div>
                         </div>
                       )}
@@ -1834,18 +1903,18 @@ export default function CustomerHomePage() {
                                 <AlertTriangle className="w-3.5 h-3.5" />
                               </div>
                               <h3 className="font-semibold text-foreground text-base tracking-tight">
-                                Needs Engineering Review
+                                Our engineers will review
                               </h3>
                               <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-500/10 text-amber-500 border border-amber-500/20">
                                 {reviewItems.length}
                               </span>
                             </div>
                             <p className="text-xs text-muted-foreground hidden sm:block">
-                              Flagged by manufacturing checks • Can be quoted with project or reviewed via Get Help
+                              Flagged by manufacturing checks • We'll quote these by email
                             </p>
                           </div>
-                          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-                            {reviewItems.map((item) => renderPartCard(item, true))}
+                          <div className="space-y-2">
+                            {reviewItems.map((item) => renderGroupItem(item, 'review'))}
                           </div>
                         </div>
                       )}
@@ -1859,7 +1928,7 @@ export default function CustomerHomePage() {
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               </div>
                               <h3 className="font-semibold text-foreground text-base tracking-tight">
-                                Configuring & Pricing
+                                Still configuring
                               </h3>
                               <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-blue-500/10 text-blue-500 border border-blue-500/20">
                                 {pricingItems.length}
@@ -1879,49 +1948,74 @@ export default function CustomerHomePage() {
                 })()}
 
                 {jobItems.length > 0 && (
-                  <div className="mt-8 pt-6 border-t border-border flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3 px-2">
-                    {/* Action 1: Order Ready Parts */}
-                    <button
-                      id="btn-order-ready-parts"
-                      onClick={handleOrderReadyParts}
-                      disabled={
-                        isPlacingOrder ||
-                        confirmingItemId !== null ||
-                        readyItems.length === 0 ||
-                        readyItems.some(i => i.file.analysisStatus === 'needs_recalculation' || !i.pricing || i.pricing.totalPrice === undefined)
-                      }
-                      className={cn(
-                        "group relative inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg font-semibold text-sm transition-colors duration-200",
-                        readyItems.length > 0 && !readyItems.some(i => i.file.analysisStatus === 'needs_recalculation' || !i.pricing || i.pricing.totalPrice === undefined)
-                          ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm"
-                          : "bg-secondary text-muted-foreground cursor-not-allowed opacity-50"
-                      )}
-                    >
-                      {isPlacingOrder ? <Loader2 className="h-4 w-4 animate-spin" /> : <Package className="h-4 w-4" />}
-                      <span>
-                        {isPlacingOrder
-                          ? 'Processing...'
-                          : `Order ${readyItems.length} ready part${readyItems.length === 1 ? '' : 's'}`}
-                      </span>
-                      {!isPlacingOrder && <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />}
-                    </button>
+                  <>
+                    <div className="sticky bottom-0 z-10 mt-8 border-t border-border bg-background/95 px-2 py-4 backdrop-blur flex flex-col gap-3 sm:flex-row sm:items-center">
+                      <div className="flex-1 text-sm text-muted-foreground" data-testid="continue-summary">
+                        {pricingItems.length > 0 ? (
+                          `Finish configuring ${pricingItems.length} part${plural(pricingItems.length)} to continue.`
+                        ) : selectedReady.length + selectedReview.length === 0 ? (
+                          'Select at least one part.'
+                        ) : (
+                          <>
+                            {selectedReady.length > 0 && (
+                              <span className="font-medium text-foreground">
+                                {selectedReady.length} ready · {formatInr(selectedReadyTotal)}
+                              </span>
+                            )}
+                            {selectedReady.length > 0 && selectedReview.length > 0 && <span className="mx-2">·</span>}
+                            {selectedReview.length > 0 && (
+                              <span className="text-amber-500">{selectedReview.length} for engineering review</span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <button
+                        id="btn-project-continue"
+                        type="button"
+                        onClick={() => setIsContinueDialogOpen(true)}
+                        disabled={!canContinue}
+                        className="group inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-6 py-2.5 text-sm font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {isProjectBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                        <span>{isProjectBusy ? 'Processing...' : continueLabel}</span>
+                        {!isProjectBusy && <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />}
+                      </button>
+                    </div>
 
-                    {/* Action 2: Get Quote for Entire Project */}
-                    <button
-                      id="btn-get-whole-project-quote"
-                      onClick={handleRequestWholeProjectQuote}
-                      disabled={
-                        isRequestingProjectQuote ||
-                        jobItems.length === 0 ||
-                        jobItems.some(i => i.file.analysisStatus === 'needs_recalculation' || !i.pricing || i.pricing.totalPrice === undefined)
-                      }
-                      className="group relative inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg font-semibold text-sm transition-colors duration-200 bg-primary hover:bg-primary/90 text-primary-foreground disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
-                    >
-                      {isRequestingProjectQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                      <span>{isRequestingProjectQuote ? 'Submitting...' : 'Get Quote for Entire Project'}</span>
-                      {!isRequestingProjectQuote && <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />}
-                    </button>
-                  </div>
+                    <AlertDialog open={isContinueDialogOpen} onOpenChange={setIsContinueDialogOpen}>
+                      <AlertDialogContent>
+                        <AlertDialogHeader>
+                          <AlertDialogTitle>{continueLabel}</AlertDialogTitle>
+                          <AlertDialogDescription asChild>
+                            <div className="space-y-2 text-sm">
+                              {selectedReady.length > 0 && (
+                                <p>
+                                  <span className="font-semibold text-foreground">
+                                    {selectedReady.length} part{plural(selectedReady.length)} go{selectedReady.length === 1 ? 'es' : ''} to checkout
+                                  </span>{' '}
+                                  ({formatInr(selectedReadyTotal)}).
+                                </p>
+                              )}
+                              {selectedReview.length > 0 && (
+                                <p>
+                                  <span className="font-semibold text-foreground">
+                                    {selectedReview.length} part{plural(selectedReview.length)} go{selectedReview.length === 1 ? 'es' : ''} to our engineers.
+                                  </span>{' '}
+                                  You'll get a quote by email, usually within 1 business day.
+                                </p>
+                              )}
+                            </div>
+                          </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                          <AlertDialogCancel>Back</AlertDialogCancel>
+                          <AlertDialogAction id="btn-project-continue-confirm" onClick={handleContinue}>
+                            Confirm
+                          </AlertDialogAction>
+                        </AlertDialogFooter>
+                      </AlertDialogContent>
+                    </AlertDialog>
+                  </>
                 )}
               </div>
             )}

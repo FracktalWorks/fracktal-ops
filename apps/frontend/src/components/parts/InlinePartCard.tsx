@@ -176,6 +176,9 @@ export interface InlinePartCardProps {
   /** Get Help — save to projects page and notify team */
   onGetHelp: (description?: string) => void | Promise<void>;
   isHelpLoading?: boolean;
+  /** Hide the card's own Confirm/Get Help footer: the page acts once for the
+   * whole project instead (#343). */
+  hideOrderActions?: boolean;
   onCalculate?: () => void;
   show3D?: boolean;
   onShow3DChange?: (show: boolean) => void;
@@ -239,6 +242,7 @@ export function InlinePartCard({
   isConfirmLoading = false,
   onGetHelp,
   isHelpLoading,
+  hideOrderActions = false,
   onCalculate,
   show3D,
   onShow3DChange,
@@ -2321,7 +2325,8 @@ export function InlinePartCard({
                 </>
               )}
 
-              {/* Action buttons */}
+              {/* Action buttons (hidden when the page owns the actions, #343) */}
+              {!hideOrderActions && (
               <div className="grid grid-cols-2 border-t border-border">
                 {/* Confirm */}
                 {(() => {
@@ -2412,6 +2417,7 @@ export function InlinePartCard({
                   );
                 })()}
               </div>
+              )}
             </div>
           )}
         </div>

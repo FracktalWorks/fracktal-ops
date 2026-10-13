@@ -162,6 +162,15 @@ describe('Mixed Project DFM Grading & Helpers', () => {
     expect(classifyJobItem(unpricedItem)).toBe('pricing');
   });
 
+  it('groups by the server verdict, never by score (#343 review)', () => {
+    // The server lets a warn/score-60 part through checkout, so it is ready.
+    const lowScoreWarn = makeMockItem({ id: '7', name: 'warn60.stl', dfmVerdict: 'warn', dfmScore: 60, totalPrice: 90 });
+    expect(classifyJobItem(lowScoreWarn)).toBe('ready');
+    // A consult part with a high score still goes to engineers.
+    const highScoreConsult = makeMockItem({ id: '8', name: 'consult95.stl', dfmVerdict: 'consult', dfmScore: 95, totalPrice: 90 });
+    expect(classifyJobItem(highScoreConsult)).toBe('review');
+  });
+
   it('extracts human-readable DFM reasons with descriptive feedback', () => {
     const item = makeMockItem({
       id: 'flagged-1',
@@ -195,259 +204,134 @@ describe('Mixed Project DFM Grading & Helpers', () => {
   });
 });
 
-describe('Mixed Project CustomerHomePage Flow (PR #343)', () => {
+describe('Mixed project page: part lines and one Continue (#343)', () => {
   const projectId = 'mixed-proj-1';
+  let requestItemHelpSpy: ReturnType<typeof vi.fn>;
+  let syncToBackendSpy: ReturnType<typeof vi.fn>;
+
+  const ready = () => makeMockItem({ id: 'ready-1', name: 'Bracket.stl', quoteLineId: 'ql-ready-1', totalPrice: 200, dfmVerdict: 'pass', dfmScore: 95 });
+  const review = () => makeMockItem({
+    id: 'review-1', name: 'Impeller.stl', quoteLineId: 'ql-review-1', totalPrice: 300, dfmVerdict: 'consult', dfmScore: 65,
+    dfm: { thin_wall: { thin_wall_percentage: 8.5 } },
+  });
+
+  const setItems = (items: any[]) =>
+    useCustomerJobStore.setState({
+      currentJob: { id: projectId, status: 'configuring', items: items as any, createdAt: new Date(), updatedAt: new Date() },
+    });
+
+  const confirmContinue = async () => {
+    fireEvent.click(screen.getByRole('button', { name: /^(continue|continue to checkout|send to our engineers)$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^confirm$/i }));
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
-
-    useCustomerAuthStore.setState({
-      user: { id: 'cust-1', email: 'customer@example.com' } as any,
-    });
-
+    requestItemHelpSpy = vi.fn().mockResolvedValue({ id: projectId, status: 'needs_help' });
+    syncToBackendSpy = vi.fn().mockResolvedValue(true);
+    useCustomerAuthStore.setState({ user: { id: 'cust-1', email: 'customer@example.com' } as any });
     useProjectStore.setState({
       activeSessionProjectId: projectId,
-      projects: [
-        {
-          id: projectId,
-          backendId: projectId,
-          accessToken: 'proj-token-xyz',
-          name: 'Mixed Batch Project',
-          status: 'configuring',
-          items: [],
-          totalPrice: 500,
-        } as any,
-      ],
-    });
-  });
-
-  it('renders ready and review sections and enables dual actions in a mixed project', async () => {
-    const readyItem = makeMockItem({
-      id: 'ready-1',
-      name: 'Bracket.stl',
-      quoteLineId: 'ql-ready-1',
-      totalPrice: 200,
-      dfmVerdict: 'pass',
-      dfmScore: 95,
-    });
-
-    const reviewItem = makeMockItem({
-      id: 'review-1',
-      name: 'Impeller.stl',
-      quoteLineId: 'ql-review-1',
-      totalPrice: 300,
-      dfmVerdict: 'consult',
-      dfmScore: 65,
-      dfm: {
-        thin_wall: { thin_wall_percentage: 8.5 },
-      },
-    });
-
-    useCustomerJobStore.setState({
-      currentJob: {
-        id: projectId,
-        status: 'configuring',
-        items: [readyItem, reviewItem] as any,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    });
-
-    render(<CustomerHomePage />);
-
-    // Check headings
-    expect(screen.getByText('Ready to Order')).toBeInTheDocument();
-    expect(screen.getByText('Needs Engineering Review')).toBeInTheDocument();
-
-    // Check DFM reason displayed
-    expect(screen.getByText(/Thin walls detected/)).toBeInTheDocument();
-
-    // Action 1: "Order 1 ready part" button must be enabled
-    const orderReadyBtn = screen.getByRole('button', { name: /order 1 ready part/i });
-    expect(orderReadyBtn).toBeEnabled();
-
-    // Action 2: "Get Quote for Entire Project" must also be enabled
-    const getQuoteBtn = screen.getByRole('button', { name: /get quote for entire project/i });
-    expect(getQuoteBtn).toBeEnabled();
-  });
-
-  it('clicking "Order 1 ready part" confirms only the ready item via confirm-order', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        orderId: 'ord-ready-only',
-        orderNumber: 'ORD-READY',
-      }),
-    } as any);
-
-    const readyItem = makeMockItem({
-      id: 'ready-1',
-      name: 'Bracket.stl',
-      quoteLineId: 'ql-ready-1',
-      totalPrice: 200,
-      dfmVerdict: 'pass',
-      dfmScore: 95,
-    });
-
-    const reviewItem = makeMockItem({
-      id: 'review-1',
-      name: 'Impeller.stl',
-      quoteLineId: 'ql-review-1',
-      totalPrice: 300,
-      dfmVerdict: 'consult',
-      dfmScore: 65,
-    });
-
-    useCustomerJobStore.setState({
-      currentJob: {
-        id: projectId,
-        status: 'configuring',
-        items: [readyItem, reviewItem] as any,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    });
-
-    render(<CustomerHomePage />);
-
-    const orderReadyBtn = screen.getByRole('button', { name: /order 1 ready part/i });
-    fireEvent.click(orderReadyBtn);
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-    });
-
-    const [calledUrl, calledOptions] = fetchSpy.mock.calls[0];
-    expect(calledUrl).toContain('/api/customers/confirm-order');
-
-    const body = JSON.parse(calledOptions?.body as string);
-    expect(body.items).toHaveLength(1);
-    expect(body.items[0].quoteLineId).toBe('ql-ready-1');
-
-    await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-ready-only');
-    });
-  });
-
-  it('clicking "Get Quote for Entire Project" invokes requestProjectQuote and creates no order/payment', async () => {
-    const requestQuoteSpy = vi.fn().mockResolvedValue({ id: projectId, status: 'needs_help' });
-    const syncToBackendSpy = vi.fn().mockResolvedValue(true);
-
-    useProjectStore.setState({
-      activeSessionProjectId: projectId,
-      projects: [
-        {
-          id: projectId,
-          backendId: projectId,
-          accessToken: 'proj-token-xyz',
-          name: 'Mixed Batch Project',
-          status: 'configuring',
-          items: [],
-          totalPrice: 500,
-        } as any,
-      ],
-      requestProjectQuote: requestQuoteSpy,
-      syncToBackend: syncToBackendSpy,
-    });
-
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-
-    const readyItem = makeMockItem({
-      id: 'ready-1',
-      name: 'Bracket.stl',
-      quoteLineId: 'ql-ready-1',
-      totalPrice: 200,
-      dfmVerdict: 'pass',
-    });
-
-    const reviewItem = makeMockItem({
-      id: 'review-1',
-      name: 'Impeller.stl',
-      quoteLineId: 'ql-review-1',
-      totalPrice: 300,
-      dfmVerdict: 'block',
-    });
-
-    useCustomerJobStore.setState({
-      currentJob: {
-        id: projectId,
-        status: 'configuring',
-        items: [readyItem, reviewItem] as any,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    });
-
-    render(<CustomerHomePage />);
-
-    const getQuoteBtn = screen.getByRole('button', { name: /get quote for entire project/i });
-    fireEvent.click(getQuoteBtn);
-
-    await waitFor(() => {
-      expect(syncToBackendSpy).toHaveBeenCalledWith(projectId);
-      expect(requestQuoteSpy).toHaveBeenCalledWith(projectId);
-    });
-
-    // Confirm-order was NEVER called!
-    expect(fetchSpy).not.toHaveBeenCalled();
-    // Did NOT navigate to checkout!
-    expect(mockNavigate).not.toHaveBeenCalled();
-  });
-
-  it('unified Get Help retains part in configurator and calls requestItemHelp on active project', async () => {
-    const requestItemHelpSpy = vi.fn().mockResolvedValue({ id: projectId, status: 'needs_help' });
-    const syncToBackendSpy = vi.fn().mockResolvedValue(true);
-
-    useProjectStore.setState({
-      activeSessionProjectId: projectId,
-      projects: [
-        {
-          id: projectId,
-          backendId: projectId,
-          accessToken: 'proj-token-xyz',
-          name: 'Mixed Batch Project',
-          status: 'configuring',
-          items: [],
-          totalPrice: 300,
-        } as any,
-      ],
+      projects: [{ id: projectId, backendId: projectId, accessToken: 'proj-token-xyz', name: 'Mixed Batch Project', status: 'configuring', items: [], totalPrice: 500 } as any],
       requestItemHelp: requestItemHelpSpy,
       syncToBackend: syncToBackendSpy,
     });
+  });
 
-    const reviewItem = makeMockItem({
-      id: 'review-1',
-      name: 'Impeller.stl',
-      quoteLineId: 'ql-review-1',
-      totalPrice: 300,
-      dfmVerdict: 'consult',
-    });
-
-    useCustomerJobStore.setState({
-      currentJob: {
-        id: projectId,
-        status: 'configuring',
-        items: [reviewItem] as any,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    });
-
+  it('shows priced parts as part lines with no per-part Continue or Get Help', () => {
+    setItems([ready(), review()]);
     render(<CustomerHomePage />);
 
-    const helpBtn = screen.getByTestId('btn-help-review-1');
-    fireEvent.click(helpBtn);
+    expect(screen.getByText('Ready to Order')).toBeInTheDocument();
+    expect(screen.getByText('Our engineers will review')).toBeInTheDocument();
+    expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
+    expect(screen.getByTestId('part-line-review-1')).toBeInTheDocument();
+    expect(screen.getByText(/Thin walls detected/)).toBeInTheDocument();
+    // Collapsed: no full cards, so none of their buttons.
+    expect(screen.queryByTestId('btn-confirm-ready-1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('btn-help-review-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('continue-summary')).toHaveTextContent(/1 ready · ₹200/);
+    expect(screen.getByTestId('continue-summary')).toHaveTextContent(/1 for engineering review/);
+    expect(screen.getByRole('button', { name: /^continue$/i })).toBeEnabled();
+  });
 
-    await waitFor(() => {
-      expect(syncToBackendSpy).toHaveBeenCalledWith(projectId);
-      expect(requestItemHelpSpy).toHaveBeenCalledWith(projectId, 'review-1', 'Need engineering guidance');
-    });
+  it('one Continue: flagged parts go to engineers, then ready parts go to checkout', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true, status: 200, json: async () => ({ orderId: 'ord-ready-only', orderNumber: 'ORD-READY' }),
+    } as any);
+    setItems([ready(), review()]);
+    render(<CustomerHomePage />);
 
-    // Part was NOT removed!
-    const jobItems = useCustomerJobStore.getState().currentJob?.items;
-    expect(jobItems).toHaveLength(1);
-    expect(jobItems?.[0].id).toBe('review-1');
+    await confirmContinue();
+
+    await waitFor(() => expect(requestItemHelpSpy).toHaveBeenCalledWith(projectId, 'review-1'));
+    expect(syncToBackendSpy).toHaveBeenCalledWith(projectId);
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    const [url, options] = fetchSpy.mock.calls[0];
+    expect(String(url)).toContain('/api/customers/confirm-order');
+    const body = JSON.parse(options?.body as string);
+    expect(body.items.map((i: any) => i.quoteLineId)).toEqual(['ql-ready-1']); // never the flagged part
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-ready-only'));
+  });
+
+  it('all flagged: "Send to our engineers" creates no order and no checkout', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    setItems([review()]);
+    render(<CustomerHomePage />);
+
+    await confirmContinue();
+
+    await waitFor(() => expect(requestItemHelpSpy).toHaveBeenCalledWith(projectId, 'review-1'));
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('all ready: the button reads "Continue to checkout"', () => {
+    setItems([ready()]);
+    render(<CustomerHomePage />);
+    expect(screen.getByRole('button', { name: /^continue to checkout$/i })).toBeEnabled();
+  });
+
+  it('an unticked part is left out of the round', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    setItems([ready(), review()]);
+    render(<CustomerHomePage />);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /include bracket/i }));
+    expect(screen.getByRole('button', { name: /^send to our engineers$/i })).toBeEnabled();
+    await confirmContinue();
+
+    await waitFor(() => expect(requestItemHelpSpy).toHaveBeenCalledTimes(1));
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('Continue waits until every part is priced', () => {
+    const unpriced = makeMockItem({ id: 'pending-1', name: 'Pending.stl' });
+    setItems([ready(), unpriced]);
+    render(<CustomerHomePage />);
+    expect(screen.getByTestId('continue-summary')).toHaveTextContent(/Finish configuring 1 part to continue/);
+    expect(screen.getByRole('button', { name: /^continue to checkout$/i })).toBeDisabled();
+  });
+
+  it('a part already with our team is shown as such and not sent again', () => {
+    const r = review();
+    const helped = { ...r, config: { ...r.config, helpRequested: true } };
+    setItems([ready(), helped]);
+    render(<CustomerHomePage />);
+
+    expect(screen.getByText('With our team')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^continue to checkout$/i })).toBeEnabled();
+  });
+
+  it('edit opens the full card in place and "Done editing" collapses it', () => {
+    setItems([ready()]);
+    render(<CustomerHomePage />);
+
+    fireEvent.click(screen.getByRole('button', { name: /edit bracket/i }));
+    expect(screen.getByTestId('inline-part-card-ready-1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /done editing/i }));
+    expect(screen.queryByTestId('inline-part-card-ready-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
   });
 });
