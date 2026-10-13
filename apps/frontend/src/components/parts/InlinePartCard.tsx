@@ -643,10 +643,26 @@ export function InlinePartCard({
 
   // ── Sequential config step tracking ──────────────────────────
   const [selectedProcessId, setSelectedProcessId] = useState<ProcessId | null>(
-    (selectedProcessKey as ProcessId) || null
+    selectedProcessKey ? (selectedProcessKey.toUpperCase() as ProcessId) : null
   );
-  const [selectedProcessMaterialId, setSelectedProcessMaterialId] = useState<string | null>(null);
+  const [selectedProcessMaterialId, setSelectedProcessMaterialId] = useState<string | null>(materialId || null);
   const [materialSearchQuery, setMaterialSearchQuery] = useState('');
+
+  // Sync state if props change from outside
+  useEffect(() => {
+    if (selectedProcessKey) {
+      const normalized = (selectedProcessKey.toUpperCase() as ProcessId);
+      if (normalized !== selectedProcessId) {
+        setSelectedProcessId(normalized);
+      }
+    }
+  }, [selectedProcessKey, selectedProcessId]);
+
+  useEffect(() => {
+    if (materialId && materialId !== selectedProcessMaterialId) {
+      setSelectedProcessMaterialId(materialId);
+    }
+  }, [materialId]);
 
   // The process definition for the currently selected process
   const activeProcessDef = getProcessDefinition(selectedProcessId);
@@ -680,10 +696,10 @@ export function InlinePartCard({
 
   // Determine which steps are "completed" for sequential reveal
   const isProcessSelected = !!selectedProcessId && (activeProcessDef?.enabled ?? false);
-  const isMaterialSelected = isProcessSelected && !!selectedProcessMaterialId;
+  const isMaterialSelected = isProcessSelected && (!!selectedProcessMaterialId || !!materialId);
   const isColorSelected = isMaterialSelected && !!color;
-  const isResolutionSelected = !isFDM || (isColorSelected && !!precisionOptionId);
-  const isDensitySelected = !isFDM || (isResolutionSelected && infillPercent > 0);
+  const isResolutionSelected = isColorSelected && (!isFDM || !!precisionOptionId || !!precisionId);
+  const isDensitySelected = isResolutionSelected && (!isFDM || infillPercent > 0);
   const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isResolutionSelected && isDensitySelected;
 
   // Sync default precision option from database if it is null.
@@ -713,13 +729,13 @@ export function InlinePartCard({
   // Auto-select first available material for the chosen process if none is selected
   const hasAutoSelectedMaterialRef = useRef(false);
   useEffect(() => {
-    if (!selectedProcessMaterialId && processMaterials.length > 0 && !hasAutoSelectedMaterialRef.current) {
+    if (!selectedProcessMaterialId && !materialId && processMaterials.length > 0 && !hasAutoSelectedMaterialRef.current) {
       hasAutoSelectedMaterialRef.current = true;
       const firstMatId = processMaterials[0].id;
       onConfigChangeRef.current({ materialId: firstMatId });
       setSelectedProcessMaterialId(firstMatId);
     }
-  }, [selectedProcessMaterialId, processMaterials]);
+  }, [selectedProcessMaterialId, materialId, processMaterials]);
 
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
@@ -727,8 +743,9 @@ export function InlinePartCard({
   const step = localStep;
 
   // Displayed prices
+  const isAlreadyPriced = (propTotalPrice !== undefined && propTotalPrice > 0) || (calcResult !== null && calcResult.total_price > 0);
   const displayUnit = calcResult?.unit_price ?? propUnitPrice ?? 0;
-  const displayTotal = calcResult?.total_price ?? propTotalPrice ?? 0;
+  const displayTotal = calcResult?.total_price ?? (propUnitPrice ? propUnitPrice * quantity : (propTotalPrice ?? 0));
 
   const animatedTotal = useAnimatedNumber(displayTotal, { durationMs: 500, decimals: 2 });
   const animatedUnit = useAnimatedNumber(displayUnit, { durationMs: 500, decimals: 2 });
@@ -737,9 +754,21 @@ export function InlinePartCard({
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
-  const [activeSection, setActiveSection] = useState<string>('process');
 
   const fullWizardSteps = ['process', ...processSteps];
+  const initialSection = useMemo(() => {
+    if (isAlreadyPriced || isAllConfigured) {
+      return 'quantity';
+    }
+    if (isDensitySelected) return 'quantity';
+    if (isResolutionSelected) return 'density';
+    if (isColorSelected) return 'resolution';
+    if (isMaterialSelected) return 'color';
+    if (isProcessSelected) return 'material';
+    return 'process';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [activeSection, setActiveSection] = useState<string>(initialSection);
   const activeStepIndex = fullWizardSteps.indexOf(activeSection);
 
   // The upload-time DFM badge (`localDfm`, above) is computed once, before
@@ -1554,7 +1583,7 @@ export function InlinePartCard({
                   {fullWizardSteps.map((stepName, i) => {
                     const isPast = activeStepIndex > i;
                     const isActive = activeSection === stepName;
-                    const isClickable = isPast || (i > 0 && isStepValid(fullWizardSteps[i - 1]));
+                    const isClickable = isPast || (i > 0 && isStepValid(fullWizardSteps[i - 1])) || isAlreadyPriced || isAllConfigured;
                     return (
                       <div key={stepName} className="flex items-center gap-1.5 whitespace-nowrap">
                         <button
@@ -1563,7 +1592,7 @@ export function InlinePartCard({
                           className={cn(
                             "transition-colors duration-200 outline-none",
                             isActive ? "text-primary border-b border-primary pb-0.5" :
-                            isPast ? "text-foreground hover:text-primary cursor-pointer" : "cursor-not-allowed"
+                            (isPast || isAlreadyPriced || isAllConfigured) ? "text-foreground hover:text-primary cursor-pointer" : "cursor-not-allowed"
                           )}
                         >
                           {stepName === 'dfm' ? 'DFM ANALYSIS' : stepName.toUpperCase()}
@@ -1585,7 +1614,7 @@ export function InlinePartCard({
                     >
                       <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Process</label>
                       <div className="flex items-center gap-1.5">
-                        {isProcessSelected && (
+                        {activeSection !== 'process' && isProcessSelected && (
                           <span className="text-xs font-semibold text-primary">{activeProcessDef?.label}</span>
                         )}
                         <ChevronDown className={cn("h-3.5 w-3.5 text-muted-foreground transition-transform duration-200", activeSection === 'process' && "rotate-180 text-primary")} />
@@ -1603,7 +1632,9 @@ export function InlinePartCard({
                                 disabled={!isClickable}
                                 onClick={() => {
                                   if (!isClickable) return;
+                                  if (selectedProcessId === proc.id) return;
                                   setSelectedProcessId(proc.id);
+                                  setTempProcessKey(proc.id);
                                   // Real DB material for this process's family, not
                                   // processConfig.ts's hardcoded catalog — see the
                                   // processMaterials derivation above for why. A
@@ -1890,8 +1921,14 @@ export function InlinePartCard({
                             <button
                               onClick={() => {
                                 if (quantity > 1) {
-                                  onConfigChange({ quantity: quantity - 1 }, { skipRecalc: true });
-                                  setCalcResult(null);
+                                  const nextQty = quantity - 1;
+                                  onConfigChange({ quantity: nextQty }, { skipRecalc: true });
+                                  if (calcResult) {
+                                    setCalcResult({
+                                      ...calcResult,
+                                      total_price: calcResult.unit_price * nextQty,
+                                    });
+                                  }
                                 }
                               }}
                               disabled={quantity <= 1}
@@ -1906,13 +1943,28 @@ export function InlinePartCard({
                               value={quantity}
                               onChange={(e) => {
                                 const val = parseInt(e.target.value) || 1;
-                                onConfigChange({ quantity: Math.max(1, Math.min(999, val)) }, { skipRecalc: true });
-                                setCalcResult(null);
+                                const nextQty = Math.max(1, Math.min(999, val));
+                                onConfigChange({ quantity: nextQty }, { skipRecalc: true });
+                                if (calcResult) {
+                                  setCalcResult({
+                                    ...calcResult,
+                                    total_price: calcResult.unit_price * nextQty,
+                                  });
+                                }
                               }}
                               className="h-8 w-14 px-2 text-center border border-border rounded-lg bg-secondary/80 text-foreground font-semibold focus:outline-none focus:ring-2 focus:ring-primary"
                             />
                             <button
-                              onClick={() => { onConfigChange({ quantity: quantity + 1 }, { skipRecalc: true }); setCalcResult(null); }}
+                              onClick={() => {
+                                const nextQty = quantity + 1;
+                                onConfigChange({ quantity: nextQty }, { skipRecalc: true });
+                                if (calcResult) {
+                                  setCalcResult({
+                                    ...calcResult,
+                                    total_price: calcResult.unit_price * nextQty,
+                                  });
+                                }
+                              }}
                               className="h-8 w-8 rounded-lg border border-border flex items-center justify-center hover:bg-secondary text-foreground font-semibold"
                             >
                               +
@@ -2036,10 +2088,10 @@ export function InlinePartCard({
                       <button
                         id={`btn-calculate-${id}`}
                         onClick={handleCalculateClick}
-                        disabled={isCalculating || activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)}
+                        disabled={isCalculating || (displayTotal === 0 && (activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)))}
                         className={cn(
                           'w-full flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-200',
-                          !isCalculating && activeSection === 'quantity' && fullWizardSteps.every(isStepValid)
+                          !isCalculating && (displayTotal > 0 || (activeSection === 'quantity' && fullWizardSteps.every(isStepValid)))
                             ? 'bg-primary hover:bg-primary/90 text-primary-foreground shadow-lg hover:shadow-[0_0_15px_rgba(239,68,68,0.4)]'
                             : 'bg-secondary border border-border text-muted-foreground cursor-not-allowed'
                         )}
@@ -2049,15 +2101,15 @@ export function InlinePartCard({
                             <Loader2 className="h-4 w-4 animate-spin" />
                             Analyzing &amp; Calculating…
                           </>
+                        ) : (displayTotal > 0 || calcResult) ? (
+                          <>
+                            <RefreshCw className="h-4 w-4" />
+                            Recalculate
+                          </>
                         ) : (activeSection !== 'quantity' || !fullWizardSteps.every(isStepValid)) ? (
                           <>
                             <AlertCircle className="h-4 w-4" />
                             Complete Configuration
-                          </>
-                        ) : calcResult ? (
-                          <>
-                            <RefreshCw className="h-4 w-4" />
-                            Recalculate
                           </>
                         ) : (
                           <>
@@ -2231,7 +2283,7 @@ export function InlinePartCard({
                     </div>
                   )}
               {/* Price row */}
-              {calcResult && (
+              {(calcResult || displayTotal > 0) && (
                 <div
                   className={cn(
                     'px-4 py-2.5 transition-all duration-300',
@@ -2241,7 +2293,9 @@ export function InlinePartCard({
                   )}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
+                    <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">
+                      {calcResult ? 'Calculated Price' : 'Declared Price'}
+                    </span>
                     {slicerResult ? (
                       slicerResult.cached ? (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
