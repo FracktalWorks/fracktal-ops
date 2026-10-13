@@ -101,21 +101,20 @@ def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
        Both dfmScore and dfmVerdict are None.
     2. FAILED_OR_TIMED_OUT: DFM analysis was attempted, but failed or timed out.
        dfmScore is None, but dfmVerdict is set (e.g., "consult", "block") or dfmAnalysisJson indicates an error/attempt.
-    3. BELOW_THRESHOLD: DFM was attempted and produced a score, but score < dfm_threshold (or dfmVerdict is "block").
-    4. PASSED: DFM was attempted and produced a score >= dfm_threshold (and dfmVerdict != "block").
+    3. BELOW_THRESHOLD: DFM was attempted and produced a score, but score < dfm_threshold (or dfmVerdict is "block" or "consult").
+    4. PASSED: DFM was attempted and produced a score >= dfm_threshold (and dfmVerdict not in ("block", "consult")).
     """
     score = getattr(quote, "dfmScore", None)
+    verdict = getattr(quote, "dfmVerdict", None)
     # Check if dfmScore is a concrete number
     if isinstance(score, (int, float)):
         if score < dfm_threshold:
             return DfmState.BELOW_THRESHOLD
-        verdict = getattr(quote, "dfmVerdict", None)
-        if isinstance(verdict, str) and verdict.lower() == "block":
+        if isinstance(verdict, str) and verdict.lower() in ("block", "consult"):
             return DfmState.BELOW_THRESHOLD
         return DfmState.PASSED
 
     # dfmScore is None (or non-numeric):
-    verdict = getattr(quote, "dfmVerdict", None)
     analysis = getattr(quote, "dfmAnalysisJson", None)
 
     # Check if DFM was attempted and failed/timed out
@@ -238,6 +237,12 @@ async def create_order_from_quote_lines(
                 await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
                 quote_notes = new_notes
             else:
+                verdict_str = getattr(quote, "dfmVerdict", None)
+                if isinstance(verdict_str, str) and verdict_str.lower() in ("block", "consult") and quote.dfmScore is not None and quote.dfmScore >= dfm_threshold:
+                    raise HTTPException(
+                        status.HTTP_400_BAD_REQUEST,
+                        f"Quote '{quote_id}' requires manual review (DFM verdict '{verdict_str}').",
+                    )
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"Quote '{quote_id}' failed DFM (score {quote.dfmScore} < {dfm_threshold}).",
