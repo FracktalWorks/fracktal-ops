@@ -114,6 +114,9 @@ export interface InlinePartCardProps {
   // Pricing (may come from store)
   unitPrice?: number;
   totalPrice?: number;
+  /** Last price of this part before a change made it stale (#343). Shown
+   *  as "previous price", never as the current, orderable one. */
+  previousTotalPrice?: number;
   projectStatus?: 'configuring' | 'needs_help' | 'in_review' | 'quoted' | 'ordered';
   isHelpRequested?: boolean;
 
@@ -247,6 +250,7 @@ export function InlinePartCard({
   rotationZDeg: propRotationZDeg,
   unitPrice: propUnitPrice,
   totalPrice: propTotalPrice,
+  previousTotalPrice,
   projectStatus,
   isHelpRequested: propIsHelpRequested,
   onRemove,
@@ -301,6 +305,20 @@ export function InlinePartCard({
   // nulls calcResult immediately for UI feedback, and a ref survives
   // that without racing the same render.
   const hasCalculatedOnceRef = useRef(false);
+  // The inputs this card's calcResult was priced with. Any later change to
+  // them makes it stale, like the store does for its copy (#343).
+  const priceSignature = JSON.stringify([materialId, color, infillPercent, precisionOptionId, quantity, selectedProcessKey]);
+  const pricedSignatureRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!calcResult) {
+      pricedSignatureRef.current = null;
+    } else if (pricedSignatureRef.current === null) {
+      pricedSignatureRef.current = priceSignature;
+    } else if (pricedSignatureRef.current !== priceSignature) {
+      setCalcResult(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on result or input changes only
+  }, [calcResult, priceSignature]);
   // In-flight guard for handleCalculate — a plain ref (not `isCalculating`
   // state) so it's read/written synchronously and can't race a caller that
   // fires twice in the same tick (e.g. a rapid double-click on "Apply
@@ -645,7 +663,9 @@ export function InlinePartCard({
   const [selectedProcessId, setSelectedProcessId] = useState<ProcessId | null>(
     (selectedProcessKey as ProcessId) || null
   );
-  const [selectedProcessMaterialId, setSelectedProcessMaterialId] = useState<string | null>(null);
+  // Seeded from the stored material: a re-opened (already configured or
+  // priced) card used to start with none and show "Complete Configuration".
+  const [selectedProcessMaterialId, setSelectedProcessMaterialId] = useState<string | null>(materialId || null);
   const [materialSearchQuery, setMaterialSearchQuery] = useState('');
 
   // The process definition for the currently selected process
@@ -713,7 +733,7 @@ export function InlinePartCard({
   // Auto-select first available material for the chosen process if none is selected
   const hasAutoSelectedMaterialRef = useRef(false);
   useEffect(() => {
-    if (!selectedProcessMaterialId && processMaterials.length > 0 && !hasAutoSelectedMaterialRef.current) {
+    if (!selectedProcessMaterialId && !materialId && processMaterials.length > 0 && !hasAutoSelectedMaterialRef.current) {
       hasAutoSelectedMaterialRef.current = true;
       const firstMatId = processMaterials[0].id;
       onConfigChangeRef.current({ materialId: firstMatId });
@@ -737,7 +757,8 @@ export function InlinePartCard({
   const [localShow3D, setLocalShow3D] = useState(false);
   const is3DActive = show3D !== undefined ? show3D : localShow3D;
   const setIs3DActive = onShow3DChange !== undefined ? onShow3DChange : setLocalShow3D;
-  const [activeSection, setActiveSection] = useState<string>('process');
+  // A configured part re-opens at Quantity (last step), not back at Process.
+  const [activeSection, setActiveSection] = useState<string>(() => (isAllConfigured ? 'quantity' : 'process'));
 
   const fullWizardSteps = ['process', ...processSteps];
   const activeStepIndex = fullWizardSteps.indexOf(activeSection);
@@ -2230,6 +2251,17 @@ export function InlinePartCard({
                       )}
                     </div>
                   )}
+              {/* Stale price: kept visible, never presented as current (#343) */}
+              {!calcResult && !propTotalPrice && previousTotalPrice ? (
+                <div className="px-4 py-2.5 bg-amber-500/5 border-t border-amber-500/20 flex items-center justify-between" data-testid="previous-price">
+                  <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                    Settings changed · recalculate for the new price
+                  </span>
+                  <span className="font-mono text-xs text-muted-foreground line-through">
+                    ₹{previousTotalPrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              ) : null}
               {/* Price row */}
               {calcResult && (
                 <div
