@@ -24,6 +24,16 @@ function resolveItemModelUrl(item: OrderItem): string | undefined {
   return undefined;
 }
 
+/** The customer's orientation, or undefined when the part is in its as-uploaded pose (#369). */
+export function itemRotationDeg(item: OrderItem): [number, number, number] | undefined {
+  const r: [number, number, number] = [
+    Number(item.rotationXDeg) || 0,
+    Number(item.rotationYDeg) || 0,
+    Number(item.rotationZDeg) || 0,
+  ];
+  return r.some((v) => v !== 0) ? r : undefined;
+}
+
 interface Order {
   id: string;
   orderNumber: string;
@@ -100,7 +110,7 @@ export default function InternalOrderDetail() {
   const error = queryError ? (queryError as Error).message || 'Failed to load order' : null;
   const [updating, setUpdating] = useState(false);
   const [sending, setSending]   = useState(false);
-  const [viewingModel, setViewingModel] = useState<{ url: string; name: string } | null>(null);
+  const [viewingModel, setViewingModel] = useState<{ url: string; name: string; rotationDeg?: [number, number, number] } | null>(null);
   const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
   const refetchOrder = () => {
@@ -423,11 +433,13 @@ export default function InternalOrderDetail() {
                   const process   = item.processName || item.jobItem?.processName || 'FDM';
                   const infill    = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}%` : undefined);
                   const precision = item.precisionLabel;
+                  // Show the part the way the customer oriented and priced it (#369).
+                  const rotationDeg = itemRotationDeg(item);
 
                   return (
                     <div key={item.id} className="flex items-center gap-4 p-4">
                       <div
-                        onClick={() => modelUrl && setViewingModel({ url: modelUrl, name: fileName })}
+                        onClick={() => modelUrl && setViewingModel({ url: modelUrl, name: fileName, rotationDeg })}
                         title={modelUrl ? 'Click to view 3D model' : undefined}
                         className={cn(
                           'h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center relative group',
@@ -436,7 +448,7 @@ export default function InternalOrderDetail() {
                       >
                         {modelUrl ? (
                           <>
-                            <ModelThumbnail modelUrl={modelUrl} className="h-full w-full object-cover" />
+                            <ModelThumbnail modelUrl={modelUrl} rotationDeg={rotationDeg} className="h-full w-full object-cover" />
                             <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded-xl">
                               <Eye className="h-4 w-4 text-white drop-shadow-md" />
                             </div>
@@ -449,7 +461,7 @@ export default function InternalOrderDetail() {
                         {modelUrl ? (
                           <button
                             type="button"
-                            onClick={() => setViewingModel({ url: modelUrl, name: fileName })}
+                            onClick={() => setViewingModel({ url: modelUrl, name: fileName, rotationDeg })}
                             className="font-mono text-sm font-medium text-foreground hover:text-primary transition-colors truncate inline-block max-w-full text-left"
                           >
                             {fileName}
@@ -575,6 +587,7 @@ export default function InternalOrderDetail() {
                 <ModelViewer
                   className="w-full h-full"
                   fileUrl={viewingModel.url}
+                  rotationDeg={viewingModel.rotationDeg}
                   onClose={() => setViewingModel(null)}
                 />
               </div>

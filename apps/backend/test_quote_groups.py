@@ -192,6 +192,42 @@ class GroupCreateTests(_Base):
         subtotal = sum(b["calculatedPrice"] * b["quantity"] for b in body)
         self.assertAlmostEqual(sum(d["taxAmount"] for d in created), round(subtotal * DEFAULT_GST_RATE, 2), places=2)
 
+    async def test_a_staff_quote_keeps_its_orientation_and_settings(self):
+        """#369: staff quote lines dropped configJson, so a re-opened quote,
+        the customer's quote page and the order lost the part's rotation; and
+        engineSnapshotJson was stored as a JSON *string* (json.dumps)."""
+        from prisma import Json
+        self.as_(STAFF)
+        created = []
+
+        class Tx:
+            async def __aenter__(self):
+                tx = MagicMock()
+
+                async def create(data, include=None):
+                    created.append(data)
+                    return SimpleNamespace(id="id-1", **{k: v for k, v in data.items() if k not in ("customer", "order", "project")})
+
+                tx.quotelineitem.create = create
+                return tx
+
+            async def __aexit__(self, *a):
+                return False
+
+        db = MagicMock()
+        db.tx = MagicMock(return_value=Tx())
+        cfg = {"rotationXDeg": 90.0, "rotationYDeg": 0.0, "rotationZDeg": 45.0, "infillPercent": 30, "fileName": "gear.stl"}
+        snap = {"engineVersion": "v2", "resolved": {"margin": 0.3}}
+        body = [{"calculatedPrice": 100.0, "quantity": 1, "status": "draft", "configJson": cfg, "engineSnapshotJson": snap}]
+        with patch("app.api.routes.quotes.db", db),              patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}):
+            r = await self.call("POST", "/api/quotes/", json=body)
+        self.assertEqual(r.status_code, 201, r.text)
+        data = created[0]
+        self.assertIsInstance(data["configJson"], Json)
+        self.assertEqual(data["configJson"].data, cfg)
+        self.assertIsInstance(data["engineSnapshotJson"].data, dict, "an object, not a JSON string")
+        self.assertEqual(data["engineSnapshotJson"].data, snap)
+
 
 class OrderSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_accepting_a_group_prices_every_line_of_it(self):

@@ -620,6 +620,17 @@ export default function InternalQuoteBuilder() {
       
       engineSnapshotJson: i.pricing.engineSnapshotJson,
       engineVersion: i.pricing.engineVersion,
+      // Saved with the line so a re-opened quote, the customer's quote page
+      // and the order keep this part's orientation and settings (#369).
+      configJson: {
+        rotationXDeg: i.config.rotationXDeg ?? 0,
+        rotationYDeg: i.config.rotationYDeg ?? 0,
+        rotationZDeg: i.config.rotationZDeg ?? 0,
+        infillPercent: i.config.infillPercent,
+        precisionId: i.config.precisionId,
+        materialId: i.config.materialId,
+        ...(i.file?.name ? { fileName: i.file.name } : {}),
+      },
     }));
 
     const res = await fetch(`${BACKEND}/api/quotes/`, {

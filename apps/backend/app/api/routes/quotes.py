@@ -264,6 +264,10 @@ class QuoteLineItemCreate(BaseModel):
     shippingPricePaise: Optional[int] = None
     engineSnapshotJson: Optional[dict] = None
     engineVersion: Optional[str] = None
+    # The settings this line was priced with: orientation (rotationX/Y/ZDeg),
+    # infill, precision, file name. Staff quotes used to drop it, so a
+    # re-opened quote lost its rotation (#369).
+    configJson: Optional[dict] = None
     internalNotes: Optional[str] = None
     createdAt: Optional[datetime] = None
     statusUpdatedAt: Optional[datetime] = None
@@ -718,8 +722,12 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 data["taxAmount"] = item_tax
 
                 if item.engineSnapshotJson is not None:
-                    data["engineSnapshotJson"] = Json(json.dumps(item.engineSnapshotJson))
+                    # The object itself, not json.dumps() of it: that stored a
+                    # JSON *string*, which reads back as a str, not a dict (#369).
+                    data["engineSnapshotJson"] = Json(item.engineSnapshotJson)
                     data["engineVersion"] = item.engineVersion
+                if item.configJson is not None:
+                    data["configJson"] = Json(item.configJson)
                 if item.id:
                     data["id"] = item.id
                 if item.createdAt:
