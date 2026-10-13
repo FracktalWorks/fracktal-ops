@@ -23,6 +23,8 @@ interface ProjectItem {
 interface Project {
   id: string;
   name: string;
+  /** Content-based name from the backend (lib/projectName.ts rule) */
+  displayName?: string;
   customerEmail?: string;
   status: string;
   totalPrice?: number;
@@ -57,7 +59,7 @@ export default function InternalProjectsList() {
       : null;
 
   const columns: DataTableColumn<Project>[] = [
-    { key: 'name', header: 'Project', render: (p) => <p className="text-sm font-medium text-foreground">{p.name}</p> },
+    { key: 'name', header: 'Project', render: (p) => <p className="text-sm font-medium text-foreground">{p.displayName || p.name}</p> },
     { key: 'customer', header: 'Customer', render: (p) => <p className="text-sm text-muted-foreground">{p.customerEmail || '—'}</p> },
     { key: 'status', header: 'Status', render: (p) => <StatusBadge domain="project" status={p.status} /> },
     { key: 'items', header: 'Items', render: (p) => p.items.length },
@@ -173,7 +175,7 @@ export default function InternalProjectsList() {
           loadingMessage="Loading projects..."
           emptyMessage="No projects yet"
           searchPlaceholder="Search projects..."
-          searchKeys={(p) => [p.name, p.customerEmail, p.status]}
+          searchKeys={(p) => [p.displayName || p.name, p.customerEmail, p.status]}
         />
       )}
     </div>

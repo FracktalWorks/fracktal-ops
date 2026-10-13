@@ -6,6 +6,7 @@ from threading import Lock
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Request, status, Depends
 from pydantic import BaseModel, EmailStr
+from app.services.project_names import with_display_name
 from app.services.file_links import StoredFileUrl
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
@@ -135,7 +136,7 @@ async def get_projects(customerEmail: Optional[str] = None):
             order={"createdAt": "desc"},
             include={"items": True}
         )
-        return {"projects": projects}
+        return {"projects": [with_display_name(p) for p in projects]}
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -558,7 +559,7 @@ async def get_project(
         if not project:
             raise _project_not_found(project_id)
         _assert_project_access(project, request, current_user)
-        return {"project": project}
+        return {"project": with_display_name(project)}
     except HTTPException:
         raise
     except Exception as e:

@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Depends, Request, status
 from pydantic import BaseModel
+from app.services.project_names import display_name_of
 from app.services.file_links import canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional
@@ -114,6 +115,8 @@ def _serialize_support_request(project: Any, is_staff: bool = False) -> Dict[str
         d = dict(project)
     else:
         d = {k: v for k, v in project.__dict__.items() if not k.startswith("_")}
+
+    d["displayName"] = display_name_of(project)
 
     # Sanitize User objects: eliminate passwordHash
     d["user"] = _serialize_user_summary(d.get("user"))
@@ -371,7 +374,8 @@ async def request_information(
     user=Depends(require_role(["admin", "internal"]))
 ):
     """Staff request for more information from customer with email notification."""
-    project = await db.project.find_unique(where={"id": id})
+    # Items included for the project's display name in the email.
+    project = await db.project.find_unique(where={"id": id}, include={"items": True})
     if not project:
         raise HTTPException(status_code=404, detail="Support request not found")
 
@@ -409,7 +413,7 @@ async def request_information(
         subject = f"Information Requested: Support Request #{project.id[:8]}"
         email_body = (
             f"Hello,\n\n"
-            f"Our team needs some more information to proceed with your support request ({project.name}).\n\n"
+            f"Our team needs some more information to proceed with your support request ({display_name_of(project)}).\n\n"
             f"Message from staff:\n{body.message}\n\n"
             f"Please reply to this email or update your request on the portal.\n\n"
             f"Thank you,\nFracktal Support"

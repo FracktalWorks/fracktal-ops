@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { projectDisplayName } from '@/lib/projectName';
 import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
@@ -1012,7 +1013,10 @@ export default function CustomerHomePage() {
 
       const activeProjId = useProjectStore.getState().activeSessionProjectId;
       const activeProj = useProjectStore.getState().projects.find((p) => p.id === activeProjId);
-      const projectName = activeProj?.name;
+      // The name the customer sees (and staff see), not the stored "Project <n>".
+      const projectName = activeProj
+        ? projectDisplayName(activeProj.name, activeProj.items.map((i) => i.fileName), activeProj.createdAt || activeProj.savedAt)
+        : undefined;
       const projectId = activeProj?.backendId || activeProjId || undefined;
 
       const payload = {

@@ -1,122 +1,133 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { FileText, Plus, ArrowRight, AlertCircle } from 'lucide-react';
+import { FileText, Plus, ArrowRight, AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import { useQuotesQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
+import { groupQuoteLines, quoteLineName, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
 
-interface QuoteItem {
-  id: string;
-  customer: { name: string; company?: string; email: string } | null;
-  order: { id: string; orderNumber: string } | null;
-  // Present whenever this line item was built from a "Get Help"/needs_help
-  // Project (quotes.py's list_quote_line_items already `include`s this
-  // relation and _serialize_line_item already returns it — it just wasn't
-  // in this component's own type or rendered as a column). A multi-part
-  // customer Project produces one QuoteLineItem per part, each carrying the
-  // same projectId, but with no visible link back to that grouping this
-  // list showed them as unrelated one-off rows with no way to tell they
-  // came from the same customer request.
-  project: { id: string; name: string; status?: string } | null;
-  calculatedPrice: number;
-  taxAmount: number;
-  shippingPrice: number;
-  createdAt: string;
-  material: { name: string } | null;
-  quantity: number;
-  status: string;
+const STATUS_BADGE: Record<string, string> = {
+  draft: 'bg-amber-500/10 text-amber-500',
+  sent: 'bg-blue-500/10 text-blue-500',
+  accepted: 'bg-success/10 text-success',
+  rejected: 'bg-destructive/10 text-destructive',
+};
+
+const KIND_LABEL: Record<QuoteRow['kind'], string> = {
+  project: 'Project',
+  order: 'Order',
+  quote: 'Staff quote',
+  line: 'Single part',
+};
+
+function StatusBadge({ status }: { status: string }) {
+  return (
+    <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium capitalize ${STATUS_BADGE[status] || 'bg-muted text-muted-foreground'}`}>
+      {status}
+    </span>
+  );
 }
 
 export default function InternalQuotesList() {
   const [showSelfServeDrafts, setShowSelfServeDrafts] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   // Shares its cache with InternalDashboard (same query key) — see
   // useInternalData.ts.
   const { data, isLoading: loading, error: queryError } = useQuotesQuery(showSelfServeDrafts);
-  const quotes = (data || []) as QuoteItem[];
+  const lines = (data || []) as QuoteLine[];
+  // One row per project / order / staff quote, not one per model (lib/quoteRows.ts).
+  const rows = useMemo(() => groupQuoteLines(lines), [lines]);
   const error = queryError ? (queryError as Error).message || 'Failed to load quote items' : null;
 
-  const quoteNumber = (q: QuoteItem) => `QI-${q.id.slice(0, 8).toUpperCase()}`;
+  const toggle = (key: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
-  const columns: DataTableColumn<QuoteItem>[] = [
+  const columns: DataTableColumn<QuoteRow>[] = [
     {
-      key: 'id',
-      header: 'Item ID',
-      render: (q) => (
-        <Link to={`/dashboard/quote/${q.id}`} className="font-mono text-sm font-medium text-foreground hover:text-primary">
-          {quoteNumber(q)}
-        </Link>
+      key: 'request',
+      header: 'Request',
+      render: (r) => (
+        <div>
+          <Link to={r.href} className="text-sm font-medium text-foreground hover:text-primary">
+            {r.title}
+          </Link>
+          <p className="text-[11px] text-muted-foreground">{KIND_LABEL[r.kind]}</p>
+        </div>
       ),
     },
     {
       key: 'customer',
       header: 'Customer',
-      render: (q) => (
+      render: (r) => (
         <>
-          <p className="text-sm font-medium text-foreground">{q.customer?.name || '—'}</p>
-          <p className="text-xs text-muted-foreground">{q.customer?.company || q.customer?.email || ''}</p>
+          <p className="text-sm font-medium text-foreground">{r.customer?.name || '—'}</p>
+          <p className="text-xs text-muted-foreground">{r.customer?.company || r.customer?.email || ''}</p>
         </>
       ),
     },
     {
-      key: 'material',
-      header: 'Material',
-      render: (q) => <span className="text-sm font-medium">{q.material?.name || '—'} (x{q.quantity})</span>,
-    },
-    {
-      // Surfaces the grouping that already exists in the data
-      // (QuoteLineItem.projectId / .orderId) but was previously invisible
-      // here — every part of the same multi-part customer submission
-      // showed up as an unrelated row with no way to tell they belonged
-      // together.
-      key: 'source',
-      header: 'From',
-      render: (q) =>
-        q.project ? (
-          <Link to={`/dashboard/projects/${q.project.id}`} className="text-xs text-primary hover:underline">
-            Project: {q.project.name}
-          </Link>
-        ) : q.order ? (
-          <Link to={`/dashboard/orders/${q.order.id}`} className="text-xs text-muted-foreground hover:text-primary hover:underline">
-            Order {q.order.orderNumber}
-          </Link>
-        ) : (
-          <span className="text-xs text-muted-foreground">—</span>
-        ),
-    },
-    {
-      key: 'total',
-      header: 'Total Price',
-      align: 'right',
-      render: (q) => <span className="font-mono font-semibold text-foreground">₹{(q.calculatedPrice || 0).toLocaleString()}</span>,
-    },
-    {
-      key: 'created',
-      header: 'Created',
-      render: (q) => <span className="text-sm text-muted-foreground">{new Date(q.createdAt).toLocaleDateString()}</span>,
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (q) => {
-        let badgeColor = 'bg-muted text-muted-foreground';
-        if (q.status === 'draft') badgeColor = 'bg-amber-500/10 text-amber-500';
-        if (q.status === 'sent') badgeColor = 'bg-blue-500/10 text-blue-500';
-        if (q.status === 'accepted') badgeColor = 'bg-success/10 text-success';
-        if (q.status === 'rejected') badgeColor = 'bg-destructive/10 text-destructive';
-        
+      key: 'parts',
+      header: 'Parts',
+      render: (r) => {
+        const open = expanded.has(r.key);
         return (
-          <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium capitalize ${badgeColor}`}>
-            {q.status}
-          </span>
+          <div>
+            <button
+              type="button"
+              onClick={() => toggle(r.key)}
+              aria-expanded={open}
+              className="inline-flex items-center gap-1 text-sm text-foreground hover:text-primary"
+            >
+              {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              {r.lines.length} {r.lines.length === 1 ? 'part' : 'parts'}
+            </button>
+            {open && (
+              <ul className="mt-2 space-y-1.5 border-l border-border pl-3">
+                {r.lines.map((l) => (
+                  <li key={l.id} className="text-xs">
+                    <Link to={`/dashboard/quote/${l.id}`} className="font-medium text-foreground hover:text-primary">
+                      {quoteLineName(l)}
+                    </Link>
+                    <span className="text-muted-foreground">
+                      {' '}· {l.material?.name || '—'} ×{l.quantity} · ₹{((l.calculatedPrice || 0) * (l.quantity || 1)).toLocaleString()}
+                    </span>{' '}
+                    <StatusBadge status={l.status} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         );
       },
     },
     {
+      key: 'total',
+      header: 'Total',
+      align: 'right',
+      render: (r) => <span className="font-mono font-semibold text-foreground">₹{r.total.toLocaleString()}</span>,
+    },
+    {
+      key: 'updated',
+      header: 'Last activity',
+      render: (r) => <span className="text-sm text-muted-foreground">{new Date(r.updatedAt).toLocaleDateString()}</span>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (r) =>
+        r.mixedStatus ? <span className="text-xs text-muted-foreground">{r.status}</span> : <StatusBadge status={r.status} />,
+    },
+    {
       key: 'actions',
       header: '',
-      render: (q) => (
-        <Link to={`/dashboard/quote/${q.id}`} className="text-primary hover:underline text-sm">
+      render: (r) => (
+        <Link to={r.href} className="text-primary hover:underline text-sm">
           View
         </Link>
       ),
@@ -128,7 +139,7 @@ export default function InternalQuotesList() {
       <PageHeader
         icon={FileText}
         title="All Quotes"
-        subtitle="Manage internal quotes"
+        subtitle="One row per customer request: a project, an order or a staff quote"
         actions={
           <div className="flex items-center gap-4">
             <label className="flex items-center gap-2 text-sm cursor-pointer hover:text-primary transition-colors text-muted-foreground">
@@ -151,8 +162,12 @@ export default function InternalQuotesList() {
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="card-industrial p-4 flex flex-col justify-center">
-          <p className="text-2xl font-bold font-mono text-foreground">{quotes.length}</p>
-          <p className="text-sm text-muted-foreground">Total Quote Items</p>
+          <p className="text-2xl font-bold font-mono text-foreground">{rows.length}</p>
+          <p className="text-sm text-muted-foreground">Requests</p>
+        </div>
+        <div className="card-industrial p-4 flex flex-col justify-center">
+          <p className="text-2xl font-bold font-mono text-foreground">{lines.length}</p>
+          <p className="text-sm text-muted-foreground">Parts quoted</p>
         </div>
       </div>
 
@@ -166,13 +181,13 @@ export default function InternalQuotesList() {
       {!error && (
         <DataTable
           columns={columns}
-          data={quotes}
-          getRowKey={(q) => q.id}
+          data={rows}
+          getRowKey={(r) => r.key}
           loading={loading}
           loadingMessage="Loading quotes..."
           emptyMessage="No quotes found"
-          searchPlaceholder="Search quotes..."
-          searchKeys={(q) => [q.id, q.customer?.name, q.customer?.company]}
+          searchPlaceholder="Search by project, customer or part..."
+          searchKeys={(r) => [r.title, r.customer?.name, r.customer?.company, r.customer?.email, ...r.lines.map(quoteLineName)]}
         />
       )}
     </div>
