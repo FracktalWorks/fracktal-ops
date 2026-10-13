@@ -3,7 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/api';
 import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
-import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { getCleanModelUrl, fileCacheKey, withDownloadName } from '@/lib/blobRegistry';
 import axios from 'axios';
 import {
   FileText,
@@ -208,7 +208,7 @@ export default function QuoteDetailPage() {
 
   const resolvedModelUrl = useMemo(() => {
     if (!quote) return null;
-    const rawUrl = quote.fileUrl || (quote.folderPath ? `${BACKEND}/api/files/${quote.folderPath.split('/').pop()}` : null);
+    const rawUrl = quote.fileUrl || quote.folderPath || null;
     return getCleanModelUrl(rawUrl);
   }, [quote]);
 
@@ -258,7 +258,7 @@ export default function QuoteDetailPage() {
   const subtotal = quoteGroup.subtotal;
   const total = subtotal + quoteGroup.taxAmount + quoteGroup.shippingPrice;
   const isMultiFile = quoteGroup.items.length > 1;
-  const displayName = isMultiFile ? `Project (${quoteGroup.items.length} files)` : (quote.fileName || quote.folderPath?.split('/').pop() || 'Part Model');
+  const displayName = isMultiFile ? `Project (${quoteGroup.items.length} files)` : (quote.fileName || (quote.folderPath && fileCacheKey(quote.folderPath).split('/').pop()) || 'Part Model');
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
@@ -304,7 +304,7 @@ export default function QuoteDetailPage() {
 
           {resolvedModelUrl && (
             <a
-              href={resolvedModelUrl}
+              href={withDownloadName(resolvedModelUrl, displayName)}
               download={displayName}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border/80 bg-background/60 hover:bg-muted text-xs font-medium text-foreground transition-all shadow-sm"
               title="Download original 3D CAD file"
@@ -587,7 +587,7 @@ export default function QuoteDetailPage() {
                 <div key={item.id} className="p-3 rounded-xl bg-muted/30 border border-border/50 flex items-center justify-between">
                   <div className="min-w-0 flex-1 pr-2">
                     <p className="text-xs font-semibold text-foreground truncate font-mono">
-                      {item.fileName || item.folderPath?.split('/').pop() || 'Part Model'}
+                      {item.fileName || (item.folderPath && fileCacheKey(item.folderPath).split('/').pop()) || 'Part Model'}
                     </p>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
                       {item.material?.name || 'PLA'} · {item.color || 'White'}

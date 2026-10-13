@@ -8,6 +8,7 @@ from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.gcp_auth import get_cloud_run_identity_token
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
+from app.services.file_links import canonical_file_url
 from app.api.core.db import db
 from app.services.storage_service import storage_service, key_from_file_url
 from app.services.pricing_engine import (
@@ -347,7 +348,8 @@ async def calculate_price_endpoint(
     """
     Calculate the price for a 3D-printed part via Server-Authoritative pricing.
     """
-    file_id = request.uploadedFileId
+    # A file link from the client may carry a signature; rows store it plain.
+    file_id = canonical_file_url(request.uploadedFileId)
     if not file_id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing uploadedFileId")
 

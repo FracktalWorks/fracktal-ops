@@ -4,7 +4,7 @@ import { OrbitControls, PerspectiveCamera, Environment, Grid, Center, GizmoHelpe
 import * as THREE from 'three';
 import { cn } from '@/lib/utils';
 import { Maximize2, Minimize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
-import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { getCleanModelUrl, fileCacheKey } from '@/lib/blobRegistry';
 import { loadStlSafely } from '@/lib/safeStlLoad';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 // ModelMarker/FaceHighlight/MARKER_KIND_COLORS/MARKER_KIND_LABELS moved to
@@ -542,9 +542,12 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       return;
     }
 
+    // Keyed without the link's signature: a fresh signature is the same file.
+    const cacheKey = fileCacheKey(cleanUrl);
+
     // Check global cache for instant, zero-delay loading
-    if (modelCache.has(cleanUrl)) {
-      const cached = touchModelCache(cleanUrl)!;
+    if (modelCache.has(cacheKey)) {
+      const cached = touchModelCache(cacheKey)!;
       // Evict stale cache entries from before the volumeCm3/transform fields existed
       if (cached.stats && 'volumeCm3' in cached.stats && cached.transform) {
         setGeometry(cached.geometry);
@@ -554,7 +557,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         return;
       } else {
         cached.geometry.dispose();
-        modelCache.delete(cleanUrl);
+        modelCache.delete(cacheKey);
       }
     }
 
@@ -617,8 +620,8 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
         };
         const loadedTransform: ModelTransform = { scale, preScaleCenter };
 
-        // Save to global cache — keyed by cleanUrl, matching the has()/get() checks above.
-        cacheModel(cleanUrl, {
+        // Save to global cache — keyed by cacheKey, matching the has()/get() checks above.
+        cacheModel(cacheKey, {
           geometry: loadedGeometry,
           stats: stats,
           transform: loadedTransform,

@@ -38,6 +38,8 @@ export function isBlobUrlAlive(url: string | null | undefined): boolean {
  *   Run) has the OLD host baked in forever otherwise, and would 404/503 rather than resolve to wherever the
  *   file actually lives today. Keying off the `/api/files/` path shape (not the host) makes this self-healing
  *   across any future backend migration too.
+ * - The path after `/api/files/` (e.g. `quote/<sha>.stl`) and its query are kept whole: the query is the
+ *   backend's signature (`?exp=&sig=`, over the full key), and a file link without it is refused.
  */
 export function getCleanModelUrl(
   url: string | null | undefined,
@@ -53,19 +55,40 @@ export function getCleanModelUrl(
     return getCleanModelUrl(fallbackUrl, null);
   }
 
+  const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+  const marker = url.indexOf('/api/files/');
+  if (marker !== -1) {
+    return `${BACKEND}${url.slice(marker)}`;
+  }
+
   if (
-    url.includes('/api/files/') ||
     url.startsWith('uploads/') ||
     (!url.startsWith('http') && url.toLowerCase().endsWith('.stl'))
   ) {
     const filename = url.split('/').pop();
     if (filename) {
-      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
       return `${BACKEND}/api/files/${filename}`;
     }
   }
 
   return url;
+}
+
+/**
+ * Cache key for a model link: the link without its signature, so the same file
+ * fetched again under a fresh signature is still a cache hit.
+ */
+export function fileCacheKey(url: string): string {
+  return url.startsWith('blob:') ? url : url.split('#')[0].split('?')[0];
+}
+
+/**
+ * A signed file link that downloads under the customer's own file name
+ * (the backend's `name` parameter) instead of the storage hash.
+ */
+export function withDownloadName(url: string, name: string | null | undefined): string {
+  if (!name || !url.includes('/api/files/')) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}name=${encodeURIComponent(name)}`;
 }
 
 /**
