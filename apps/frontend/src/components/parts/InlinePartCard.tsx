@@ -201,6 +201,18 @@ export interface InlinePartCardProps {
 // ── Which selection step we're on ──────────────────────────────────
 type SelectionStep = 'category' | 'subapp' | 'process' | 'done';
 
+// Plain-language reasons for the server's DFM rule checks (dfm_policy.py), for
+// rules that carry no message of their own.
+const DFM_CHECK_REASONS: Record<string, string> = {
+  manifold: 'The mesh has holes or broken edges (not watertight)',
+  oversize: 'Larger than our printers can build in one piece',
+  overhang: 'Large overhangs that need heavy support',
+  support_burn: 'Supports would be hard to remove cleanly',
+  trapped_volume: 'Enclosed hollow pockets that would trap material',
+  thin_wall: 'Walls thinner than this material can print reliably',
+  powder_escape: 'Hollow areas with no way for powder to escape',
+};
+
 export function InlinePartCard({
   id,
   name,
@@ -1076,7 +1088,7 @@ export function InlinePartCard({
       // The server's reasons for consult/block, shown on the part line (#343).
       const dfmReasons = ((pricing.fitReport ?? []) as Array<{ action?: string; check?: string; message?: string }>)
         .filter((v) => v.action === 'consult' || v.action === 'block')
-        .map((v) => v.message || `Check '${v.check}' needs review`);
+        .map((v) => v.message || DFM_CHECK_REASONS[v.check ?? ''] || 'Flagged by a manufacturing check');
       onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId, pricing.dfmVerdict, pricing.dfmScore, dfmReasons);
     } catch (err: unknown) {
       const isTimeout =
