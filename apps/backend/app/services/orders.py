@@ -25,10 +25,144 @@ from prisma.types import OrderWhereInput
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
 from app.services.estimator_client import provisional_review_reason, review_threshold
-from app.services.storage_service import storage_service, key_from_file_url
+from app.services.storage_service import storage_service, key_from_file_url, order_key_for
 from app.services.file_names import resolve_file_names
 
 logger = logging.getLogger("uvicorn")
+
+
+async def has_live_quote_references_for_storage_key(
+    storage_key: str,
+    *,
+    db_client: typing.Any = None,
+    excluding_quote_line_id: typing.Optional[str] = None,
+    excluding_quote_line_ids: typing.Optional[typing.Sequence[str]] = None,
+) -> bool:
+    """
+    Check if any active (un-ordered) quote lines depend on the physical storage object `storage_key`.
+
+    Reference rules (Issue #344):
+    1. A quote line is considered a live reference if:
+       - Its folderPath points to storage_key, OR
+       - Its uploadedFileId points to an UploadedFile whose fileUrl resolves to storage_key.
+       - AND its orderId is None (not ordered).
+       - AND it has not already been consumed into an OrderItem.
+       - AND it is not among the excluded quote lines (e.g. lines currently being converted to orders).
+    2. Multiple UploadedFile rows with the same fileUrl are treated as references to the same physical object.
+    3. Multiple UploadedFile rows with the same geometryHash but DIFFERENT fileUrl are NOT treated as the same physical object.
+    4. Conservative fail-safe: on database errors, logs and returns True to prevent premature deletion.
+    """
+    if not storage_key or not storage_key.startswith("quote/"):
+        return True
+
+    client = db_client or db
+    exclude_set = set(excluding_quote_line_ids or [])
+    if excluding_quote_line_id:
+        exclude_set.add(excluding_quote_line_id)
+
+    try:
+        # Step 1: Find all UploadedFile rows matching this exact physical storage key
+        uploaded_rows = await client.uploadedfile.find_many(where={"fileUrl": {"endswith": storage_key}})
+
+        matching_file_ids = {
+            r.id for r in uploaded_rows
+            if getattr(r, "id", None) and key_from_file_url(getattr(r, "fileUrl", "")) == storage_key
+        }
+
+        # Step 2: Query candidate QuoteLineItems referencing this physical object
+        or_clauses: list[dict[str, typing.Any]] = [
+            {"folderPath": {"endswith": storage_key}}
+        ]
+        if matching_file_ids:
+            or_clauses.append({"uploadedFileId": {"in": list(matching_file_ids)}})
+
+        candidates = await client.quotelineitem.find_many(where={"orderId": None, "OR": or_clauses})
+
+        for q in candidates:
+            if getattr(q, "id", None) in exclude_set:
+                continue
+            if getattr(q, "orderId", None) is not None:
+                continue
+
+            folder_key = key_from_file_url(getattr(q, "folderPath", "") or "")
+            file_id = getattr(q, "uploadedFileId", None)
+            if folder_key != storage_key and (not file_id or file_id not in matching_file_ids):
+                continue
+
+            # Verify if this quote line has already been consumed by an order item
+            consumed = await client.orderitem.find_first(where={"quoteLineId": q.id})
+            if not consumed:
+                logger.info(
+                    f"Live quote reference found: quote {getattr(q, 'id', '')} references storage key '{storage_key}'."
+                )
+                return True
+
+        return False
+    except Exception as e:
+        logger.error(
+            f"Error checking live quote references for storage key '{storage_key}': {e}",
+            exc_info=True,
+        )
+        # Conservative fail-safe: assume references exist
+        return True
+
+
+async def clean_promoted_quote_file(
+    storage_svc: typing.Any,
+    storage_key: str,
+    *,
+    db_client: typing.Any = None,
+    excluding_quote_line_id: typing.Optional[str] = None,
+    excluding_quote_line_ids: typing.Optional[typing.Sequence[str]] = None,
+) -> bool:
+    """
+    Safely delete the quote/<hash>.ext storage object after promotion to order/<hash>.ext.
+
+    The quote object is deleted ONLY when:
+    1. storage_key starts with 'quote/'. Legacy flat keys or order keys are never deleted.
+    2. The durable order copy (order/<hash>.ext) is confirmed to exist in storage.
+    3. No other live quote or active reference in the database depends on storage_key.
+
+    Returns True if deleted, False if retained or skipped. Never raises on error.
+    """
+    if not storage_key or not storage_key.startswith("quote/"):
+        return False
+
+    order_key = order_key_for(storage_key)
+    try:
+        # Step 1: Ensure durable order copy exists in storage before deleting the quote copy
+        order_exists = await run_in_threadpool(storage_svc.exists, order_key)
+        if not order_exists:
+            logger.info(
+                f"Skipping quote cleanup for '{storage_key}': order copy '{order_key}' does not exist."
+            )
+            return False
+
+        # Step 2: Check for any other live quote references
+        has_refs = await has_live_quote_references_for_storage_key(
+            storage_key,
+            db_client=db_client,
+            excluding_quote_line_id=excluding_quote_line_id,
+            excluding_quote_line_ids=excluding_quote_line_ids,
+        )
+        if has_refs:
+            logger.info(
+                f"Retaining quote copy '{storage_key}': other live quote references still exist."
+            )
+            return False
+
+        # Step 3: Delete redundant quote copy
+        success = await run_in_threadpool(storage_svc.delete, storage_key)
+        if success:
+            logger.info(f"Successfully cleaned up promoted quote file '{storage_key}'.")
+            return True
+        return False
+    except Exception as e:
+        logger.error(
+            f"Failed safe cleanup of quote file '{storage_key}' (file left intact): {e}",
+            exc_info=True,
+        )
+        return False
 
 
 async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.Any, int, float]]) -> None:
@@ -51,6 +185,7 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
     No-op on the local provider; a legacy flat key on GCS is logged as a
     WARNING by StorageService.promote_to_order.
     """
+    all_quote_ids = [quote.id for quote, _, _ in validated]
     for quote, _, _ in validated:
         key = ""
         try:
@@ -67,18 +202,16 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
                 logger.warning(f"No stored file to promote for quote {quote.id} (no UploadedFile/folderPath).")
                 continue
             await run_in_threadpool(storage_service.promote_to_order, key)
-            
-            # Optional cleanup: remove the quote/ file if no other un-ordered quotes depend on it.
-            # This is safe to do because file reads fall back from quote/ to order/ if the quote/ file is missing.
-            if key.startswith("quote/"):
-                active_quotes_using_file = await db.quotelineitem.find_first(
-                    where={
-                        "uploadedFileId": quote.uploadedFileId,
-                        "orderId": None
-                    }
-                )
-                if not active_quotes_using_file:
-                    await run_in_threadpool(storage_service.delete, key)
+
+            # Safe quote-object cleanup: remove the quote/ file only if:
+            # 1. order copy exists in storage.
+            # 2. no other live un-ordered quote references depend on it.
+            await clean_promoted_quote_file(
+                storage_service,
+                key,
+                db_client=db,
+                excluding_quote_line_ids=all_quote_ids,
+            )
         except Exception as e:
             logger.error(
                 f"Failed to promote file '{key}' for quote {quote.id} to order storage "

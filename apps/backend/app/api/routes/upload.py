@@ -3,6 +3,8 @@ from pathlib import Path
 import hashlib
 import logging
 import asyncio
+import typing
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request, Depends
 from starlette.concurrency import run_in_threadpool
@@ -34,6 +36,108 @@ MAX_FILES_PER_UPLOAD = 50
 # slice per file regardless of whether the customer ever clicked Calculate.
 
 
+async def persist_uploaded_file_metadata(
+    db_client: typing.Any,
+    *,
+    original_name: str,
+    file_url: str,
+    file_size_bytes: int,
+    file_type: str,
+    geometry_hash: str,
+    stored_key: typing.Optional[str] = None,
+) -> typing.Optional[str]:
+    """
+    Safely get or create an UploadedFile database record for an uploaded file.
+
+    Deduplication and Isolation Rules (Issue #344):
+    1. Canonical physical storage identity (fileUrl / stored_key) + exact originalName:
+       Reuses an existing UploadedFile row only if BOTH the physical storage identity and
+       the originalName match. This avoids creating duplicate database rows when a customer
+       re-uploads or re-configures the same file with the same filename.
+    2. NEVER reuse rows by geometryHash alone:
+       Multiple customers uploading identical bytes under different filenames (e.g.
+       Customer A's 'bracket.stl' vs Customer B's 'secret.stl') must each retain their own
+       UploadedFile row so that quote and order snapshots preserve correct originalName
+       and maintain strict filename isolation.
+    3. Legacy flat keys are not merged:
+       Matching on physical storage identity ensures legacy flat UUID keys (<uuid>.stl)
+       are never merged with content-addressed keys (quote/<sha>.stl) merely because
+       their geometryHash matches.
+    4. Fail-safe / best-effort:
+       Database lookup/insert failures are logged and caught, returning None without
+       failing the upload HTTP request.
+    """
+    try:
+        # Step 1: Check for existing metadata row matching physical URL and originalName
+        existing = await db_client.uploadedfile.find_first(
+            where={
+                "fileUrl": file_url,
+                "originalName": original_name,
+            },
+            order={"uploadedAt": "desc"},
+        )
+        if not existing and stored_key:
+            # Fallback check by stored_key suffix in fileUrl (host/port agnostic)
+            existing = await db_client.uploadedfile.find_first(
+                where={
+                    "fileUrl": {"endswith": stored_key},
+                    "originalName": original_name,
+                },
+                order={"uploadedAt": "desc"},
+            )
+
+        if existing:
+            # A reuse is a new upload as far as retention is concerned: the
+            # cleanup job (retention_service) ages files by uploadedAt, so an
+            # old row reused today must not look 40 days old and get its file
+            # deleted while the customer is still configuring it.
+            await db_client.uploadedfile.update(
+                where={"id": existing.id},
+                data={"uploadedAt": datetime.now(timezone.utc), "retentionCheckedAt": None},
+            )
+            logger.info(
+                f"Reusing existing UploadedFile {existing.id} for '{original_name}' (fileUrl: {existing.fileUrl})"
+            )
+            return existing.id
+
+        # Step 2: Create new record
+        record = await db_client.uploadedfile.create(
+            data=typing.cast(typing.Any, {
+                "originalName": original_name,
+                "fileUrl": file_url,
+                "fileSizeBytes": file_size_bytes,
+                "fileType": file_type,
+                "geometryHash": geometry_hash,
+                # Geometry fields left null — populated at /pricing/calculate time.
+                "volumeMm3": None,
+                "surfaceAreaMm2": None,
+                "boundingBoxX": None,
+                "boundingBoxY": None,
+                "boundingBoxZ": None,
+                "triangleCount": None,
+                "isManifold": None,
+                "analysisStatus": "pending",
+            })
+        )
+        return record.id
+    except Exception as e:
+        logger.error(f"Failed to persist/lookup UploadedFile record for '{original_name}': {e}")
+        # Concurrency safety: if create failed due to a race, attempt find_first once more
+        try:
+            retry = await db_client.uploadedfile.find_first(
+                where={
+                    "fileUrl": file_url,
+                    "originalName": original_name,
+                },
+                order={"uploadedAt": "desc"},
+            )
+            if retry:
+                return retry.id
+        except Exception:
+            pass
+        return None
+
+
 async def process_single_file(file: UploadFile, request: Request) -> dict:
     ext = os.path.splitext(file.filename)[1].lower() if file.filename else ""
     if ext not in ALLOWED_EXTENSIONS:
@@ -51,9 +155,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     # Content-addressed + deduped: the object key is quote/<sha256><ext>, so
     # re-uploading identical bytes (measured 2026-09: 56 distinct files
     # uploaded 360 times) writes nothing new -- store_deduped just refreshes
-    # the object's retention clock and hands back the same shared key. The
-    # UploadedFile row below is still created per upload; only its fileUrl is
-    # shared.
+    # the object's retention clock and hands back the same shared key.
     #
     # store_deduped is SYNCHRONOUS (network transfer of up to 50MB) -- called
     # with no await/threadpool offload it blocks the whole single-process
@@ -89,31 +191,16 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     # Best-effort audit-trail row — never blocks the upload response if it fails.
     # Geometry fields are intentionally null at upload time; they are populated
     # by /pricing/calculate on the first Calculate action.
-    uploaded_file_id = None
     geometry_hash = hashlib.sha256(content).hexdigest()
-    try:
-        import typing
-        record = await db.uploadedfile.create(
-            data=typing.cast(typing.Any, {
-                "originalName": file.filename or unique_filename,
-                "fileUrl": proxy_url,
-                "fileSizeBytes": len(content),
-                "fileType": ext,
-                "geometryHash": geometry_hash,
-                # Geometry fields left null — populated at /pricing/calculate time.
-                "volumeMm3": None,
-                "surfaceAreaMm2": None,
-                "boundingBoxX": None,
-                "boundingBoxY": None,
-                "boundingBoxZ": None,
-                "triangleCount": None,
-                "isManifold": None,
-                "analysisStatus": "pending",
-            })
-        )
-        uploaded_file_id = record.id
-    except Exception as e:
-        logger.error(f"Failed to persist/lookup UploadedFile record for {file.filename}: {str(e)}")
+    uploaded_file_id = await persist_uploaded_file_metadata(
+        db,
+        original_name=filename,
+        file_url=proxy_url,
+        file_size_bytes=len(content),
+        file_type=ext,
+        geometry_hash=geometry_hash,
+        stored_key=stored_key,
+    )
 
     return {
         "original_name": file.filename,

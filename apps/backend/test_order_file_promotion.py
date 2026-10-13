@@ -208,5 +208,176 @@ class TestStaffQuoteCreationTouchesTheFile(unittest.IsolatedAsyncioTestCase):
         storage.touch.assert_called_once()
 
 
+class TestSafeQuoteCleanup(unittest.IsolatedAsyncioTestCase):
+    """
+    Tests for Issue #344 Part 2: Safe quote-to-order cleanup.
+    Verify quote/<sha> object is only deleted when:
+    1. The order/<sha> copy exists.
+    2. No other live quote or active reference depends on the quote object.
+    3. Failure modes are non-fatal and fail-safe.
+    """
+
+    def setUp(self):
+        self.gcs = FakeGcsClient()
+        self.gcs.objects[KEY] = {"data": CONTENT, "content_type": "model/stl", "custom_time": OLD}
+        self.storage = StorageService(backend="gcs", gcs_bucket="b", gcs_client=self.gcs)
+        p = patch.object(ss._GcsProvider, "_now", staticmethod(lambda: NOW))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _db(self, quote, uploaded_file=None, other_quotes=None, other_uploaded=None):
+        mock_db = MagicMock()
+        mock_db.quotelineitem.find_unique = AsyncMock(return_value=quote)
+        mock_db.orderitem.find_first = AsyncMock(return_value=None)
+        mock_db.order.create = AsyncMock(return_value=MagicMock(id="order-1"))
+        mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-1"))
+        mock_db.quotelineitem.update = AsyncMock()
+
+        all_uploaded = ([uploaded_file] if uploaded_file else []) + (other_uploaded or [])
+        mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
+        mock_db.uploadedfile.find_first = AsyncMock(return_value=uploaded_file)
+        mock_db.uploadedfile.find_many = AsyncMock(return_value=all_uploaded)
+
+        all_active_quotes = other_quotes or []
+        mock_db.quotelineitem.find_many = AsyncMock(return_value=all_active_quotes)
+        mock_db.quotelineitem.find_first = AsyncMock(return_value=all_active_quotes[0] if all_active_quotes else None)
+        return mock_db
+
+    async def test_quote_copy_is_deleted_after_promotion_when_no_other_live_reference_exists(self):
+        """1. Quote copy is deleted after promotion when no other live reference exists."""
+        quote = _quote()
+        uploaded = MagicMock(id=quote.uploadedFileId, originalName="bracket.stl", fileUrl=FILE_URL)
+
+        mock_db = self._db(quote, uploaded, other_quotes=[])
+        with patch("app.services.orders.db", mock_db), \
+             patch("app.services.orders.storage_service", self.storage):
+            result = await create_order_from_quote_lines([quote.id])
+
+        self.assertEqual(result["orderId"], "order-1")
+        # Order copy was created
+        self.assertIn(ORDER_KEY, self.gcs.objects)
+        # Quote copy was safely cleaned up
+        self.assertNotIn(KEY, self.gcs.objects)
+
+        # 8. Quote reads still work after quote copy is deleted because they fall back to order copy
+        content_read, err, code = self.storage.get_file_content(KEY)
+        self.assertEqual(code, 200)
+        self.assertEqual(content_read, CONTENT)
+
+        # OrderItem retains the correct uploadedFileId
+        created_items = mock_db.order.update.call_args.kwargs["data"]["items"]["create"]
+        self.assertEqual(created_items[0]["uploadedFileId"], quote.uploadedFileId)
+
+    async def test_quote_copy_is_retained_when_another_quote_line_references_same_file(self):
+        """2. Quote copy is retained when another quote line references the same physical file."""
+        quote_a = _quote()
+        quote_b = _quote(folder_path=FILE_URL)  # live quote, orderId=None
+        quote_b.orderId = None
+        uploaded = MagicMock(id=quote_a.uploadedFileId, originalName="bracket.stl", fileUrl=FILE_URL)
+
+        mock_db = self._db(quote_a, uploaded, other_quotes=[quote_b])
+        with patch("app.services.orders.db", mock_db), \
+             patch("app.services.orders.storage_service", self.storage):
+            await create_order_from_quote_lines([quote_a.id])
+
+        # Order copy was created
+        self.assertIn(ORDER_KEY, self.gcs.objects)
+        # Quote copy is RETAINED because quote_b still needs it
+        self.assertIn(KEY, self.gcs.objects)
+
+    async def test_two_uploaded_file_rows_with_same_file_url_treated_as_same_physical_object(self):
+        """3. Two different UploadedFile rows with the same fileUrl are treated as references to the same physical object."""
+        quote_a = _quote(uploaded_file_id="uf-a")
+        uf_a = MagicMock(id="uf-a", originalName="name_a.stl", fileUrl=FILE_URL)
+        uf_b = MagicMock(id="uf-b", originalName="name_b.stl", fileUrl=FILE_URL)
+
+        quote_b = _quote(uploaded_file_id="uf-b", folder_path=None)
+        quote_b.orderId = None
+
+        mock_db = self._db(quote_a, uf_a, other_quotes=[quote_b], other_uploaded=[uf_b])
+        with patch("app.services.orders.db", mock_db), \
+             patch("app.services.orders.storage_service", self.storage):
+            await create_order_from_quote_lines([quote_a.id])
+
+        # Quote copy is retained because quote_b references uf-b which shares the same fileUrl
+        self.assertIn(KEY, self.gcs.objects)
+
+    async def test_two_uploaded_file_rows_with_same_geometry_hash_different_url_not_treated_as_same_physical_object(self):
+        """4. Two different UploadedFile rows with the same geometryHash but different fileUrl values are not treated as the same physical object."""
+        quote_a = _quote(uploaded_file_id="uf-a")
+        uf_a = MagicMock(id="uf-a", originalName="name_a.stl", fileUrl=FILE_URL, geometryHash=sha(CONTENT))
+
+        legacy_url = "https://api.example.com/api/files/legacy-8a5c.stl"
+        uf_legacy = MagicMock(id="uf-legacy", originalName="name_b.stl", fileUrl=legacy_url, geometryHash=sha(CONTENT))
+
+        # Quote B references the legacy file
+        quote_b = _quote(uploaded_file_id="uf-legacy", folder_path=legacy_url)
+        quote_b.orderId = None
+
+        mock_db = self._db(quote_a, uf_a, other_quotes=[quote_b], other_uploaded=[uf_legacy])
+        with patch("app.services.orders.db", mock_db), \
+             patch("app.services.orders.storage_service", self.storage):
+            await create_order_from_quote_lines([quote_a.id])
+
+        # quote_b only referenced legacy-8a5c.stl, not KEY (quote/<sha>.stl).
+        # KEY was safely cleaned up!
+        self.assertNotIn(KEY, self.gcs.objects)
+        self.assertIn(ORDER_KEY, self.gcs.objects)
+
+    async def test_current_quote_line_does_not_block_cleanup_after_becoming_order(self):
+        """5. The current quote line being ordered does not incorrectly block cleanup."""
+        quote = _quote()
+        uploaded = MagicMock(id=quote.uploadedFileId, originalName="bracket.stl", fileUrl=FILE_URL)
+
+        # Even if quotelineitem.find_many returned quote, excluding_quote_line_ids excludes it
+        mock_db = self._db(quote, uploaded, other_quotes=[quote])
+        with patch("app.services.orders.db", mock_db), \
+             patch("app.services.orders.storage_service", self.storage):
+            await create_order_from_quote_lines([quote.id])
+
+        self.assertNotIn(KEY, self.gcs.objects)
+
+    async def test_cleanup_database_lookup_failure_leaves_quote_object_intact_and_does_not_fail_order(self):
+        """6. Cleanup/database lookup failure leaves the quote object intact and does not fail order creation."""
+        quote = _quote()
+        uploaded = MagicMock(id=quote.uploadedFileId, originalName="bracket.stl", fileUrl=FILE_URL)
+
+        mock_db = self._db(quote, uploaded, other_quotes=[])
+        # Simulate DB lookup error during live quote reference check
+        mock_db.quotelineitem.find_many.side_effect = RuntimeError("Database connection lost during reference check")
+
+        with patch("app.services.orders.db", mock_db), \
+             patch("app.services.orders.storage_service", self.storage):
+            result = await create_order_from_quote_lines([quote.id])
+
+        self.assertEqual(result["orderId"], "order-1")
+        # Promotion succeeded
+        self.assertIn(ORDER_KEY, self.gcs.objects)
+        # Quote object was conservatively left intact because DB failed
+        self.assertIn(KEY, self.gcs.objects)
+
+    async def test_cleanup_skipped_when_order_copy_does_not_exist(self):
+        """7. Cleanup skipped if the order copy does not exist in storage."""
+        from app.services.orders import clean_promoted_quote_file
+
+        mock_storage = MagicMock()
+        mock_storage.exists.return_value = False  # order copy missing
+
+        mock_db = MagicMock()
+        cleaned = await clean_promoted_quote_file(mock_storage, KEY, db_client=mock_db)
+        self.assertFalse(cleaned)
+        mock_storage.delete.assert_not_called()
+
+    async def test_legacy_flat_key_is_never_deleted_by_cleanup(self):
+        """Legacy flat keys outside quote/ prefix are never cleaned up."""
+        from app.services.orders import clean_promoted_quote_file
+
+        mock_storage = MagicMock()
+        cleaned = await clean_promoted_quote_file(mock_storage, "8a5c-legacy.stl", db_client=MagicMock())
+        self.assertFalse(cleaned)
+        mock_storage.delete.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
+
