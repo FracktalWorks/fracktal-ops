@@ -1914,17 +1914,19 @@ export default function CustomerHomePage() {
                   // its group (committedGroupMap) until it's priced again.
                   const renderGroupItem = (item: (typeof jobItems)[0], variant: 'ready' | 'review') =>
                     expandedItemId === item.id ? (
-                      <div key={item.id} className="space-y-2 w-full max-w-md">
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedItemId(null)}
-                            className="text-xs font-medium text-muted-foreground hover:text-foreground"
-                          >
-                            Done editing
-                          </button>
+                      <div key={item.id} className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3 py-2">
+                        <div className="space-y-2">
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedItemId(null)}
+                              className="text-xs font-medium text-muted-foreground hover:text-foreground"
+                            >
+                              Done editing
+                            </button>
+                          </div>
+                          {renderPartCard(item, variant === 'review')}
                         </div>
-                        {renderPartCard(item, variant === 'review')}
                       </div>
                     ) : (
                       renderPartLine(item, variant)
