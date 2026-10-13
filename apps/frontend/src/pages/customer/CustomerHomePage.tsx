@@ -110,6 +110,9 @@ export function classifyJobItem(item: any): ItemGroup {
   // score.
   if (item.file?.analysisStatus === 'error') return 'review';
   const verdict = item.pricing.dfmVerdict;
+  // A price without a server verdict or quote line (e.g. restored from an old
+  // saved project) can't be ordered: it needs a fresh Calculate, not engineers.
+  if (!verdict || !item.pricing.quoteLineId) return 'pricing';
   if (verdict === 'pass' || verdict === 'warn' || verdict === 'surcharge') return 'ready';
   // consult / block, or no verdict (DFM unavailable): engineers decide.
   return 'review';
@@ -1367,6 +1370,11 @@ export default function CustomerHomePage() {
               totalPrice: item.totalPrice,
               breakdown: { materialCost: 0, printingCost: 0, finishingCost: 0 },
               estimatedDays: 2,
+              // Keep what makes the part orderable and correctly grouped after
+              // a reload: without these it showed up "for review" (#343).
+              quoteLineId: item.quoteLineId,
+              dfmVerdict: item.quoteLineId ? item.dfmVerdict : undefined,
+              dfmScore: item.dfmScore,
             } : undefined,
           };
         }));

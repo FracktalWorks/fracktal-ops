@@ -344,6 +344,8 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
 // ── Pricing Engine ─────────────────────────────────────────────────────────
 
 export interface CalculateConfig {
+  /** The customer's own file name, snapshotted on the quote (not the storage hash). */
+  fileName?: string;
   /** Material name as stored in the DB (e.g. 'PLA', 'TPU') */
   materialId: string;
   /** Infill percentage 0-100 */

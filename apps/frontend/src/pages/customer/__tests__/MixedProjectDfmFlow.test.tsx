@@ -182,6 +182,15 @@ describe('Mixed Project DFM Grading & Helpers', () => {
     expect(extractDfmReasons(item)[0]).toBe('Wall thickness 0.6 mm is below 0.8 mm for PLA');
   });
 
+  it('a price restored without a verdict or quote line needs a fresh Calculate, not engineers', () => {
+    const restored: any = makeMockItem({ id: '11', name: 'restored.stl', totalPrice: 120 });
+    restored.pricing.dfmVerdict = undefined;
+    expect(classifyJobItem(restored)).toBe('pricing');
+    const noQuote: any = makeMockItem({ id: '12', name: 'noquote.stl', totalPrice: 120, dfmVerdict: 'pass' });
+    noQuote.pricing.quoteLineId = undefined;
+    expect(classifyJobItem(noQuote)).toBe('pricing');
+  });
+
   it('groups by the server verdict, never by score (#343 review)', () => {
     // The server lets a warn/score-60 part through checkout, so it is ready.
     const lowScoreWarn = makeMockItem({ id: '7', name: 'warn60.stl', dfmVerdict: 'warn', dfmScore: 60, totalPrice: 90 });

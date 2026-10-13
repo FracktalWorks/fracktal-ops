@@ -1019,6 +1019,9 @@ export function InlinePartCard({
       const pricing = await calculatePrice({
         uploadedFileId,
         config: {
+          // The customer's real file name, so quotes and orders never fall
+          // back to the storage hash (uploadedFileId here is a shared URL).
+          fileName: rawFile?.name || (/\.[a-z0-9]{2,4}$/i.test(name) ? name : `${name}.stl`),
           materialId,
           infillPercent,
           precisionId,
