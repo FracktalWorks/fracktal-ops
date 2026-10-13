@@ -186,6 +186,35 @@ def main():
     }], "A Cloud Run service is returning server errors (5xx) at more than ~3 per minute. "
         "Check that service's logs; a deploy in the last hour is the usual cause.")
 
+    policy("retention cleanup job failures", [
+        {
+            "displayName": "Job failed",
+            "conditionThreshold": {
+                "filter": ('resource.type="cloud_run_job" AND metric.type="run.googleapis.com/job/completed_execution_count" '
+                           'AND metric.label.result="failed" AND resource.label.job_name="retention-cleanup"'),
+                "aggregations": [{
+                    "alignmentPeriod": "300s", "perSeriesAligner": "ALIGN_SUM",
+                    "crossSeriesReducer": "REDUCE_SUM"
+                }],
+                "comparison": "COMPARISON_GT", "thresholdValue": 0, "duration": "0s",
+                "trigger": {"count": 1},
+            }
+        },
+        {
+            "displayName": "Job hasn't succeeded in 48h",
+            "conditionAbsent": {
+                "filter": ('resource.type="cloud_run_job" AND metric.type="run.googleapis.com/job/completed_execution_count" '
+                           'AND metric.label.result="succeeded" AND resource.label.job_name="retention-cleanup"'),
+                "aggregations": [{
+                    "alignmentPeriod": "86400s", "perSeriesAligner": "ALIGN_SUM",
+                    "crossSeriesReducer": "REDUCE_SUM"
+                }],
+                "duration": "172800s",
+                "trigger": {"count": 1},
+            }
+        }
+    ], "The retention cleanup job failed, or hasn't successfully completed in the last 48 hours. This risks database/storage drift and missing the GCS lifecycle window.")
+
     def sql(metric, limit, what, label=None):
         return {
             "displayName": f"Cloud SQL {what} above {label or f'{int(limit * 100)}%'} for 10 min",
