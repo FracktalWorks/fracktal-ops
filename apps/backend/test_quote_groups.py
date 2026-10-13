@@ -267,6 +267,9 @@ class QuoteCustomerTests(_Base):
         db.order.find_unique = AsyncMock(return_value=order)
         db.project.find_unique = AsyncMock(return_value=project)
         db.customer.find_unique = AsyncMock(return_value=customer)
+        db.customer.create = AsyncMock(return_value=SimpleNamespace(id="44444444-4444-4444-4444-444444444444"))
+        db.customer.update = AsyncMock()
+        self.db = db
         with patch("app.api.routes.quotes.db", db),              patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}):
             r = await self.call("POST", "/api/quotes/", json=body)
         self.assertEqual(r.status_code, 201, r.text)
@@ -284,6 +287,30 @@ class QuoteCustomerTests(_Base):
                                   project=SimpleNamespace(id=pid, customerEmail="lead@example.com"),
                                   customer=SimpleNamespace(id=cid))
         self.assertEqual(data["customer"], {"connect": {"id": cid}})
+
+    async def test_an_offline_quote_saves_the_customer_staff_typed(self):
+        """#371: offline customer details lived only in the page."""
+        contact = {"name": "Ravi K", "email": "Ravi@Example.com", "company": "Shopfloor Co"}
+        data = await self._create([{"calculatedPrice": 10.0, "quantity": 1, "customerContact": contact}])
+        self.assertEqual(data["customer"], {"connect": {"id": "44444444-4444-4444-4444-444444444444"}})
+        created = self.db.customer.create.call_args.kwargs["data"]
+        self.assertEqual(created["email"], "ravi@example.com")
+        self.assertEqual(created["company"], "Shopfloor Co")
+
+    async def test_an_existing_customer_only_gets_its_empty_fields_filled(self):
+        existing = SimpleNamespace(id="22222222-2222-2222-2222-222222222224", name="Ravi Kumar", company=None, phone="+91 1")
+        contact = {"name": "R", "email": "ravi@example.com", "company": "Shopfloor Co", "phone": "+91 2"}
+        data = await self._create([{"calculatedPrice": 10.0, "quantity": 1, "customerContact": contact}], customer=existing)
+        self.assertEqual(data["customer"], {"connect": {"id": existing.id}})
+        self.db.customer.create.assert_not_awaited()
+        self.assertEqual(self.db.customer.update.call_args.kwargs["data"], {"company": "Shopfloor Co"})
+
+    async def test_a_portal_quote_ignores_a_typed_contact(self):
+        oid = "11111111-1111-1111-1111-111111111113"
+        await self._create([{"calculatedPrice": 10.0, "quantity": 1, "orderId": oid,
+                             "customerContact": {"email": "someone@else.com"}}],
+                           order=SimpleNamespace(id=oid, customerId=None))
+        self.db.customer.create.assert_not_awaited()
 
     async def test_an_unknown_customer_is_left_empty_never_guessed(self):
         data = await self._create([{"calculatedPrice": 10.0, "quantity": 1}])

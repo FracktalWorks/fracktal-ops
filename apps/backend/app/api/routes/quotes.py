@@ -213,6 +213,14 @@ async def _sync_order_pricing_from_quotes(
 # Pydantic Schemas
 # ──────────────────────────────────────────────
 
+class CustomerContact(BaseModel):
+    """An offline customer typed in by staff (#371)."""
+    name: Optional[str] = Field(default=None, max_length=200)
+    email: str = Field(..., min_length=3, max_length=320)
+    company: Optional[str] = Field(default=None, max_length=200)
+    phone: Optional[str] = Field(default=None, max_length=50)
+
+
 class QuoteLineItemCreate(BaseModel):
     id: Optional[str] = None
     quoteGroupId: Optional[str] = None
@@ -268,6 +276,9 @@ class QuoteLineItemCreate(BaseModel):
     # infill, precision, file name. Staff quotes used to drop it, so a
     # re-opened quote lost its rotation (#369).
     configJson: Optional[dict] = None
+    # Offline quotes only (no order/project): the customer staff typed in.
+    # Saved as a Customer and linked, instead of living only in the page (#371).
+    customerContact: Optional[CustomerContact] = None
     internalNotes: Optional[str] = None
     createdAt: Optional[datetime] = None
     statusUpdatedAt: Optional[datetime] = None
@@ -673,6 +684,27 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
 # POST /api/quotes/  — create new line items (can accept a list)
 # ──────────────────────────────────────────────────────────────────────────────
 
+async def _customer_id_for_contact(contact: "CustomerContact") -> Optional[str]:
+    """Create the offline customer, or fill the gaps on an existing one with
+    that email. Never overwrites what a customer entered themselves."""
+    email = contact.email.strip().lower()
+    if "@" not in email:
+        return None
+    existing = await db.customer.find_unique(where={"email": email})
+    fields = {"name": contact.name, "company": contact.company, "phone": contact.phone}
+    if existing:
+        gaps = {k: v.strip() for k, v in fields.items() if v and v.strip() and not getattr(existing, k, None)}
+        if gaps:
+            await db.customer.update(where={"id": existing.id}, data=typing.cast(typing.Any, gaps))
+        return existing.id
+    created = await db.customer.create(data=typing.cast(typing.Any, {
+        "email": email,
+        "name": (contact.name or "").strip() or email.split("@")[0],
+        **{k: v.strip() for k, v in fields.items() if k != "name" and v and v.strip()},
+    }))
+    return created.id
+
+
 async def _customer_id_for(order_id: Optional[str], project_id: Optional[str]) -> Optional[str]:
     """The customer a staff quote is for, from its order or project; None if unknown."""
     if order_id and is_valid_uuid(order_id):
@@ -710,6 +742,8 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
             key = f"{item.orderId}|{item.projectId}"
             if key not in resolved_customer:
                 resolved_customer[key] = await _customer_id_for(item.orderId, item.projectId)
+                if not resolved_customer[key] and item.customerContact and not item.orderId and not item.projectId:
+                    resolved_customer[key] = await _customer_id_for_contact(item.customerContact)
             item.customerId = resolved_customer[key]
         
         # Calculate group totals to avoid tax rounding drift

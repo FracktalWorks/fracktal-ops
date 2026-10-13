@@ -358,6 +358,9 @@ export default function InternalQuoteBuilder() {
   // real analysis path an order/project-loaded item goes through, not a
   // separate one.
   const [isUploading, setIsUploading] = useState(false);
+  // Built from a customer's portal order or request: their details and part
+  // list are theirs (#371, #373). Offline quotes are built by staff.
+  const isPortalQuote = Boolean(orderId || projectId);
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
@@ -564,8 +567,18 @@ export default function InternalQuoteBuilder() {
     // used to skip that endpoint entirely, so no customer was ever emailed
     // and reviewedByStaff (customer.py:705, derived from statusActorId)
     // could never become true. See docs/TEAM-TASKS.md's 2026-08-13 entry.
+    // Offline quote (not from a portal order/project): save the customer
+    // staff typed in -- it used to live only in this page (#371).
+    const offlineContact = !isPortalQuote && currentInternalQuote.customer?.email?.trim()
+      ? {
+          name: currentInternalQuote.customer.name || undefined,
+          email: currentInternalQuote.customer.email.trim(),
+          company: currentInternalQuote.customer.company || undefined,
+        }
+      : undefined;
     const payload = currentInternalQuote.items.map(i => ({
       customerId: customerId,
+      customerContact: customerId ? undefined : offlineContact,
       orderId: orderId || undefined,
       projectId: projectId || orderProjectId || undefined,
       status: 'draft',
@@ -920,6 +933,11 @@ export default function InternalQuoteBuilder() {
               <User className="h-4 w-4 text-primary" />
               Customer Information
             </h2>
+            {isPortalQuote && (
+              <p className="text-xs text-muted-foreground -mt-2">
+                From the customer's own {orderId ? 'order' : 'request'}; they keep these details up to date in their account.
+              </p>
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="text-sm font-medium text-foreground">
@@ -933,7 +951,8 @@ export default function InternalQuoteBuilder() {
                       customer: { ...currentInternalQuote.customer, name: e.target.value },
                     })
                   }
-                  className="input-field mt-1.5"
+                  readOnly={isPortalQuote}
+                  className={cn('input-field mt-1.5', isPortalQuote && 'opacity-70 cursor-not-allowed')}
                   placeholder="John Doe"
                 />
               </div>
@@ -947,7 +966,8 @@ export default function InternalQuoteBuilder() {
                       customer: { ...currentInternalQuote.customer, company: e.target.value },
                     })
                   }
-                  className="input-field mt-1.5"
+                  readOnly={isPortalQuote}
+                  className={cn('input-field mt-1.5', isPortalQuote && 'opacity-70 cursor-not-allowed')}
                   placeholder="ACME Corp"
                 />
               </div>
@@ -961,7 +981,8 @@ export default function InternalQuoteBuilder() {
                       customer: { ...currentInternalQuote.customer, email: e.target.value },
                     })
                   }
-                  className="input-field mt-1.5"
+                  readOnly={isPortalQuote}
+                  className={cn('input-field mt-1.5', isPortalQuote && 'opacity-70 cursor-not-allowed')}
                   placeholder="customer@example.com"
                 />
               </div>
@@ -975,21 +996,25 @@ export default function InternalQuoteBuilder() {
                 <Package className="h-4 w-4 text-primary" />
                 Parts ({currentInternalQuote.items.length})
               </h2>
-              <label className={cn('btn-secondary text-xs cursor-pointer', isUploading && 'opacity-50 pointer-events-none')}>
-                {isUploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
-                Add Part
-                <input
-                  type="file"
-                  multiple
-                  accept={ACCEPTED_TYPES.join(',')}
-                  className="hidden"
-                  disabled={isUploading}
-                  onChange={(e) => {
-                    if (e.target.files?.length) handleFilesSelected(e.target.files);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
+              {/* A portal order's parts are the customer's; staff add parts only
+                  to offline quotes (#373). */}
+              {!isPortalQuote && (
+                <label className={cn('btn-secondary text-xs cursor-pointer', isUploading && 'opacity-50 pointer-events-none')}>
+                  {isUploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+                  Add Part
+                  <input
+                    type="file"
+                    multiple
+                    accept={ACCEPTED_TYPES.join(',')}
+                    className="hidden"
+                    disabled={isUploading}
+                    onChange={(e) => {
+                      if (e.target.files?.length) handleFilesSelected(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              )}
             </div>
 
             {/* Job Items */}
