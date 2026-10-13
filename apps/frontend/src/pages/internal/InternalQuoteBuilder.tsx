@@ -550,26 +550,11 @@ export default function InternalQuoteBuilder() {
       }
     }
 
-    // In dev/demo without auth, default to a valid customer if missing
-    let customerId = currentInternalQuote.customer?.existingCustomerId;
-    
-    try {
-      if (!customerId) {
-        const custRes = await fetch(`${BACKEND}/api/customers/?limit=1`, {
-          headers: getAuthHeaders(),
-        });
-        if (custRes.ok) {
-          const custData = await custRes.json();
-          if (custData.customers && custData.customers.length > 0) {
-            customerId = custData.customers[0].id;
-          }
-        }
-      }
-    } catch (e) {
-      console.warn("Could not fetch fallback customer ID", e);
-    }
-    
-    // No fallback string. Let backend handle the missing customerId.
+    // The quote's own customer, if known. Never guess: the backend links a
+    // quote to its order's (or project's) customer when this is empty. This
+    // used to fall back to the FIRST customer in the database, attaching the
+    // quote to an unrelated customer (#375).
+    const customerId = currentInternalQuote.customer?.existingCustomerId || undefined;
     
     // Map current items to the new QuoteLineItem schema. Always create as
     // 'draft' here, even when the caller wants 'sent' — POST /api/quotes/

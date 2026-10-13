@@ -229,6 +229,67 @@ class GroupCreateTests(_Base):
         self.assertEqual(data["engineSnapshotJson"].data, snap)
 
 
+class _Row(SimpleNamespace):
+    """A row that dict() can read, like a Prisma model."""
+    def __iter__(self):
+        return iter(vars(self).items())
+
+
+class QuoteCustomerTests(_Base):
+    """#375: quotes showed no company (the serializer dropped it), and the
+    builder attached customer-less quotes to the FIRST customer in the DB."""
+
+    def test_the_serialized_customer_includes_the_company(self):
+        from app.api.routes.quotes import _serialize_line_item
+        item = _Row(id="q1", customer=SimpleNamespace(id="c1", name="Asha", email="a@x.com", company="Kestrel Labs"))
+        self.assertEqual(_serialize_line_item(item)["customer"]["company"], "Kestrel Labs")
+
+    async def _create(self, body, order=None, project=None, customer=None):
+        self.as_(STAFF)
+        created = []
+
+        class Tx:
+            async def __aenter__(self):
+                tx = MagicMock()
+
+                async def create(data, include=None):
+                    created.append(data)
+                    return SimpleNamespace(id="id-1", **{k: v for k, v in data.items() if k not in ("customer", "order", "project")})
+
+                tx.quotelineitem.create = create
+                return tx
+
+            async def __aexit__(self, *a):
+                return False
+
+        db = MagicMock()
+        db.tx = MagicMock(return_value=Tx())
+        db.order.find_unique = AsyncMock(return_value=order)
+        db.project.find_unique = AsyncMock(return_value=project)
+        db.customer.find_unique = AsyncMock(return_value=customer)
+        with patch("app.api.routes.quotes.db", db),              patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}):
+            r = await self.call("POST", "/api/quotes/", json=body)
+        self.assertEqual(r.status_code, 201, r.text)
+        return created[0]
+
+    async def test_a_quote_without_a_customer_takes_its_orders_customer(self):
+        oid, cid = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+        data = await self._create([{"calculatedPrice": 10.0, "quantity": 1, "orderId": oid}],
+                                  order=SimpleNamespace(id=oid, customerId=cid))
+        self.assertEqual(data["customer"], {"connect": {"id": cid}})
+
+    async def test_a_project_quote_takes_the_customer_with_the_projects_email(self):
+        pid, cid = "11111111-1111-1111-1111-111111111112", "22222222-2222-2222-2222-222222222223"
+        data = await self._create([{"calculatedPrice": 10.0, "quantity": 1, "projectId": pid}],
+                                  project=SimpleNamespace(id=pid, customerEmail="lead@example.com"),
+                                  customer=SimpleNamespace(id=cid))
+        self.assertEqual(data["customer"], {"connect": {"id": cid}})
+
+    async def test_an_unknown_customer_is_left_empty_never_guessed(self):
+        data = await self._create([{"calculatedPrice": 10.0, "quantity": 1}])
+        self.assertNotIn("customer", data)
+
+
 class OrderSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_accepting_a_group_prices_every_line_of_it(self):
         """Found end to end: accepting a 2-file quote against an order with no

@@ -62,7 +62,7 @@ interface QuoteLineItem {
   material?: { id: string; name: string };
   process?: { id: string; name: string };
   order?: { id: string; orderNumber: string; status: string };
-  customer?: { name?: string; email?: string; phone?: string };
+  customer?: { name?: string; email?: string; phone?: string; company?: string | null };
 }
 
 function formatPrintTime(seconds?: number): string {
@@ -297,6 +297,10 @@ export default function QuoteDetailPage() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
+                {/* Who the quote is for (#375): company if given, else the person. */}
+                {(quote.customer?.company || quote.customer?.name) && (
+                  <>Prepared for {quote.customer?.company || quote.customer?.name} · </>
+                )}
                 Created on {new Date(quote.createdAt).toLocaleDateString(undefined, { dateStyle: 'long' })}
               </p>
             </div>
