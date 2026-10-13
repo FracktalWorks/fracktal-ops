@@ -264,6 +264,10 @@ class QuoteLineItemCreate(BaseModel):
     shippingPricePaise: Optional[int] = None
     engineSnapshotJson: Optional[dict] = None
     engineVersion: Optional[str] = None
+    # The settings this line was priced with: orientation (rotationX/Y/ZDeg),
+    # infill, precision, file name. Staff quotes used to drop it, so a
+    # re-opened quote lost its rotation (#369).
+    configJson: Optional[dict] = None
     internalNotes: Optional[str] = None
     createdAt: Optional[datetime] = None
     statusUpdatedAt: Optional[datetime] = None
@@ -669,6 +673,22 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
 # POST /api/quotes/  — create new line items (can accept a list)
 # ──────────────────────────────────────────────────────────────────────────────
 
+async def _customer_id_for(order_id: Optional[str], project_id: Optional[str]) -> Optional[str]:
+    """The customer a staff quote is for, from its order or project; None if unknown."""
+    if order_id and is_valid_uuid(order_id):
+        order = await db.order.find_unique(where={"id": order_id})
+        if order and getattr(order, "customerId", None):
+            return order.customerId
+    if project_id and is_valid_uuid(project_id):
+        project = await db.project.find_unique(where={"id": project_id})
+        email = getattr(project, "customerEmail", None) if project else None
+        if email:
+            customer = await db.customer.find_unique(where={"email": email})
+            if customer:
+                return customer.id
+    return None
+
+
 @router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def create_quote_line_items(body: List[QuoteLineItemCreate]):
     try:
@@ -678,6 +698,19 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
 
         # Generate one quote group ID for the whole batch
         group_id = str(uuid.uuid4())
+
+        # The customer each line belongs to: the one sent, else the order's,
+        # else the project's (by email). The builder used to fall back to the
+        # first customer in the database, attaching the quote -- and its
+        # company/name on every view -- to an unrelated customer (#375).
+        resolved_customer: typing.Dict[str, typing.Optional[str]] = {}
+        for item in body:
+            if item.customerId and is_valid_uuid(item.customerId):
+                continue
+            key = f"{item.orderId}|{item.projectId}"
+            if key not in resolved_customer:
+                resolved_customer[key] = await _customer_id_for(item.orderId, item.projectId)
+            item.customerId = resolved_customer[key]
         
         # Calculate group totals to avoid tax rounding drift
         subtotal = sum((item.calculatedPrice or 0.0) * (item.quantity or 1) for item in body)
@@ -718,8 +751,12 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 data["taxAmount"] = item_tax
 
                 if item.engineSnapshotJson is not None:
-                    data["engineSnapshotJson"] = Json(json.dumps(item.engineSnapshotJson))
+                    # The object itself, not json.dumps() of it: that stored a
+                    # JSON *string*, which reads back as a str, not a dict (#369).
+                    data["engineSnapshotJson"] = Json(item.engineSnapshotJson)
                     data["engineVersion"] = item.engineVersion
+                if item.configJson is not None:
+                    data["configJson"] = Json(item.configJson)
                 if item.id:
                     data["id"] = item.id
                 if item.createdAt:
@@ -924,15 +961,18 @@ async def send_quote_line_item(
         # customer, then the project, in that order.
         recipient_email = None
         recipient_name = "there"
+        recipient_company = None
         if updated.customer and updated.customer.email:
             recipient_email = updated.customer.email
             recipient_name = updated.customer.name or recipient_name
+            recipient_company = getattr(updated.customer, "company", None)
         elif updated.order and updated.order.customer and updated.order.customer.email:
             recipient_email = updated.order.customer.email
             recipient_name = updated.order.customer.name or recipient_name
+            recipient_company = getattr(updated.order.customer, "company", None)
         elif updated.project and updated.project.customerEmail:
             recipient_email = updated.project.customerEmail
-            recipient_name = updated.project.name or recipient_name
+            recipient_name = updated.project.customerName or recipient_name
         email_sent = False
         if recipient_email:
             try:
@@ -946,6 +986,7 @@ async def send_quote_line_item(
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
+                        f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
                         f"A new quote is ready for you: Rs.{updated.calculatedPrice:.2f}"
                         f"{' for ' + updated.material.name if updated.material else ''}.\n\n"
                         f"View it here: {frontend_url}/quote/{updated.id}\n\n"
@@ -1027,15 +1068,18 @@ async def send_quote_group(
         first_item = updated_items[0]
         recipient_email = None
         recipient_name = "there"
+        recipient_company = None
         if first_item.customer and first_item.customer.email:
             recipient_email = first_item.customer.email
             recipient_name = first_item.customer.name or recipient_name
+            recipient_company = getattr(first_item.customer, "company", None)
         elif first_item.order and first_item.order.customer and first_item.order.customer.email:
             recipient_email = first_item.order.customer.email
             recipient_name = first_item.order.customer.name or recipient_name
+            recipient_company = getattr(first_item.order.customer, "company", None)
         elif first_item.project and first_item.project.customerEmail:
             recipient_email = first_item.project.customerEmail
-            recipient_name = first_item.project.name or recipient_name
+            recipient_name = first_item.project.customerName or recipient_name
             
         email_sent = False
         if recipient_email:
@@ -1060,6 +1104,7 @@ async def send_quote_group(
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
+                        f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
                         f"A new quote is ready for you: Rs.{group_total:.2f}.\n\n"
                         f"View it here: {frontend_url}/quote/{group_id}\n\n"
                         "— Fracktal Works"
@@ -1350,6 +1395,8 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "id": item.customer.id,
             "name": item.customer.name,
             "email": item.customer.email,
+            # Was missing, so every quote view showed no company (#375).
+            "company": getattr(item.customer, "company", None),
         }
     if getattr(item, "order", None):
         d["order"] = {

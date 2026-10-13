@@ -166,7 +166,7 @@ export default function InternalQuoteDetail() {
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1 flex items-center gap-1">
                   <Building2 className="h-3 w-3" /> Company
                 </p>
-                <p className="text-foreground">{item.customer?.company || '-' }</p>
+                <p className="text-foreground">{item.customer?.company || <span className="text-muted-foreground">Not provided</span>}</p>
               </div>
               <div>
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1 flex items-center gap-1">

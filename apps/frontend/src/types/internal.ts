@@ -239,6 +239,11 @@ export interface OrderItem {
   processName?: string;
   infillLabel?: string;
   precisionLabel?: string;
+  /** The customer's orientation (degrees) from the priced quote line -- the
+   * stored file is the as-uploaded mesh, so the viewer must apply this. */
+  rotationXDeg?: number | null;
+  rotationYDeg?: number | null;
+  rotationZDeg?: number | null;
   jobItem?: {
     id: string;
     color?: string;

@@ -11,6 +11,16 @@ import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { useOrderDetailQuery, useInvalidateInternalData } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
@@ -22,6 +32,16 @@ function resolveItemModelUrl(item: OrderItem): string | undefined {
     return getCleanModelUrl(urlCandidate) || urlCandidate;
   }
   return undefined;
+}
+
+/** The customer's orientation, or undefined when the part is in its as-uploaded pose (#369). */
+export function itemRotationDeg(item: OrderItem): [number, number, number] | undefined {
+  const r: [number, number, number] = [
+    Number(item.rotationXDeg) || 0,
+    Number(item.rotationYDeg) || 0,
+    Number(item.rotationZDeg) || 0,
+  ];
+  return r.some((v) => v !== 0) ? r : undefined;
 }
 
 interface Order {
@@ -100,7 +120,8 @@ export default function InternalOrderDetail() {
   const error = queryError ? (queryError as Error).message || 'Failed to load order' : null;
   const [updating, setUpdating] = useState(false);
   const [sending, setSending]   = useState(false);
-  const [viewingModel, setViewingModel] = useState<{ url: string; name: string } | null>(null);
+  const [isApproveOpen, setIsApproveOpen] = useState(false);
+  const [viewingModel, setViewingModel] = useState<{ url: string; name: string; rotationDeg?: [number, number, number] } | null>(null);
   const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
   const refetchOrder = () => {
@@ -182,14 +203,11 @@ export default function InternalOrderDetail() {
     // including ones no staff member has ever touched. Caught in a
     // direct e2e verification the same day: a freshly-placed order
     // already had 1 quoteLineItem before any staff action.
-    const existingQuotes = order.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
-    const message = existingQuotes > 0
-      ? `This order already has ${existingQuotes} staff-created quote${existingQuotes > 1 ? 's' : ''}. Building a new one creates ANOTHER quote rather than editing the existing one — check "All Quotes" first if you just need to resend or adjust the price.\n\nContinue and create a new quote anyway?`
-      : 'Are you sure you want to approve this order and create a quote?';
-    if (window.confirm(message)) {
-      navigate(`/dashboard/quote/new?orderId=${order.id}`);
-    }
+    // A styled confirmation with the order's summary, not a native
+    // window.confirm (#370). The duplicate-quote warning is in the dialog.
+    setIsApproveOpen(true);
   };
+  const existingStaffQuotes = order?.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
 
   if (loading) {
     return (
@@ -423,11 +441,13 @@ export default function InternalOrderDetail() {
                   const process   = item.processName || item.jobItem?.processName || 'FDM';
                   const infill    = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}%` : undefined);
                   const precision = item.precisionLabel;
+                  // Show the part the way the customer oriented and priced it (#369).
+                  const rotationDeg = itemRotationDeg(item);
 
                   return (
                     <div key={item.id} className="flex items-center gap-4 p-4">
                       <div
-                        onClick={() => modelUrl && setViewingModel({ url: modelUrl, name: fileName })}
+                        onClick={() => modelUrl && setViewingModel({ url: modelUrl, name: fileName, rotationDeg })}
                         title={modelUrl ? 'Click to view 3D model' : undefined}
                         className={cn(
                           'h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center relative group',
@@ -436,7 +456,7 @@ export default function InternalOrderDetail() {
                       >
                         {modelUrl ? (
                           <>
-                            <ModelThumbnail modelUrl={modelUrl} className="h-full w-full object-cover" />
+                            <ModelThumbnail modelUrl={modelUrl} rotationDeg={rotationDeg} className="h-full w-full object-cover" />
                             <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded-xl">
                               <Eye className="h-4 w-4 text-white drop-shadow-md" />
                             </div>
@@ -449,7 +469,7 @@ export default function InternalOrderDetail() {
                         {modelUrl ? (
                           <button
                             type="button"
-                            onClick={() => setViewingModel({ url: modelUrl, name: fileName })}
+                            onClick={() => setViewingModel({ url: modelUrl, name: fileName, rotationDeg })}
                             className="font-mono text-sm font-medium text-foreground hover:text-primary transition-colors truncate inline-block max-w-full text-left"
                           >
                             {fileName}
@@ -561,6 +581,41 @@ export default function InternalOrderDetail() {
         </div>
       </div>
 
+      <AlertDialog open={isApproveOpen} onOpenChange={setIsApproveOpen}>
+        <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-foreground">Approve this order and build a quote?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 text-sm text-muted-foreground">
+                <dl className="grid grid-cols-[auto,1fr] gap-x-4 gap-y-1">
+                  <dt>Order</dt>
+                  <dd className="font-mono text-foreground">{order.orderNumber}</dd>
+                  <dt>Customer</dt>
+                  <dd className="text-foreground">{order.customer?.name || '—'}{order.customer?.company ? ` · ${order.customer.company}` : ''}</dd>
+                  <dt>Parts</dt>
+                  <dd className="text-foreground">{order.items.length}</dd>
+                  <dt>Total</dt>
+                  <dd className="font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString()}</dd>
+                </dl>
+                {existingStaffQuotes > 0 && (
+                  <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-600 dark:text-amber-400">
+                    This order already has {existingStaffQuotes} staff-created quote{existingStaffQuotes > 1 ? 's' : ''}.
+                    Building a new one creates another quote instead of editing it. Check "All Quotes" first if you
+                    only need to resend or adjust the price.
+                  </p>
+                )}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => navigate(`/dashboard/quote/new?orderId=${order.id}`)}>
+              {existingStaffQuotes > 0 ? 'Build another quote' : 'Approve & build quote'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {viewingModel && (
         <Dialog open={!!viewingModel} onOpenChange={(open) => !open && setViewingModel(null)}>
           <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
@@ -575,6 +630,7 @@ export default function InternalOrderDetail() {
                 <ModelViewer
                   className="w-full h-full"
                   fileUrl={viewingModel.url}
+                  rotationDeg={viewingModel.rotationDeg}
                   onClose={() => setViewingModel(null)}
                 />
               </div>

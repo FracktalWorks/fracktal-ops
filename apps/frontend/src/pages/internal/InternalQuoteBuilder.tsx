@@ -550,26 +550,11 @@ export default function InternalQuoteBuilder() {
       }
     }
 
-    // In dev/demo without auth, default to a valid customer if missing
-    let customerId = currentInternalQuote.customer?.existingCustomerId;
-    
-    try {
-      if (!customerId) {
-        const custRes = await fetch(`${BACKEND}/api/customers/?limit=1`, {
-          headers: getAuthHeaders(),
-        });
-        if (custRes.ok) {
-          const custData = await custRes.json();
-          if (custData.customers && custData.customers.length > 0) {
-            customerId = custData.customers[0].id;
-          }
-        }
-      }
-    } catch (e) {
-      console.warn("Could not fetch fallback customer ID", e);
-    }
-    
-    // No fallback string. Let backend handle the missing customerId.
+    // The quote's own customer, if known. Never guess: the backend links a
+    // quote to its order's (or project's) customer when this is empty. This
+    // used to fall back to the FIRST customer in the database, attaching the
+    // quote to an unrelated customer (#375).
+    const customerId = currentInternalQuote.customer?.existingCustomerId || undefined;
     
     // Map current items to the new QuoteLineItem schema. Always create as
     // 'draft' here, even when the caller wants 'sent' — POST /api/quotes/
@@ -620,6 +605,17 @@ export default function InternalQuoteBuilder() {
       
       engineSnapshotJson: i.pricing.engineSnapshotJson,
       engineVersion: i.pricing.engineVersion,
+      // Saved with the line so a re-opened quote, the customer's quote page
+      // and the order keep this part's orientation and settings (#369).
+      configJson: {
+        rotationXDeg: i.config.rotationXDeg ?? 0,
+        rotationYDeg: i.config.rotationYDeg ?? 0,
+        rotationZDeg: i.config.rotationZDeg ?? 0,
+        infillPercent: i.config.infillPercent,
+        precisionId: i.config.precisionId,
+        materialId: i.config.materialId,
+        ...(i.file?.name ? { fileName: i.file.name } : {}),
+      },
     }));
 
     const res = await fetch(`${BACKEND}/api/quotes/`, {
