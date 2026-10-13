@@ -438,6 +438,9 @@ export default function ProjectsPage() {
   const { projects } = useProjectStore();
   // Same names as the sidebar and upload dropdown (#313, #314).
   const displayNames = useMemo(() => buildProjectDisplayNames(projects), [projects]);
+  // A fully ordered project is done: its parts are on the order, under My Orders.
+  const openProjects = useMemo(() => projects.filter((p) => p.status !== 'ordered'), [projects]);
+  const orderedCount = projects.length - openProjects.length;
 
   return (
     <div className="min-h-screen bg-transparent pb-16">
@@ -456,7 +459,16 @@ export default function ProjectsPage() {
       </div>
 
       <div className="max-w-7xl mx-auto px-4 py-8">
-        {projects.length === 0 ? (
+        {orderedCount > 0 && (
+          <p className="mb-6 text-sm text-muted-foreground">
+            {orderedCount} ordered project{orderedCount === 1 ? ' is' : 's are'} in{' '}
+            <button type="button" onClick={() => navigate('/orders')} className="font-medium text-primary hover:underline">
+              My Orders
+            </button>
+            .
+          </p>
+        )}
+        {openProjects.length === 0 ? (
           <div className="py-6">
             <div className="group w-full rounded-3xl bg-card border border-border p-10 sm:p-16 text-center shadow-sm hover:border-primary/60 transition-all duration-300">
               <div className="flex flex-col items-center">
@@ -484,7 +496,7 @@ export default function ProjectsPage() {
         ) : (
           /* Single grid of projects */
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-            {projects.map((project) => (
+            {openProjects.map((project) => (
               <ProjectCard key={project.id} project={project} displayName={displayNames[project.id]} />
             ))}
           </div>

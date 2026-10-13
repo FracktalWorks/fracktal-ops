@@ -21,6 +21,8 @@ Additional CRUD:
 import logging
 import uuid
 import typing
+from app.services.project_lifecycle import settle_project_after_order
+from app.services.project_names import project_display_name
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
@@ -30,6 +32,17 @@ from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
 
 router = APIRouter()
+
+
+def order_display_name(order: typing.Any) -> str:
+    """The project name to show on an order: the stored one if the customer
+    named it, else one built from its parts -- never empty or "Project 7"."""
+    items = getattr(order, "items", None) or []
+    return project_display_name(
+        getattr(order, "projectName", None),
+        [getattr(i, "fileName", None) for i in items],
+        getattr(order, "createdAt", None),
+    )
 logger = logging.getLogger("uvicorn")
 
 
@@ -535,15 +548,15 @@ async def place_order(
                 account_created = True
                 new_account_user = new_user
 
-        # ── 5. Update linked project status to 'ordered' ─────────────────────
-        # Determine the projectId: prefer body.projectId, fall back to what's stored on the order
+        # ── 5. Move the ordered parts out of the project ─────────────────────
+        # They live on the order now. The project becomes 'ordered' only when
+        # nothing is left in it; parts still with our engineers keep it open
+        # (this used to set the WHOLE project 'ordered', hiding those parts
+        # from the engineers' queue -- see services/project_lifecycle.py).
         resolved_project_id = body.projectId or getattr(order, 'projectId', None)
         if resolved_project_id:
             try:
-                await db.project.update(
-                    where={"id": resolved_project_id},
-                    data=typing.cast(typing.Any, {"status": "ordered"}),
-                )
+                await settle_project_after_order(resolved_project_id, order)
             except Exception as e:
                 # Non-fatal: the order is placed either way, but a project stuck in its
                 # old status is confusing for internal staff — make it visible in logs.
@@ -967,6 +980,7 @@ async def list_orders(
         for o in orders:
             o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
             o_dict["placedAt"] = o_dict.get("createdAt")
+            o_dict["projectName"] = order_display_name(o)
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
@@ -1013,6 +1027,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
         o_dict["placedAt"] = o_dict.get("createdAt")
+        o_dict["projectName"] = order_display_name(order)
         # Surface the CUSTOMER's original orientation (from the linked
         # QuoteLineItem.configJson, if any) directly on each order item so
         # internal's re-analyze can reproduce the same slice instead of
