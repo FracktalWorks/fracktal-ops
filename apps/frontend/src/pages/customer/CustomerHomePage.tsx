@@ -91,6 +91,10 @@ export function normalizeScore(score?: number): number | undefined {
 }
 
 export function classifyJobItem(item: any): ItemGroup {
+  // The server refused to price this geometry automatically (e.g. a mesh too
+  // complex to slice): it can never become "ready" on its own, so it goes to
+  // engineers instead of blocking Continue for the whole project (#343).
+  if (item.config?.reviewReason) return 'review';
   if (
     item.file?.analysisStatus === 'needs_recalculation' ||
     item.file?.analysisStatus === 'analyzing' ||
@@ -111,8 +115,25 @@ export function classifyJobItem(item: any): ItemGroup {
   return 'review';
 }
 
+// A geometry refusal in plain language, e.g. "This mesh is not watertight and
+// has 309,223 triangles, above the 20,000-triangle limit ..." ->
+// "Couldn't be priced automatically: the mesh has gaps and is very detailed
+// (309,223 triangles)".
+export function friendlyReviewReason(reason: string): string {
+  const triangles = reason.match(/([\d,]+) triangles/)?.[1];
+  const count = triangles ? ` (${triangles} triangles)` : '';
+  if (/not watertight/i.test(reason)) return `Couldn't be priced automatically: the mesh has gaps and is very detailed${count}`;
+  if (/triangle/i.test(reason)) return `Couldn't be priced automatically: the mesh is very detailed${count}`;
+  const first = reason.split(/(?<=\.)\s| — /)[0].trim();
+  return `Couldn't be priced automatically: ${first}`;
+}
+
 export function extractDfmReasons(item: any): string[] {
+  if (item.config?.reviewReason) return [friendlyReviewReason(item.config.reviewReason)];
   const reasons: string[] = [];
+  // The server's own consult/block reasons from Calculate (fitReport).
+  const serverReasons = item.pricing?.dfmReasons;
+  if (Array.isArray(serverReasons)) reasons.push(...serverReasons.filter(Boolean).slice(0, 3));
   const verdict = item.pricing?.dfmVerdict;
   const score = normalizeScore(item.pricing?.dfmScore ?? item.file?.dfm?.printability_score);
   const dfm = item.file?.dfm;
@@ -763,7 +784,8 @@ export default function CustomerHomePage() {
     geometryData?: any,
     quoteLineId?: string,
     dfmVerdict?: string,
-    dfmScore?: number
+    dfmScore?: number,
+    dfmReasons?: string[]
   ) => {
     const item = currentJob?.items.find((i) => i.id === itemId);
     if (!item) return;
@@ -803,7 +825,10 @@ export default function CustomerHomePage() {
                   // over the stale upload-time score.
                   dfmVerdict,
                   dfmScore,
-                },
+                  dfmReasons,
+                } as any,
+                // Priced after all: no longer waiting on engineers for this.
+                config: { ...i.config, reviewReason: undefined } as any,
               }
               : i
           ),
@@ -1795,7 +1820,13 @@ export default function CustomerHomePage() {
                           }
                           onRemove={() => handleRemoveFile(item.file.id)}
                           onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
-                          onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
+                          onPriceCalculated={(u, t, s, d, g, q, dv, ds, dr) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds, dr); }}
+                          onPriceFailed={(reason, needsEngineer) => {
+                            if (needsEngineer) {
+                              updateItemConfig(item.id, { reviewReason: reason } as any);
+                              if (expandedItemId === item.id) setExpandedItemId(null);
+                            }
+                          }}
                           onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
                           onPlaceOrder={() => {}}
                           hideOrderActions

@@ -165,7 +165,11 @@ export interface InlinePartCardProps {
   // this Calculate call produces (pricing.dfmVerdict/dfmScore, from
   // /pricing/calculate) had nowhere to go — added here so it reaches the
   // store the same way quoteLineId now does.
-  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any, quoteLineId?: string, dfmVerdict?: string, dfmScore?: number) => void;
+  onPriceCalculated?: (unitPrice: number, totalPrice: number, slicerData?: any, dfmData?: any, geometryData?: any, quoteLineId?: string, dfmVerdict?: string, dfmScore?: number, dfmReasons?: string[]) => void;
+  /** Calculate failed. needsEngineer = the server refused this geometry
+   * (HTTP 422, e.g. a mesh too complex to slice): the part can't be priced
+   * automatically, so the page routes it to engineering review (#343). */
+  onPriceFailed?: (reason: string, needsEngineer: boolean) => void;
   /** Fires after a real slice so the store can persist file.slicer (repricing on config change needs it) */
   onSlicerAnalyzed?: (slicer: SlicerData) => void;
   /** Called with the persistent Supabase URL once the file has been uploaded */
@@ -243,6 +247,7 @@ export function InlinePartCard({
   onGetHelp,
   isHelpLoading,
   hideOrderActions = false,
+  onPriceFailed,
   onCalculate,
   show3D,
   onShow3DChange,
@@ -259,7 +264,7 @@ export function InlinePartCard({
   // past the dialog's edge mid-orbit closed the modal.
   const isInteractingViewerRef = useRef(false);
   const [collapsedChecks, setCollapsedChecks] = useState<Record<string, boolean>>({});
-  const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(true);
+  const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
   const [isRecommendationsExpanded, setIsRecommendationsExpanded] = useState(true);
   const [isPriceBreakdownExpanded, setIsPriceBreakdownExpanded] = useState(false);
 
@@ -578,7 +583,13 @@ export function InlinePartCard({
       setDfmV2Report(report);
       lastDfmMaterialIdRef.current = materialId;
     } catch (err: any) {
-      setDfmV2Error(extractErrorMessage(err, 'Full DFM report failed — try again.'));
+      const detail = err?.response?.data?.detail;
+      if (err?.response?.status === 422 && detail?.code === 'DFM_TRIANGLE_LIMIT') {
+        const count = typeof detail.triangleCount === 'number' ? ` (${detail.triangleCount.toLocaleString()} triangles)` : '';
+        setDfmV2Error(`Too detailed for automatic checks${count}. Our engineers will review this part.`);
+      } else {
+        setDfmV2Error(extractErrorMessage(err, 'Full DFM report failed — try again.'));
+      }
     } finally {
       setDfmV2Loading(false);
     }
@@ -1059,7 +1070,11 @@ export function InlinePartCard({
 
       setCalcResult(pricing);
       hasCalculatedOnceRef.current = true;
-      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId, pricing.dfmVerdict, pricing.dfmScore);
+      // The server's reasons for consult/block, shown on the part line (#343).
+      const dfmReasons = ((pricing.fitReport ?? []) as Array<{ action?: string; check?: string; message?: string }>)
+        .filter((v) => v.action === 'consult' || v.action === 'block')
+        .map((v) => v.message || `Check '${v.check}' needs review`);
+      onPriceCalculated?.(pricing.unit_price, pricing.total_price, slicerStats, localDfm, geometryStats, pricing.quoteLineId, pricing.dfmVerdict, pricing.dfmScore, dfmReasons);
     } catch (err: unknown) {
       const isTimeout =
         (err as any)?.code === 'ECONNABORTED' ||
@@ -1074,6 +1089,7 @@ export function InlinePartCard({
         ? 'Request timed out, please retry'
         : extractErrorMessage(err, 'Calculation failed. Are the backend (8001) and slicer service (8002) running?');
       setCalcError(msg);
+      onPriceFailed?.(msg, !isTimeout && (err as any)?.response?.status === 422);
     } finally {
       setIsCalculating(false);
       isCalculatingRef.current = false;

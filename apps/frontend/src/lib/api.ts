@@ -91,6 +91,10 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
   }
   const detail = err?.response?.data?.detail;
   if (typeof detail === 'string' && detail.trim()) return detail;
+  // Structured errors, e.g. {code: 'DFM_TRIANGLE_LIMIT', message: '...'} (#355)
+  if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) {
+    return detail.message;
+  }
   if (Array.isArray(detail)) {
     const messages = detail
       .map((d: any) => (d && typeof d === 'object' && typeof d.msg === 'string' ? d.msg : null))

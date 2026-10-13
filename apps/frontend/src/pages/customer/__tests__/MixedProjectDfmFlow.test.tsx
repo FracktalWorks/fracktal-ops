@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import CustomerHomePage, {
   classifyJobItem,
   extractDfmReasons,
+  friendlyReviewReason,
   normalizeScore,
 } from '../CustomerHomePage';
 import { useCustomerJobStore } from '@/store/customerJobStore';
@@ -54,8 +55,14 @@ vi.mock('@/hooks/use-toast', () => ({
 }));
 
 vi.mock('@/components/parts/InlinePartCard', () => ({
-  InlinePartCard: ({ id, name, onPlaceOrder, onGetHelp, isConfirmLoading, isHelpLoading }: any) => (
+  InlinePartCard: ({ id, name, onPlaceOrder, onGetHelp, onPriceFailed, isConfirmLoading, isHelpLoading }: any) => (
     <div data-testid={`inline-part-card-${id}`}>
+      <button
+        data-testid={`btn-fail-price-${id}`}
+        onClick={() => onPriceFailed?.('This mesh is not watertight and has 309,223 triangles, above the 20,000-triangle limit for non-watertight meshes. Repair the mesh and re-upload.', true)}
+      >
+        fail
+      </button>
       <span>{name}</span>
       <button
         id={`btn-confirm-${id}`}
@@ -160,6 +167,19 @@ describe('Mixed Project DFM Grading & Helpers', () => {
 
     const unpricedItem = makeMockItem({ id: '6', name: 'unpriced.stl' });
     expect(classifyJobItem(unpricedItem)).toBe('pricing');
+  });
+
+  it('a part the server refused to price goes to engineers, with a plain reason', () => {
+    const refused = { ...makeMockItem({ id: '9', name: 'croc.stl' }), config: { reviewReason: 'This mesh is not watertight and has 309,223 triangles, above the 20,000-triangle limit.' } };
+    expect(classifyJobItem(refused)).toBe('review');
+    expect(extractDfmReasons(refused)).toEqual(["Couldn't be priced automatically: the mesh has gaps and is very detailed (309,223 triangles)"]);
+    expect(friendlyReviewReason('Slicer failed: bad header. Retry later.')).toBe("Couldn't be priced automatically: Slicer failed: bad header.");
+  });
+
+  it('review lines show the server reasons from Calculate', () => {
+    const item: any = makeMockItem({ id: '10', name: 'thin.stl', dfmVerdict: 'consult', totalPrice: 90, dfm: {} });
+    item.pricing.dfmReasons = ['Wall thickness 0.6 mm is below 0.8 mm for PLA'];
+    expect(extractDfmReasons(item)[0]).toBe('Wall thickness 0.6 mm is below 0.8 mm for PLA');
   });
 
   it('groups by the server verdict, never by score (#343 review)', () => {
@@ -322,6 +342,22 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
 
     expect(screen.getByText('With our team')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^continue to checkout$/i })).toBeEnabled();
+  });
+
+  it('a part the slicer refuses no longer blocks Continue: it goes to engineers', async () => {
+    const unpriced = makeMockItem({ id: 'croc-1', name: 'Croc.stl' });
+    setItems([ready(), unpriced]);
+    render(<CustomerHomePage />);
+
+    expect(screen.getByRole('button', { name: /^continue to checkout$/i })).toBeDisabled();
+    fireEvent.click(screen.getByTestId('btn-fail-price-croc-1')); // Calculate refused (422)
+
+    expect(await screen.findByTestId('part-line-croc-1')).toBeInTheDocument();
+    expect(screen.getByText(/Couldn't be priced automatically: the mesh has gaps/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^continue$/i })).toBeEnabled();
+
+    await confirmContinue();
+    await waitFor(() => expect(requestItemHelpSpy).toHaveBeenCalledWith(projectId, 'croc-1'));
   });
 
   it('edit opens the full card in place and "Done editing" collapses it', () => {
