@@ -418,24 +418,28 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
   });
 
-  it('editing a part does not cause it to jump groups', () => {
+  it('a part being edited stays in place; once closed with a stale price it needs configuring again (#343)', () => {
     const readyItem = ready();
     setItems([readyItem]);
     const { rerender } = render(<CustomerHomePage />);
+    fireEvent.click(screen.getByRole('button', { name: /edit bracket/i }));
 
-    expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
-    expect(screen.getByText('Ready to Order')).toBeInTheDocument();
-
-    // While editing, an item's analysisStatus becomes needs_recalculation (which would classify as pricing).
-    // committedGroupMap ensures the item stays under 'Ready to Order'.
-    const editingItem = {
-      ...readyItem,
-      file: { ...readyItem.file, analysisStatus: 'needs_recalculation' },
-    };
-    setItems([editingItem]);
+    // A change made its price stale (the store drops pricing on any price-input change).
+    const stale = { ...readyItem, pricing: undefined, previousTotalPrice: 200 };
+    setItems([stale]);
     rerender(<CustomerHomePage />);
 
+    // Open for editing: it doesn't jump away under the cursor...
     expect(screen.getByText('Ready to Order')).toBeInTheDocument();
-    expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
+    expect(screen.getByTestId('inline-part-card-ready-1')).toBeInTheDocument();
+    // ...but it can't be ordered at its old price.
+    expect(screen.getByRole('button', { name: /^continue/i })).toBeDisabled();
+    expect(screen.getByText('Finish configuring 1 part to continue.')).toBeInTheDocument();
+
+    // Done editing without recalculating: it moves to "Still configuring".
+    fireEvent.click(screen.getByRole('button', { name: /done editing/i }));
+    expect(screen.queryByText('Ready to Order')).not.toBeInTheDocument();
+    expect(screen.getByText('Still configuring')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^continue/i })).toBeDisabled();
   });
 });

@@ -138,6 +138,9 @@ export interface JobItem {
   file: AnalyzedFile;
   config: JobItemConfig;
   pricing?: MockPricing;
+  /** The total this part was last priced at, kept after a change made that
+   *  price stale (shown as "Previous price ... recalculate", never ordered). */
+  previousTotalPrice?: number;
   viewer: ViewerState;
   revision: number;
   existsInLibrary: boolean;

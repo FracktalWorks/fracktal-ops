@@ -690,3 +690,22 @@ describe('InlinePartCard — the real file name reaches the quote', () => {
     expect(mockCalculatePrice.mock.calls[0][0].config.fileName).toBe('bracket.stl');
   });
 });
+
+describe('re-opening a configured part (#343)', () => {
+  it('opens at Quantity with Calculate available, not back at Process', () => {
+    const props = baseProps({ materialId: 'mat-fdm-1', selectedProcessKey: 'FDM', unitPrice: 120, totalPrice: 120 });
+    render(<InlinePartCard {...props} />);
+    const calcBtn = document.getElementById(`btn-calculate-${props.id}`) as HTMLButtonElement;
+    expect(calcBtn.disabled).toBe(false);
+    expect(calcBtn).not.toHaveTextContent(/complete configuration/i);
+  });
+
+  it('shows a stale price only as the previous price', () => {
+    const props = baseProps({ materialId: 'mat-fdm-1', selectedProcessKey: 'FDM', previousTotalPrice: 1591.39 });
+    render(<InlinePartCard {...props} />);
+    const row = screen.getByTestId('previous-price');
+    expect(row).toHaveTextContent(/recalculate for the new price/i);
+    expect(row).toHaveTextContent('1,591.39');
+    expect(screen.queryByText(/calculated price/i)).not.toBeInTheDocument();
+  });
+});
