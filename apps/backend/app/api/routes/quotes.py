@@ -10,6 +10,7 @@ from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel, Field
+from app.services.file_links import StoredFileUrl
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE
@@ -237,7 +238,7 @@ class QuoteLineItemCreate(BaseModel):
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None
     
-    folderPath: Optional[str] = None
+    folderPath: StoredFileUrl = None
     
     materialCost: Optional[float] = None
     materialCostPaise: Optional[int] = None
@@ -294,7 +295,7 @@ class QuoteLineItemUpdate(BaseModel):
     supportVolumeMm3: Optional[float] = None
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None
-    folderPath: Optional[str] = None
+    folderPath: StoredFileUrl = None
     materialCost: Optional[float] = None
     materialCostPaise: Optional[int] = None
     machineTimeCost: Optional[float] = None
@@ -331,7 +332,7 @@ class QuoteLineItemResponse(BaseModel):
     supportVolumeMm3: Optional[float] = None
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None
-    folderPath: Optional[str] = None
+    folderPath: StoredFileUrl = None
     materialCost: Optional[float] = None
     materialCostPaise: Optional[int] = None
     machineTimeCost: Optional[float] = None

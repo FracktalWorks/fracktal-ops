@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getCleanModelUrl, withDownloadName } from '@/lib/blobRegistry';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
 import { toast } from '@/hooks/use-toast';
@@ -372,7 +373,7 @@ export default function OrderPage() {
                   </p>
                   {item.folderPath && (
                     <a
-                      href={item.folderPath}
+                      href={withDownloadName(getCleanModelUrl(item.folderPath) || item.folderPath, item.fileName)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center mt-1 text-[10px] uppercase font-bold text-primary hover:text-primary/80 gap-1"

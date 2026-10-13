@@ -12,6 +12,8 @@ from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.upload_limits import read_upload_capped
 
 from app.services.storage_service import storage_service
+from app.services import file_links
+from app.api.routes.auth import get_current_user_optional
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -152,8 +154,24 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 
 
 @router.get("/{filename:path}")
-async def get_file(filename: str):
-    """Fetch a file using StorageService (GCS or local disk)."""
+async def get_file(filename: str, request: Request, exp: Optional[str] = None, sig: Optional[str] = None,
+                   name: Optional[str] = None):
+    """Fetch a file using StorageService (GCS or local disk).
+
+    Needs a signed link (``?exp=&sig=``, minted on every JSON response that
+    carries the link -- services/file_links.py) or a staff session. A bare
+    link copied out of an email, history or a log no longer downloads.
+
+    ``name`` (optional) is the file name the download is saved as -- the
+    customer's own name instead of the storage hash.
+    """
+    if file_links.REQUIRE_SIGNATURE and not file_links.verify(filename, exp, sig):
+        user = await get_current_user_optional(request)
+        if not user or user.get("role") not in ("internal", "admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This file link has expired or is not valid. Reload the page to get a fresh link.",
+            )
     # Same event-loop-blocking concern as store_deduped above -- offload the
     # synchronous download call to the threadpool.
     content, err_msg, status_code = await run_in_threadpool(storage_service.get_file_content, filename)
@@ -166,6 +184,6 @@ async def get_file(filename: str):
     return StreamingResponse(
         io.BytesIO(content),
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f"attachment; filename={filename.rsplit('/', 1)[-1]}"}
+        headers={"Content-Disposition": file_links.content_disposition(name, filename.rsplit('/', 1)[-1])}
     )
 
