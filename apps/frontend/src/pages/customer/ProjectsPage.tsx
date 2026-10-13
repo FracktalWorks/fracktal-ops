@@ -451,18 +451,6 @@ export default function ProjectsPage() {
                 Saved sessions and parts needing review
               </p>
             </div>
-            <button
-              onClick={() => {
-                useProjectStore.getState().setActiveSessionProject(null);
-                useCustomerJobStore.getState().clearJob();
-                navigate('/');
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl font-semibold text-sm transition-colors bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm"
-            >
-              <Upload className="h-4 w-4" />
-              <span className="hidden sm:inline">Upload Files</span>
-              <span className="sm:hidden">Upload</span>
-            </button>
           </div>
         </div>
       </div>

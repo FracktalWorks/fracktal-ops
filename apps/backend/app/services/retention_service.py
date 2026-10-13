@@ -144,64 +144,51 @@ class RetentionService:
         }
 
         total_processed = 0
-        last_id = None
-        last_checked = None
-        
+        # Every row looked at in this run, so a page never repeats -- also in a
+        # dry run, where nothing is marked checked. No cursor: a cursor on a row
+        # this run just deleted (or a NULLS LAST order) silently ends the walk,
+        # and never-checked files would never be evaluated (#359 review).
+        seen_ids: set = set()
+
         from starlette.concurrency import run_in_threadpool
 
-        checked_before = now - timedelta(hours=1)
+        # Daily job: a file checked within the last day waits for the next run.
+        checked_before = now - timedelta(days=1)
 
         while total_processed < batch_limit:
             chunk_size = min(100, batch_limit - total_processed)
-            
-            where = {
-                "uploadedAt": {"lt": cutoff}
-            }
-            
-            if last_id is not None:
-                if last_checked is None:
-                    where["OR"] = [
-                        {"AND": [{"retentionCheckedAt": None}, {"id": {"gt": last_id}}]},
-                        {"retentionCheckedAt": {"lt": checked_before}}
-                    ]
-                else:
-                    where["OR"] = [
-                        {"AND": [{"retentionCheckedAt": {"gt": last_checked}}, {"retentionCheckedAt": {"lt": checked_before}}]},
-                        {"AND": [{"retentionCheckedAt": last_checked}, {"id": {"gt": last_id}}]}
-                    ]
-            else:
-                where["OR"] = [
+            where: dict = {
+                "uploadedAt": {"lt": cutoff},
+                "OR": [
                     {"retentionCheckedAt": None},
-                    {"retentionCheckedAt": {"lt": checked_before}}
-                ]
-                
-            kwargs = {
-                "where": where,
-                "take": chunk_size,
-                "order": [{"retentionCheckedAt": "asc"}, {"id": "asc"}]
+                    {"retentionCheckedAt": {"lt": checked_before}},
+                ],
             }
-                
-            candidates = await db.uploadedfile.find_many(**kwargs)
+            if seen_ids:
+                where["id"] = {"not_in": list(seen_ids)}
+
+            # Never-checked files first, then the longest-unchecked: retained
+            # files can't starve newer ones (Postgres sorts NULL last by default).
+            candidates = await db.uploadedfile.find_many(
+                where=where,
+                take=chunk_size,
+                order=[
+                    {"retentionCheckedAt": {"sort": "asc", "nulls": "first"}},
+                    {"uploadedAt": "asc"},
+                    {"id": "asc"},
+                ],
+            )
             if not candidates:
                 break
-                
+            total_processed += len(candidates)
+            seen_ids.update(c.id for c in candidates)
+
             url_to_candidates = {}
             for c in candidates:
-                last_id = c.id
-                last_checked = c.retentionCheckedAt
-                if not c.fileUrl:
-                    continue
-                # If we updated retentionCheckedAt today, we can skip it to avoid re-evaluating in the same run if somehow repeated
-                if c.retentionCheckedAt and c.retentionCheckedAt > checked_before:
-                    continue
-                url_to_candidates.setdefault(c.fileUrl, []).append(c)
-
-            if not url_to_candidates:
-                total_processed += len(candidates)
-                continue
+                if c.fileUrl:
+                    url_to_candidates.setdefault(c.fileUrl, []).append(c)
 
             for file_url, files in url_to_candidates.items():
-                total_processed += len(files)
                 key = key_from_file_url(file_url)
                 if not key:
                     continue
@@ -218,10 +205,14 @@ class RetentionService:
                 if retained:
                     logger.debug(f"File {file_url} is still retained")
                     if not dry_run:
-                        try:
-                            await run_in_threadpool(storage_service.touch, key)
-                        except Exception as e:
-                            logger.error(f"Failed to touch storage object {key}: {e}")
+                        touch_keys = [key]
+                        if file_type == "ordered" and order_key_for(key) != key:
+                            touch_keys.append(order_key_for(key))
+                        for k in touch_keys:
+                            try:
+                                await run_in_threadpool(storage_service.touch, k)
+                            except Exception as e:
+                                logger.error(f"Failed to touch storage object {k}: {e}")
                         for f in files:
                             try:
                                 await db.uploadedfile.update(

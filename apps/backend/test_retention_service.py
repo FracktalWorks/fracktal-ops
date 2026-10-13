@@ -4,6 +4,48 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, AsyncMock
 from app.services.retention_service import retention_service
 
+def _matches(row, where):
+    """The subset of Prisma `where` the retention job uses."""
+    for k, v in where.items():
+        if k == "OR":
+            if not any(_matches(row, c) for c in v):
+                return False
+        elif k == "AND":
+            if not all(_matches(row, c) for c in v):
+                return False
+        else:
+            val = getattr(row, k, None)
+            if isinstance(v, dict):
+                if "lt" in v and not (val is not None and val < v["lt"]):
+                    return False
+                if "not_in" in v and val in v["not_in"]:
+                    return False
+            elif val != v:
+                return False
+    return True
+
+
+def fake_uploadedfile_find_many(rows):
+    """uploadedfile.find_many over `rows` with real filter + ORDER semantics:
+    retentionCheckedAt asc NULLS FIRST, then uploadedAt, then id."""
+    async def find_many(**kwargs):
+        where = kwargs.get("where", {}) or {}
+        hits = [r for r in rows if _matches(r, where)]
+        if "take" in kwargs:
+            nulls_first = any(
+                isinstance(o.get("retentionCheckedAt"), dict) and o["retentionCheckedAt"].get("nulls") == "first"
+                for o in kwargs.get("order", [])
+            )
+            far = datetime.max.replace(tzinfo=timezone.utc)
+            def key(r):
+                checked = r.retentionCheckedAt
+                null_rank = (0 if nulls_first else 1) if checked is None else (1 if nulls_first else 0)
+                return (null_rank, checked or far, r.uploadedAt, r.id)
+            hits = sorted(hits, key=key)[: kwargs["take"]]
+        return hits
+    return find_many
+
+
 class MockModel:
     def __init__(self, **kwargs):
         for k, v in kwargs.items():
@@ -313,32 +355,8 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         
         all_rows = retained_rows + [expired_row]
         
-        async def mock_find_many(**kwargs):
-            if "take" in kwargs:
-                where = kwargs.get("where", {})
-                last_id = None
-                
-                # Extract last_id from the new OR logic
-                or_clause = where.get("OR", [])
-                for cond in or_clause:
-                    if "AND" in cond:
-                        for sub_cond in cond["AND"]:
-                            if "id" in sub_cond and "gt" in sub_cond["id"]:
-                                last_id = sub_cond["id"]["gt"]
-                
-                if last_id:
-                    try:
-                        idx = next(i for i, r in enumerate(all_rows) if r.id == last_id)
-                        return all_rows[idx+1:idx+1+kwargs["take"]]
-                    except StopIteration:
-                        return []
-                else:
-                    return all_rows[:kwargs["take"]]
-            elif "fileUrl" in kwargs.get("where", {}):
-                file_url = kwargs["where"]["fileUrl"]
-                return [r for r in all_rows if r.fileUrl == file_url]
-            return []
-            
+        mock_find_many = fake_uploadedfile_find_many(all_rows)
+
         self.mock_db.uploadedfile.find_many.side_effect = mock_find_many
         
         async def mock_quote_find_many(**kwargs):
@@ -418,5 +436,59 @@ class TestRetentionService(unittest.IsolatedAsyncioTestCase):
         """The 35 days count from the project's last activity, not the upload."""
         res = await self._run_with_project_activity(days_since_project_update=10)
         self.assertEqual(res["db_deleted"], 0)
+        self.mock_storage.delete.assert_not_called()
+
+
+    # #359 review: with NULLS LAST ordering (Postgres' ASC default), files nobody
+    # has checked yet sort behind every retained file: never evaluated, never deleted.
+
+    async def test_a_never_checked_file_is_evaluated_ahead_of_1000_retained_ones(self):
+        now = datetime.now(timezone.utc)
+        old = now - timedelta(days=60)
+        checked_2_days_ago = now - timedelta(days=2)
+        retained = [
+            MockModel(id=f"r-{i:05d}", fileUrl=f"https://h/api/files/quote/r{i}.stl", uploadedAt=old,
+                      geometryHash=f"keep-{i}", retentionCheckedAt=checked_2_days_ago)
+            for i in range(1200)
+        ]
+        newcomer = MockModel(id="z-new", fileUrl="https://h/api/files/quote/new.stl", uploadedAt=old,
+                             geometryHash="gone", retentionCheckedAt=None)
+        rows = retained + [newcomer]
+        self.mock_db.uploadedfile.find_many.side_effect = fake_uploadedfile_find_many(rows)
+
+        async def quotes(**kwargs):
+            gh = kwargs.get("where", {}).get("geometryHash", "")
+            if gh.startswith("keep-"):
+                return [MockModel(id="q", expiresAt=now + timedelta(days=5), createdAt=old, orderId=None)]
+            return []
+        self.mock_db.quotelineitem.find_many.side_effect = quotes
+        self.mock_db.orderitem.find_many.return_value = []
+        self.mock_db.projectitem.find_many.return_value = []
+        self.mock_db.dfmshadowresult.delete_many = AsyncMock()
+        self.mock_db.uploadedfile.update = AsyncMock()
+        self.mock_db.uploadedfile.delete = AsyncMock()
+        self.mock_storage.delete.return_value = True
+
+        stats = await retention_service.cleanup_unreferenced_files(batch_limit=1000)
+
+        self.mock_storage.delete.assert_any_call("quote/new.stl")
+        self.mock_db.uploadedfile.delete.assert_any_call(where={"id": "z-new"})
+        self.assertEqual(stats["quote_eligible"], 1)
+
+    async def test_a_dry_run_never_looks_at_the_same_row_twice(self):
+        now = datetime.now(timezone.utc)
+        old = now - timedelta(days=60)
+        rows = [MockModel(id=f"d-{i:03d}", fileUrl=f"https://h/api/files/quote/d{i}.stl", uploadedAt=old,
+                          geometryHash=f"d-{i}", retentionCheckedAt=None) for i in range(250)]
+        self.mock_db.uploadedfile.find_many.side_effect = fake_uploadedfile_find_many(rows)
+        self.mock_db.quotelineitem.find_many.return_value = []
+        self.mock_db.orderitem.find_many.return_value = []
+        self.mock_db.projectitem.find_many.return_value = []
+
+        stats = await retention_service.cleanup_unreferenced_files(dry_run=True, batch_limit=1000)
+
+        # Nothing is marked checked in a dry run, yet each row is counted once.
+        self.assertEqual(stats["quote_inspected"], 250)
+        self.assertEqual(stats["quote_eligible"], 250)
         self.mock_storage.delete.assert_not_called()
 

@@ -770,7 +770,6 @@ export default function CustomerHomePage() {
   };
 
   const handleConfigChange = (itemId: string, config: any, options?: { skipRecalc?: boolean }) => {
-    console.trace('handleConfigChange called', itemId, config);
     updateItemConfig(itemId, config);
     // Auto-recalc on config change removed (single-slice architecture, 2026-09-10).
     // Slicer-service is called ONLY when the user clicks Confirm & Calculate in the
@@ -1196,9 +1195,6 @@ export default function CustomerHomePage() {
     }
   };
 
-  const handleGetHelp = (itemId: string, description?: string) => submitHelpRequest([itemId], description);
-  // We need handleGetHelpForProject later for the project action
-
   // ── Animation helpers ────────────────────────────────────────
   const colors = ['White', 'Black', 'Red', 'Blue', 'Green', 'Yellow', 'Orange'];
 
@@ -1555,134 +1551,6 @@ export default function CustomerHomePage() {
       });
     }
   }, [currentJob, materials]);
-
-  // Memoize grouped items
-  const { readyItems, needsReviewItems, pricingItems } = useMemo(() => {
-    const ready: typeof jobItems = [];
-    const review: typeof jobItems = [];
-    const pricing: typeof jobItems = [];
-
-    jobItems.forEach(item => {
-      const isPricing = !item.pricing || item.pricing.totalPrice === undefined || !item.pricing.quoteLineId || item.file.analysisStatus === 'needs_recalculation' || item.file.analysisStatus === 'analyzing';
-      
-      const isHelpRequested = Boolean((item.config as any)?.helpRequested) ||
-                              helpRequestedItemIds.has(item.id) ||
-                              helpRequestedItemIds.has(item.file.id) ||
-                              Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id || pi.fileName === item.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested));
-
-      const isBlockOrConsult = item.pricing?.dfmVerdict === 'block' || item.pricing?.dfmVerdict === 'consult';
-
-      if (isPricing) {
-        pricing.push(item);
-      } else if (isBlockOrConsult || isHelpRequested) {
-        review.push(item);
-      } else {
-        ready.push(item);
-      }
-    });
-
-    ready.sort((a, b) => {
-      const scoreA = a.pricing?.dfmScore ?? a.file.dfm?.printability_score ?? 0;
-      const scoreB = b.pricing?.dfmScore ?? b.file.dfm?.printability_score ?? 0;
-      return scoreB - scoreA;
-    });
-
-    return { readyItems: ready, needsReviewItems: review, pricingItems: pricing };
-  }, [jobItems, helpRequestedItemIds, activeProj]);
-
-  const handleGetHelpForProject = () => {
-    const ids = needsReviewItems.map(i => i.id);
-    if (ids.length > 0) submitHelpRequest(ids, "Project-wide review requested");
-  };
-
-  let projectActionText = 'Get Quote for Entire Project';
-  if (pricingItems.length > 0) {
-    projectActionText = 'Please wait for pricing...';
-  } else if (readyItems.length > 0 && needsReviewItems.length > 0) {
-    projectActionText = `Get Quote for ${readyItems.length} Ready Parts`;
-  } else if (readyItems.length === 0 && needsReviewItems.length > 0) {
-    projectActionText = 'Submit Project for Help';
-  }
-
-  const handleProjectAction = () => {
-    if (pricingItems.length > 0) return;
-    if (readyItems.length > 0) {
-      handleConfirmOrder(undefined, readyItems);
-    } else if (needsReviewItems.length > 0) {
-      handleGetHelpForProject();
-    }
-  };
-
-  const renderItemCard = (item: any) => {
-    const isSelected = item.id === selectedItemId;
-    return (
-      <div
-        key={item.id}
-        id={`part-card-${item.id}`}
-        className={cn(
-          'transition-all duration-500 rounded-xl',
-          enteringCardIds.has(item.id) && 'animate-part-card-enter',
-          isSelected && 'ring-2 ring-primary border-primary shadow-glow scale-[1.02]'
-        )}
-      >
-        <InlinePartCard
-          id={item.id}
-          name={item.file.name.replace(/\.[^/.]+$/, '')}
-          thumbnailUrl={item.file.url}
-          fileUrl={item.config.fileUrl}
-          onFileUploaded={(url) => useCustomerJobStore.getState().updateFileInJob(item.file.id, { url })}
-          rawFile={item.file.rawFile}
-          status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : 'analyzing'}
-          boundingBox={item.file.boundingBox}
-          volumeMm3={item.file.volumeMm3}
-          isManifold={item.file.isManifold}
-          slicer={item.file.slicer}
-          dfm={item.file.dfm}
-          materialId={item.config.materialId}
-          materialName={materials.find((m) => m.id === item.config.materialId)?.name ?? 'PLA'}
-          materials={materials}
-          color={item.config.color}
-          colors={colors}
-          infillPercent={item.config.infillPercent}
-          infillOptionId={item.config.infillOptionId ?? null}
-          infillOptions={infillOptions.map((o) => ({ id: o.id, name: o.name, percent: o.percent }))}
-          precisionId={item.config.precisionId}
-          precisionOptionId={item.config.precisionOptionId ?? null}
-          precisionOptions={precisionOptions.map((o) => ({ id: o.id, name: o.name, layerHeight: o.layerHeight }))}
-          quantity={item.config.quantity}
-          processes={processes}
-          applicationCategoryId={item.config.applicationCategoryId ?? null}
-          subApplicationId={item.config.subApplicationId ?? null}
-          selectedProcessKey={item.config.selectedProcessKey ?? null}
-          rotationXDeg={item.config.rotationXDeg}
-          rotationYDeg={item.config.rotationYDeg}
-          rotationZDeg={item.config.rotationZDeg}
-          unitPrice={item.pricing?.unitPrice}
-          totalPrice={item.pricing?.totalPrice}
-          isHelpRequested={
-            Boolean((item.config as any)?.helpRequested) ||
-            helpRequestedItemIds.has(item.id) ||
-            helpRequestedItemIds.has(item.file.id) ||
-            Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id || pi.fileName === item.file.name.replace(/\.[^/.]+$/, '')) && (pi as any).helpRequested))
-          }
-          onRemove={() => handleRemoveFile(item.file.id)}
-          onConfigChange={(config, options) => handleConfigChange(item.id, config, options)}
-          onPriceCalculated={(u, t, s, d, g, q, dv, ds) => { handlePriceCalculated(item.id, u, t, s, d, g, q, dv, ds); }}
-          onSlicerAnalyzed={(slicer) => updateFileInJob(item.id, { slicer })}
-          onPlaceOrder={() => handlePlaceSingleOrder(item.id)}
-          isConfirmLoading={confirmingItemId === item.id || isPlacingOrder}
-          onGetHelp={(description) => handleGetHelp(item.id, description)}
-          isHelpLoading={submittingHelpId === item.id}
-          show3D={active3DId === item.id}
-          onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
-          onRetry={() => handleRetryAnalysis(item.id)}
-          isSelectedForBulk={selectedForBulk.has(item.id)}
-          onSelectForBulk={(selected) => handleToggleBulkSelect(item.id, selected)}
-          onFileIdChange={(newId, originalId) => swapFileIdInJob(item.id, newId, originalId)}
-        />
-      </div>
-    );
-  };
 
   return (
     <div className="min-h-screen bg-transparent pb-32 transition-colors duration-300">
