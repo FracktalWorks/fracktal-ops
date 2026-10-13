@@ -4,6 +4,7 @@ import CustomerHomePage, {
   classifyJobItem,
   extractDfmReasons,
   friendlyReviewReason,
+  getProjectItemGroup,
   normalizeScore,
 } from '../CustomerHomePage';
 import { useCustomerJobStore } from '@/store/customerJobStore';
@@ -231,6 +232,43 @@ describe('Mixed Project DFM Grading & Helpers', () => {
     const reasons = extractDfmReasons(item);
     expect(reasons).toContain('This geometry requires engineering review before manufacturing');
   });
+
+  describe('getProjectItemGroup helper (#343 review)', () => {
+    it('groups a warn verdict with a score below 80 as ready', () => {
+      const group = getProjectItemGroup({
+        dfmVerdict: 'warn',
+        dfmScore: 60,
+      });
+
+      expect(group).toBe('ready');
+    });
+
+    it('missing or undefined verdict is configuring', () => {
+      expect(getProjectItemGroup(undefined)).toBe('configuring');
+      expect(getProjectItemGroup({} as any)).toBe('configuring');
+      expect(getProjectItemGroup({ dfmScore: 90 })).toBe('configuring');
+    });
+
+    it('pass verdict is ready', () => {
+      expect(getProjectItemGroup({ dfmVerdict: 'pass', dfmScore: 95 })).toBe('ready');
+    });
+
+    it('warn verdict is ready', () => {
+      expect(getProjectItemGroup({ dfmVerdict: 'warn', dfmScore: 80 })).toBe('ready');
+    });
+
+    it('surcharge verdict is ready', () => {
+      expect(getProjectItemGroup({ dfmVerdict: 'surcharge', dfmScore: 75 })).toBe('ready');
+    });
+
+    it('consult verdict is review', () => {
+      expect(getProjectItemGroup({ dfmVerdict: 'consult', dfmScore: 95 })).toBe('review');
+    });
+
+    it('block verdict is review', () => {
+      expect(getProjectItemGroup({ dfmVerdict: 'block', dfmScore: 20 })).toBe('review');
+    });
+  });
 });
 
 describe('Mixed project page: part lines and one Continue (#343)', () => {
@@ -377,6 +415,27 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     expect(screen.getByTestId('inline-part-card-ready-1')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /done editing/i }));
     expect(screen.queryByTestId('inline-part-card-ready-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
+  });
+
+  it('editing a part does not cause it to jump groups', () => {
+    const readyItem = ready();
+    setItems([readyItem]);
+    const { rerender } = render(<CustomerHomePage />);
+
+    expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
+    expect(screen.getByText('Ready to Order')).toBeInTheDocument();
+
+    // While editing, an item's analysisStatus becomes needs_recalculation (which would classify as pricing).
+    // committedGroupMap ensures the item stays under 'Ready to Order'.
+    const editingItem = {
+      ...readyItem,
+      file: { ...readyItem.file, analysisStatus: 'needs_recalculation' },
+    };
+    setItems([editingItem]);
+    rerender(<CustomerHomePage />);
+
+    expect(screen.getByText('Ready to Order')).toBeInTheDocument();
     expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
   });
 });
