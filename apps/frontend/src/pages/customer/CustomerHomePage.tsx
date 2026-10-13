@@ -1577,7 +1577,7 @@ export default function CustomerHomePage() {
   }, [currentJob, materials]);
 
   return (
-    <div className="min-h-screen bg-transparent pb-32 transition-colors duration-300">
+    <div className="min-h-screen bg-transparent pb-16 transition-colors duration-300">
 
       {/* Header Card */}
       <div className="relative z-30 max-w-7xl mx-auto px-4 pt-4 mb-8">
@@ -2012,7 +2012,7 @@ export default function CustomerHomePage() {
 
                 {jobItems.length > 0 && (
                   <>
-                    <div className="sticky bottom-0 z-10 mt-8 border-t border-border bg-background/95 px-2 py-4 backdrop-blur flex flex-col gap-3 sm:flex-row sm:items-center">
+                    <div className="mt-8 border-t border-border pt-6 px-2 flex flex-col gap-3 sm:flex-row sm:items-center">
                       <div className="flex-1 text-sm text-muted-foreground" data-testid="continue-summary">
                         {pricingItems.length > 0 ? (
                           `Finish configuring ${pricingItems.length} part${plural(pricingItems.length)} to continue.`
