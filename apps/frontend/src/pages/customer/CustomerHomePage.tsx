@@ -36,6 +36,7 @@ import {
   HelpCircle,
   Check,
   AlertTriangle,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
@@ -309,7 +310,11 @@ export default function CustomerHomePage() {
       const committed = committedGroupMap[item.id];
 
       let group = rawGroup;
-      if (rawGroup === 'pricing' && committed && (committed === 'ready' || committed === 'review')) {
+      // Keep a part in place only while it is open for editing, so it doesn't
+      // jump away under the customer's cursor. Once closed, a part whose price
+      // went stale moves to "Still configuring" (#343): it used to stay pinned
+      // under "Ready" for good, unpriced but orderable.
+      if (rawGroup === 'pricing' && committed && (committed === 'ready' || committed === 'review') && expandedItemId === item.id) {
         group = committed;
       }
 
@@ -330,7 +335,7 @@ export default function CustomerHomePage() {
       reviewItems: sortedReview,
       pricingItems: sortedPricing,
     };
-  }, [jobItems, committedGroupMap]);
+  }, [jobItems, committedGroupMap, expandedItemId]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const geometryHashes = useRef<Set<string>>(new Set());
@@ -841,6 +846,7 @@ export default function CustomerHomePage() {
                     isManifold: geometryData.isManifold,
                   } : {}),
                 },
+                previousTotalPrice: undefined,
                 pricing: {
                   unitPrice,
                   totalPrice,
@@ -1089,11 +1095,14 @@ export default function CustomerHomePage() {
     helpRequestedItemIds.has(item.file.id) ||
     Boolean(activeProj?.items?.find((pi) => (pi.id === item.id || pi.fileId === item.file.id) && (pi as any).helpRequested));
 
-  const selectedReady = readyItems.filter((i) => !excludedItemIds.has(i.id));
-  const selectedReview = reviewItems.filter((i) => !excludedItemIds.has(i.id) && !isItemHelpRequested(i));
+  // Real state, not the displayed group: a part being edited stays shown in
+  // its group, but once a change made its price stale it is not orderable.
+  const unpricedCount = jobItems.filter((i) => classifyJobItem(i) === 'pricing').length;
+  const selectedReady = readyItems.filter((i) => !excludedItemIds.has(i.id) && classifyJobItem(i) === 'ready');
+  const selectedReview = reviewItems.filter((i) => !excludedItemIds.has(i.id) && !isItemHelpRequested(i) && classifyJobItem(i) === 'review');
   const selectedReadyTotal = selectedReady.reduce((sum, i) => sum + (i.pricing?.totalPrice ?? 0), 0);
   const isProjectBusy = isPlacingOrder || isSubmittingProject || confirmingItemId !== null;
-  const canContinue = !isProjectBusy && pricingItems.length === 0 && selectedReady.length + selectedReview.length > 0;
+  const canContinue = !isProjectBusy && unpricedCount === 0 && selectedReady.length + selectedReview.length > 0;
   const continueLabel =
     selectedReview.length === 0 ? 'Continue to checkout'
       : selectedReady.length === 0 ? 'Send to our engineers'
@@ -1848,6 +1857,7 @@ export default function CustomerHomePage() {
                           rotationZDeg={item.config.rotationZDeg}
                           unitPrice={item.pricing?.unitPrice}
                           totalPrice={item.pricing?.totalPrice}
+                          previousTotalPrice={item.pricing ? undefined : item.previousTotalPrice}
                           isHelpRequested={
                             Boolean((item.config as any)?.helpRequested) ||
                             helpRequestedItemIds.has(item.id) ||
@@ -1994,7 +2004,7 @@ export default function CustomerHomePage() {
                           <div className="flex items-center justify-between pb-2 border-b border-border/60">
                             <div className="flex items-center gap-2.5">
                               <div className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-500/10 text-blue-500 border border-blue-500/20">
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <SlidersHorizontal className="w-3.5 h-3.5" />
                               </div>
                               <h3 className="font-semibold text-foreground text-base tracking-tight">
                                 Still configuring
@@ -2004,7 +2014,7 @@ export default function CustomerHomePage() {
                               </span>
                             </div>
                             <p className="text-xs text-muted-foreground hidden sm:block">
-                              Pricing calculation or analysis in progress
+                              Needs your input · finish the settings and calculate a price
                             </p>
                           </div>
                           <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
@@ -2020,8 +2030,8 @@ export default function CustomerHomePage() {
                   <>
                     <div className="mt-8 border-t border-border pt-6 px-2 flex flex-col gap-3 sm:flex-row sm:items-center">
                       <div className="flex-1 text-sm text-muted-foreground" data-testid="continue-summary">
-                        {pricingItems.length > 0 ? (
-                          `Finish configuring ${pricingItems.length} part${plural(pricingItems.length)} to continue.`
+                        {unpricedCount > 0 ? (
+                          `Finish configuring ${unpricedCount} part${plural(unpricedCount)} to continue.`
                         ) : selectedReady.length + selectedReview.length === 0 ? (
                           'Select at least one part.'
                         ) : (

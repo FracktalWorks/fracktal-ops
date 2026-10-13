@@ -167,6 +167,20 @@ const generateOrderNumber = () => {
   return `FW-${Date.now().toString(36).toUpperCase()}`;
 };
 
+/** Config keys a price depends on (#343). Labels such as the application
+ *  category, the file link (its signature changes on every response) and
+ *  review flags are not price inputs. */
+export const PRICE_INPUT_KEYS = [
+  'materialId', 'color', 'infillPercent', 'infillOptionId', 'precisionId', 'precisionOptionId',
+  'quantity', 'selectedProcessKey', 'rotationXDeg', 'rotationYDeg', 'rotationZDeg', 'supportMode',
+] as const;
+
+export function priceInputsChanged(current: Partial<JobItemConfig>, update: Partial<JobItemConfig>): boolean {
+  return PRICE_INPUT_KEYS.some(
+    (k) => k in update && (update as any)[k] !== (current as any)[k],
+  );
+}
+
 export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>()(
   persist(
     (set, get) => ({
@@ -305,22 +319,18 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
           currentJob: {
             ...currentJob,
             items: currentJob.items.map((item) => {
-              if (item.file.id === itemId || item.id === itemId) {
-                const nextConfig = { ...item.config, ...config };
-                let nextPricing = item.pricing;
-                if (config.quantity !== undefined && item.pricing?.unitPrice !== undefined) {
-                  nextPricing = {
-                    ...item.pricing,
-                    totalPrice: item.pricing.unitPrice * config.quantity,
-                  };
-                }
-                return {
-                  ...item,
-                  config: nextConfig,
-                  pricing: nextPricing,
-                };
+              if (item.file.id !== itemId && item.id !== itemId) return item;
+              const next = { ...item, config: { ...item.config, ...config } };
+              // A price belongs to the exact configuration it was calculated
+              // for: the order is built from that quote line (its quantity,
+              // material, ...). Any real change to a priced part makes the
+              // price stale, so the part goes back to "Still configuring"
+              // until it is recalculated (#343).
+              if (item.pricing && priceInputsChanged(item.config, config)) {
+                next.pricing = undefined;
+                next.previousTotalPrice = item.pricing.totalPrice;
               }
-              return item;
+              return next;
             }),
             updatedAt: new Date(),
           },
@@ -492,6 +502,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
                     // slicer output; the user must Confirm → Calculate to get a
                     // fresh price. Null here prevents addToCart from using the old price.
                     pricing: undefined,
+                    previousTotalPrice: item.pricing?.totalPrice ?? item.previousTotalPrice,
                     // slicer data is now stale too — clear it so hasCalculatedOnceRef
                     // resets correctly and the card shows "Calculate" not "Recalculate".
                     // file.slicer is part of AnalyzedFile; reset via file patch above.
