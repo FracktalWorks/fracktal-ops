@@ -304,11 +304,24 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         set({
           currentJob: {
             ...currentJob,
-            items: currentJob.items.map((item) =>
-              (item.file.id === itemId || item.id === itemId)
-                ? { ...item, config: { ...item.config, ...config } }
-                : item
-            ),
+            items: currentJob.items.map((item) => {
+              if (item.file.id === itemId || item.id === itemId) {
+                const nextConfig = { ...item.config, ...config };
+                let nextPricing = item.pricing;
+                if (config.quantity !== undefined && item.pricing?.unitPrice !== undefined) {
+                  nextPricing = {
+                    ...item.pricing,
+                    totalPrice: item.pricing.unitPrice * config.quantity,
+                  };
+                }
+                return {
+                  ...item,
+                  config: nextConfig,
+                  pricing: nextPricing,
+                };
+              }
+              return item;
+            }),
             updatedAt: new Date(),
           },
         });
