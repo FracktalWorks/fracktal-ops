@@ -84,6 +84,13 @@ class FakeBlob:
             raise FakeNotFound("no such object")
         self.client.objects[self.name]["custom_time"] = self.custom_time
 
+    def delete(self):
+        self.client.calls.append(("delete", self.name))
+        if self.client.fail_with:
+            raise self.client.fail_with
+        if self.name in self.client.objects:
+            del self.client.objects[self.name]
+
 
 class FakeBucket:
     def __init__(self, client, name):
