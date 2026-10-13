@@ -282,8 +282,10 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       });
 
       get().updateQuote({ items: updatedItems });
-      // After updating the file (which likely has new geometry), recalculate pricing
-      get().calculateItemPricing(itemId);
+      // No re-price here: Analyse (the one caller) follows this with
+      // updateItemSlicerOutput, which prices once with the fresh slice.
+      // Pricing here too made every Analyse click cost /analyze + 2x
+      // /calculate, with the two price responses racing (#372).
     },
 
     updateItemSlicerOutput: async (itemId, slicerOutput) => {
