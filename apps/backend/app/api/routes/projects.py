@@ -7,6 +7,7 @@ from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Request, status, Depends
 from pydantic import BaseModel, EmailStr
 from app.services.project_names import with_display_name
+from app.services.file_links import StoredFileUrl
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
 from app.services import config as engine_config
@@ -47,7 +48,7 @@ async def _dfm_lead_threshold() -> float:
 
 class ProjectItemCreate(BaseModel):
     fileName: str
-    fileUrl: Optional[str] = None
+    fileUrl: StoredFileUrl = None
     materialName: Optional[str] = None
     processName: Optional[str] = None
     applicationCategory: Optional[str] = None

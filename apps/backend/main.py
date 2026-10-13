@@ -9,6 +9,7 @@ import asyncio
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.core.db import db          # single shared Prisma instance
 from app.api.core.request_context import RequestIDMiddleware, install_request_id_logging
+from app.api.core.signed_file_urls import SignedFileUrlMiddleware
 
 # ── Sentry (error tracking) ─────────────────────────────────────────────
 # Safe no-op when SENTRY_DSN is unset (the common case: local dev, tests,
@@ -103,6 +104,9 @@ _cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] or ["http
 # .github/workflows/frontend-preview.yml) can call it. Unset in production.
 _cors_origin_regex = os.getenv("CORS_ALLOWED_ORIGIN_REGEX") or None
 
+# Innermost: signs every stored-file link in JSON responses, so a link only
+# reaches callers a route already lets see the record (services/file_links.py).
+app.add_middleware(SignedFileUrlMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,  # set CORS_ALLOWED_ORIGINS (comma-separated) in .env for prod

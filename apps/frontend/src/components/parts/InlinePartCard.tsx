@@ -932,12 +932,9 @@ export function InlinePartCard({
         if (sourceUrl.startsWith('blob:')) {
           response = await fetch(sourceUrl);
         } else {
-          // Strip query params, extract filename, proxy through backend
-          const urlWithoutQuery = sourceUrl.split('?')[0];
-          storedFilename = urlWithoutQuery.split('/').pop() || '';
-          const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-          console.log(`Calculate Price: Fetching from backend proxy: ${BACKEND}/api/files/${storedFilename}`);
-          response = await fetch(`${BACKEND}/api/files/${storedFilename}`);
+          // The stored link as-is (full key + signature), on the current backend host.
+          storedFilename = sourceUrl.split('?')[0].split('/').pop() || '';
+          response = await fetch(getCleanModelUrl(sourceUrl) || sourceUrl);
         }
         if (!response.ok) {
           console.error(`Calculate Price: Fetch failed with status ${response.status}`, response.statusText);

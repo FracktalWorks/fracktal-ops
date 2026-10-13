@@ -122,8 +122,10 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         f1, f2 = first.json()["files"][0], second.json()["files"][0]
         self.assertEqual(f1["stored_name"], expected_key)
         self.assertEqual(f2["stored_name"], expected_key)
-        self.assertEqual(f1["url"], f2["url"])
-        self.assertTrue(f1["url"].endswith(f"/api/files/{expected_key}"), f1["url"])
+        from app.services.file_links import canonical_file_url, sign_file_url
+        self.assertEqual(canonical_file_url(f1["url"]), canonical_file_url(f2["url"]))
+        self.assertTrue(canonical_file_url(f1["url"]).endswith(f"/api/files/{expected_key}"), f1["url"])
+        self.assertIn("sig=", f1["url"], "the upload response must carry a signed link")
         self.assertEqual(put.call_count, 1, "second identical upload must not write again")
         # Two distinct DB rows are returned for the two uploads, but they share the fileUrl
         self.assertNotEqual(f1["uploadedFileId"], f2["uploadedFileId"])
@@ -135,13 +137,15 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.api.routes.upload.storage_service", storage):
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
-                res = await client.get(f"/api/files/{expected_key}")
-                bare = await client.get(f"/api/files/{expected_key.split('/')[1]}")
+                res = await client.get(f1["url"].split("testserver", 1)[1])
+                bare = await client.get(sign_file_url(f"/api/files/{expected_key.split('/')[1]}"))
+                unsigned = await client.get(f"/api/files/{expected_key}")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.content, content)
         # The frontend rebuilds URLs from the last path segment only; that must resolve too.
         self.assertEqual(bare.status_code, 200)
         self.assertEqual(bare.content, content)
+        self.assertEqual(unsigned.status_code, 403)
 
     async def test_get_file_rejects_path_traversal(self):
         import shutil
@@ -154,7 +158,7 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.upload.storage_service", storage):
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.get("/api/files/quote/%2e%2e/%2e%2e/secret.txt")
-        self.assertIn(res.status_code, (400, 404))  # never 200
+        self.assertIn(res.status_code, (400, 403, 404))  # never 200
 
     async def test_rejects_disallowed_extension(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:

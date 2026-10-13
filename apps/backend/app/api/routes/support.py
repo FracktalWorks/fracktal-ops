@@ -5,6 +5,7 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Depends, Request, status
 from pydantic import BaseModel
 from app.services.project_names import display_name_of
+from app.services.file_links import canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional
 from app.api.routes.projects import _project_token_matches, PROJECT_TOKEN_HEADER
@@ -452,7 +453,7 @@ async def create_quote(
                 "status": "draft",
                 "calculatedPrice": item.get("calculatedPrice", 0.0),
                 "quantity": item.get("quantity", 1),
-                "folderPath": item.get("folderPath"),
+                "folderPath": canonical_file_url(item.get("folderPath")),
                 "materialId": item.get("materialId"),
                 "processId": item.get("processId"),
                 "color": item.get("color"),

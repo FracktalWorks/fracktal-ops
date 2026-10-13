@@ -433,7 +433,8 @@ export default function InternalQuoteBuilder() {
       }
 
       // Fetch the file through our backend proxy to avoid CORS/permissions issues
-      const proxyUrl = `${BACKEND}/api/files/${storedFilename}`;
+      // The stored link as-is (full key + signature); staff auth also covers it.
+      const proxyUrl = url.includes('/api/files/') ? `${BACKEND}${url.slice(url.indexOf('/api/files/'))}` : `${BACKEND}/api/files/${storedFilename}`;
       const response = await fetch(proxyUrl, {
         headers: getAuthHeaders(),
       });
