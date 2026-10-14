@@ -266,6 +266,36 @@ def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
 # [DATA GOVERNANCE RISK]: Order ownership relies on email matching (no User FK) —
 # see schema.prisma's Customer model comment for the full explanation and
 # the residual risk this creates if email-change support is ever added.
+async def _release_open_review_draft(
+    project_id: str, user_id: typing.Optional[str], draft_status: str
+) -> None:
+    """Empty this project's not-yet-submitted draft order so a resubmission
+    rebuilds it from the current parts. Its quote lines go back to draft so
+    they can be ordered again. Only the same user's draft is touched, and
+    never one that has been checked out (its status has moved on)."""
+    draft = await db.order.find_first(
+        where=typing.cast(OrderWhereInput, {"projectId": project_id, "status": draft_status})
+    )
+    if not draft or (draft.userId or None) != (user_id or None):
+        return
+    async with db.tx(max_wait=timedelta(seconds=10)) as transaction:
+        await transaction.orderitem.delete_many(where={"orderId": draft.id})
+        for line in await transaction.quotelineitem.find_many(where={"orderId": draft.id}):
+            await transaction.quotelineitem.update(
+                where={"id": line.id},
+                data=typing.cast(typing.Any, {"status": "draft", "order": {"disconnect": True}}),
+            )
+        delivery = draft.deliveryCost or 0
+        await transaction.order.update(
+            where={"id": draft.id},
+            data=typing.cast(typing.Any, {
+                "subtotal": 0.0, "subtotalPaise": 0,
+                "taxAmount": 0.0, "taxAmountPaise": 0,
+                "totalAmount": delivery, "totalAmountPaise": to_paise(delivery),
+            }),
+        )
+
+
 async def create_order_from_quote_lines(
     quote_ids: typing.List[str],
     *,
@@ -318,6 +348,12 @@ async def create_order_from_quote_lines(
     """
     if not quote_ids and not review_items:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No quote line items provided.")
+
+    # A review submission always carries the whole project. Going back from
+    # checkout and submitting again must replace the still-open draft, not
+    # trip over its own parts as "already consumed" (found live 2026-10-14).
+    if for_review and project_id and reuse_confirmed_order_for_project:
+        await _release_open_review_draft(project_id, user_id, initial_status)
 
     from app.services.config import get_config
 
