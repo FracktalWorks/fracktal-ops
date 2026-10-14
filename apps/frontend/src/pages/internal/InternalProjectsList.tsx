@@ -41,13 +41,25 @@ const statusLabels: Record<string, string> = {
   ordered: 'Ordered',
 };
 
+// Parts a customer sent to our engineers, or the server flagged for review.
+// Was `dfmVerdict === 'fail'` only, a legacy client value: the server's
+// verdicts are consult/block, so #343's flagged parts never showed here.
+const REVIEW_VERDICTS = new Set(['consult', 'block', 'fail']);
+export function needsEngineers(p: { status: string; items: Array<{ dfmVerdict?: string; helpRequested?: boolean }> }): boolean {
+  return (
+    p.status === 'needs_help' ||
+    p.status === 'in_review' ||
+    p.items.some((i) => i.helpRequested || (i.dfmVerdict ? REVIEW_VERDICTS.has(i.dfmVerdict) : false))
+  );
+}
+
 export default function InternalProjectsList() {
   const { data, isLoading: loading, error: queryError } = useProjectsQuery();
   const projects = (data || []) as Project[];
   const error = queryError ? (queryError as Error).message || 'Failed to load projects' : null;
   const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
 
-  const visible = needsReviewOnly ? projects.filter((p) => p.items.some((i) => i.dfmVerdict === 'fail')) : projects;
+  const visible = needsReviewOnly ? projects.filter(needsEngineers) : projects;
 
   const worstVerdict = (project: Project) =>
     project.items.some((i) => i.dfmVerdict === 'fail')
@@ -149,7 +161,7 @@ export default function InternalProjectsList() {
                     // otherwise vanish from this count entirely -- fall
                     // back to the same per-item dfmVerdict signal the
                     // "Needs Review Only" toggle above already uses.
-                    ? p.status === key || p.items.some((i) => i.dfmVerdict === 'fail')
+                    ? needsEngineers(p)
                     : p.status === key
                 ).length
               }

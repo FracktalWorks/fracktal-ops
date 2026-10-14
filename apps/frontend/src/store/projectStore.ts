@@ -277,7 +277,8 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         }));
         const project = get().projects.find((p) => p.id === id);
         if (project?.backendId) {
-          get().patchBackend(id, { status: 'ordered' });
+          // Local only: the server sets project status at checkout and ignores
+          // a status sent from the browser.
         }
       },
 

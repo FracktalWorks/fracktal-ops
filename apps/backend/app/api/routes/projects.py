@@ -1,5 +1,6 @@
 import time
 import uuid
+from app.services.project_lifecycle import placed_quote_line_ids
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from threading import Lock
@@ -464,6 +465,11 @@ async def update_project(
     """Partially update an existing project (name, status, config, price, etc.)."""
     update_data = body.model_dump(exclude_unset=True, exclude_none=True)
     items_to_create = update_data.pop("items", None)
+    # Project status is the server's: the help endpoints, staff and checkout
+    # set it. A customer's browser setting it (e.g. 'ordered' after checkout)
+    # overwrote 'needs_help' and dropped flagged parts from the engineers' queue.
+    if not (current_user and current_user.get("role") in ("internal", "admin")):
+        update_data.pop("status", None)
 
     try:
         existing = await db.project.find_unique(where={"id": project_id})
@@ -496,7 +502,10 @@ async def update_project(
                             item_dict["unitPrice"] = quote_line.calculatedPrice
                             item_dict["totalPrice"] = quote_line.calculatedPrice * qty
                 resolved_items.append(item_dict)
-            items_to_create = resolved_items
+            # Parts already on a placed order live there: a stale browser copy
+            # must not put them back into the project.
+            already_ordered = await placed_quote_line_ids(i.get("quoteLineId") for i in resolved_items)
+            items_to_create = [i for i in resolved_items if i.get("quoteLineId") not in already_ordered]
 
             # max_wait raised from Prisma's 2s default -- the frontend now
             # serializes overlapping PATCHes to the same project client-side

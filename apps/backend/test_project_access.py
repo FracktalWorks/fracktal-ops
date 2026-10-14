@@ -98,12 +98,21 @@ class ProjectAccessTests(unittest.IsolatedAsyncioTestCase):
 
     # ── allowed ─────────────────────────────────────────────────────────
 
+    async def test_a_customer_cannot_set_project_status(self):
+        """Status is the server's: a browser setting 'ordered' after checkout
+        overwrote 'needs_help' and hid flagged parts from the engineers."""
+        self._as(None)
+        headers = {"X-Project-Token": _issue_project_token(PID)}
+        db = mock_db(project())
+        self.assertEqual((await self._call(db, "PATCH", headers, json={"status": "ordered"})).status_code, 200)
+        db.project.update.assert_not_awaited()
+
     async def test_guest_with_its_token_can_read_update_and_delete(self):
         self._as(None)
         headers = {"X-Project-Token": _issue_project_token(PID)}
         db = mock_db(project())
         self.assertEqual((await self._call(db, "GET", headers)).status_code, 200)
-        self.assertEqual((await self._call(db, "PATCH", headers, json={"status": "needs_help"})).status_code, 200)
+        self.assertEqual((await self._call(db, "PATCH", headers, json={"name": "Kestrel v2"})).status_code, 200)
         db.project.update.assert_awaited_once()
         self.assertEqual((await self._call(db, "DELETE", headers)).status_code, 200)
         db.project.delete.assert_awaited_once()
