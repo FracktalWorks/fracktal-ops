@@ -620,29 +620,42 @@ async def place_order(
                 # without login. Found live 2026-08-19.
                 frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
                 invoice_attachment = None
-                try:
-                    from app.services.invoice import generate_invoice_pdf
+                if submit_for_review:
+                    # Nothing is priced or payable yet: no totals and no
+                    # invoice. The invoice comes with the accepted, paid quote.
+                    part_count = await db.orderitem.count(where={"orderId": order.id})
+                    subject = f"Received for review — {order.orderNumber}"
+                    body = (
+                        f"Hi {customer.name or 'there'},\n\n"
+                        f"We've received your {part_count} part{'s' if part_count != 1 else ''} "
+                        f"for review (reference {order.orderNumber}).\n\n"
+                        "Our engineers will check each part and email you one quote, usually "
+                        "within 1 business day. Nothing is charged now; you pay only after "
+                        "you accept the quote.\n\n"
+                        f"Follow your submission here: {frontend_url}/order/{order.id}\n\n"
+                        "— Fracktal Works"
+                    )
+                else:
+                    try:
+                        from app.services.invoice import generate_invoice_pdf
 
-                    order_for_invoice = order if getattr(order, "items", None) is not None else (
-                        await db.order.find_unique(where={"id": order.id}, include={"items": True})
-                    )
-                    invoice_pdf_bytes = generate_invoice_pdf(
-                        order_for_invoice, customer_name=customer.name, customer_email=customer.email
-                    )
-                    invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
-                except Exception as invoice_err:
-                    # Best-effort, same spirit as the email send itself below --
-                    # a PDF-generation failure must never block order confirmation
-                    # or even the plain-text email; the customer still gets the
-                    # email, just without the attachment.
-                    logger.error(
-                        f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
-                    )
-
-                await send_email_async(
-                    to=customer.email,
-                    subject=f"Order confirmed — {order.orderNumber}",
-                    body=(
+                        order_for_invoice = order if getattr(order, "items", None) is not None else (
+                            await db.order.find_unique(where={"id": order.id}, include={"items": True})
+                        )
+                        invoice_pdf_bytes = generate_invoice_pdf(
+                            order_for_invoice, customer_name=customer.name, customer_email=customer.email
+                        )
+                        invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
+                    except Exception as invoice_err:
+                        # Best-effort, same spirit as the email send itself below --
+                        # a PDF-generation failure must never block order confirmation
+                        # or even the plain-text email; the customer still gets the
+                        # email, just without the attachment.
+                        logger.error(
+                            f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
+                        )
+                    subject = f"Order confirmed — {order.orderNumber}"
+                    body = (
                         f"Hi {customer.name or 'there'},\n\n"
                         f"Your order {order.orderNumber} has been placed.\n\n"
                         f"Subtotal: Rs.{subtotal:.2f}\n"
@@ -652,7 +665,12 @@ async def place_order(
                         f"Delivery method: {delivery_method_enum}\n\n"
                         f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
-                    ),
+                    )
+
+                await send_email_async(
+                    to=customer.email,
+                    subject=subject,
+                    body=body,
                     attachments=invoice_attachment,
                     from_address=_from_addr,
                     from_name=_from_name,

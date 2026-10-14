@@ -161,6 +161,43 @@ class Setting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.json(), {"reviewBeforePayment": True})
 
 
+class ReviewEmail(unittest.IsolatedAsyncioTestCase):
+    """Found live 2026-10-14: a review submission emailed 'Order confirmed --
+    has been placed' with a total and an invoice PDF, before any quote."""
+
+    async def test_submitting_for_review_emails_receipt_without_totals_or_invoice(self):
+        from main import app
+        customer = SimpleNamespace(id="c1", name="Jane", email="jane@example.com", phone="1", company=None)
+        order = SimpleNamespace(id="o1", orderNumber="FW-R1", projectId=None, items=None)
+        db = MagicMock()
+        db.customer.find_unique = AsyncMock(return_value=None)
+        db.customer.create = AsyncMock(return_value=customer)
+        db.orderitem.count = AsyncMock(return_value=4)
+        send = AsyncMock(return_value=False)
+        invoice = MagicMock()
+        with patch("app.api.routes.customer.db", db), \
+             patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=True)), \
+             patch("app.services.orders.create_order_from_quote_lines", AsyncMock(return_value={
+                 "order": order, "orderId": "o1", "orderNumber": "FW-R1",
+                 "subtotal": 5732.98, "taxAmount": 1031.94, "totalAmount": 6764.92})), \
+             patch("app.services.email.send_email_async", send), \
+             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("s@f.in", "F", None))), \
+             patch("app.services.invoice.generate_invoice_pdf", invoice):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                r = await c.post("/api/customers/checkout", json={
+                    "customer": {"fullName": "Jane", "email": "jane@example.com", "phone": "9990001111"},
+                    "delivery": {"method": "pickup"}, "payment": {"method": "card"},
+                    "cart": [{"quoteLineId": QID, "quantity": 1}]})
+        self.assertEqual(r.status_code, 201, r.text)
+        kw = send.await_args.kwargs
+        self.assertEqual(kw["subject"], "Received for review — FW-R1")
+        self.assertIn("received your 4 parts for review", kw["body"])
+        self.assertIn("Nothing is charged now", kw["body"])
+        self.assertNotIn("Rs.", kw["body"])
+        self.assertIsNone(kw["attachments"])
+        invoice.assert_not_called()
+
+
 class Production(unittest.IsolatedAsyncioTestCase):
     async def test_a_review_order_goes_to_production_only_after_payment(self):
         from main import app
