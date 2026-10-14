@@ -308,8 +308,12 @@ export default function InternalQuoteBuilder() {
           });
         }
 
-        if (project.items && project.items.length > 0) {
-          const mappedFiles: AnalyzedFile[] = project.items.map((item: any) => ({
+        // The parts the customer sent to us. Ordered parts already left the
+        // project at checkout; anything else they're still configuring.
+        const flagged = (project.items || []).filter((i: any) => i.helpRequested);
+        const quoteItems = flagged.length > 0 ? flagged : (project.items || []);
+        if (quoteItems.length > 0) {
+          const mappedFiles: AnalyzedFile[] = quoteItems.map((item: any) => ({
             id: item.id,
             name: item.fileName,
             size: 0,
@@ -327,7 +331,7 @@ export default function InternalQuoteBuilder() {
 
           addItemsToQuote(mappedFiles);
 
-          project.items.forEach((item: any) => {
+          quoteItems.forEach((item: any) => {
             const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
             const matchedMaterial = materials.find((m) => m.name === item.materialName);
             const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;

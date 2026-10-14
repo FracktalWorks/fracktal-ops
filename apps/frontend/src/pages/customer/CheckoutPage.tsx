@@ -738,7 +738,14 @@ export default function CheckoutPage() {
         (currentJob?.id && p.id === currentJob.id)
       );
       if (projectToMark?.id) {
-        useProjectStore.getState().markProjectOrdered(projectToMark.id);
+        // The server moved the ordered parts out of the project: it is now
+        // 'ordered' (shown under My Orders) only if nothing is left, and parts
+        // with our engineers stay in it. Take that state from the server; mark
+        // it locally only if it was never synced.
+        const refreshed = await useProjectStore.getState()
+          .fetchProjectFromBackend(projectToMark.id)
+          .catch(() => null);
+        if (!refreshed) useProjectStore.getState().markProjectOrdered(projectToMark.id);
       }
 
       // Clear active session project and current job state so returning to instant quote page starts fresh
