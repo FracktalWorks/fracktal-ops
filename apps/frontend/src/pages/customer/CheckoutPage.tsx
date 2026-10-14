@@ -114,6 +114,8 @@ interface CheckoutDisplayItem {
   material: string;
   color: string;
   totalPrice: number;
+  /** Why our engineers review this part; its price comes in their quote. */
+  reviewReason?: string | null;
   fileUrl?: string;
   fileId?: string;
   configFileUrl?: string;
@@ -401,6 +403,7 @@ export default function CheckoutPage() {
           material: i.materialName || 'Unknown',
           color: i.color || 'White',
           totalPrice: i.totalPrice,
+          reviewReason: i.reviewReason || null,
           configFileUrl: resolvedConfigUrl || liveUrl,
           fileId: i.jobItem?.file?.id || liveJobItem?.file.id || i.jobItemId,
           rawFile: liveJobItem?.file.rawFile,
@@ -421,7 +424,15 @@ export default function CheckoutPage() {
         rawFile: currentJob?.items.find(j => j.id === i.jobItemId)?.file.rawFile || i.jobItem.file.rawFile,
       }));
 
-  const subtotal = orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
+  // Review before payment: flagged and unpriced parts are priced by our
+  // engineers, so the summary is an estimate for the ready parts only.
+  const isReview = reviewBeforePayment && Boolean(orderId && fetchedOrder);
+  const inReview = (item: CheckoutDisplayItem) => isReview && (Boolean(item.reviewReason) || !item.totalPrice);
+  const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const reviewCount = displayItems.filter(inReview).length;
+  const subtotal = isReview
+    ? displayItems.filter((i) => !inReview(i)).reduce((s, i) => s + (i.totalPrice || 0), 0)
+    : orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
   const selectedDelivery = deliveryOptions.find((d) => d.method === delivery.method)!;
   const tax = subtotal * GST_RATE;
   const total = subtotal + selectedDelivery.cost + tax;
@@ -885,12 +896,19 @@ export default function CheckoutPage() {
                 </div>
 
                 <div className="absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-end gap-2">
-                  <p className="font-mono text-base font-semibold text-foreground">
-                    ₹{item.totalPrice.toLocaleString('en-IN', {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </p>
+                  {inReview(item) ? (
+                    <p className="text-right text-xs font-medium text-amber-600 dark:text-amber-400" title={item.reviewReason ?? undefined}>
+                      Engineer review
+                      <span className="block font-normal text-muted-foreground">Priced in our quote</span>
+                    </p>
+                  ) : (
+                    <p className="font-mono text-base font-semibold text-foreground">
+                      ₹{item.totalPrice.toLocaleString('en-IN', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </p>
+                  )}
                   {(!orderId || (orderId && (fetchedOrder?.status === 'model_confirmed' || fetchedOrder?.status === 'confirmed' || fetchedOrder?.status === 'placed' || fetchedOrder?.status === 'configuring'))) && (
                     <button
                       onClick={() => handleRemoveItem(item.id, item.name)}
@@ -1196,7 +1214,7 @@ export default function CheckoutPage() {
               <div className="mb-4 flex items-center justify-between">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Summary</p>
-                  <h2 className="mt-1 text-lg font-semibold text-foreground">Order total</h2>
+                  <h2 className="mt-1 text-lg font-semibold text-foreground">{isReview ? 'Estimate' : 'Order total'}</h2>
                 </div>
                 <button
                   type="button"
@@ -1209,24 +1227,38 @@ export default function CheckoutPage() {
 
               <div className="space-y-3 rounded-2xl border border-border/60 bg-background/40 p-4 text-sm">
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Subtotal</span>
-                  <span className="font-mono text-foreground">₹{subtotal.toLocaleString()}</span>
+                  <span className="text-muted-foreground">{isReview ? 'Ready parts' : 'Subtotal'}</span>
+                  <span className="font-mono text-foreground">₹{inr(subtotal)}</span>
                 </div>
+                {isReview && reviewCount > 0 && (
+                  <div className="flex justify-between" data-testid="review-parts-row">
+                    <span className="text-muted-foreground">
+                      {reviewCount} {reviewCount === 1 ? 'part' : 'parts'} in engineer review
+                    </span>
+                    <span className="text-foreground">In our quote</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Shipping</span>
                   <span className="font-mono text-foreground">{selectedDelivery.cost === 0 ? 'Free' : `₹${selectedDelivery.cost}`}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">GST (18%)</span>
-                  <span className="font-mono text-foreground">₹{tax.toLocaleString()}</span>
+                  <span className="font-mono text-foreground">₹{inr(tax)}</span>
                 </div>
               </div>
 
               <div className="mt-4 border-t border-border/70 pt-4">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-foreground">Total</span>
-                  <span className="font-mono text-2xl font-bold text-foreground">₹{total.toLocaleString()}</span>
+                  <span className="font-semibold text-foreground">{isReview ? 'Estimated total' : 'Total'}</span>
+                  <span className="font-mono text-2xl font-bold text-foreground">₹{inr(total)}</span>
                 </div>
+                {isReview && (
+                  <p className="mt-2 text-xs text-muted-foreground" data-testid="review-estimate-note">
+                    Nothing is charged now. Our engineers send you the final quote
+                    {reviewCount > 0 ? ', including the parts in review' : ''}; you pay only after you accept it.
+                  </p>
+                )}
               </div>
 
               <button

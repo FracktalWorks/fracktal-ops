@@ -1074,7 +1074,9 @@ export default function CustomerHomePage() {
       }
 
       if (!res.ok) {
-        throw new Error(`Server returned HTTP ${res.status}`);
+        const body = await res.json().catch(() => null);
+        const detail = typeof body?.detail === 'string' ? body.detail : body?.detail?.message;
+        throw new Error(detail || `Server returned HTTP ${res.status}`);
       }
 
       const confirmedOrder = await res.json();
@@ -1100,7 +1102,9 @@ export default function CustomerHomePage() {
       console.error('Failed to confirm order:', err);
       toast({
         title: 'Order Failed',
-        description: 'There was an error confirming your order.',
+        description: err?.message && !err.message.startsWith('Server returned')
+          ? err.message
+          : 'There was an error confirming your order.',
         variant: 'destructive',
       });
     } finally {

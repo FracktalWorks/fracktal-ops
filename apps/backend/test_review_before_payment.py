@@ -84,6 +84,68 @@ class ReviewOrderCreation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["order"].items[0]["reviewReason"], "Needs a quote from our engineers")
 
 
+class Resubmission(unittest.IsolatedAsyncioTestCase):
+    """Submit for review, go back from checkout, submit again (found live
+    2026-10-14: the second submit was a 400 'already been consumed')."""
+
+    def _db(self, draft_user):
+        state = {"items": [SimpleNamespace(id="i1", quoteLineId=QID)]}
+        draft = SimpleNamespace(id="o1", userId=draft_user, deliveryCost=0.0, status="model_confirmed")
+        db = mock_db(flagged_quote())
+        db.order.find_first = AsyncMock(return_value=draft)
+        db.orderitem.find_first = AsyncMock(side_effect=lambda where: next(
+            (i for i in state["items"] if i.quoteLineId == where["quoteLineId"]), None))
+
+        tx = MagicMock()
+        tx.orderitem.delete_many = AsyncMock(side_effect=lambda where: state["items"].clear())
+        tx.quotelineitem.find_many = AsyncMock(return_value=[SimpleNamespace(id=QID)])
+        tx.quotelineitem.update = AsyncMock()
+        subtotal = {"v": 999.0}
+
+        async def tx_update(where, data):
+            if "subtotal" in data and isinstance(data["subtotal"], dict):
+                subtotal["v"] += data["subtotal"]["increment"]
+            elif "subtotal" in data:
+                subtotal["v"] = data["subtotal"]
+            return SimpleNamespace(id="o1", subtotal=subtotal["v"])
+        tx.order.update = AsyncMock(side_effect=tx_update)
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=tx)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        db.tx = MagicMock(return_value=ctx)
+        return db, tx, subtotal
+
+    async def _resubmit(self, db, **kw):
+        with patch.object(orders_mod, "db", db), \
+             patch("app.services.config.get_config", AsyncMock(return_value={"settings": {"DFM_MIN_SCORE": 30}})), \
+             patch.object(orders_mod, "resolve_file_names", AsyncMock(return_value={QID: "gear.stl"})), \
+             patch.object(orders_mod, "_promote_quote_files", AsyncMock()):
+            return await orders_mod.create_order_from_quote_lines([QID], project_id="p1", user_id="u1", **kw)
+
+    async def test_submitting_again_rebuilds_the_same_draft_order(self):
+        db, tx, subtotal = self._db(draft_user="u1")
+        result = await self._resubmit(db, for_review=True)
+        self.assertEqual(result["orderId"], "o1")
+        tx.orderitem.delete_many.assert_awaited_once_with(where={"orderId": "o1"})
+        tx.quotelineitem.update.assert_awaited_once()
+        # Counted once, not on top of the first submission's total.
+        self.assertEqual(subtotal["v"], 300.0)
+        db.order.create.assert_not_awaited()
+
+    async def test_another_users_draft_is_left_alone(self):
+        db, tx, _ = self._db(draft_user="someone-else")
+        with self.assertRaises(HTTPException) as e:
+            await self._resubmit(db, for_review=True)
+        self.assertIn("already been consumed", e.exception.detail)
+        tx.orderitem.delete_many.assert_not_awaited()
+
+    async def test_instant_mode_still_refuses_a_consumed_quote(self):
+        db, tx, _ = self._db(draft_user="u1")
+        with self.assertRaises(HTTPException) as e:
+            await self._resubmit(db)
+        self.assertIn("already been consumed", e.exception.detail)
+
+
 class Setting(unittest.IsolatedAsyncioTestCase):
     async def test_review_before_payment_is_the_default(self):
         with patch.object(checkout_mode, "get_app_setting", AsyncMock(return_value="false")):

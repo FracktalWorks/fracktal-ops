@@ -119,6 +119,35 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
     expect(mockPost).toHaveBeenCalled();
   });
 
+  it('review mode: parts in engineer review show no price, and the total is an estimate for ready parts', async () => {
+    (globalThis as any).__reviewBeforePayment = true;
+    mockGet.mockResolvedValueOnce({ data: {
+      id: 'o1', orderNumber: 'FW-1', status: 'model_confirmed', subtotal: 5732.98, reviewBeforePayment: true,
+      items: [
+        { id: 'a', fileName: 'laptop-stand.stl', quantity: 1, totalPrice: 1478.35, reviewReason: null },
+        { id: 'b', fileName: 'cassetto.stl', quantity: 1, totalPrice: 1913.53, reviewReason: null },
+        { id: 'c', fileName: 'Stanford_Bunny.stl', quantity: 1, totalPrice: 2341.1, reviewReason: 'DFM consult (score 67)' },
+        { id: 'd', fileName: 'ratata.stl', quantity: 1, totalPrice: 0, reviewReason: "Couldn't be priced automatically" },
+      ],
+    } });
+    try {
+      render(
+        <MemoryRouter initialEntries={['/checkout?orderId=o1']}>
+          <CheckoutPage />
+        </MemoryRouter>
+      );
+      expect(await screen.findByTestId('review-parts-row')).toHaveTextContent('2 parts in engineer review');
+      expect(screen.queryByText(/2,341\.10/)).not.toBeInTheDocument();
+      expect(screen.getAllByText('Priced in our quote')).toHaveLength(2);
+      // Ready parts only: 1,478.35 + 1,913.53, two decimals everywhere.
+      expect(screen.getByText('₹3,391.88')).toBeInTheDocument();
+      expect(screen.getByText('Estimated total')).toBeInTheDocument();
+      expect(screen.getByTestId('review-estimate-note')).toHaveTextContent(/Nothing is charged now/);
+    } finally {
+      (globalThis as any).__reviewBeforePayment = false;
+    }
+  });
+
   it('disables Place Order button if an invalid email format is entered', () => {
     render(
       <MemoryRouter>
