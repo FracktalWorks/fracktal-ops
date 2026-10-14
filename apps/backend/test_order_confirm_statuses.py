@@ -33,6 +33,23 @@ def quote(**kw):
     return SimpleNamespace(**base)
 
 
+
+# These tests cover the instant-payment checkout (instant_payment_enabled=true).
+# Review-before-payment has its own tests in test_review_before_payment.py.
+_instant_mode = None
+
+
+def setUpModule():
+    global _instant_mode
+    from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+    _instant_mode = _patch("app.api.routes.customer.review_before_payment", _AsyncMock(return_value=False))
+    _instant_mode.start()
+
+
+def tearDownModule():
+    if _instant_mode:
+        _instant_mode.stop()
+
 class _Tx:
     def __init__(self):
         self.tx = MagicMock()

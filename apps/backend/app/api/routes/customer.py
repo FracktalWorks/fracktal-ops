@@ -21,11 +21,13 @@ Additional CRUD:
 import logging
 import uuid
 import typing
+from app.services.checkout_mode import review_before_payment
+from app.services.file_links import StoredFileUrl
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.file_names import resolve_file_names
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
 
@@ -76,12 +78,25 @@ class ConfirmOrderItemPayload(BaseModel):
     overrideReason: Optional[str] = None
 
 
+class ReviewItemPayload(BaseModel):
+    """A part that could not be priced automatically, submitted for review."""
+    fileUrl: StoredFileUrl
+    fileName: str = Field(..., min_length=1, max_length=255)
+    quantity: int = Field(1, ge=1, le=999)
+    materialName: Optional[str] = Field(None, max_length=200)
+    color: Optional[str] = Field(None, max_length=100)
+    infillPercent: Optional[int] = Field(None, ge=0, le=100)
+    reason: Optional[str] = Field(None, max_length=500)
+
+
 class ConfirmOrderRequest(BaseModel):
     """Payload when a customer clicks 'Confirm Order' on the configurator."""
     userId: Optional[str] = None
     projectName: Optional[str] = None
     projectId: Optional[str] = None
-    items: List[ConfirmOrderItemPayload]
+    items: List[ConfirmOrderItemPayload] = []
+    # Review before payment only: parts with no automatic price.
+    reviewItems: List[ReviewItemPayload] = []
     createNewOrder: bool = False
 
 
@@ -172,7 +187,15 @@ async def confirm_order(
     that fix without anyone intending to -- restored 2026-08-17 during a
     PR review that found the fragmentation bug had come back.
     """
-    if not body.items:
+    # Review before payment (services/checkout_mode.py): every part goes to
+    # our engineers in one order -- flagged and unpriced ones included.
+    for_review = await review_before_payment()
+    if body.reviewItems and not for_review:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Parts without a price can't be ordered directly. Ask our engineers about them.",
+        )
+    if not body.items and not body.reviewItems:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No items provided. Configure at least one part before confirming.",
@@ -205,6 +228,8 @@ async def confirm_order(
                 next((item.overrideReason for item in body.items if item.ignoreDfm and item.overrideReason), None)
             ),
             reuse_confirmed_order_for_project=not body.createNewOrder,
+            for_review=for_review,
+            review_items=[i.model_dump() for i in body.reviewItems],
         )
         order_updated = result["order"]
 
@@ -330,6 +355,11 @@ async def place_order(
         # transfer/pay later stay on the existing manual-confirmation
         # flow, created at "placed" exactly as before this change.
         from app.services.payments import is_gateway_method
+        # A review order is submitted, not paid: staff quote it, the customer
+        # accepts and pays that quote (services/checkout_mode.py).
+        submit_for_review = (getattr(existing_order, "reviewBeforePayment", False) is True) if body.orderId else await review_before_payment()
+        if submit_for_review:
+            payment_method_enum = "pay_later"
         initial_order_status = "pending_payment" if is_gateway_method(payment_method_enum) else "placed"
 
         # Pay-later admin-flag gating (P1-4 remainder, ROADMAP.md's "'Pay
@@ -348,7 +378,7 @@ async def place_order(
         # docs alone, went with the global-flag reading per this task's
         # own instruction to pick the simplest reasonable interpretation
         # when the spec is unwritten/ambiguous.
-        if not is_gateway_method(payment_method_enum):
+        if not is_gateway_method(payment_method_enum) and not submit_for_review:
             from app.services.config import get_config
             pay_later_config = await get_config()
             pay_later_enabled = float(pay_later_config.get("settings", {}).get("PAY_LATER_ENABLED", 1.0)) >= 1.0
@@ -463,6 +493,7 @@ async def place_order(
                 # than merging into a stale "confirmed" order from an
                 # earlier, separate confirm-order step.
                 reuse_confirmed_order_for_project=False,
+                for_review=submit_for_review,
             )
             order        = result["order"]
             subtotal     = result["subtotal"]
@@ -702,6 +733,14 @@ async def list_customers(
 # single dynamic path segment and would otherwise swallow this exact literal
 # path (customer_id="quotes") and 403 it (admin/internal only) before this
 # route is ever reached, since FastAPI matches in registration order.
+
+@router.get("/checkout-mode")
+async def checkout_mode():
+    """Whether checkout submits orders for engineer review (no payment) or
+    takes payment for automatically priced parts. Public: the customer page
+    needs it before login."""
+    return {"reviewBeforePayment": await review_before_payment()}
+
 
 @router.get("/quotes")
 async def list_my_quotes(current_user: dict = Depends(get_current_user)):
@@ -1260,6 +1299,12 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     # at all, so gating them the same way would make the button permanently
     # unusable for a manual-confirmation order.
     from app.services.payments import is_gateway_method
+    if getattr(order, "reviewBeforePayment", False) is True and order.status != "paid":
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Order {order.orderNumber} was submitted for review: send the customer a quote "
+            "and wait for the payment to be confirmed before sending it to production.",
+        )
     if is_gateway_method(order.paymentMethod) and order.status != "paid":
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

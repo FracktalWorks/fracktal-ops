@@ -282,6 +282,8 @@ async def create_order_from_quote_lines(
     initial_status: str = "model_confirmed",
     tracking_number: typing.Optional[str] = None,
     reuse_confirmed_order_for_project: bool = True,
+    for_review: bool = False,
+    review_items: typing.Optional[typing.List[dict]] = None,
 ) -> dict:
     """
     Validates each QuoteLineItem (not expired, not already consumed by an
@@ -314,13 +316,14 @@ async def create_order_from_quote_lines(
     drop the customer's actual selections — checkout always wants its own
     fresh order instead.
     """
-    if not quote_ids:
+    if not quote_ids and not review_items:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No quote line items provided.")
 
     from app.services.config import get_config
 
     subtotal = 0.0
     validated: typing.List[typing.Tuple[typing.Any, int, float]] = []
+    review_reasons_by_quote: typing.Dict[str, typing.Optional[str]] = {}
     for quote_id in quote_ids:
         quote = await db.quotelineitem.find_unique(
             where={"id": quote_id}, include={"material": True, "process": True}
@@ -340,76 +343,90 @@ async def create_order_from_quote_lines(
         dfm_threshold = float(config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
         dfm_state = get_dfm_state(quote, dfm_threshold)
 
-        if dfm_state == DfmState.FAILED_OR_TIMED_OUT:
-            if allow_dfm_override:
-                if not dfm_override_reason:
+        line_review_reasons: typing.List[str] = []
+        if for_review:
+            # Submitted for engineer review: nothing is paid until staff quote
+            # it, so a DFM or provisional-estimate gate becomes a note for the
+            # engineers instead of refusing the part.
+            if dfm_state == DfmState.FAILED_OR_TIMED_OUT:
+                line_review_reasons.append("Automatic DFM check unavailable")
+            elif dfm_state == DfmState.BELOW_THRESHOLD:
+                verdict_str = getattr(quote, "dfmVerdict", None) or "below threshold"
+                line_review_reasons.append(f"DFM {verdict_str} (score {quote.dfmScore})")
+            provisional = provisional_review_reason(quote.engineSnapshotJson, review_threshold(config))
+            if provisional:
+                line_review_reasons.append(f"Provisional estimate: {provisional}")
+        else:
+            if dfm_state == DfmState.FAILED_OR_TIMED_OUT:
+                if allow_dfm_override:
+                    if not dfm_override_reason:
+                        raise HTTPException(
+                            status.HTTP_400_BAD_REQUEST,
+                            "An override reason is required to bypass DFM.",
+                        )
+                    new_note = f"DFM Bypass (Service Unavailable): {dfm_override_reason}"
+                    current_notes = quote.internalNotes or ""
+                    new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
+                    await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
+                    quote_notes = new_notes
+                else:
                     raise HTTPException(
                         status.HTTP_400_BAD_REQUEST,
-                        "An override reason is required to bypass DFM.",
+                        f"Quote '{quote_id}' has no valid DFM score (analysis failed or timed out) and requires manual review.",
                     )
-                new_note = f"DFM Bypass (Service Unavailable): {dfm_override_reason}"
-                current_notes = quote.internalNotes or ""
-                new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
-                await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
-                quote_notes = new_notes
-            else:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    f"Quote '{quote_id}' has no valid DFM score (analysis failed or timed out) and requires manual review.",
-                )
-        elif dfm_state == DfmState.BELOW_THRESHOLD:
-            if allow_dfm_override:
-                if not dfm_override_reason:
+            elif dfm_state == DfmState.BELOW_THRESHOLD:
+                if allow_dfm_override:
+                    if not dfm_override_reason:
+                        raise HTTPException(
+                            status.HTTP_400_BAD_REQUEST,
+                            "An override reason is required to bypass DFM.",
+                        )
+                    new_note = f"DFM Bypass: {dfm_override_reason}"
+                    current_notes = quote.internalNotes or ""
+                    new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
+                    await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
+                    quote_notes = new_notes
+                else:
+                    verdict_str = getattr(quote, "dfmVerdict", None)
+                    if isinstance(verdict_str, str) and verdict_str.lower() in ("block", "consult") and quote.dfmScore is not None and quote.dfmScore >= dfm_threshold:
+                        raise HTTPException(
+                            status.HTTP_400_BAD_REQUEST,
+                            f"Quote '{quote_id}' requires manual review (DFM verdict '{verdict_str}').",
+                        )
                     raise HTTPException(
                         status.HTTP_400_BAD_REQUEST,
-                        "An override reason is required to bypass DFM.",
+                        f"Quote '{quote_id}' failed DFM (score {quote.dfmScore} < {dfm_threshold}).",
                     )
-                new_note = f"DFM Bypass: {dfm_override_reason}"
-                current_notes = quote.internalNotes or ""
-                new_notes = f"{current_notes}\n{new_note}" if current_notes else new_note
-                await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": new_notes})
-                quote_notes = new_notes
-            else:
-                verdict_str = getattr(quote, "dfmVerdict", None)
-                if isinstance(verdict_str, str) and verdict_str.lower() in ("block", "consult") and quote.dfmScore is not None and quote.dfmScore >= dfm_threshold:
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST,
-                        f"Quote '{quote_id}' requires manual review (DFM verdict '{verdict_str}').",
-                    )
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    f"Quote '{quote_id}' failed DFM (score {quote.dfmScore} < {dfm_threshold}).",
-                )
-        elif dfm_state in (DfmState.NOT_ATTEMPTED, DfmState.PASSED):
-            pass
+            elif dfm_state in (DfmState.NOT_ATTEMPTED, DfmState.PASSED):
+                pass
 
-        # Contract §4 item 3 (docs/contracts/estimate.md): a provisional
-        # quote — priced from a Tier 1 fallback because the slicer was
-        # unavailable — is shown to the customer, but converting it to an
-        # order is routed to a human when its value exceeds the
-        # fallback_manual_review_threshold EngineSetting, when it can never
-        # be re-sliced automatically (a non-retryable fallback), or when the
-        # reconcile job found the real slice outside the estimate's band.
-        # Same gate shape as the DFM check above: a 400 unless staff supply
-        # an explicit override reason (customer.py/quotes.py already 403 a
-        # non-staff override attempt), recorded in internalNotes.
-        review_reason = provisional_review_reason(quote.engineSnapshotJson, review_threshold(config))
-        if review_reason:
-            if allow_dfm_override:
-                if not dfm_override_reason:
+            # Contract §4 item 3 (docs/contracts/estimate.md): a provisional
+            # quote — priced from a Tier 1 fallback because the slicer was
+            # unavailable — is shown to the customer, but converting it to an
+            # order is routed to a human when its value exceeds the
+            # fallback_manual_review_threshold EngineSetting, when it can never
+            # be re-sliced automatically (a non-retryable fallback), or when the
+            # reconcile job found the real slice outside the estimate's band.
+            # Same gate shape as the DFM check above: a 400 unless staff supply
+            # an explicit override reason (customer.py/quotes.py already 403 a
+            # non-staff override attempt), recorded in internalNotes.
+            review_reason = provisional_review_reason(quote.engineSnapshotJson, review_threshold(config))
+            if review_reason:
+                if allow_dfm_override:
+                    if not dfm_override_reason:
+                        raise HTTPException(
+                            status.HTTP_400_BAD_REQUEST,
+                            "An override reason is required to confirm a provisional estimate.",
+                        )
+                    note = f"Provisional estimate confirmed by staff: {dfm_override_reason}"
+                    quote_notes = f"{quote_notes}\n{note}" if quote_notes else note
+                    await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": quote_notes})
+                else:
                     raise HTTPException(
                         status.HTTP_400_BAD_REQUEST,
-                        "An override reason is required to confirm a provisional estimate.",
+                        f"Quote '{quote_id}' needs manual review before it can be ordered: {review_reason}. "
+                        "Our team will confirm the price.",
                     )
-                note = f"Provisional estimate confirmed by staff: {dfm_override_reason}"
-                quote_notes = f"{quote_notes}\n{note}" if quote_notes else note
-                await db.quotelineitem.update(where={"id": quote.id}, data={"internalNotes": quote_notes})
-            else:
-                raise HTTPException(
-                    status.HTTP_400_BAD_REQUEST,
-                    f"Quote '{quote_id}' needs manual review before it can be ordered: {review_reason}. "
-                    "Our team will confirm the price.",
-                )
 
         quantity = quote.quantity or 1
         # Derive the exact value from the pricing-engine output that produced the quote,
@@ -428,6 +445,7 @@ async def create_order_from_quote_lines(
             
         subtotal += line_total
         validated.append((quote, quantity, line_total))
+        review_reasons_by_quote[quote.id] = "; ".join(line_review_reasons) or None
 
     tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
     total_amount = round(subtotal + tax_amount + delivery_cost, 2)
@@ -500,6 +518,7 @@ async def create_order_from_quote_lines(
                     "taxAmountPaise": to_paise(new_tax),
                     "totalAmount": new_total,
                     "totalAmountPaise": to_paise(new_total),
+                    **({"reviewBeforePayment": True} if for_review else {}),
                 }),
             )
         subtotal, tax_amount, total_amount = new_subtotal, new_tax, new_total
@@ -521,6 +540,7 @@ async def create_order_from_quote_lines(
             "totalAmountPaise": to_paise(total_amount),
             "projectName": project_name,
             "trackingNumber": tracking_number,
+            "reviewBeforePayment": for_review,
         }
         if project_id:
             proj = await db.project.find_unique(where={"id": project_id})
@@ -602,8 +622,27 @@ async def create_order_from_quote_lines(
                 # Thread the direct FK forward so OrderItem can also resolve its
                 # source file without a hash lookup (pre-launch audit 2026-09-18).
                 "uploadedFileId": getattr(quote, "uploadedFileId", None),
+                "reviewReason": review_reasons_by_quote.get(quote.id),
             }
         )
+
+    # Parts that could not be priced automatically (e.g. a mesh too complex
+    # to slice): on the order with their reason, priced by staff in the quote.
+    for item in review_items or []:
+        order_items_data.append({
+            "quantity": int(item.get("quantity") or 1),
+            "unitPrice": 0.0,
+            "unitPricePaise": 0,
+            "totalPrice": 0.0,
+            "totalPricePaise": 0,
+            "fileName": item.get("fileName"),
+            "materialName": item.get("materialName"),
+            "color": item.get("color"),
+            "processName": "FDM",
+            "folderPath": item.get("fileUrl"),
+            "infillLabel": f"{item['infillPercent']}%" if item.get("infillPercent") is not None else None,
+            "reviewReason": item.get("reason") or "Needs a quote from our engineers",
+        })
 
     # OrderItem.quoteLineId is @unique (added 2026-08-18, closing a real
     # race: two concurrent accept calls on the same QuoteLineItem used to
