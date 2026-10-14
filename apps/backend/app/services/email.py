@@ -52,9 +52,12 @@ def send_email(
     """
     smtp_host = os.environ.get("SMTP_HOST")
     if not smtp_host:
+        # One line: Cloud Logging makes every stderr line its own entry, so a
+        # multi-line body arrived as separate Subtotal/Tax/Total entries.
+        one_line_body = " | ".join(line.strip() for line in body.splitlines() if line.strip())
         logger.warning(
             "SMTP_HOST not configured — logging email instead of sending. "
-            f"To: {to} | Subject: {subject}\n{body}\n"
+            f"To: {to} | Subject: {subject} | {one_line_body} "
             f"[{len(attachments or [])} attachment(s) omitted from log]"
         )
         return False
