@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import CustomerHomePage, {
   classifyJobItem,
@@ -303,6 +303,39 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
       projects: [{ id: projectId, backendId: projectId, accessToken: 'proj-token-xyz', name: 'Mixed Batch Project', status: 'configuring', items: [], totalPrice: 500 } as any],
       requestItemHelp: requestItemHelpSpy,
       syncToBackend: syncToBackendSpy,
+    });
+  });
+
+  describe('review before payment (decided 2026-10-14)', () => {
+    afterEach(() => {
+      (globalThis as any).__reviewBeforePayment = false;
+    });
+
+    it('one submission: ready, flagged and unpriced parts all go to our engineers in one order', async () => {
+      (globalThis as any).__reviewBeforePayment = true;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true, status: 200, json: async () => ({ orderId: 'ord-review', orderNumber: 'ORD-REVIEW' }),
+      } as any);
+      const croc = { ...makeMockItem({ id: 'croc-1', name: 'Croc.stl' }), config: { ...makeMockItem({ id: 'x', name: 'x' }).config, reviewReason: 'This mesh is not watertight and has 309,223 triangles.' } };
+      setItems([ready(), review(), croc]);
+      render(<CustomerHomePage />);
+
+      fireEvent.click(screen.getByRole('button', { name: /^submit for review$/i }));
+      expect(await screen.findByText(/Our engineers review all 3 parts/)).toBeInTheDocument();
+      expect(screen.getByText(/You pay only after you accept the quote/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /^confirm$/i }));
+
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+      const [url, options] = fetchSpy.mock.calls[0];
+      expect(String(url)).toContain('/api/customers/confirm-order');
+      const body = JSON.parse(options?.body as string);
+      expect(body.items.map((i: any) => i.quoteLineId)).toEqual(['ql-ready-1', 'ql-review-1']);
+      expect(body.reviewItems).toHaveLength(1);
+      expect(body.reviewItems[0]).toMatchObject({ fileName: 'Croc.stl', quantity: 1 });
+      expect(body.reviewItems[0].reason).toMatch(/Couldn't be priced automatically/);
+      // No separate help request: it's all one order now.
+      expect(requestItemHelpSpy).not.toHaveBeenCalled();
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-review'));
     });
   });
 

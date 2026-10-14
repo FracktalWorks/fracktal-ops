@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
+import { useReviewBeforePayment } from '@/lib/checkoutMode';
 import { projectDisplayName } from '@/lib/projectName';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
@@ -259,6 +260,9 @@ function CheckoutItemThumbnail({ item }: { item: CheckoutDisplayItem }) {
 }
 
 export default function CheckoutPage() {
+  // Review before payment: this submits the order to our engineers; the
+  // customer pays the quote after accepting it (lib/checkoutMode.ts).
+  const reviewBeforePayment = useReviewBeforePayment();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
@@ -780,8 +784,10 @@ export default function CheckoutPage() {
           });
         } else {
           toast({
-            title: 'Order Placed!',
-            description: `Your order ${orderNumberText} has been placed successfully`,
+            title: reviewBeforePayment ? 'Submitted for review' : 'Order Placed!',
+            description: reviewBeforePayment
+              ? `Order ${orderNumberText} is with our engineers. We'll email your quote, usually within 1 business day.`
+              : `Your order ${orderNumberText} has been placed successfully`,
           });
         }
         if (orderId) clearCart();
@@ -818,11 +824,13 @@ export default function CheckoutPage() {
             </div>
             <div>
               <p className="text-xs font-semibold uppercase tracking-[0.28em] text-primary/90">Checkout</p>
-              <h1 className="text-3xl font-bold text-foreground">Complete your order</h1>
+              <h1 className="text-3xl font-bold text-foreground">{reviewBeforePayment ? 'Submit for review' : 'Complete your order'}</h1>
             </div>
           </div>
           <p className="max-w-xl text-sm text-muted-foreground sm:ml-[56px]">
-            Review your cart, choose delivery, and enter contact details in one clean step.
+            {reviewBeforePayment
+              ? 'Our engineers review every part and email you one quote, usually within 1 business day. You pay only after you accept it.'
+              : 'Review your cart, choose delivery, and enter contact details in one clean step.'}
           </p>
         </div>
         <button onClick={() => navigate('/')} className="btn-secondary shrink-0 self-start">
@@ -1237,7 +1245,7 @@ export default function CheckoutPage() {
                     Processing...
                   </span>
                 ) : (
-                  'Place Order'
+                  reviewBeforePayment ? 'Submit for review' : 'Place Order'
                 )}
               </button>
 

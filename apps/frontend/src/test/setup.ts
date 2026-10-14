@@ -78,3 +78,11 @@ Object.defineProperty(window, "localStorage", { value: mockLS, writable: true, c
 const mockSS = new LocalStorageMock();
 Object.defineProperty(globalThis, "sessionStorage", { value: mockSS, writable: true, configurable: true });
 Object.defineProperty(window, "sessionStorage", { value: mockSS, writable: true, configurable: true });
+
+// Review before payment is the product default, but most page tests were
+// written for instant payment. Set globalThis.__reviewBeforePayment = true in
+// a test to exercise the review flow (lib/checkoutMode.ts).
+vi.mock("@/lib/checkoutMode", () => ({
+  useReviewBeforePayment: () => Boolean((globalThis as any).__reviewBeforePayment),
+  fetchReviewBeforePayment: async () => Boolean((globalThis as any).__reviewBeforePayment),
+}));
