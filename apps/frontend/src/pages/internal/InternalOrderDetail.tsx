@@ -433,9 +433,13 @@ export default function InternalOrderDetail() {
                   No items found in this order.
                 </div>
               ) : (
-                order.items.map((item) => {
+                order.items.map((item, index) => {
                   const modelUrl = resolveItemModelUrl(item);
-                  const fileName = item.fileName || item.jobItem?.file?.originalName || `Item ${item.id.slice(0, 6)}`;
+                  // A real name, or the part's position: never a record id (old
+                  // orders saved before names were snapshotted have none).
+                  const fileName = item.fileName || item.jobItem?.file?.originalName || `Part ${index + 1}`;
+                  const verdict = item.quoteLine?.dfmVerdict || null;
+                  const needsQuote = !item.quoteLine && !(item.totalPrice > 0);
                   const material = item.materialName || item.jobItem?.material?.name;
                   const color    = item.color || item.jobItem?.color;
                   const process   = item.processName || item.jobItem?.processName || 'FDM';
@@ -483,11 +487,32 @@ export default function InternalOrderDetail() {
                           {[process, material, color, precision, infill ? `${infill} infill` : null]
                             .filter(Boolean).join(' • ')}
                         </p>
+                        {/* DFM result for staff review (it was not shown at all) */}
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                          {verdict && (
+                            <span
+                              data-testid={`dfm-${item.id}`}
+                              className={cn(
+                                'rounded-full px-2 py-0.5 font-semibold uppercase',
+                                verdict === 'pass' && 'bg-emerald-500/10 text-emerald-600',
+                                (verdict === 'warn' || verdict === 'surcharge') && 'bg-amber-500/10 text-amber-600',
+                                (verdict === 'consult' || verdict === 'block') && 'bg-destructive/10 text-destructive',
+                              )}
+                            >
+                              DFM {verdict}{item.quoteLine?.dfmScore != null ? ` · ${item.quoteLine.dfmScore}` : ''}
+                            </span>
+                          )}
+                          {item.reviewReason && <span className="text-amber-600 dark:text-amber-400">{item.reviewReason}</span>}
+                        </div>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className="font-mono font-semibold text-foreground">
-                          ₹{(item.totalPrice || 0).toLocaleString()}
-                        </p>
+                        {needsQuote ? (
+                          <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">Needs a quote</p>
+                        ) : (
+                          <p className="font-mono font-semibold text-foreground">
+                            ₹{(item.totalPrice || 0).toLocaleString()}
+                          </p>
+                        )}
                         <p className="text-xs text-muted-foreground">Qty: {item.quantity}</p>
                       </div>
                     </div>

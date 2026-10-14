@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { useReviewBeforePayment } from '@/lib/checkoutMode';
 import { projectDisplayName } from '@/lib/projectName';
 import { toast } from '@/hooks/use-toast';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -904,7 +905,11 @@ export default function CustomerHomePage() {
   // over targetItemId when both could apply -- the split dialog knows
   // exactly which items are "ready" and passes them directly rather than
   // re-deriving a single id's worth of filtering.
-  const handleConfirmOrder = async (targetItemId?: string, explicitItems?: typeof jobItems) => {
+  const handleConfirmOrder = async (
+    targetItemId?: string,
+    explicitItems?: typeof jobItems,
+    options: { forReview?: boolean } = {},
+  ) => {
     if (!currentJob || currentJob.items.length === 0 || isPlacingOrder || confirmingItemId) return;
 
     const itemsToConfirm = explicitItems
@@ -925,7 +930,8 @@ export default function CustomerHomePage() {
     const unpricedItems = itemsToConfirm.filter(
       (i) => !i.pricing || i.pricing.totalPrice === undefined || !i.pricing.quoteLineId
     );
-    if (unpricedItems.length > 0) {
+    // For review, a part without an automatic price goes in with its reason.
+    if (unpricedItems.length > 0 && !options.forReview) {
       toast({
         title: 'Cannot place order yet',
         description: targetItemId
@@ -960,7 +966,7 @@ export default function CustomerHomePage() {
     const failingDfmItems = itemsToConfirm.filter(
       (i) => i.pricing?.dfmVerdict === 'block' || i.pricing?.dfmVerdict === 'consult'
     );
-    if (failingDfmItems.length > 0) {
+    if (failingDfmItems.length > 0 && !options.forReview) {
       toast({
         title: 'Cannot place order yet',
         description: targetItemId
@@ -988,6 +994,7 @@ export default function CustomerHomePage() {
 
       // Ensure all blob uploads are finalized
       const itemsPayload = [];
+      const reviewItemsPayload: Array<Record<string, unknown>> = [];
 
       for (const item of itemsToConfirm) {
         if (adoptStoredUrl(item, store.updateFileInJob)) {
@@ -1011,10 +1018,26 @@ export default function CustomerHomePage() {
           }
         }
 
-        itemsPayload.push({
-          quoteLineId: item.pricing?.quoteLineId,
-          quantity: item.config.quantity,
-        });
+        if (item.pricing?.quoteLineId) {
+          itemsPayload.push({
+            quoteLineId: item.pricing.quoteLineId,
+            quantity: item.config.quantity,
+          });
+        } else if (options.forReview && item.file.url && !item.file.url.startsWith('blob:')) {
+          // No automatic price (e.g. a mesh too complex to slice): our
+          // engineers price it in the quote.
+          reviewItemsPayload.push({
+            fileUrl: item.file.url,
+            fileName: item.file.name,
+            quantity: item.config.quantity ?? 1,
+            materialName: materials.find((m) => m.id === item.config.materialId)?.name,
+            color: item.config.color,
+            infillPercent: item.config.infillPercent,
+            reason: (item.config as any)?.reviewReason
+              ? friendlyReviewReason((item.config as any).reviewReason)
+              : undefined,
+          });
+        }
       }
 
       const activeProjId = useProjectStore.getState().activeSessionProjectId;
@@ -1030,6 +1053,7 @@ export default function CustomerHomePage() {
         projectName,
         projectId,
         items: itemsPayload,
+        reviewItems: reviewItemsPayload,
         createNewOrder: false,
       };
 
@@ -1097,14 +1121,16 @@ export default function CustomerHomePage() {
 
   // Real state, not the displayed group: a part being edited stays shown in
   // its group, but once a change made its price stale it is not orderable.
+  const reviewBeforePayment = useReviewBeforePayment();
   const unpricedCount = jobItems.filter((i) => classifyJobItem(i) === 'pricing').length;
   const selectedReady = readyItems.filter((i) => !excludedItemIds.has(i.id) && classifyJobItem(i) === 'ready');
   const selectedReview = reviewItems.filter((i) => !excludedItemIds.has(i.id) && !isItemHelpRequested(i) && classifyJobItem(i) === 'review');
   const selectedReadyTotal = selectedReady.reduce((sum, i) => sum + (i.pricing?.totalPrice ?? 0), 0);
   const isProjectBusy = isPlacingOrder || isSubmittingProject || confirmingItemId !== null;
   const canContinue = !isProjectBusy && unpricedCount === 0 && selectedReady.length + selectedReview.length > 0;
-  const continueLabel =
-    selectedReview.length === 0 ? 'Continue to checkout'
+  const continueLabel = reviewBeforePayment
+    ? 'Submit for review'
+    : selectedReview.length === 0 ? 'Continue to checkout'
       : selectedReady.length === 0 ? 'Send to our engineers'
         : 'Continue';
   const plural = (n: number) => (n === 1 ? '' : 's');
@@ -1137,6 +1163,13 @@ export default function CustomerHomePage() {
     setIsContinueDialogOpen(false);
     const ready = selectedReady;
     const review = selectedReview;
+
+    if (reviewBeforePayment) {
+      // One submission: our engineers review every ticked part (ready and
+      // flagged) and send one quote; the customer pays after accepting it.
+      await handleConfirmOrder(undefined, [...ready, ...review], { forReview: true });
+      return;
+    }
 
     if (review.length > 0) {
       setIsSubmittingProject(true);
@@ -2067,7 +2100,18 @@ export default function CustomerHomePage() {
                           <AlertDialogTitle>{continueLabel}</AlertDialogTitle>
                           <AlertDialogDescription asChild>
                             <div className="space-y-2 text-sm">
-                              {selectedReady.length > 0 && (
+                              {reviewBeforePayment ? (
+                                <>
+                                  <p>
+                                    <span className="font-semibold text-foreground">
+                                      Our engineers review all {selectedReady.length + selectedReview.length} part{plural(selectedReady.length + selectedReview.length)}
+                                    </span>{' '}
+                                    and send you one quote, usually within 1 business day.
+                                  </p>
+                                  <p>You pay only after you accept the quote. Next: your contact and delivery details.</p>
+                                </>
+                              ) : null}
+                              {!reviewBeforePayment && selectedReady.length > 0 && (
                                 <p>
                                   <span className="font-semibold text-foreground">
                                     {selectedReady.length} part{plural(selectedReady.length)} go{selectedReady.length === 1 ? 'es' : ''} to checkout
@@ -2075,7 +2119,7 @@ export default function CustomerHomePage() {
                                   ({formatInr(selectedReadyTotal)}).
                                 </p>
                               )}
-                              {selectedReview.length > 0 && (
+                              {!reviewBeforePayment && selectedReview.length > 0 && (
                                 <p>
                                   <span className="font-semibold text-foreground">
                                     {selectedReview.length} part{plural(selectedReview.length)} go{selectedReview.length === 1 ? 'es' : ''} to our engineers.

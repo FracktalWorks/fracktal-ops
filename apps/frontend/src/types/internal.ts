@@ -244,6 +244,10 @@ export interface OrderItem {
   rotationXDeg?: number | null;
   rotationYDeg?: number | null;
   rotationZDeg?: number | null;
+  /** Why this part needs our engineers (DFM verdict, no automatic price, ...) */
+  reviewReason?: string | null;
+  /** The priced quote line this part came from (DFM verdict and score) */
+  quoteLine?: { dfmVerdict?: string | null; dfmScore?: number | null } | null;
   jobItem?: {
     id: string;
     color?: string;

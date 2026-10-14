@@ -78,6 +78,7 @@ interface Order {
   placedAt: string;
   items: OrderItem[];
   projectName?: string;
+  reviewBeforePayment?: boolean;
 }
 
 export default function OrdersListPage() {
@@ -329,7 +330,10 @@ export default function OrdersListPage() {
 
       <div className="space-y-4">
         {orders.map((order) => {
-          const status = statusConfig[order.status] ?? {
+          // Submitted for review: our engineers are preparing the quote.
+          const status = (order.status === 'placed' && order.reviewBeforePayment)
+            ? { label: 'Under review', icon: FileText, color: 'bg-amber-100 text-amber-800' }
+            : statusConfig[order.status] ?? {
             label: order.status.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
             icon: Clock,
             color: 'bg-secondary text-foreground',
