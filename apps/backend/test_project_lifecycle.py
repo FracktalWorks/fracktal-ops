@@ -73,6 +73,21 @@ class SettleProjectAfterOrder(unittest.IsolatedAsyncioTestCase):
         db.project.update.assert_not_awaited()
 
 
+class ReviewSubmission(unittest.IsolatedAsyncioTestCase):
+    async def test_an_unpriced_part_submitted_for_review_leaves_the_project_too(self):
+        croc = SimpleNamespace(id="c", quoteLineId=None, helpRequested=False, fileUrl="https://h/api/files/quote/croc.stl")
+        project = SimpleNamespace(id="p1", status="configuring", items=[item("a", "ql-ready-1"), croc])
+        db = mock_db(project)
+        order = SimpleNamespace(id="o3", items=[
+            SimpleNamespace(quoteLineId="ql-ready-1", folderPath="https://h/api/files/quote/a.stl"),
+            SimpleNamespace(quoteLineId=None, folderPath="https://h/api/files/quote/croc.stl?exp=1&sig=2"),
+        ])
+        with patch.object(pl, "db", db):
+            status = await pl.settle_project_after_order("p1", order)
+        self.assertEqual(status, "ordered")
+        db.projectitem.delete_many.assert_awaited_once_with(where={"id": {"in": ["a", "c"]}})
+
+
 class StaffQuotedParts(unittest.IsolatedAsyncioTestCase):
     async def test_paying_the_staff_quote_orders_the_parts_sent_to_engineers(self):
         project = SimpleNamespace(id="p1", status="quote_accepted", items=[item("c", "ql-calc", help=True)])

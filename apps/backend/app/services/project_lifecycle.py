@@ -18,6 +18,7 @@ import typing
 from typing import Iterable, Optional, Set
 
 from app.api.core.db import db
+from app.services.file_links import canonical_file_url
 
 logger = logging.getLogger("uvicorn")
 
@@ -54,6 +55,12 @@ async def settle_project_after_order(project_id: str, order: typing.Any) -> Opti
     if order_items is None:
         order_items = await db.orderitem.find_many(where={"orderId": order.id})
     ordered_ids = {oi.quoteLineId for oi in order_items if getattr(oi, "quoteLineId", None)}
+    # Parts submitted for review without a price have no quote line: matched
+    # by their file link instead (review before payment, #390).
+    unpriced_urls = {
+        canonical_file_url(oi.folderPath) for oi in order_items
+        if not getattr(oi, "quoteLineId", None) and getattr(oi, "folderPath", None)
+    }
 
     items = list(project.items or [])
     # A staff quote for this project (built from the parts sent to our
@@ -70,6 +77,7 @@ async def settle_project_after_order(project_id: str, order: typing.Any) -> Opti
     ordered = [
         i for i in items
         if (i.quoteLineId and i.quoteLineId in ordered_ids)
+        or (not i.quoteLineId and getattr(i, "fileUrl", None) and canonical_file_url(i.fileUrl) in unpriced_urls)
         or (staff_quote_for_project and getattr(i, "helpRequested", False))
     ]
     ordered_ids_set = {i.id for i in ordered}
