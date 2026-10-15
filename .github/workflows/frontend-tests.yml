@@ -37,3 +37,15 @@ jobs:
 
       - name: Unit tests
         run: npm test
+
+      # Browser journeys (apps/frontend/e2e): every API call is mocked, so this
+      # needs no backend. Not run anywhere before, the suite had drifted to
+      # 3/9 failing against the current UI unnoticed (#398).
+      - name: Build
+        run: npm run build
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser E2E
+        run: npm run test:e2e

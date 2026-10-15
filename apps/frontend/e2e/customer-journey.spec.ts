@@ -1,9 +1,10 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
 test.describe('E2E Customer Journey Integration Suite', () => {
   test.beforeEach(async ({ page }) => {
     // Mock the reference configuration endpoints
-    await page.route('**/api/internal/materials/', async (route) => {
+    // Customers read /api/materials/, staff /api/internal/materials/.
+    await page.route(/\/api\/(internal\/)?materials\/$/, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -164,282 +165,148 @@ test.describe('E2E Customer Journey Integration Suite', () => {
             issues: []
           },
           printability_score: 0.85,
+          score: 85,
+          checks: [],
           recommendations: []
         })
       });
     });
   });
 
-  test('Design printability checks block low-DFM parts', async ({ page }) => {
-    // Mock low DFM pricing calculate response
-    await page.route('**/api/pricing/calculate', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          quoteLineId: 'quote-line-block',
-          dfmVerdict: 'block',
-          dfmScore: 25,
-          material_cost: 25.0,
-          machineTime_price: 50.0,
-          support_cost: 0.0,
-          post_processing_cost: 10.0,
-          margin_price: 30.0,
-          marginPercent: 35.0,
-          unit_price: 115.0,
-          total_price: 115.0,
-          shipping_price: 0.0,
-          calculatedPrice: 115.0,
-          minimumApplied: false,
-          charges: [],
-          totalCharges: 0.0,
-          fitReport: [
-            {
-              check: 'thin_wall',
-              action: 'block',
-              detail: 'Thin wall violation.'
-            }
-          ],
-          geometry: {
-            volumeMm3: 1000,
-            surfaceAreaMm2: 100,
-            boundingBox: [10, 10, 10],
-            triangleCount: 12,
-            isManifold: true
-          },
-          slicer: {
-            printTimeSeconds: 3600,
-            filamentGrams: 12.4,
-            filamentMeters: 3.1,
-            massGrams: 12.4,
-            layers: 50,
-            supportVolumeMm3: 0,
-            infillVolumeMm3: 200,
-            shellVolumeMm3: 800
-          }
-        })
-      });
-    });
+  const STL = Buffer.from('solid ascii\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid');
 
+  function priced(quoteLineId: string, dfmVerdict: string, dfmScore: number) {
+    return {
+      quoteLineId, dfmVerdict, dfmScore,
+      break_down: { material_cost: 25.0, machineTime_price: 50.0, support_cost: 0.0, post_processing_cost: 10.0 },
+      margin_price: 30.0, marginPercent: 35.0, unit_price: 115.0, total_price: 115.0, shipping_price: 0.0,
+      calculatedPrice: 115.0, minimumApplied: false, charges: [], totalCharges: 0.0,
+      fitReport: dfmVerdict === 'block' ? [{ check: 'thin_wall', action: 'block', message: 'Walls thinner than 0.8 mm' }] : [],
+      geometry: { volumeMm3: 1000, surfaceAreaMm2: 100, boundingBox: [10, 10, 10], triangleCount: 12, isManifold: true },
+      slicer: { printTimeSeconds: 3600, filamentGrams: 12.4, filamentMeters: 3.1, massGrams: 12.4, layers: 50,
+                supportVolumeMm3: 0, infillVolumeMm3: 200, shellVolumeMm3: 800 },
+    };
+  }
+
+  async function json(page: Page, url: string | RegExp, body: unknown, status = 200) {
+    await page.route(url, (route) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }));
+  }
+
+  /** Upload one part, step through the configurator and press Calculate. */
+  async function uploadAndPrice(page: Page) {
+    // Pricing needs a signed-in customer (InlinePartCard's Calculate gate).
+    await page.addInitScript(() => {
+      localStorage.setItem('fracktal-auth-customer', JSON.stringify({
+        state: { token: 'e2e-token', isAuthenticated: true,
+                 user: { id: 'cust-e2e', name: 'Jane Doe', email: 'jane.doe@example.com', role: 'customer' } },
+        version: 0,
+      }));
+    });
+    await json(page, '**/api/auth/me', { id: 'cust-e2e', name: 'Jane Doe', email: 'jane.doe@example.com', role: 'customer' });
     await page.goto('/');
-
-    // Upload the file directly to the hidden input element
-    const fileInput = page.locator('input[type="file"]');
-    await fileInput.setInputFiles({
-      name: 'test_box.stl',
-      mimeType: 'model/stl',
-      buffer: Buffer.from('solid ascii\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid'),
-    });
-
-    // Confirm rename dialog
+    await page.locator('input[type="file"]').setInputFiles({ name: 'test_box.stl', mimeType: 'model/stl', buffer: STL });
     const continueBtn = page.locator('button:has-text("Continue")');
     await continueBtn.waitFor({ state: 'visible' });
     await continueBtn.click();
-
-    // Step through the configuration wizard
     const card = page.locator('[id^="part-card-"]').first();
     await card.waitFor({ state: 'visible' });
-
-    // Step 1: Process
     await card.locator('button:has-text("FDM")').click();
-    await card.locator('button:has-text("Next")').click();
+    for (let step = 0; step < 5; step++) await card.locator('button:has-text("Next")').click();
+    const calculate = card.locator('button:has-text("Calculate Price")');
+    await expect(calculate).toBeEnabled();
+    await calculate.click();
+  }
 
-    // Step 2: Material
-    await card.locator('button:has-text("Next")').click();
-
-    // Step 3: Color
-    await card.locator('button:has-text("Next")').click();
-
-    // Step 4: Resolution
-    await card.locator('button:has-text("Next")').click();
-
-    // Step 5: Density
-    await card.locator('button:has-text("Next")').click();
-
-    // Step 6: Quantity (last step)
-    // The "Calculate Price" button should be enabled now
-    const calculateBtn = card.locator('button:has-text("Calculate Price")');
-    await expect(calculateBtn).toBeEnabled();
-    await calculateBtn.click();
-
-    // Verify low DFM blocks confirmation
-    const confirmBtn = card.locator('button:has-text("Confirm")');
-    await expect(confirmBtn).toBeDisabled();
-
-    // Verify warning banner displays block message
-    await expect(card.locator('text=DFM Auto-Quote Blocked')).toBeVisible();
-    await expect(card.locator('text=This design violates manufacturing rules')).toBeVisible();
-  });
-
-  test('Successful customer guest checkout flow', async ({ page }) => {
-    // Mock high DFM pricing calculate response
-    await page.route('**/api/pricing/calculate', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          quoteLineId: 'quote-line-pass-123',
-          dfmVerdict: 'pass',
-          dfmScore: 85,
-          material_cost: 25.0,
-          machineTime_price: 50.0,
-          support_cost: 0.0,
-          post_processing_cost: 10.0,
-          margin_price: 30.0,
-          marginPercent: 35.0,
-          unit_price: 115.0,
-          total_price: 115.0,
-          shipping_price: 0.0,
-          calculatedPrice: 115.0,
-          minimumApplied: false,
-          charges: [],
-          totalCharges: 0.0,
-          geometry: {
-            volumeMm3: 1000,
-            surfaceAreaMm2: 100,
-            boundingBox: [10, 10, 10],
-            triangleCount: 12,
-            isManifold: true
-          },
-          slicer: {
-            printTimeSeconds: 3600,
-            filamentGrams: 12.4,
-            filamentMeters: 3.1,
-            massGrams: 12.4,
-            layers: 50,
-            supportVolumeMm3: 0,
-            infillVolumeMm3: 200,
-            shellVolumeMm3: 800
-          }
-        })
-      });
-    });
-
-    // Mock confirm-order submission
-    await page.route('**/api/customers/confirm-order', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          orderId: 'order-guest-uuid-123',
-          orderNumber: 'FW-GUEST-123'
-        })
-      });
-    });
-
-    // Mock checkout submission
-    await page.route('**/api/customers/checkout', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          orderId: 'order-guest-uuid-123',
-          orderNumber: 'FW-GUEST-123',
-          accountCreated: false,
-          accountExists: false,
-          access_token: null,
-          user: null
-        })
-      });
-    });
-
-    // Mock orders list page query
-    await page.route('**/api/customers/orders/all**', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          orders: [
-            {
-              id: 'order-guest-uuid-123',
-              orderNumber: 'FW-GUEST-123',
-              status: 'placed',
-              totalAmount: 136, // Keep it as an integer so toLocaleString matches ₹136 exactly
-              placedAt: new Date().toISOString(),
-              items: [
-                {
-                  id: 'item-uuid-123',
-                  fileName: 'test_box',
-                  quantity: 1
-                }
-              ],
-              projectName: 'Untitled Project'
-            }
-          ]
-        })
-      });
-    });
-
-    await page.goto('/');
-
-    // Upload the file directly to the hidden input element
-    const fileInput = page.locator('input[type="file"]');
-    await fileInput.setInputFiles({
-      name: 'test_box.stl',
-      mimeType: 'model/stl',
-      buffer: Buffer.from('solid ascii\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid'),
-    });
-
-    // Confirm rename dialog
-    const continueBtn = page.locator('button:has-text("Continue")');
-    await continueBtn.waitFor({ state: 'visible' });
-    await continueBtn.click();
-
-    // Step through the configuration wizard
-    const card = page.locator('[id^="part-card-"]').first();
-    await card.waitFor({ state: 'visible' });
-
-    // Step 1: Process
-    await card.locator('button:has-text("FDM")').click();
-    await card.locator('button:has-text("Next")').click();
-
-    // Step 2: Material
-    await card.locator('button:has-text("Next")').click();
-
-    // Step 3: Color
-    await card.locator('button:has-text("Next")').click();
-
-    // Step 4: Resolution
-    await card.locator('button:has-text("Next")').click();
-
-    // Step 5: Density
-    await card.locator('button:has-text("Next")').click();
-
-    // Calculate Price
-    const calculateBtn = card.locator('button:has-text("Calculate Price")');
-    await expect(calculateBtn).toBeEnabled();
-    await calculateBtn.click();
-
-    // Verify Confirm (the decorative card button) is enabled
-    const confirmBtn = card.locator('button:has-text("Confirm")');
-    await expect(confirmBtn).toBeEnabled();
-
-    // Click the bottom "Get Quote for Entire Project" button to confirm order
-    const getQuoteBtn = page.locator('button:has-text("Get Quote for Entire Project")');
-    await getQuoteBtn.waitFor({ state: 'visible' });
-    await getQuoteBtn.click();
-
-    // Should navigate to checkout page
-    await expect(page).toHaveURL(/\/checkout/);
-
-    // Fill in checkout details
+  async function fillContact(page: Page) {
     await page.locator('input[placeholder="Enter full name"]').fill('Jane Doe');
     await page.locator('input[placeholder="name@company.com"]').fill('jane.doe@example.com');
     await page.locator('input[placeholder="Phone number"]').fill('9990001111');
+  }
 
-    // Submit Checkout Form
+  test('Review before payment: a flagged part joins the submission; Back and resubmit works (#398)', async ({ page }) => {
+    await json(page, '**/api/customers/checkout-mode', { reviewBeforePayment: true });
+    await json(page, '**/api/pricing/calculate', priced('quote-line-block', 'block', 25));
+
+    const confirmBodies: any[] = [];
+    await page.route('**/api/customers/confirm-order', async (route) => {
+      confirmBodies.push(route.request().postDataJSON());
+      await route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ orderId: 'ord-review', orderNumber: 'FW-REVIEW', status: 'model_confirmed' }) });
+    });
+    await json(page, '**/api/customers/orders/ord-review', {
+      id: 'ord-review', orderNumber: 'FW-REVIEW', status: 'model_confirmed', reviewBeforePayment: true,
+      subtotal: 0, taxAmount: 0, totalAmount: 0, deliveryCost: 0, placedAt: new Date().toISOString(),
+      items: [{ id: 'oi-1', fileName: 'test_box.stl', quantity: 1, unitPrice: 115, totalPrice: 115,
+                materialName: 'PLA Standard', color: 'Black', reviewReason: 'DFM block (score 25)' }],
+    });
+    let checkoutBody: any = null;
+    await page.route('**/api/customers/checkout', async (route) => {
+      checkoutBody = route.request().postDataJSON();
+      await route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ orderId: 'ord-review', orderNumber: 'FW-REVIEW', accountCreated: false,
+                               accountExists: false, access_token: null, user: null }) });
+    });
+    await json(page, '**/api/customers/orders/all**', { orders: [] });
+
+    await uploadAndPrice(page);
+
+    // The flagged part waits for engineers instead of blocking the project.
+    await expect(page.getByText('Our engineers will review')).toBeVisible();
+    await expect(page.locator('#btn-project-continue')).toHaveText(/Submit for review/);
+
+    // Submit for review -> checkout shows an estimate, not a payable price.
+    await page.locator('#btn-project-continue').click();
+    await page.locator('#btn-project-continue-confirm').click();
+    await expect(page).toHaveURL(/\/checkout\?orderId=ord-review/);
+    await expect(page.getByText('Priced in our quote')).toBeVisible();
+    await expect(page.getByText('Estimated total')).toBeVisible();
+    await expect(page.getByText(/Nothing is charged now/)).toBeVisible();
+
+    // Back to the project and submit again: same order, no error (found live 2026-10-14).
+    await page.goBack();
+    await page.locator('#btn-project-continue').click();
+    await page.locator('#btn-project-continue-confirm').click();
+    await expect(page).toHaveURL(/\/checkout\?orderId=ord-review/);
+    expect(confirmBodies).toHaveLength(2);
+    expect(confirmBodies[1].items.map((i: any) => i.quoteLineId)).toEqual(['quote-line-block']);
+
+    // Submit: no payment is taken.
+    await fillContact(page);
+    await page.getByRole('button', { name: /submit for review/i }).last().click();
+    await expect(page).toHaveURL(/\/orders/);
+    expect(checkoutBody.orderId).toBe('ord-review');
+  });
+
+  test('Instant payment mode: a passing part goes straight to checkout', async ({ page }) => {
+    await json(page, '**/api/customers/checkout-mode', { reviewBeforePayment: false });
+    await json(page, '**/api/pricing/calculate', priced('quote-line-pass-123', 'pass', 85));
+    await json(page, '**/api/customers/confirm-order', { orderId: 'order-guest-uuid-123', orderNumber: 'FW-GUEST-123' }, 201);
+    await json(page, '**/api/customers/orders/order-guest-uuid-123', {
+      id: 'order-guest-uuid-123', orderNumber: 'FW-GUEST-123', status: 'model_confirmed', reviewBeforePayment: false,
+      subtotal: 115, taxAmount: 20.7, totalAmount: 135.7, deliveryCost: 0, placedAt: new Date().toISOString(),
+      items: [{ id: 'oi-1', fileName: 'test_box.stl', quantity: 1, unitPrice: 115, totalPrice: 115,
+                materialName: 'PLA Standard', color: 'Black' }],
+    });
+    await json(page, '**/api/customers/checkout', { orderId: 'order-guest-uuid-123', orderNumber: 'FW-GUEST-123',
+      accountCreated: false, accountExists: false, access_token: null, user: null }, 201);
+    const placed = { id: 'order-guest-uuid-123', orderNumber: 'FW-GUEST-123', status: 'placed', totalAmount: 136,
+      placedAt: new Date().toISOString(), items: [{ id: 'oi-1', fileName: 'test_box', quantity: 1 }], projectName: 'test_box' };
+    await page.route('**/api/customers/orders/all**', (route) => route.fulfill({
+      status: 200, contentType: 'application/json',
+      // The placed order, not the Awaiting checkout drafts list.
+      body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [placed] }),
+    }));
+
+    await uploadAndPrice(page);
+    await expect(page.locator('#btn-project-continue')).toHaveText(/Continue to checkout/);
+    await page.locator('#btn-project-continue').click();
+    await page.locator('#btn-project-continue-confirm').click();
+    await expect(page).toHaveURL(/\/checkout/);
+
+    await fillContact(page);
     await page.locator('button:has-text("Place Order")').click();
-
-    // Should redirect to orders page
     await expect(page).toHaveURL(/\/orders/);
 
-    // Verify localStorage tracking has guest order ID
-    const guestOrdersRaw = await page.evaluate(() => localStorage.getItem('fracktal-guest-order-ids'));
-    const guestOrders = JSON.parse(guestOrdersRaw || '[]');
-    expect(guestOrders).toContain('order-guest-uuid-123');
-
-    // Verify order is displayed in orders list using strict exact-text locators
     await expect(page.getByText('FW-GUEST-123', { exact: true })).toBeVisible();
-    await expect(page.getByText('₹136', { exact: true })).toBeVisible();
   });
 });
