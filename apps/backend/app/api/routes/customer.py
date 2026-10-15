@@ -29,6 +29,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
+from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from pydantic import BaseModel, EmailStr, Field
 from app.api.core.db import db
@@ -1105,6 +1106,14 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             item_dict["rotationXDeg"] = cfg.get("rotationXDeg")
             item_dict["rotationYDeg"] = cfg.get("rotationYDeg")
             item_dict["rotationZDeg"] = cfg.get("rotationZDeg")
+            # The measurements staff review a part by (overhang %, thinnest
+            # wall vs its limit, open edges...), not the raw analysis: that
+            # carries per-face index lists, thousands of numbers per part
+            # that no page reads and that made this response ~130 KB.
+            if quote_line:
+                item_dict["dfmFindings"] = summarize_dfm(quote_line.pop("dfmAnalysisJson", None))
+        for quote_dict in (o_dict.get("quoteLineItems") or []):
+            quote_dict.pop("dfmAnalysisJson", None)
         # reviewedByStaff: true only if a staff member has actually acted on
         # one of this order's linked quote lines (statusActorId set by the
         # internal accept-transition in quotes.py) - not just true because

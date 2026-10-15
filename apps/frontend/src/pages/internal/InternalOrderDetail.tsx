@@ -511,6 +511,25 @@ export default function InternalOrderDetail() {
                           )}
                           {item.reviewReason && <span className="text-amber-600 dark:text-amber-400">{item.reviewReason}</span>}
                         </div>
+                        {/* What the automatic check measured, worst first */}
+                        {Array.isArray(item.dfmFindings) && item.dfmFindings.length > 0 && (
+                          <ul className="mt-1.5 space-y-0.5 text-[11px]" data-testid={`dfm-findings-${item.id}`}>
+                            {item.dfmFindings.map((f, i) => (
+                              <li key={`${f.check}-${i}`} className="flex items-start gap-1.5">
+                                <span
+                                  aria-hidden
+                                  className={cn(
+                                    'mt-1 h-1.5 w-1.5 shrink-0 rounded-full',
+                                    f.severity === 'fail' && 'bg-destructive',
+                                    f.severity === 'warn' && 'bg-amber-500',
+                                    f.severity === 'info' && 'bg-muted-foreground/50',
+                                  )}
+                                />
+                                <span className={f.severity === 'info' ? 'text-muted-foreground' : 'text-foreground'}>{f.text}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                       <div className="text-right shrink-0">
                         {needsQuote ? (
