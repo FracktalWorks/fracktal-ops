@@ -1124,6 +1124,22 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         o_dict["reviewedByStaff"] = any(
             q.get("statusActorId") for q in (o_dict.get("quoteLineItems") or [])
         )
+        # The latest quote rejection on this order, for staff to act on
+        # (revise and resend, or cancel) -- services/quote_rejection.py, #376.
+        o_dict["quoteRejection"] = None
+        try:
+            log = await db.activitylog.find_first(
+                where={"orderId": order.id, "action": "quote_rejected"}, order={"createdAt": "desc"},
+            )
+            if log and isinstance(log.details, dict):
+                o_dict["quoteRejection"] = {
+                    "reasonLabel": log.details.get("reasonLabel"),
+                    "reason": log.details.get("reason") or None,
+                    "by": log.details.get("by"),
+                    "at": log.createdAt.isoformat() if getattr(log, "createdAt", None) else None,
+                }
+        except Exception as e:
+            logger.warning(f"Could not load quote rejection for order {order.id}: {e}")
         # What staff may move this order to next (#377); the status menu
         # offers only these, and PATCH .../status enforces the same rule.
         o_dict["allowedNextStatuses"] = allowed_next_order_statuses(

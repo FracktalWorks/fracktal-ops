@@ -158,6 +158,34 @@ POST  /api/quotes/:id/accept           → customer → creates an order
 POST  /api/quotes/:id/reject           → captures a reason, routes to the team
 ```
 
+### Rejecting a quote (#376, as built)
+
+Endpoint: `PATCH /api/quotes/groups/{id}/status` with `{"status": "rejected", "reasonCode", "reason"}`
+(or `/api/quotes/{id}/status` for an ungrouped line).
+
+| Question | Answer |
+|---|---|
+| Who can reject | The customer who owns the quote, or staff on their behalf (recorded as "staff"). |
+| Reason | Required. One of: price too high, lead time too long, requirements changed, ordered elsewhere, other. Free text is optional, except for "other" where it's required (max 1,000 characters). No reason → 400. |
+| Quote state | Every line in the group → `rejected`, which is final for that quote. |
+| Order state | Unchanged. A review-before-payment order stays `placed`. Staff send a revised quote (a new quote group, via Approve & Create Quote) or cancel the order. Nothing is charged in between. |
+| Notifications | The team gets an email at the support address (`email_support_address` app setting) with the reason. Best-effort; it needs SMTP (#395). |
+| Audit | Each line's internal notes get "Rejected by customer — <reason>: <text>". An `activity_logs` row (`quote_rejected`) keeps who, when, why, and the order/project/quote ids. The order detail returns the latest one as `quoteRejection`, shown to staff at the top of the order. |
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft
+    draft --> sent: staff send
+    sent --> viewed
+    sent --> accepted: customer accepts → order paid next
+    viewed --> accepted
+    sent --> rejected: reason required
+    viewed --> rejected: reason required
+    sent --> expired
+    rejected --> [*]
+    note right of rejected: the order stays open;\nstaff send a new quote
+```
+
 A margin override requires a reason and is audited — who, when, from, to. That
 audit trail is the highest-value input to pricing calibration you will ever get:
 it is a record of exactly where the engine is systematically wrong.

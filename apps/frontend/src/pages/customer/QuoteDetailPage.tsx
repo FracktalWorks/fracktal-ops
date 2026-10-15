@@ -27,6 +27,19 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+
+// Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
+const REJECTION_REASONS: Array<{ code: string; label: string }> = [
+  { code: 'price_too_high', label: 'Price too high' },
+  { code: 'lead_time_too_long', label: 'Lead time too long' },
+  { code: 'requirements_changed', label: 'Requirements changed' },
+  { code: 'ordered_elsewhere', label: 'Ordered elsewhere' },
+  { code: 'other', label: 'Other' },
+];
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -102,6 +115,9 @@ export default function QuoteDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectCode, setRejectCode] = useState('');
+  const [rejectText, setRejectText] = useState('');
   const [paying, setPaying] = useState(false);
 
   const fetchQuote = async () => {
@@ -126,14 +142,14 @@ export default function QuoteDetailPage() {
     fetchQuote();
   }, [id]);
 
-  const updateStatus = async (target: 'accepted' | 'rejected') => {
+  const updateStatus = async (target: 'accepted' | 'rejected', extra: { reasonCode?: string; reason?: string } = {}) => {
     if (!id) return;
     try {
       setActing(true);
       const res = await fetch(`${BACKEND}/api/quotes/groups/${id}/status`, {
         method: 'PATCH',
         headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: target }),
+        body: JSON.stringify({ status: target, ...extra }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -148,7 +164,7 @@ export default function QuoteDetailPage() {
         description:
           target === 'accepted'
             ? 'Your order has been created. Our team will be in touch shortly.'
-            : 'The quote has been rejected.',
+            : "Thanks for telling us why. Our team will follow up with a revised quote if we can.",
       });
       if (target === 'rejected') navigate('/quotes');
     } catch (err: any) {
@@ -659,7 +675,7 @@ export default function QuoteDetailPage() {
                   Approve Quote
                 </button>
                 <button
-                  onClick={() => updateStatus('rejected')}
+                  onClick={() => setRejectOpen(true)}
                   disabled={acting}
                   className="w-full btn-secondary py-2 flex items-center justify-center gap-2 text-xs text-muted-foreground hover:text-destructive transition-colors"
                 >
@@ -668,6 +684,48 @@ export default function QuoteDetailPage() {
                 </button>
               </div>
             )}
+
+            <Dialog open={rejectOpen} onOpenChange={setRejectOpen}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Reject this quote?</DialogTitle>
+                  <DialogDescription>
+                    Tell us why, so we can send a better quote if possible. Nothing is charged.
+                  </DialogDescription>
+                </DialogHeader>
+                <RadioGroup value={rejectCode} onValueChange={setRejectCode} aria-label="Reason">
+                  {REJECTION_REASONS.map((r) => (
+                    <div key={r.code} className="flex items-center gap-2">
+                      <RadioGroupItem id={`reject-${r.code}`} value={r.code} />
+                      <Label htmlFor={`reject-${r.code}`}>{r.label}</Label>
+                    </div>
+                  ))}
+                </RadioGroup>
+                <Textarea
+                  value={rejectText}
+                  onChange={(e) => setRejectText(e.target.value)}
+                  maxLength={1000}
+                  placeholder={rejectCode === 'other' ? 'Tell us briefly why (required)' : 'Anything else we should know? (optional)'}
+                  aria-label="Details"
+                />
+                <DialogFooter>
+                  <button type="button" className="btn-secondary px-4 py-2 text-sm" onClick={() => setRejectOpen(false)}>
+                    Keep quote
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary px-4 py-2 text-sm"
+                    disabled={acting || !rejectCode || (rejectCode === 'other' && !rejectText.trim())}
+                    onClick={async () => {
+                      await updateStatus('rejected', { reasonCode: rejectCode, reason: rejectText.trim() || undefined });
+                      setRejectOpen(false);
+                    }}
+                  >
+                    Reject quote
+                  </button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
 
             {status === 'accepted' && quote.order?.status === 'paid' && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
