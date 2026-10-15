@@ -58,6 +58,8 @@ interface Order {
   trackingNumber?: string;
   sentToProductionAt?: string | null;
   reviewedByStaff?: boolean;
+  /** Statuses staff may move this order to next (workflow_service.py, #377). */
+  allowedNextStatuses?: string[];
   placedAt: string;
   updatedAt: string;
   customer: {
@@ -296,7 +298,12 @@ export default function InternalOrderDetail() {
             disabled={updating}
             className="input-field text-sm"
           >
-            {DROPDOWN_STATUSES.map((s) => (
+            {/* Only the moves the server allows from here (#377); older
+                responses without the list fall back to every status. */}
+            {(order.allowedNextStatuses
+              ? [order.status, ...order.allowedNextStatuses]
+              : DROPDOWN_STATUSES
+            ).map((s) => (
               <option key={s} value={s}>
                 {statusLabels[s] || s}
               </option>

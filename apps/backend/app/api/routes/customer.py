@@ -28,6 +28,7 @@ from app.services.project_names import project_display_name
 from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
+from app.services.workflow_service import allowed_next_order_statuses
 from app.services.file_names import resolve_file_names
 from pydantic import BaseModel, EmailStr, Field
 from app.api.core.db import db
@@ -1114,6 +1115,11 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         o_dict["reviewedByStaff"] = any(
             q.get("statusActorId") for q in (o_dict.get("quoteLineItems") or [])
         )
+        # What staff may move this order to next (#377); the status menu
+        # offers only these, and PATCH .../status enforces the same rule.
+        o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
+            order.status, getattr(order, "reviewBeforePayment", False) is True
+        )
         return o_dict
     except HTTPException:
         raise
@@ -1252,6 +1258,21 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
 
         if existing.status == body.status:
             return {"message": f"Order status is already '{body.status}'", "order": existing}
+
+        # The lifecycle is enforced, not just suggested (#377): staff move an
+        # order only along services/workflow_service.py's transitions, and a
+        # review-before-payment order reaches the factory only after payment.
+        allowed = allowed_next_order_statuses(
+            existing.status, getattr(existing, "reviewBeforePayment", False) is True
+        )
+        if body.status not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"An order can't move from '{existing.status}' to '{body.status}'. "
+                    + (f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed.")
+                ),
+            )
 
         update_data = {"status": typing.cast(typing.Any, body.status)}
         if body.status == "delivered" and getattr(existing, "deliveredAt", None) is None:

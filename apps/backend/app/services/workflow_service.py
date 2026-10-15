@@ -81,3 +81,23 @@ def validate_order_transition(current: OrderStatus, target: OrderStatus, is_cust
         raise ValueError(f"Invalid order transition from {current} to {target}")
     if is_customer:
         raise ValueError("Customers cannot directly transition orders")
+
+
+# Review before payment (#390): staff quote the order, the customer pays, and
+# only then does it go to the factory. Until it is paid, these are off limits
+# from the pre-payment states (paid -> confirmed/in_production stays open).
+_PRE_PAYMENT_STATES = {OrderStatus.placed, OrderStatus.quote_approved, OrderStatus.model_confirmed}
+_NEEDS_PAYMENT_FIRST = {OrderStatus.confirmed, OrderStatus.in_production}
+
+
+def allowed_next_order_statuses(current, review_before_payment: bool = False) -> list:
+    """The statuses staff may move an order to from `current` (#377), in the
+    lifecycle order of the OrderStatus enum. Unknown states allow nothing."""
+    try:
+        state = OrderStatus(str(getattr(current, "value", current)))
+    except ValueError:
+        return []
+    allowed = set(VALID_ORDER_TRANSITIONS.get(state, set()))
+    if review_before_payment and state in _PRE_PAYMENT_STATES:
+        allowed -= _NEEDS_PAYMENT_FIRST
+    return [s.value for s in OrderStatus if s in allowed]

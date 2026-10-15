@@ -166,16 +166,55 @@ it is a record of exactly where the engine is systematically wrong.
 
 ## 7. Statuses
 
+The order lifecycle is enforced, not advisory (#377). The single source of
+truth is `VALID_ORDER_TRANSITIONS` in `apps/backend/app/services/workflow_service.py`;
+`PATCH /api/customers/orders/{id}/status` (internal/admin only) refuses any
+other move with a 409, and the order detail returns `allowedNextStatuses` so
+the staff status menu offers only valid moves.
+
+```mermaid
+stateDiagram-v2
+    [*] --> model_confirmed: customer confirms parts
+    model_confirmed --> placed: checkout (review before payment)
+    model_confirmed --> pending_payment: checkout (card / UPI)
+    placed --> quote_approved: customer accepts the staff quote (automatic, quotes.py)
+    placed --> pending_payment
+    quote_approved --> pending_payment
+    pending_payment --> paid: payment confirmed
+    placed --> paid
+    quote_approved --> paid
+    paid --> confirmed
+    paid --> in_production
+    placed --> confirmed: not for review orders
+    placed --> in_production: not for review orders
+    model_confirmed --> paid
+    quote_approved --> confirmed: not for review orders
+    confirmed --> in_production
+    in_production --> quality_check
+    quality_check --> in_production: rework
+    quality_check --> ready
+    ready --> shipped
+    shipped --> delivered
+    delivered --> [*]
+    paid --> refunded
+    confirmed --> refunded
+    in_production --> refunded
 ```
-Order:   pending_payment → paid → in_production → quality_check
-                         → ready → shipped → delivered
-                         ↘ cancelled   ↘ refunded
-Quote:   draft → sent → accepted | rejected | expired
-Project: configuring → needs_help → in_review → quoted → ordered
+
+Any state before `shipped` can also move to `cancelled`; `delivered`,
+`cancelled` and `refunded` are final.
+
+**Review before payment** (`orders.reviewBeforePayment`, #390): from `placed`,
+`quote_approved` and `model_confirmed` such an order can't move to `confirmed`
+or `in_production`. It reaches the factory only through `paid`. Send to
+Production refuses it for the same reason.
+
+```
+Quote:   draft → sent → viewed → accepted | rejected | expired   (any open → cancelled)
+Project: configuring → needs_help → in_review → quoted → quote_accepted → ordered
 ```
 
 Every transition that a customer cares about emits exactly one notification.
-`PATCH /api/orders/:id/status` is internal/admin only.
 
 ---
 
