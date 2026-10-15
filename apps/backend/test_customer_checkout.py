@@ -611,3 +611,34 @@ class TestCustomerConfirmOrderAndCheckoutDfmGate(unittest.IsolatedAsyncioTestCas
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCheckoutExistingOrderPaise(unittest.IsolatedAsyncioTestCase):
+    """2026-10-15 prod DB audit: checking out an existing order updated the
+    rupee totals but not the paise ones, and payments charge totalAmountPaise
+    first -- a courier order would have been charged without its delivery."""
+
+    async def test_courier_checkout_writes_every_paise_total(self):
+        from types import SimpleNamespace
+        item = SimpleNamespace(quantity=1, quoteLine=SimpleNamespace(filamentGrams=500.0))
+        existing = SimpleNamespace(id="order-1", userId=None, subtotal=100.0, items=[item],
+                                   reviewBeforePayment=False, projectId=None)
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=_customer_mock())
+            mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None))
+            body = _checkout_body(payment_method="card")
+            body.update({"orderId": "order-1", "cart": [],
+                         "delivery": {"method": "courier", "address": {"line1": "1 St", "city": "Bengaluru",
+                                                                       "state": "KA", "postalCode": "560001", "country": "India"}}})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post("/api/customers/checkout", json=body)
+
+        self.assertEqual(res.status_code, 201, res.text)
+        data = mock_db.order.update.await_args_list[0].kwargs["data"]
+        self.assertGreater(data["deliveryCost"], 0)
+        self.assertEqual(data["totalAmountPaise"], round(data["totalAmount"] * 100))
+        self.assertEqual(data["deliveryCostPaise"], round(data["deliveryCost"] * 100))
+        self.assertEqual(data["subtotalPaise"], 10000)
+        self.assertEqual(data["taxAmountPaise"], 1800)

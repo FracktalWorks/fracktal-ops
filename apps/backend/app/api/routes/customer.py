@@ -423,6 +423,13 @@ async def place_order(
                 "subtotal":       subtotal,
                 "taxAmount":      tax_amount,
                 "totalAmount":    total_amount,
+                # Payments charge totalAmountPaise first: without these, a courier
+                # order kept the confirm-time paise total and was charged without
+                # its delivery cost (found in the 2026-10-15 prod DB audit).
+                "deliveryCostPaise": to_paise(delivery_cost),
+                "subtotalPaise":     to_paise(subtotal),
+                "taxAmountPaise":    to_paise(tax_amount),
+                "totalAmountPaise":  to_paise(total_amount),
                 "trackingNumber": body.notes[:500] if body.notes else None,
             }
             if body.projectName:
