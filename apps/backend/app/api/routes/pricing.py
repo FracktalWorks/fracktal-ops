@@ -20,7 +20,7 @@ from app.services.pricing_engine import (
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
-from app.services import estimator_client
+from app.services import estimator_client, slice_outcomes
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.services.resolve import resolve_by_id_or_label
@@ -821,6 +821,13 @@ async def calculate_price_endpoint(
                     "rotationZDeg": str(request.config.rotationZDeg),
                     "supportEnabled": "true" if request.config.supportEnabled else "false"
                 }
+                # This part timed out with these exact settings recently:
+                # don't burn another full slice budget on it (#232).
+                too_complex_key = slice_outcomes.part_key(
+                    str(getattr(uploaded_file, "geometryHash", None) or uploaded_file.id), slicer_data
+                )
+                if slice_outcomes.TOO_COMPLEX.seen(too_complex_key):
+                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, slice_outcomes.TOO_COMPLEX_MESSAGE)
                 headers = outbound_request_id_header()
                 token = get_cloud_run_identity_token(legacy_slicer_url)
                 if token:
@@ -838,6 +845,17 @@ async def calculate_price_endpoint(
                     # dumping a wall of raw HTML + base64 font data into the
                     # customer-facing UI as the error message. Found live
                     # 2026-08-19 during a real slicer-service restart.
+                    if slice_outcomes.is_part_timeout(slicer_response.status_code):
+                        # CuraEngine's per-part time limit: the slicer is healthy,
+                        # this part needs an engineer. Not a breaker failure, and
+                        # the raw detail (it carries the CuraEngine command line)
+                        # never reaches the customer (#232).
+                        logger.warning(
+                            f"Slice timed out for {uploaded_file.originalName} "
+                            f"(support={slicer_data['supportEnabled']}); routed to engineers"
+                        )
+                        slice_outcomes.TOO_COMPLEX.remember(too_complex_key)
+                        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, slice_outcomes.TOO_COMPLEX_MESSAGE)
                     if slicer_response.status_code >= 500:
                         # 5xx means slicer-service itself is unhealthy --
                         # counts toward the breaker. A 4xx means it's up

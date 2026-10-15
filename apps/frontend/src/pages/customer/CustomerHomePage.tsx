@@ -154,6 +154,7 @@ export function friendlyReviewReason(reason: string): string {
   const count = triangles ? ` (${triangles} triangles)` : '';
   if (/not watertight/i.test(reason)) return `Couldn't be priced automatically: the mesh has gaps and is very detailed${count}`;
   if (/triangle/i.test(reason)) return `Couldn't be priced automatically: the mesh is very detailed${count}`;
+  if (/too long to slice/i.test(reason)) return "Couldn't be priced automatically: slicing it takes too long with these settings";
   const first = reason.split(/(?<=\.)\s| — /)[0].trim();
   return `Couldn't be priced automatically: ${first}`;
 }
