@@ -127,6 +127,18 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(options).toEqual(['placed', 'pending_payment', 'paid', 'cancelled']);
   });
 
+  it('shows why the customer rejected the quote (#376)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, quoteRejection: { reasonLabel: 'Price too high', reason: 'cheaper locally', by: 'customer', at: null } },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    const banner = screen.getByTestId('quote-rejection');
+    expect(banner).toHaveTextContent('Quote rejected by the customer: Price too high');
+    expect(banner).toHaveTextContent('cheaper locally');
+  });
+
   it('allows changing status to confirmed via the status dropdown', async () => {
     renderPage();
 

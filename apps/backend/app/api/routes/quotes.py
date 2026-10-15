@@ -24,6 +24,7 @@ from prisma import Json
 from prisma.enums import QuoteStatus
 import json
 from app.services.workflow_service import validate_quote_transition
+from app.services.quote_rejection import validate_rejection, record_rejection
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -292,6 +293,10 @@ class QuoteLineItemStatusUpdate(BaseModel):
     # only; a customer accepting their own quote can't set this (role
     # checked below, same as confirm_order's staff-only override gate).
     overrideReason: Optional[str] = None
+    # Required when status="rejected" (#376): one of
+    # quote_rejection.REJECTION_REASONS, plus optional text ("other" needs it).
+    reasonCode: Optional[str] = None
+    reason: Optional[str] = Field(default=None, max_length=1000)
 
 class QuoteLineItemUpdate(BaseModel):
     quoteGroupId: Optional[str] = None
@@ -1201,6 +1206,8 @@ async def update_quote_group_status(
         if all(item.status == target_status for item in items):
             return {"items": [_serialize_line_item(item, for_customer=(user_role == "customer")) for item in items]}
 
+        rejection = validate_rejection(payload.reasonCode, payload.reason) if target_status == "rejected" else None
+
         if target_status == "accepted":
             # Check if any item has an order ID
             order_ids = set(item.orderId for item in items if item.orderId)
@@ -1257,6 +1264,11 @@ async def update_quote_group_status(
                         }),
                     )
 
+        if rejection:
+            code, label, text = rejection
+            await record_rejection(items, reason_code=code, label=label, text=text, actor_id=actor_id,
+                                   by_customer=(user_role == "customer"), group_id=group_id)
+
         updated = await db.quotelineitem.find_many(
             where={"quoteGroupId": group_id},
             include={
@@ -1304,6 +1316,7 @@ async def update_quote_status(
         if item.status == payload.status:
             return _serialize_line_item(item, for_customer=(user_role == "customer")) # idempotent
 
+        rejection = validate_rejection(payload.reasonCode, payload.reason) if target_status == "rejected" else None
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
 
         # Accepting a quote used to only flip this status string — no
@@ -1369,6 +1382,10 @@ async def update_quote_status(
                 where={"id": item_id},
                 data=typing.cast(typing.Any, update_data),
             )
+            if rejection:
+                code, label, text = rejection
+                await record_rejection([item], reason_code=code, label=label, text=text, actor_id=actor_id,
+                                       by_customer=(user_role == "customer"))
 
         updated = await db.quotelineitem.find_unique(
             where={"id": item_id},

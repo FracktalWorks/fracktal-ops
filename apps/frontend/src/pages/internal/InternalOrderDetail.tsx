@@ -60,6 +60,8 @@ interface Order {
   reviewedByStaff?: boolean;
   /** Statuses staff may move this order to next (workflow_service.py, #377). */
   allowedNextStatuses?: string[];
+  /** The latest quote rejection on this order (#376). */
+  quoteRejection?: { reasonLabel: string | null; reason: string | null; by: string | null; at: string | null } | null;
   placedAt: string;
   updatedAt: string;
   customer: {
@@ -312,6 +314,19 @@ export default function InternalOrderDetail() {
           {updating && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
         </div>
       </div>
+
+      {order.quoteRejection && (
+        <div className="card-industrial border-destructive/30 bg-destructive/5 p-4 text-sm" data-testid="quote-rejection">
+          <p className="font-semibold text-destructive">
+            Quote rejected by {order.quoteRejection.by === 'staff' ? 'staff' : 'the customer'}: {order.quoteRejection.reasonLabel}
+          </p>
+          {order.quoteRejection.reason && <p className="mt-1 text-foreground">“{order.quoteRejection.reason}”</p>}
+          <p className="mt-1 text-xs text-muted-foreground">
+            {order.quoteRejection.at ? `${new Date(order.quoteRejection.at).toLocaleString()} · ` : ''}
+            Revise and send a new quote with Approve &amp; Create Quote, or cancel the order.
+          </p>
+        </div>
+      )}
 
       {/* Progress steps */}
       <div className="card-industrial p-5">
