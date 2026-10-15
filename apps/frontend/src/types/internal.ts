@@ -227,6 +227,12 @@ export interface ProcessOption {
 // /api/customers/orders/* endpoints (GET /all, GET /:id) — shared by
 // InternalOrdersList, InternalDashboard, and InternalOrderDetail so all
 // three read the same fields instead of each declaring its own `any[]`.
+export interface DfmFinding {
+  check: string;
+  severity: 'fail' | 'warn' | 'info';
+  text: string;
+}
+
 export interface OrderItem {
   id: string;
   quantity: number;
@@ -246,6 +252,8 @@ export interface OrderItem {
   rotationZDeg?: number | null;
   /** Why this part needs our engineers (DFM verdict, no automatic price, ...) */
   reviewReason?: string | null;
+  /** What the automatic DFM check measured, worst first (services/dfm_findings.py). */
+  dfmFindings?: DfmFinding[];
   /** The priced quote line this part came from (DFM verdict and score) */
   quoteLine?: { dfmVerdict?: string | null; dfmScore?: number | null } | null;
   jobItem?: {
