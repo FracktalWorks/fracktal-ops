@@ -175,6 +175,9 @@ describe('Mixed Project DFM Grading & Helpers', () => {
     expect(classifyJobItem(refused)).toBe('review');
     expect(extractDfmReasons(refused)).toEqual(["Couldn't be priced automatically: the mesh has gaps and is very detailed (309,223 triangles)"]);
     expect(friendlyReviewReason('Slicer failed: bad header. Retry later.')).toBe("Couldn't be priced automatically: Slicer failed: bad header.");
+    // #232: a slice that runs out of time goes to engineers with a plain reason.
+    expect(friendlyReviewReason('This part takes too long to slice automatically with these settings. Our engineers will price it.'))
+      .toBe("Couldn't be priced automatically: slicing it takes too long with these settings");
   });
 
   it('review lines show the server reasons from Calculate', () => {
