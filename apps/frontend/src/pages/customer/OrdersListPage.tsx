@@ -79,6 +79,8 @@ interface Order {
   items: OrderItem[];
   projectName?: string;
   reviewBeforePayment?: boolean;
+  /** Drafts only: when its quoted prices expired, if they have (#397). */
+  pricesExpiredAt?: string | null;
 }
 
 export default function OrdersListPage() {
@@ -273,13 +275,19 @@ export default function OrdersListPage() {
           <div className="space-y-3">
             {awaitingOrders.map((order) => {
               const itemCount = order.items?.length || 0;
-              const goToCheckout = () => navigate(`/checkout?orderId=${order.id}`);
+              // Quoted prices are valid 30 days (#397): an expired draft is
+              // re-priced from the project, not checked out at a stale total.
+              const expiredOn = order.pricesExpiredAt ? new Date(order.pricesExpiredAt) : null;
+              const goToCheckout = () => { if (!expiredOn) navigate(`/checkout?orderId=${order.id}`); };
               return (
                 <div
                   key={order.id}
                   id={`awaiting-checkout-${order.id}`}
                   onClick={goToCheckout}
-                  className="bg-card rounded-md border border-dashed border-border p-4 hover:border-primary/60 transition-colors cursor-pointer"
+                  className={cn(
+                    'bg-card rounded-md border border-dashed border-border p-4 transition-colors',
+                    expiredOn ? 'opacity-80' : 'hover:border-primary/60 cursor-pointer',
+                  )}
                 >
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0">
@@ -305,6 +313,12 @@ export default function OrdersListPage() {
                     <div className="text-base font-bold text-foreground font-mono">
                       ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
                     </div>
+                    {expiredOn ? (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 text-right" data-testid={`prices-expired-${order.id}`}>
+                        Prices expired on {expiredOn.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}.
+                        <br />Open the project and press Calculate to re-price.
+                      </p>
+                    ) : (
                     <button
                       id={`continue-to-checkout-${order.id}`}
                       onClick={(e) => {
@@ -316,6 +330,7 @@ export default function OrdersListPage() {
                       Continue to checkout
                       <ChevronRight className="h-3.5 w-3.5" />
                     </button>
+                    )}
                   </div>
                 </div>
               );

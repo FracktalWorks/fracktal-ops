@@ -29,6 +29,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
+from app.services.order_drafts import has_parts, prices_expired_at
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from pydantic import BaseModel, EmailStr, Field
@@ -375,6 +376,24 @@ async def place_order(
         submit_for_review = (getattr(existing_order, "reviewBeforePayment", False) is True) if body.orderId else await review_before_payment()
         if submit_for_review:
             payment_method_enum = "pay_later"
+
+        # A draft checked out later than its quotes are valid (#397). Review
+        # submissions are exempt: our engineers set the final price anyway.
+        if existing_order is not None:
+            if not has_parts(existing_order):
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    "This order has no parts left. Go back to your project and confirm the parts again.",
+                )
+            expired = None if submit_for_review else prices_expired_at(
+                getattr(item, "quoteLine", None) for item in existing_order.items
+            )
+            if expired:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"The prices in this order expired on {expired:%d %b %Y}. "
+                    "Open your project and press Calculate to get current prices, then confirm again.",
+                )
         initial_order_status = "pending_payment" if is_gateway_method(payment_method_enum) else "placed"
 
         # Pay-later admin-flag gating (P1-4 remainder, ROADMAP.md's "'Pay
@@ -1042,11 +1061,24 @@ async def list_orders(
             include={"customer": True, "items": True},
         )
         total = await db.order.count(where=where if where else None)
+        # "Awaiting checkout" drafts (#397): an empty draft is never shown;
+        # one whose quoted prices have expired is labelled so the customer
+        # re-prices it instead of checking out a stale total.
+        expiry_by_order: dict = {}
+        if status_filter == "model_confirmed":
+            orders = [o for o in orders if has_parts(o)]
+            if orders:
+                lines = await db.quotelineitem.find_many(where={"orderId": {"in": [o.id for o in orders]}})
+                for line in lines:
+                    expiry_by_order.setdefault(line.orderId, []).append(line)
         orders_dicts = []
         for o in orders:
             o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
             o_dict["placedAt"] = o_dict.get("createdAt")
             o_dict["projectName"] = order_display_name(o)
+            if status_filter == "model_confirmed":
+                expired = prices_expired_at(expiry_by_order.get(o.id, []))
+                o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
