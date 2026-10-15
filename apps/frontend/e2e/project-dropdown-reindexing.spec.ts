@@ -61,7 +61,7 @@ test.describe('Issue #165 - Upload File Dropdown Reindexing After Order Placemen
   test('Upload file dropdown filters ordered items and re-sequences labels sequentially with no gaps', async ({ page }) => {
     await page.goto('/');
 
-    // Seed localStorage with 3 projects initially
+    // Seed 3 projects. A guest's projects live in sessionStorage (store/hybridStorage.ts).
     await page.evaluate(() => {
       const initialProjects = {
         state: {
@@ -92,7 +92,7 @@ test.describe('Issue #165 - Upload File Dropdown Reindexing After Order Placemen
         },
         version: 3,
       };
-      localStorage.setItem('fracktal-projects', JSON.stringify(initialProjects));
+      sessionStorage.setItem('fracktal-projects', JSON.stringify(initialProjects));
     });
 
     await page.reload();
@@ -132,11 +132,11 @@ test.describe('Issue #165 - Upload File Dropdown Reindexing After Order Placemen
 
     const options = select.locator('option');
     await expect(options).toHaveCount(3);
-    await expect(options.nth(0)).toHaveText('Project 1 (1 part)');
+    await expect(options.nth(0)).toHaveText(/^bracket · .+ \(1 part\)$/);
     await expect(options.nth(0)).toHaveAttribute('value', 'proj-uuid-1');
-    await expect(options.nth(1)).toHaveText('Project 2 (1 part)');
+    await expect(options.nth(1)).toHaveText(/^gear · .+ \(1 part\)$/);
     await expect(options.nth(1)).toHaveAttribute('value', 'proj-uuid-2');
-    await expect(options.nth(2)).toHaveText('Project 3 (1 part)');
+    await expect(options.nth(2)).toHaveText(/^housing · .+ \(1 part\)$/);
     await expect(options.nth(2)).toHaveAttribute('value', 'proj-uuid-3');
 
     // Close the dialog
@@ -144,13 +144,13 @@ test.describe('Issue #165 - Upload File Dropdown Reindexing After Order Placemen
 
     // Step 2: Order Project 1 (mark ordered in store)
     await page.evaluate(() => {
-      const raw = localStorage.getItem('fracktal-projects');
+      const raw = sessionStorage.getItem('fracktal-projects');
       if (raw) {
         const parsed = JSON.parse(raw);
         parsed.state.projects = parsed.state.projects.map((p: any) =>
           p.id === 'proj-uuid-1' ? { ...p, status: 'ordered' } : p
         );
-        localStorage.setItem('fracktal-projects', JSON.stringify(parsed));
+        sessionStorage.setItem('fracktal-projects', JSON.stringify(parsed));
       }
     });
 
@@ -163,30 +163,29 @@ test.describe('Issue #165 - Upload File Dropdown Reindexing After Order Placemen
     await expect(dialog).toBeVisible();
     await existingProjectBtn.click();
 
-    // Verify Project 1 was removed, and remaining projects re-indexed with zero gaps:
-    // old Project 2 -> new Project 1
-    // old Project 3 -> new Project 2
+    // The ordered project drops out; each remaining project keeps its own
+    // name from its parts (#389), never a renumbered "Project N".
     const updatedOptions = select.locator('option');
     await expect(updatedOptions).toHaveCount(2);
 
-    await expect(updatedOptions.nth(0)).toHaveText('Project 1 (1 part)');
+    await expect(updatedOptions.nth(0)).toHaveText(/^gear · .+ \(1 part\)$/);
     await expect(updatedOptions.nth(0)).toHaveAttribute('value', 'proj-uuid-2');
 
-    await expect(updatedOptions.nth(1)).toHaveText('Project 2 (1 part)');
+    await expect(updatedOptions.nth(1)).toHaveText(/^housing · .+ \(1 part\)$/);
     await expect(updatedOptions.nth(1)).toHaveAttribute('value', 'proj-uuid-3');
 
     // Close dialog
     await dialog.locator('button:has-text("Cancel")').click();
 
-    // Step 3: Now order middle project (proj-uuid-2, which is now Project 1)
+    // Step 3: Now order the gear project (proj-uuid-2)
     await page.evaluate(() => {
-      const raw = localStorage.getItem('fracktal-projects');
+      const raw = sessionStorage.getItem('fracktal-projects');
       if (raw) {
         const parsed = JSON.parse(raw);
         parsed.state.projects = parsed.state.projects.map((p: any) =>
           p.id === 'proj-uuid-2' ? { ...p, status: 'ordered' } : p
         );
-        localStorage.setItem('fracktal-projects', JSON.stringify(parsed));
+        sessionStorage.setItem('fracktal-projects', JSON.stringify(parsed));
       }
     });
 
@@ -196,10 +195,10 @@ test.describe('Issue #165 - Upload File Dropdown Reindexing After Order Placemen
     await expect(dialog).toBeVisible();
     await existingProjectBtn.click();
 
-    // Only 1 project left (proj-uuid-3), re-indexed to Project 1
+    // Only the housing project (proj-uuid-3) is left
     const singleOption = select.locator('option');
     await expect(singleOption).toHaveCount(1);
-    await expect(singleOption.nth(0)).toHaveText('Project 1 (1 part)');
+    await expect(singleOption.nth(0)).toHaveText(/^housing · .+ \(1 part\)$/);
     await expect(singleOption.nth(0)).toHaveAttribute('value', 'proj-uuid-3');
   });
 });
