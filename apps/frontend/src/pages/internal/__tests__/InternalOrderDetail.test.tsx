@@ -116,6 +116,17 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(options).toContain('confirmed');
   });
 
+  it('offers only the moves the server allows (#377)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, reviewBeforePayment: true, allowedNextStatuses: ['pending_payment', 'paid', 'cancelled'] },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    const options = Array.from((screen.getByRole('combobox') as HTMLSelectElement).options).map((o) => o.value);
+    expect(options).toEqual(['placed', 'pending_payment', 'paid', 'cancelled']);
+  });
+
   it('allows changing status to confirmed via the status dropdown', async () => {
     renderPage();
 

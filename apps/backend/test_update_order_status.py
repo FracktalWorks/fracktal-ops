@@ -52,5 +52,42 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_send_email.assert_not_called()
         mock_db_order.update.assert_not_called()
 
+class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
+    """#377: the API enforces the order lifecycle."""
+
+    def test_allowed_next_statuses(self):
+        from app.services.workflow_service import allowed_next_order_statuses as nxt
+        self.assertEqual(nxt("placed"), ["confirmed", "in_production", "pending_payment", "paid", "cancelled"])
+        # Review before payment: no factory before payment.
+        self.assertEqual(nxt("placed", True), ["pending_payment", "paid", "cancelled"])
+        self.assertEqual(nxt("quote_approved", True), ["pending_payment", "paid", "cancelled"])
+        self.assertIn("in_production", nxt("paid", True))
+        self.assertEqual(nxt("delivered"), [])
+        self.assertEqual(nxt("not-a-status"), [])
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_an_invalid_move_is_refused(self, mock_db_order):
+        existing = DummyOrder(id="ord_1", status="delivered", orderNumber="ORD-9")
+        mock_db_order.find_unique = AsyncMock(return_value=existing)
+        mock_db_order.update = AsyncMock()
+        with self.assertRaises(HTTPException) as e:
+            await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="in_production"))
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertIn("This order is closed", e.exception.detail)
+        mock_db_order.update.assert_not_called()
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_an_unpaid_review_order_cannot_go_to_production(self, mock_db_order):
+        existing = DummyOrder(id="ord_2", status="placed", orderNumber="ORD-10")
+        existing.reviewBeforePayment = True
+        mock_db_order.find_unique = AsyncMock(return_value=existing)
+        mock_db_order.update = AsyncMock()
+        with self.assertRaises(HTTPException) as e:
+            await update_order_status(order_id="ord_2", body=OrderStatusUpdate(status="in_production"))
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertIn("Allowed next: pending_payment, paid, cancelled", e.exception.detail)
+        mock_db_order.update.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
