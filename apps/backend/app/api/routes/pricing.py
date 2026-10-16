@@ -20,7 +20,7 @@ from app.services.pricing_engine import (
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
-from app.services import estimator_client, slice_outcomes
+from app.services import slice_outcomes
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.services.resolve import resolve_by_id_or_label
@@ -29,7 +29,6 @@ from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
 from typing import Any, Literal, Optional, cast
 from app.api.routes.auth import get_current_user_optional
-from app.api.routes.calibration import get_calibration_fit
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -226,12 +225,8 @@ class PriceResponse(BaseModel):
     # default "strip unknown fields" behavior) silently discarded it from
     # every real response with no error anywhere.
     resolvedMachine: Optional[dict] = None
-    # Additive, optional (FC-5/E11, contracts/estimate.md §4 item 2):
-    # "slicer" when CuraEngine priced this line, "estimator" when the slicer
-    # was unavailable and the Tier 1 estimate was used; `provisional` is
-    # true exactly in that fallback case (priced with the fallback margin
-    # buffer, pending re-slice via /api/internal/estimates/reconcile-
-    # provisional). Existing clients ignore both.
+    # Kept for response compatibility: always "slicer" / false since the
+    # Tier 1 estimator was retired (#391); every price is a real slice.
     estimateSource: Optional[str] = None
     provisional: Optional[bool] = None
     fdm_approximation_note: Optional[str] = None
@@ -255,18 +250,6 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
 
 # Below this, a slice's support volume is extrusion noise, not a support.
 SUPPORTS_REQUIRED_MIN_MM3 = 1.0
-
-
-def _dfm_supports_likely(dfm_result: Optional[dict]) -> Optional[bool]:
-    """Whether DFM saw any overhang needing support; None when DFM gave no
-    usable answer. Used where no real slice exists (a Tier 1 fallback)."""
-    overhang = (dfm_result or {}).get("overhang") if isinstance(dfm_result, dict) else None
-    if not isinstance(overhang, dict) or overhang.get("overhang_percentage") is None:
-        return None
-    try:
-        return float(overhang["overhang_percentage"]) > 0.0
-    except (TypeError, ValueError):
-        return None
 
 
 def resolve_support_mode(config: "JobConfig", current_user: Optional[dict]) -> Literal["auto", "off"]:
@@ -353,7 +336,7 @@ async def calculate_price_endpoint(
     if not file_id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing uploadedFileId")
 
-    # Resolved once, written back so every later use (slicer, estimator,
+    # Resolved once, written back so every later use (slicer,
     # engine snapshot) sees the same server-decided value.
     request.config.supportMode = resolve_support_mode(request.config, current_user)
     request.config.supportEnabled = request.config.supportMode != "off"
@@ -668,14 +651,9 @@ async def calculate_price_endpoint(
     # gathered concurrently instead of run as two sequential `await`s,
     # mirroring upload.py's process_single_file.
     #
-    # FC-5/E11: this used to POST straight to slicer-service's /analyze. It
-    # now calls apps/estimator's POST /estimate (docs/contracts/estimate.md)
-    # with backend=auto — CuraEngine (Tier 2) is still the binding FDM
-    # number, but a slicer outage/timeout now yields a Tier 1 estimate with
-    # a `fallback` block instead of a 500, and the contract §4 obligations
-    # below (margin buffer, provisional marking, review gate, reconcile)
-    # apply. See app/services/estimator_client.py for the request mapping
-    # and what is (and deliberately is not) sent.
+    # The price comes from a real CuraEngine slice (slicer-service /analyze).
+    # The Tier 1 estimator that sat in front of it was retired 2026-10-16
+    # (#391): the real slice is the price.
     #
     # printerId MUST be resolved_machine's real slicerPrinterId
     # ("julia_250"/"volterra_300_alf"), never its DB display name
@@ -690,9 +668,6 @@ async def calculate_price_endpoint(
     # This route used to prefix "fracktal_" and stop, producing e.g.
     # "fracktal_cf-nylon" — neither a bare key nor the full
     # "fracktal_cf-nylon_175" stem — which slicer-service 400s (issue #248).
-    # The estimator resolves bare keys, display names and full stems to the
-    # exact shape slicer-service loads (apps/estimator/tier2_settings.py
-    # resolve_material).
     resolved_printer_id = (
         (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
         or "julia_250"
@@ -707,80 +682,7 @@ async def calculate_price_endpoint(
     resolved_layer_height = resolved_precision["layerHeightMm"] if resolved_precision else 0.2
     resolved_quality_type = _resolve_quality_type(resolved_precision)
 
-    # Estimator-only request prep: skipped entirely while ESTIMATOR_SERVICE_URL
-    # is unset, so the legacy slicer path is byte-for-byte what it was.
-    estimate_request: Optional[dict] = None
-    if estimator_client.is_configured():
-        # The machine's real nozzle (ESTIMATION-ENGINE.md §6.1 "nozzle diameter"
-        # gap). An auto-selected machine's dict from machine_selection carries
-        # no nozzleSizeMm, so it is looked up from the same cached machine list.
-        nozzle_mm: Optional[float] = None
-        if machine_match is not None and isinstance(getattr(machine_match, "nozzleSizeMm", None), (int, float)):
-            nozzle_mm = float(machine_match.nozzleSizeMm)
-        elif resolved_machine and resolved_machine.get("id"):
-            try:
-                cached_machine = next(
-                    (m for m in await reference_cache.get_available_machines() if m.id == resolved_machine["id"]),
-                    None,
-                )
-                if cached_machine is not None and isinstance(getattr(cached_machine, "nozzleSizeMm", None), (int, float)):
-                    nozzle_mm = float(cached_machine.nozzleSizeMm)
-            except Exception as e:  # a lookup gap must not fail the quote
-                logger.warning(f"Could not resolve nozzle for machine {resolved_machine.get('id')}: {e}")
-
-        calibration_fit = None
-        if resolved_printer_id and match and getattr(match, "slicerMaterialKey", None):
-            try:
-                calibration_fit = await get_calibration_fit(
-                    machine_key=resolved_printer_id,
-                    material_key=match.slicerMaterialKey
-                )
-            except Exception as e:
-                logger.warning(f"Could not fetch calibration fit: {e}")
-
-        estimate_request = estimator_client.build_estimate_request(
-            family=effective_family.value if isinstance(effective_family, ProcessFamily) else str(effective_family),
-            quantity=request.config.quantity,
-            rotation_deg=(request.config.rotationXDeg, request.config.rotationYDeg, request.config.rotationZDeg),
-            layer_height_mm=resolved_layer_height,
-            infill_percent=request.config.infillPercent,
-            support_enabled=request.config.supportEnabled,
-            slicer_printer_id=resolved_printer_id,
-            quality_type=resolved_quality_type,
-            resolved_machine=resolved_machine,
-            nozzle_diameter_mm=nozzle_mm,
-            resolved_material=resolved_material,
-            material_id=match.id if match else None,
-            density_g_cm3=float((resolved_material or {}).get("density") or 1.24),
-            calibration=calibration_fit,
-        )
-
-    async def _run_estimate() -> Optional[dict]:
-        try:
-            # Contract §2.1: the caller rotates the mesh; the estimator only
-            # records the orientation block. CPU-bound -> threadpool.
-            mesh_bytes = await run_in_threadpool(
-                estimator_client.rotate_mesh_for_estimate, content,
-                request.config.rotationXDeg, request.config.rotationYDeg, request.config.rotationZDeg,
-            )
-        except ValueError as e:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(e))
-        try:
-            return await estimator_client.call_estimate(mesh_bytes, uploaded_file.originalName, estimate_request)
-        except estimator_client.EstimatorError as e:
-            logger.error(
-                f"Estimate failed for {uploaded_file.originalName} (HTTP {e.status_code}): {e.detail}"
-            )
-            if e.status_code >= 500:
-                # The estimator itself is unavailable (down, timed out, circuit
-                # open, auth misconfigured): price from slicer-service directly,
-                # as before FC-5, instead of failing the quote. A 4xx is about
-                # the part/request and is still the customer's answer.
-                return None
-            raise HTTPException(e.status_code, e.detail)
-
-    # Legacy path: used only while ESTIMATOR_SERVICE_URL is unset (estimator not
-    # deployed yet). Calls slicer-service directly, exactly as before FC-5.
+    # Prices from a real slice: slicer-service /analyze.
     legacy_slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{legacy_slicer_url}/analyze"
     resolved_material_key = _slicer_material_key(resolved_material)
@@ -930,52 +832,10 @@ async def calculate_price_endpoint(
         except Exception as e:
             logger.warning(f"Could not refresh retention clock for {filename}: {e}")
 
-    estimate_resp: Optional[dict] = None
-    legacy_result: Optional[dict] = None
-    if estimator_client.is_configured():
-        estimate_resp, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
-            _run_estimate(), _run_dfm(), _refresh_retention()
-        )
-        if estimate_resp is None:
-            logger.warning(f"Estimator unavailable for {uploaded_file.originalName}; pricing from slicer-service directly")
-            legacy_result = await _run_legacy_slicer()
-    else:
-        legacy_result, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
-            _run_legacy_slicer(), _run_dfm(), _refresh_retention()
-        )
-        estimate_resp = None
-
-    is_fallback_estimate = False
-    fallback_buffer_pct: Optional[float] = None
-    if estimate_resp is None:
-        slicer_result = legacy_result or {}
-    else:
-        # Map the contract §3 response back onto the geometry/slicer dicts every
-        # consumer below (calculate_price, the UploadedFile write-back, the
-        # QuoteLineItem columns, PriceResponse.geometry/.slicer) already reads.
-        geometry_out, slicer_measured = estimator_client.to_legacy_shapes(
-            estimate_resp, float((resolved_material or {}).get("density") or 1.24)
-        )
-        # Contract §4 item 1: a Tier 1 fallback must never be systematically
-        # cheaper than a sliced quote. The buffer scales the estimate's
-        # time/material/support INPUTS, so machine cost, material cost, support
-        # cost, margin, the minimum-price floor and shipping weight are all
-        # computed from the buffered job — not a top-up on the final number.
-        # These buffered values are what priced the line, so they are what the
-        # snapshot columns/slicerJson/response carry; the raw estimate is kept
-        # in engineSnapshotJson["estimate"] for the reconcile comparison.
-        is_fallback_estimate = estimator_client.is_fallback(estimate_resp)
-        fallback_buffer_pct = estimator_client.margin_buffer_percent(db_config) if is_fallback_estimate else None
-        if is_fallback_estimate:
-            logger.warning(
-                f"Estimate for {uploaded_file.originalName} fell back to Tier 1 "
-                f"({estimate_resp['fallback'].get('reason')}: {estimate_resp['fallback'].get('detail')}); "
-                f"pricing provisionally with a {fallback_buffer_pct}% margin buffer"
-            )
-            slicer_priced = estimator_client.apply_fallback_margin_buffer(slicer_measured, fallback_buffer_pct or 0.0)
-        else:
-            slicer_priced = slicer_measured
-        slicer_result = {"geometry": geometry_out, "slicer": slicer_priced}
+    legacy_result, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
+        _run_legacy_slicer(), _run_dfm(), _refresh_retention()
+    )
+    slicer_result = legacy_result or {}
 
     # #187: the score comes from this endpoint's own DFM call only. A
     # client-supplied dfmMeasurements.score is never used -- it was the
@@ -1194,15 +1054,6 @@ async def calculate_price_endpoint(
     # so orders.py's result.total_price read is unaffected. Queryable as
     # "engineSnapshotJson"->>'estimateSource' (see routes/estimates.py).
     engine_snapshot = build_engine_snapshot(payload, price_data)
-    if estimate_resp is not None and estimate_request is not None:
-        engine_snapshot.update(estimator_client.estimate_snapshot(
-            estimate_resp,
-            estimate_request,
-            buffer_percent=fallback_buffer_pct,
-            line_value=float(price_data.get("total_price") or 0.0),
-            threshold=estimator_client.review_threshold(db_config),
-            supports_likely=_dfm_supports_likely(dfm_result),
-        ))
 
     # 4. Save QuoteLineItem snapshot
     # QuoteLineItem.calculatedPrice is the ONLY price field this model has --
@@ -1307,14 +1158,14 @@ async def calculate_price_endpoint(
     # Additive (contract §4 item 2): lets a client show a fallback line as
     # "estimated, pending confirmation". No existing consumer reads them;
     # the order-time review gate (orders.py) does not depend on the client.
-    price_data["estimateSource"] = estimate_resp.get("source") if estimate_resp else "slicer"
+    price_data["estimateSource"] = "slicer"  # always a real slice since #391
     _sl = slicer_result.get("slicer") or {}
     _support_mm3 = float(_sl.get("supportVolumeMm3") or 0.0)
     price_data["supportMode"] = request.config.supportMode
     price_data["supportsRequired"] = _support_mm3 >= SUPPORTS_REQUIRED_MIN_MM3
     price_data["supportGrams"] = round(_support_mm3 * float((resolved_material or {}).get("density") or 1.24) / 1000.0, 2)
     price_data["supportTimeSeconds"] = round(float(_sl.get("supportTimeS") or 0.0))
-    price_data["provisional"] = is_fallback_estimate
+    price_data["provisional"] = False
     # The DFM engine routes fdm / sla / sls / mjf to their own check sets
     # (DFM-Engine #3). Any other family (polyjet, vacuum casting, dmls, ...)
     # still gets the FDM check set, so say so rather than presenting FDM

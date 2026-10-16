@@ -54,50 +54,10 @@ jobs:
       - name: Run test suites
         env:
           JWT_SECRET_KEY: ci-test-secret-not-for-production-use
-        run: >
-          uv run python -m unittest
-          test_routes_integration.py
-          test_pricing_engine.py
-          test_dfm_policy.py
-          test_dfm_adapter.py
-          test_slicer_cache.py
-          test_payments.py
-          test_rotate.py
-          test_upload_route.py
-          test_auth_rate_limit.py
-          test_circuit_breaker.py
-          test_customer_checkout.py
-          test_invoice.py
-          test_calibration_routes.py
-          test_retention_service.py
-          test_login_rate_limit.py
-          test_machine_selection.py
-          test_money.py
-          test_orders_service.py
-          test_pricing_routes.py
-          test_request_context.py
-          test_resolve.py
-          test_safe_prisma_migrate.py
-          test_send_to_production.py
-          test_storage_service.py
-          test_storage_gcs.py
-          test_order_file_promotion.py
-          test_file_name_isolation.py
-          test_config_snapshot.py
-          test_local_db_guard.py
-          test_verify_db_restore.py
-          test_quote_line_validation.py
-          test_estimator_integration.py
-          test_project_resume_security.py
-          test_project_access.py
-          test_compute_rate_limit.py
-          test_quote_sent_at.py
-          test_quote_groups.py
-          test_dfm_engine.py
-          test_dfm_routes.py
-          test_materials_delete.py
-          test_fix_high_precision_204.py
-          test_seed_catalog.py
-          test_payments_route.py
-          test_support_requests.py
-          test_mixed_projects.py
+        # Every test_*.py, so a new suite can't be left out by accident: 18
+        # (including all of 2026-10-14..16's) were never run here because
+        # they weren't added to a hand-written list. The three live-DB
+        # suites above stay excluded.
+        run: |
+          tests=$(ls test_*.py | grep -v -x -E 'test_(customer_quotes|quote_status|quotes_list)\.py')
+          uv run python -m unittest $tests

@@ -1,5 +1,10 @@
 # Contract — `POST /estimate`
 
+> **Retired 2026-10-16 (#391).** The Tier 1 estimator was removed from pricing on
+> 2026-10-14 and deleted (code, CI, Cloud Run services, secrets) on 2026-10-16:
+> every FDM price is a real CuraEngine slice. Kept for the record; the measured
+> research stays in `docs/research/fdm-costing/`.
+
 **Version:** 1.0 · **Producer:** Track B (`apps/estimator`) · **Consumer:** Track A (`apps/backend`)
 **Spec background:** [`../ESTIMATION-ENGINE.md`](../ESTIMATION-ENGINE.md)
 

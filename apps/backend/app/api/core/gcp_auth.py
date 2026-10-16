@@ -14,10 +14,6 @@ def get_cloud_run_identity_token(audience: str) -> Optional[str]:
     are unavailable (e.g., local development without gcloud auth).
     Caches the token for 50 minutes (tokens are valid for 1 hour).
     
-    WARNING: This caching logic duplicates estimator_client._auth_headers (from #299).
-    Will consolidate with #299's helper on the next rebase from main.
-    WARNING: A duplicate of this OIDC fetch/cache logic exists in apps/estimator/slicer_backend.py.
-    Keep both in sync until extracted to a shared internal package.
     """
     global _cached_tokens, _token_expiries
     

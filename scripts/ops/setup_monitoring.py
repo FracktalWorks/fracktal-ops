@@ -21,9 +21,8 @@ always equals what is reviewed here:
 Auth: uses `gcloud auth print-access-token` (an account with Monitoring
 Editor on the project). No dependencies beyond the standard library.
 
-Not covered (yet): the estimator is private, so it has no external uptime
-check; its failures surface as backend 5xx/fallbacks. Application errors
-with stack traces go to Sentry once SENTRY_DSN is set (apps/backend/main.py).
+Application errors with stack traces go to Sentry once SENTRY_DSN is set
+(apps/backend/main.py).
 """
 import argparse
 import json
@@ -54,7 +53,7 @@ UPTIME_CHECKS = [
     ("website", "fracktal-quotes.appliedadditive.com", "/", "<div id=\"root\">"),
 ]
 
-CLOUD_RUN_SERVICES = ["backend", "slicer-service", "dfm", "estimator"]
+CLOUD_RUN_SERVICES = ["backend", "slicer-service", "dfm"]
 
 RUNBOOK = (
     "Runbook: docs/GCP-CLOUD-RUN-DEPLOY.md. Roll a service back with "

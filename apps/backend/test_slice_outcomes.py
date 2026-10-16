@@ -65,7 +65,6 @@ class PricingRoute(unittest.IsolatedAsyncioTestCase):
             stack.enter_context(patch(rc + name, AsyncMock(return_value=[])))
         stack.enter_context(patch("app.api.routes.pricing.run_in_threadpool", AsyncMock(return_value=(b"solid", None, 200))))
         stack.enter_context(patch("app.services.dfm_engine.analyze_with_dfm_engine", AsyncMock(return_value={})))
-        stack.enter_context(patch("app.api.routes.pricing.estimator_client.is_configured", return_value=False))
         stack.enter_context(patch("httpx.AsyncClient.post", mock_post))
         req = PriceRequest(uploadedFileId="00000000-0000-0000-0000-000000000001",
                            config={"materialId": "mat-1", "processId": "proc-1", "supportEnabled": True})

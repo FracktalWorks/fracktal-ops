@@ -173,9 +173,14 @@ is what it points at.
   `PROGRESS.md`.** **Decided 2026-09-19 (Pavan)**: keep CuraEngine as
   Tier 2, slim it, drop the warm instance, ship Tier 1, and drive *both*
   tiers from one explicit generic machine-class settings record instead
-  of evaluating the profile formulas (`TEAM-TASKS.md` FC-1…FC-8). Read
-  before touching slicing accuracy, estimator, or slicer-service
-  packaging work.
+  of evaluating the profile formulas (`TEAM-TASKS.md` FC-1…FC-8).
+  **Reversed 2026-10-14, done 2026-10-16 (Pavan, #391): the Tier 1
+  estimator is retired** — removed from pricing, then deleted (code, CI
+  jobs, Cloud Run `estimator`/`estimator-staging`, `ESTIMATOR_*` env and
+  secrets). Every FDM price is a real CuraEngine slice; a part that can't
+  be sliced in time goes to manual review on the order. FC-1 (the
+  machine-class settings record) still drives the slicer. Read before
+  touching slicing accuracy or slicer-service packaging work.
 - `docs/DFM-SEQUENCING-AND-PROCESS-PLAN.md` (2026-08-20) — when DFM
   should run in the customer flow (and a live Confirm-gate bug found in
   the process), plus the phased plan for making DFM checks process-aware

@@ -17,7 +17,7 @@ PROJECT=calm-segment-184114
 REGION=asia-south1
 PROJECT_NUMBER=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
 
-for svc in backend slicer-service dfm estimator; do
+for svc in backend slicer-service dfm; do
   secret="sentry-dsn-$svc"
   if ! gcloud secrets describe "$secret" --project "$PROJECT" >/dev/null 2>&1; then
     echo "skip $svc: Secret Manager secret $secret does not exist"
