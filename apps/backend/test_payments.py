@@ -515,6 +515,34 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         mock_db.payment.delete.assert_not_awaited()
 
 
+class TestAcceptedQuoteIsPayable(unittest.IsolatedAsyncioTestCase):
+    """2026-10-16 flow review: accepting a staff quote leaves the order at
+    quote_approved, and Pay used to be a 409 there."""
+
+    async def test_an_accepted_quote_becomes_pending_payment_and_gets_an_intent(self):
+        order = make_mock_order(status="quote_approved")
+        with patch("app.services.payments.service.db") as mock_db,              patch("app.services.payments.service.get_provider", return_value=FakeProvider()):
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.update_many = AsyncMock()
+            mock_db.payment.find_first = AsyncMock(return_value=None)
+            mock_db.payment.create = AsyncMock()
+            result = await create_payment_intent("order-1")
+        mock_db.order.update_many.assert_awaited_once_with(
+            where={"id": order.id, "status": "quote_approved"}, data={"status": "pending_payment"})
+        self.assertTrue(result["intentId"])
+
+    async def test_an_already_paid_accepted_quote_is_not_reopened(self):
+        order = make_mock_order(status="quote_approved")
+        with patch("app.services.payments.service.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.update_many = AsyncMock()
+            mock_db.payment.find_first = AsyncMock(return_value=MagicMock(status="succeeded"))
+            with self.assertRaises(HTTPException) as ctx:
+                await create_payment_intent("order-1")
+        self.assertIn("already been paid", ctx.exception.detail)
+        mock_db.order.update_many.assert_not_awaited()
+
+
 class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
     async def test_captured_outcome_transitions_order_to_paid_exactly_once(self):
         payment = MagicMock(id="payment-1", orderId="order-1", eventId=None)

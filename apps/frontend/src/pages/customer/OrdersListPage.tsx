@@ -396,7 +396,7 @@ export default function OrdersListPage() {
                   {itemCount} {itemCount === 1 ? 'item' : 'items'}
                 </div>
                 <div className="flex items-center gap-4">
-                  {order.status === 'pending_payment' && (
+                  {(order.status === 'pending_payment' || order.status === 'quote_approved') && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -405,7 +405,9 @@ export default function OrdersListPage() {
                       disabled={retryingOrderId === order.id}
                       className="px-3 py-1.5 rounded-lg bg-warning hover:bg-warning/90 text-warning-foreground text-xs font-semibold transition-colors flex items-center gap-2"
                     >
-                      {retryingOrderId === order.id ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Retry Payment'}
+                      {retryingOrderId === order.id
+                        ? <Loader2 className="h-3 w-3 animate-spin" />
+                        : order.status === 'quote_approved' ? 'Pay now' : 'Retry Payment'}
                     </button>
                   )}
                   <div className="text-lg font-bold text-foreground font-mono">
