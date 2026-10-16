@@ -314,6 +314,7 @@ async def create_order_from_quote_lines(
     reuse_confirmed_order_for_project: bool = True,
     for_review: bool = False,
     review_items: typing.Optional[typing.List[dict]] = None,
+    customer_notes: typing.Optional[typing.Dict[str, str]] = None,
 ) -> dict:
     """
     Validates each QuoteLineItem (not expired, not already consumed by an
@@ -481,6 +482,10 @@ async def create_order_from_quote_lines(
             
         subtotal += line_total
         validated.append((quote, quantity, line_total))
+        # The customer's own question comes first: it is why they asked us (#379).
+        note = (customer_notes or {}).get(quote.id)
+        if note:
+            line_review_reasons.insert(0, f"Customer asked: {note}")
         review_reasons_by_quote[quote.id] = "; ".join(line_review_reasons) or None
 
     tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)

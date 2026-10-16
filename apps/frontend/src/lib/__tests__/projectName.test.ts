@@ -50,7 +50,7 @@ describe('groupQuoteLines (staff Quotes list)', () => {
     expect(p.lines.map((l) => l.id)).toEqual(['a', 'b']);
     expect(p.total).toBe(250);
     expect(p.status).toBe('draft');
-    expect(p.href).toBe('/dashboard/projects/p1');
+    expect(p.href).toBe('/dashboard/quote/a'); // no staff Projects page (#379)
     expect(rows[0]).toBe(p); // most recent activity first
   });
 

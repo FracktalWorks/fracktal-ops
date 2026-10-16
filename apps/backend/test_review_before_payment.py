@@ -67,6 +67,13 @@ class ReviewOrderCreation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("DFM block", item["reviewReason"])
         self.assertTrue(db.order.create.await_args.kwargs["data"]["reviewBeforePayment"])
 
+    async def test_the_customers_question_comes_first_in_the_reason(self):
+        # "Ask an engineer about this part" (#379) reaches staff on the order.
+        db, result = await self._create(flagged_quote(), for_review=True,
+                                        customer_notes={QID: "Can this be printed in nylon?"})
+        self.assertEqual(result["order"].items[0]["reviewReason"],
+                         "Customer asked: Can this be printed in nylon?; DFM block (score 12)")
+
     async def test_parts_without_a_price_join_the_same_order(self):
         unpriced = {"fileUrl": "https://h/api/files/quote/croc.stl", "fileName": "croc.stl", "quantity": 1,
                     "materialName": "PLA", "color": "Red", "infillPercent": 20,

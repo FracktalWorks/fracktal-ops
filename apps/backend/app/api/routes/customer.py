@@ -92,6 +92,9 @@ class ConfirmOrderItemPayload(BaseModel):
     quantity: int = 1
     ignoreDfm: bool = False
     overrideReason: Optional[str] = None
+    # "Ask an engineer about this part" (#379): the customer's question,
+    # shown to staff on the order item.
+    customerNote: Optional[str] = Field(None, max_length=1000)
 
 
 class ReviewItemPayload(BaseModel):
@@ -102,7 +105,7 @@ class ReviewItemPayload(BaseModel):
     materialName: Optional[str] = Field(None, max_length=200)
     color: Optional[str] = Field(None, max_length=100)
     infillPercent: Optional[int] = Field(None, ge=0, le=100)
-    reason: Optional[str] = Field(None, max_length=500)
+    reason: Optional[str] = Field(None, max_length=1500)
 
 
 class ConfirmOrderRequest(BaseModel):
@@ -246,6 +249,7 @@ async def confirm_order(
             reuse_confirmed_order_for_project=not body.createNewOrder,
             for_review=for_review,
             review_items=[i.model_dump() for i in body.reviewItems],
+            customer_notes={i.quoteLineId: i.customerNote.strip() for i in body.items if i.customerNote and i.customerNote.strip()},
         )
         order_updated = result["order"]
 

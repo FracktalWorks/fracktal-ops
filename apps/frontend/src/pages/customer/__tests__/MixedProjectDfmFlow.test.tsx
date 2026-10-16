@@ -170,6 +170,13 @@ describe('Mixed Project DFM Grading & Helpers', () => {
     expect(classifyJobItem(unpricedItem)).toBe('pricing');
   });
 
+  it('asking an engineer moves a ready part to review, with the question (#379)', () => {
+    const ready = makeMockItem({ id: '7', name: 'bracket.stl' });
+    const asked = { ...ready, config: { ...(ready as any).config, askedEngineer: true, customerNote: 'Can this be nylon?' } };
+    expect(classifyJobItem(asked)).toBe('review');
+    expect(extractDfmReasons(asked)[0]).toBe('Your question: Can this be nylon?');
+  });
+
   it('a part the server refused to price goes to engineers, with a plain reason', () => {
     const refused = { ...makeMockItem({ id: '9', name: 'croc.stl' }), config: { reviewReason: 'This mesh is not watertight and has 309,223 triangles, above the 20,000-triangle limit.' } };
     expect(classifyJobItem(refused)).toBe('review');

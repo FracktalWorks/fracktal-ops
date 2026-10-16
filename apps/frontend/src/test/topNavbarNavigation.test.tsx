@@ -9,11 +9,11 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     ]);
   });
 
-  it('routes Home to /dashboard for nested internal portal pages like /dashboard/projects', () => {
-    const crumbs = getBreadcrumbs('/dashboard/projects');
+  it('routes Home to /dashboard for nested internal portal pages like /dashboard/quotes', () => {
+    const crumbs = getBreadcrumbs('/dashboard/quotes');
     expect(crumbs).toEqual([
       { label: 'Home', path: '/dashboard' },
-      { label: 'Projects', path: '/dashboard/projects' },
+      { label: 'All Quotes', path: '/dashboard/quotes' },
     ]);
   });
 
