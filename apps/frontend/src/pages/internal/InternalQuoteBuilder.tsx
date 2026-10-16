@@ -49,6 +49,7 @@ export default function InternalQuoteBuilder() {
     calculateItemPricing,
     setItemAnalysis,
     updateItemPricing,
+    overrideItemPrice,
     addCustomLineItem,
     setDiscount,
     recalculateTotals,
@@ -260,12 +261,14 @@ export default function InternalQuoteBuilder() {
             });
           }
           
-          if (order.deliveryMethod === 'standard') {
+          // The order's own delivery cost, never a flat ₹150 (see money.py's
+          // compute_shipping_price, the one shipping formula).
+          if ((order.deliveryCost || 0) > 0) {
             addCustomLineItem({
-              description: 'Standard Shipping',
+              description: 'Delivery',
               quantity: 1,
-              unitPrice: 150,
-              totalPrice: 150,
+              unitPrice: order.deliveryCost,
+              totalPrice: order.deliveryCost,
               category: 'shipping'
             });
           }
@@ -666,6 +669,11 @@ export default function InternalQuoteBuilder() {
   const [isSending, setIsSending] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const isBusy = isCalculating || isSending || isSavingDraft;
+  // A quote is sent only when every part has a price above ₹0, automatic
+  // or entered by staff: a part that couldn't be sliced used to block Send
+  // forever, or go out at ₹0.
+  const everyPartPriced = (currentInternalQuote?.items.length ?? 0) > 0
+    && (currentInternalQuote?.items.every((i) => (i.pricing.calculatedPrice || 0) > 0) ?? false);
   const [hasCalculated, setHasCalculated] = useState(() => {
     return currentInternalQuote?.items.some(i => i.pricing.finalPrice > 0) || false;
   });
@@ -828,7 +836,7 @@ export default function InternalQuoteBuilder() {
           </button>
           <button
             onClick={handleSend}
-            disabled={isBusy || currentInternalQuote.items.some(i => !i.slicerOutput)}
+            disabled={isBusy || !everyPartPriced}
             className="btn-primary group"
           >
             {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
@@ -948,6 +956,7 @@ export default function InternalQuoteBuilder() {
                       calculateItemPricing(item.id);
                     }}
                     onAnalyze={() => handleAnalyzeItem(item.id, item.file.url || '', item.file.name)}
+                    onOverridePrice={(unitPrice) => overrideItemPrice(item.id, unitPrice)}
                   />
                 ))}
               </div>
@@ -1278,9 +1287,9 @@ export default function InternalQuoteBuilder() {
             <div className="space-y-2 pt-4">
               <button 
                 onClick={handleCalculate} 
-                disabled={isBusy || currentInternalQuote.items.some(i => !i.slicerOutput)} 
+                disabled={isBusy || !everyPartPriced} 
                 className="w-full btn-primary"
-                title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
+                title={everyPartPriced ? '' : 'Every part needs a price before the quote is sent'}
               >
                 {isCalculating ? (
                   <Loader2 className="h-4 w-4 animate-spin mx-auto" />
@@ -1293,9 +1302,9 @@ export default function InternalQuoteBuilder() {
               </button>
               <button
                 onClick={handleSend}
-                disabled={isBusy || currentInternalQuote.items.some(i => !i.slicerOutput)}
+                disabled={isBusy || !everyPartPriced}
                 className="w-full btn-primary"
-                title={currentInternalQuote.items.some(i => !i.slicerOutput) ? 'Analyze all parts first' : ''}
+                title={everyPartPriced ? '' : 'Every part needs a price before the quote is sent'}
               >
                 {isSending ? (
                   <Loader2 className="h-4 w-4 animate-spin mx-auto" />

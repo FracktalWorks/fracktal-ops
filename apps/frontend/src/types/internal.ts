@@ -92,6 +92,8 @@ export interface InternalQuoteItem {
   config: InternalJobItemConfig;
   pricing: InternalPricing;
   slicerOutput?: SlicerOutput;
+  /** Why automatic pricing failed (e.g. too complex to slice): staff enter a price. */
+  pricingError?: string;
   isDuplicate?: boolean;
   duplicateOf?: string;
   addedAt: Date;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
 import type { InternalQuoteItem, InternalJobItemConfig } from '@/types/internal';
 import type { MachineOption, ProcessOption } from '@/types/internal';
@@ -29,6 +29,8 @@ interface InternalJobCardProps {
   onRemove: () => void;
   onUpdateConfig: (config: Partial<InternalJobItemConfig>) => void;
   onAnalyze?: () => Promise<void>;
+  /** Staff set this part's unit price by hand. */
+  onOverridePrice?: (unitPrice: number) => void;
   isDuplicate?: boolean;
   duplicateOf?: string;
 }
@@ -40,10 +42,18 @@ export function InternalJobCard({
   onRemove,
   onUpdateConfig,
   onAnalyze,
+  onOverridePrice,
   isDuplicate = false,
   duplicateOf,
 }: InternalJobCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const unitPrice = item.pricing.calculatedPrice || 0;
+  const [priceDraft, setPriceDraft] = useState<string>(unitPrice > 0 ? String(unitPrice) : '');
+  useEffect(() => { setPriceDraft(unitPrice > 0 ? String(unitPrice) : ''); }, [unitPrice]);
+  const commitPrice = () => {
+    const value = parseFloat(priceDraft);
+    if (!Number.isNaN(value) && value > 0 && value !== unitPrice) onOverridePrice?.(value);
+  };
   const [showPricingDebug, setShowPricingDebug] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [is3DModalOpen, setIs3DModalOpen] = useState(false);
@@ -201,6 +211,40 @@ export function InternalJobCard({
             <button onClick={onRemove} className="btn-secondary text-xs px-2 text-destructive">
               <Trash2 className="h-3 w-3" />
             </button>
+          </div>
+        </div>
+
+        {/* Price: automatic, or entered by staff (a part that couldn't be
+            priced automatically must get one before the quote is sent). */}
+        <div className="mt-3 pt-3 border-t border-border space-y-1.5" data-testid={`part-price-${item.id}`}>
+          {item.pricingError && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              Couldn't be priced automatically: {item.pricingError}. Enter a price.
+            </p>
+          )}
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <label className="flex items-center gap-2 text-muted-foreground" htmlFor={`unit-price-${item.id}`}>
+              Unit price ₹
+              <input
+                id={`unit-price-${item.id}`}
+                type="number"
+                min="0"
+                step="0.01"
+                inputMode="decimal"
+                value={priceDraft}
+                onChange={(e) => setPriceDraft(e.target.value)}
+                onBlur={commitPrice}
+                onKeyDown={(e) => { if (e.key === 'Enter') commitPrice(); }}
+                disabled={!onOverridePrice}
+                className="input-field w-28 py-1 font-mono text-sm"
+                aria-label={`Unit price for ${item.file.name}`}
+              />
+            </label>
+            <span className="font-mono font-semibold text-foreground">
+              {unitPrice > 0
+                ? `× ${item.config.quantity || 1} = ₹${(item.pricing.finalPrice || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                : <span className="text-amber-600 dark:text-amber-400 text-xs font-sans font-medium">Needs a price</span>}
+            </span>
           </div>
         </div>
 
