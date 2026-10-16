@@ -32,8 +32,6 @@ export const INTERNAL_QUERY_KEYS = {
   orders: ['internal', 'orders'] as const,
   awaitingCheckoutOrders: ['internal', 'orders', 'awaiting-checkout'] as const,
   order: (id: string) => ['internal', 'order', id] as const,
-  projects: ['internal', 'projects'] as const,
-  project: (id: string) => ['internal', 'project', id] as const,
 };
 
 // ── Quotes ───────────────────────────────────────────────────────────────
@@ -92,33 +90,6 @@ export function useOrderDetailQuery(id: string | undefined): UseQueryResult<any>
   });
 }
 
-// ── Projects ─────────────────────────────────────────────────────────────
-export function useProjectsQuery(): UseQueryResult<any[]> {
-  return useQuery({
-    queryKey: INTERNAL_QUERY_KEYS.projects,
-    queryFn: async () => {
-      const data = await fetchJson('/api/projects/');
-      return data.projects || [];
-    },
-    staleTime: STALE_TIME,
-  });
-}
-
-export function useProjectDetailQuery(id: string | undefined): UseQueryResult<any> {
-  return useQuery({
-    queryKey: INTERNAL_QUERY_KEYS.project(id || ''),
-    // GET /api/projects/{id} nests the record under "project" (unlike the
-    // orders/quotes detail endpoints, which return the record directly) —
-    // unwrapped here so callers get the same shape as useOrderDetailQuery.
-    queryFn: async () => {
-      const data = await fetchJson(`/api/projects/${id}`);
-      return data.project;
-    },
-    staleTime: STALE_TIME,
-    enabled: !!id,
-  });
-}
-
 // ── Invalidation helpers — call after a mutation instead of re-fetching
 // the record manually. Invalidating both the detail key AND the parent
 // list key keeps e.g. InternalOrdersList's status column in sync after a
@@ -131,7 +102,5 @@ export function useInvalidateInternalData() {
     invalidateQuote: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quote(id) }),
     invalidateOrders: () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.orders }),
     invalidateOrder: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.order(id) }),
-    invalidateProjects: () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.projects }),
-    invalidateProject: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.project(id) }),
   };
 }

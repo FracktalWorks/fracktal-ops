@@ -54,8 +54,6 @@ const InternalQuoteDetail = lazy(() => import("@/pages/internal/InternalQuoteDet
 const InternalQuotesList = lazy(() => import("@/pages/internal/InternalQuotesList"));
 const InternalOrdersList = lazy(() => import("@/pages/internal/InternalOrdersList"));
 const InternalOrderDetail = lazy(() => import("@/pages/internal/InternalOrderDetail"));
-const InternalProjectsList = lazy(() => import("@/pages/internal/InternalProjectsList"));
-const InternalProjectDetail = lazy(() => import("@/pages/internal/InternalProjectDetail"));
 
 // Internal+Admin shared config pages (renamed from Admin* 2026-09-12 — all
 // five are require_role(["internal","admin"]), never admin-exclusive; see
@@ -142,8 +140,9 @@ const router = createBrowserRouter(
         { path: "quotes", element: <InternalQuotesList /> },
         { path: "orders", element: <InternalOrdersList /> },
         { path: "orders/:id", element: <InternalOrderDetail /> },
-        { path: "projects", element: <InternalProjectsList /> },
-        { path: "projects/:id", element: <InternalProjectDetail /> },
+        // The staff Projects page was removed (#379): staff work from Orders.
+        { path: "projects", element: <Navigate to="/dashboard/orders" replace /> },
+        { path: "projects/:id", element: <Navigate to="/dashboard/orders" replace /> },
         {
           // Opened to 'internal' 2026-08-12 — see navigation.ts's matching
           // comment. Settings (below) stays admin-only.
@@ -208,8 +207,8 @@ const router = createBrowserRouter(
     { path: "/internal/quotes", element: <Navigate to="/dashboard/quotes" replace /> },
     { path: "/internal/orders", element: <Navigate to="/dashboard/orders" replace /> },
     { path: "/internal/orders/:id", element: <ParamRedirect to="/dashboard/orders/:id" /> },
-    { path: "/internal/projects", element: <Navigate to="/dashboard/projects" replace /> },
-    { path: "/internal/projects/:id", element: <ParamRedirect to="/dashboard/projects/:id" /> },
+    { path: "/internal/projects", element: <Navigate to="/dashboard/orders" replace /> },
+    { path: "/internal/projects/:id", element: <Navigate to="/dashboard/orders" replace /> },
     { path: "/admin", element: <Navigate to="/dashboard" replace /> },
     { path: "/admin/materials", element: <Navigate to="/dashboard/materials" replace /> },
     { path: "/admin/processes", element: <Navigate to="/dashboard/engine" replace /> },

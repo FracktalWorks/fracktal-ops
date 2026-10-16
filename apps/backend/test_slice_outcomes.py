@@ -82,7 +82,7 @@ class PricingRoute(unittest.IsolatedAsyncioTestCase):
                     await self._calculate(stack, mock_post)
             self.assertEqual(e.exception.status_code, 422)
             self.assertNotIn("CuraEngine", e.exception.detail)
-            self.assertIn("Our engineers will price it", e.exception.detail)
+            self.assertIn("needs a manual review", e.exception.detail)
         self.assertEqual(mock_post.await_count, 1, "the second attempt must not slice again")
         breaker.record_failure.assert_not_called()
 

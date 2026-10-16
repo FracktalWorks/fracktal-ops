@@ -80,7 +80,8 @@ export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
     let href: string;
     if (kind === 'project') {
       title = first.project!.displayName || first.project!.name;
-      href = `/dashboard/projects/${first.project!.id}`;
+      // No staff Projects page (#379): open the quote itself.
+      href = `/dashboard/quote/${first.id}`;
     } else if (kind === 'order') {
       title = `Order ${first.order!.orderNumber}`;
       href = `/dashboard/orders/${first.order!.id}`;

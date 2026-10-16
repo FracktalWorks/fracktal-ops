@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useReviewBeforePayment } from '@/lib/checkoutMode';
 import { projectDisplayName } from '@/lib/projectName';
 import { toast } from '@/hooks/use-toast';
+import { GetHelpModal } from '@/components/customer/GetHelpModal';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { adoptStoredUrl } from '@/lib/storedUpload';
@@ -121,6 +122,9 @@ export function classifyJobItem(item: any): ItemGroup {
   // complex to slice): it can never become "ready" on its own, so it goes to
   // engineers instead of blocking Continue for the whole project (#343).
   if (item.config?.reviewReason) return 'review';
+  // The customer asked an engineer about it (#379): it goes in the review
+  // submission with their question, priced or not.
+  if (item.config?.askedEngineer) return 'review';
   if (
     item.file?.analysisStatus === 'needs_recalculation' ||
     item.file?.analysisStatus === 'analyzing' ||
@@ -160,8 +164,9 @@ export function friendlyReviewReason(reason: string): string {
 }
 
 export function extractDfmReasons(item: any): string[] {
-  if (item.config?.reviewReason) return [friendlyReviewReason(item.config.reviewReason)];
-  const reasons: string[] = [];
+  const question = item.config?.customerNote ? [`Your question: ${item.config.customerNote}`] : [];
+  if (item.config?.reviewReason) return [...question, friendlyReviewReason(item.config.reviewReason)];
+  const reasons: string[] = [...question];
   // The server's own consult/block reasons from Calculate (fitReport).
   const serverReasons = item.pricing?.dfmReasons;
   if (Array.isArray(serverReasons)) reasons.push(...serverReasons.filter(Boolean).slice(0, 3));
@@ -261,7 +266,6 @@ export default function CustomerHomePage() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [enteringCardIds, setEnteringCardIds] = useState<Set<string>>(new Set());
   const [active3DId, setActive3DId] = useState<string | null>(null);
-  const [submittingHelpId, setSubmittingHelpId] = useState<string | null>(null);
   const [selectedForBulk, setSelectedForBulk] = useState<Set<string>>(new Set());
   const [currentPage, setCurrentPage] = useState(1);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
@@ -271,6 +275,8 @@ export default function CustomerHomePage() {
   const [isContinueDialogOpen, setIsContinueDialogOpen] = useState(false);
   // ✎ on a part line re-opens its full card; null = every priced part collapsed.
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
+  // Part whose "Ask an engineer" question box is open (#379).
+  const [askEngineerItemId, setAskEngineerItemId] = useState<string | null>(null);
   // Part lines are ticked by default; this holds the ones the customer unticked.
   const [excludedItemIds, setExcludedItemIds] = useState<Set<string>>(new Set());
   const [committedGroupMap, setCommittedGroupMap] = useState<Record<string, ItemGroup>>({});
@@ -1019,10 +1025,12 @@ export default function CustomerHomePage() {
           }
         }
 
+        const customerNote: string | undefined = (item.config as any)?.customerNote || undefined;
         if (item.pricing?.quoteLineId) {
           itemsPayload.push({
             quoteLineId: item.pricing.quoteLineId,
             quantity: item.config.quantity,
+            ...(customerNote ? { customerNote } : {}),
           });
         } else if (options.forReview && item.file.url && !item.file.url.startsWith('blob:')) {
           // No automatic price (e.g. a mesh too complex to slice): our
@@ -1034,9 +1042,10 @@ export default function CustomerHomePage() {
             materialName: materials.find((m) => m.id === item.config.materialId)?.name,
             color: item.config.color,
             infillPercent: item.config.infillPercent,
-            reason: (item.config as any)?.reviewReason
-              ? friendlyReviewReason((item.config as any).reviewReason)
-              : undefined,
+            reason: [
+              customerNote ? `Customer asked: ${customerNote}` : null,
+              (item.config as any)?.reviewReason ? friendlyReviewReason((item.config as any).reviewReason) : null,
+            ].filter(Boolean).join('; ') || undefined,
           });
         }
       }
@@ -1136,7 +1145,7 @@ export default function CustomerHomePage() {
   const continueLabel = reviewBeforePayment
     ? 'Submit for review'
     : selectedReview.length === 0 ? 'Continue to checkout'
-      : selectedReady.length === 0 ? 'Send to our engineers'
+      : selectedReady.length === 0 ? 'Send for manual review'
         : 'Continue';
   const plural = (n: number) => (n === 1 ? '' : 's');
   const formatInr = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -1195,8 +1204,8 @@ export default function CustomerHomePage() {
           updateItemConfig(item.id, { helpRequested: true } as any);
         }
         toast({
-          title: `${review.length} part${plural(review.length)} sent to our engineers`,
-          description: "You'll get a quote by email, usually within 1 business day.",
+          title: `${review.length} part${plural(review.length)} sent for manual review`,
+          description: 'Your quote will appear in My Quotes, usually within 1 business day.',
         });
       } catch (err: any) {
         console.error('Failed to send parts for engineering review:', err);
@@ -1216,58 +1225,20 @@ export default function CustomerHomePage() {
     }
   };
 
-  // ── Unified per-part Get Help ────
+  // ── Ask an engineer about a part (#379) ────
+  // Not a separate lead any more: the part joins "Our engineers will review"
+  // with the customer's question, goes in the same review submission, and
+  // reaches staff on the order (OrderItem.reviewReason "Customer asked: ...").
   const handleGetHelp = async (itemId: string, description?: string) => {
-    setSubmittingHelpId(itemId);
-    setHelpRequestedItemIds((prev) => new Set(prev).add(itemId));
-    updateItemConfig(itemId, { helpRequested: true } as any);
-    try {
-      const store = useCustomerJobStore.getState();
-      const job = store.currentJob;
-      const itemToHelp = job?.items.find((i) => i.id === itemId || i.file.id === itemId);
-
-      if (!itemToHelp) return;
-
-      // Ensure pending background uploads are finished for this item!
-      if (adoptStoredUrl(itemToHelp, store.updateFileInJob)) {
-        // Already uploaded by Calculate
-      } else if (itemToHelp.file.url?.startsWith('blob:') && itemToHelp.file.rawFile) {
-        try {
-          const res = await uploadFiles([itemToHelp.file.rawFile]);
-          const persistentUrl = res.files?.[0]?.url;
-          if (persistentUrl) {
-            store.updateFileInJob(itemToHelp.file.id, { url: persistentUrl });
-            store.updateItemConfig(itemToHelp.file.id, { fileUrl: persistentUrl } as any);
-            itemToHelp.file.url = persistentUrl;
-            itemToHelp.config.fileUrl = persistentUrl;
-          }
-        } catch (e) {
-          console.warn('Failed to finalize upload on Get Help:', e);
-        }
-      }
-
-      const activeProjId = useProjectStore.getState().activeSessionProjectId;
-      if (activeProjId) {
-        await useProjectStore.getState().syncToBackend(activeProjId);
-        await useProjectStore.getState().requestItemHelp(activeProjId, itemToHelp.id, description);
-      }
-
-      toast({
-        title: 'Help Request Submitted',
-        description: `Your request for ${itemToHelp.file.name.replace(/\.[^/.]+$/, '')} has been submitted to our support team.`,
-      });
-
-      // Keep part visible in configurator! (No handleRemoveFile)
-    } catch (err) {
-      console.error('Failed to submit help request:', err);
-      toast({
-        title: 'Submission Failed',
-        description: 'Failed to submit help request. Please try again.',
-        variant: 'destructive',
-      });
-    } finally {
-      setSubmittingHelpId(null);
-    }
+    const item = useCustomerJobStore.getState().currentJob?.items.find((i) => i.id === itemId || i.file.id === itemId);
+    if (!item) return;
+    const note = description?.trim() || 'Please review this part';
+    updateItemConfig(item.id, { askedEngineer: true, customerNote: note } as any);
+    if (expandedItemId === item.id) setExpandedItemId(null);
+    toast({
+      title: 'Added to manual review',
+      description: `${item.file.name.replace(/\.[^/.]+$/, '')} will be reviewed manually, with your question, when you submit this project.`,
+    });
   };
 
   // ── Animation helpers ────────────────────────────────────────
@@ -1916,7 +1887,6 @@ export default function CustomerHomePage() {
                           hideOrderActions
                           isConfirmLoading={confirmingItemId === item.id || isPlacingOrder}
                           onGetHelp={(description) => handleGetHelp(item.id, description)}
-                          isHelpLoading={submittingHelpId === item.id}
                           show3D={active3DId === item.id}
                           onShow3DChange={(show) => setActive3DId(show ? item.id : null)}
                           onRetry={() => handleRetryAnalysis(item.id)}
@@ -1957,7 +1927,7 @@ export default function CustomerHomePage() {
                         helpRequested={variant === 'review' && isItemHelpRequested(item)}
                         onToggle={(selected) => toggleItemSelected(item.id, selected)}
                         onEdit={() => setExpandedItemId(item.id)}
-                        onAskEngineer={variant === 'ready' ? () => handleGetHelp(item.id) : undefined}
+                        onAskEngineer={variant === 'ready' ? () => setAskEngineerItemId(item.id) : undefined}
                       />
                     );
                   };
@@ -2020,14 +1990,14 @@ export default function CustomerHomePage() {
                                 <AlertTriangle className="w-3.5 h-3.5" />
                               </div>
                               <h3 className="font-semibold text-foreground text-base tracking-tight">
-                                Our engineers will review
+                                Needs manual review
                               </h3>
                               <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-500/10 text-amber-500 border border-amber-500/20">
                                 {reviewItems.length}
                               </span>
                             </div>
                             <p className="text-xs text-muted-foreground hidden sm:block">
-                              Flagged by manufacturing checks • We'll quote these by email
+                              These models are checked by hand before we quote them
                             </p>
                           </div>
                           <div className="space-y-2">
@@ -2109,9 +2079,9 @@ export default function CustomerHomePage() {
                                 <>
                                   <p>
                                     <span className="font-semibold text-foreground">
-                                      Our engineers review all {selectedReady.length + selectedReview.length} part{plural(selectedReady.length + selectedReview.length)}
+                                      All {selectedReady.length + selectedReview.length} part{plural(selectedReady.length + selectedReview.length)} {selectedReady.length + selectedReview.length === 1 ? 'is' : 'are'} checked by hand
                                     </span>{' '}
-                                    and send you one quote, usually within 1 business day.
+                                    and you get one quote in My Quotes, usually within 1 business day.
                                   </p>
                                   <p>You pay only after you accept the quote. Next: your contact and delivery details.</p>
                                 </>
@@ -2127,9 +2097,9 @@ export default function CustomerHomePage() {
                               {!reviewBeforePayment && selectedReview.length > 0 && (
                                 <p>
                                   <span className="font-semibold text-foreground">
-                                    {selectedReview.length} part{plural(selectedReview.length)} go{selectedReview.length === 1 ? 'es' : ''} to our engineers.
+                                    {selectedReview.length} part{plural(selectedReview.length)} need{selectedReview.length === 1 ? 's' : ''} a manual review.
                                   </span>{' '}
-                                  You'll get a quote by email, usually within 1 business day.
+                                  Your quote will appear in My Quotes, usually within 1 business day.
                                 </p>
                               )}
                             </div>
@@ -2229,6 +2199,31 @@ export default function CustomerHomePage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* "Ask an engineer about this part": the customer's question goes with
+          the part into the review submission (#379). */}
+      {(() => {
+        const askItem = askEngineerItemId ? jobItems.find((i) => i.id === askEngineerItemId) : null;
+        return (
+          <GetHelpModal
+            open={Boolean(askItem)}
+            onOpenChange={(open) => { if (!open) setAskEngineerItemId(null); }}
+            onSubmit={async (description) => {
+              if (askItem) await handleGetHelp(askItem.id, description);
+              setAskEngineerItemId(null);
+            }}
+            partDetails={askItem ? {
+              id: askItem.id,
+              fileName: askItem.file.name,
+              materialName: materials.find((m) => m.id === askItem.config.materialId)?.name,
+              color: askItem.config.color,
+              infillPercent: askItem.config.infillPercent,
+              quantity: askItem.config.quantity,
+              totalPrice: askItem.pricing?.totalPrice,
+            } : null}
+          />
+        );
+      })()}
 
       {/* Upload project selection dialog */}
       <Dialog open={isUploadPromptOpen} onOpenChange={(open) => {

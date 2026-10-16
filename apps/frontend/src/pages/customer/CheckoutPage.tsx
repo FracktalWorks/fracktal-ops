@@ -797,7 +797,7 @@ export default function CheckoutPage() {
           toast({
             title: reviewBeforePayment ? 'Submitted for review' : 'Order Placed!',
             description: reviewBeforePayment
-              ? `Order ${orderNumberText} is with our engineers. We'll email your quote, usually within 1 business day.`
+              ? `Order ${orderNumberText} is being reviewed. Your quote will appear in My Quotes, usually within 1 business day.`
               : `Your order ${orderNumberText} has been placed successfully`,
           });
         }
@@ -840,7 +840,7 @@ export default function CheckoutPage() {
           </div>
           <p className="max-w-xl text-sm text-muted-foreground sm:ml-[56px]">
             {reviewBeforePayment
-              ? 'Our engineers review every part and email you one quote, usually within 1 business day. You pay only after you accept it.'
+              ? 'Every part is checked by hand and you get one quote in My Quotes, usually within 1 business day. You pay only after you accept it.'
               : 'Review your cart, choose delivery, and enter contact details in one clean step.'}
           </p>
         </div>
@@ -898,7 +898,7 @@ export default function CheckoutPage() {
                 <div className="absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-end gap-2">
                   {inReview(item) ? (
                     <p className="text-right text-xs font-medium text-amber-600 dark:text-amber-400" title={item.reviewReason ?? undefined}>
-                      Engineer review
+                      Manual review
                       <span className="block font-normal text-muted-foreground">Priced in our quote</span>
                     </p>
                   ) : (
@@ -1233,7 +1233,7 @@ export default function CheckoutPage() {
                 {isReview && reviewCount > 0 && (
                   <div className="flex justify-between" data-testid="review-parts-row">
                     <span className="text-muted-foreground">
-                      {reviewCount} {reviewCount === 1 ? 'part' : 'parts'} in engineer review
+                      {reviewCount} {reviewCount === 1 ? 'part' : 'parts'} in manual review
                     </span>
                     <span className="text-foreground">In our quote</span>
                   </div>
@@ -1255,7 +1255,7 @@ export default function CheckoutPage() {
                 </div>
                 {isReview && (
                   <p className="mt-2 text-xs text-muted-foreground" data-testid="review-estimate-note">
-                    Nothing is charged now. Our engineers send you the final quote
+                    Nothing is charged now. The final quote comes in My Quotes
                     {reviewCount > 0 ? ', including the parts in review' : ''}; you pay only after you accept it.
                   </p>
                 )}

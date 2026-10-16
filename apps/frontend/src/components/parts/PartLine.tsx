@@ -89,7 +89,7 @@ export function PartLine({
           onClick={onAskEngineer}
           className="ml-7 inline-flex w-fit items-center gap-1 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
         >
-          <HelpCircle className="h-3 w-3" /> Ask an engineer about this part
+          <HelpCircle className="h-3 w-3" /> Ask a question about this part
         </button>
       )}
     </div>

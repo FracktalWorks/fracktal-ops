@@ -92,6 +92,9 @@ class ConfirmOrderItemPayload(BaseModel):
     quantity: int = 1
     ignoreDfm: bool = False
     overrideReason: Optional[str] = None
+    # "Ask an engineer about this part" (#379): the customer's question,
+    # shown to staff on the order item.
+    customerNote: Optional[str] = Field(None, max_length=1000)
 
 
 class ReviewItemPayload(BaseModel):
@@ -102,7 +105,7 @@ class ReviewItemPayload(BaseModel):
     materialName: Optional[str] = Field(None, max_length=200)
     color: Optional[str] = Field(None, max_length=100)
     infillPercent: Optional[int] = Field(None, ge=0, le=100)
-    reason: Optional[str] = Field(None, max_length=500)
+    reason: Optional[str] = Field(None, max_length=1500)
 
 
 class ConfirmOrderRequest(BaseModel):
@@ -209,7 +212,7 @@ async def confirm_order(
     if body.reviewItems and not for_review:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            "Parts without a price can't be ordered directly. Ask our engineers about them.",
+            "Parts without a price can't be ordered directly. Send them for manual review.",
         )
     if not body.items and not body.reviewItems:
         raise HTTPException(
@@ -246,6 +249,7 @@ async def confirm_order(
             reuse_confirmed_order_for_project=not body.createNewOrder,
             for_review=for_review,
             review_items=[i.model_dump() for i in body.reviewItems],
+            customer_notes={i.quoteLineId: i.customerNote.strip() for i in body.items if i.customerNote and i.customerNote.strip()},
         )
         order_updated = result["order"]
 
@@ -657,7 +661,7 @@ async def place_order(
                         f"Hi {customer.name or 'there'},\n\n"
                         f"We've received your {part_count} part{'s' if part_count != 1 else ''} "
                         f"for review (reference {order.orderNumber}).\n\n"
-                        "Our engineers will check each part and email you one quote, usually "
+                        "Each part is checked by hand and you will get one quote, usually "
                         "within 1 business day. Nothing is charged now; you pay only after "
                         "you accept the quote.\n\n"
                         f"Follow your submission here: {frontend_url}/order/{order.id}\n\n"

@@ -314,6 +314,7 @@ async def create_order_from_quote_lines(
     reuse_confirmed_order_for_project: bool = True,
     for_review: bool = False,
     review_items: typing.Optional[typing.List[dict]] = None,
+    customer_notes: typing.Optional[typing.Dict[str, str]] = None,
 ) -> dict:
     """
     Validates each QuoteLineItem (not expired, not already consumed by an
@@ -481,6 +482,10 @@ async def create_order_from_quote_lines(
             
         subtotal += line_total
         validated.append((quote, quantity, line_total))
+        # The customer's own question comes first: it is why they asked us (#379).
+        note = (customer_notes or {}).get(quote.id)
+        if note:
+            line_review_reasons.insert(0, f"Customer asked: {note}")
         review_reasons_by_quote[quote.id] = "; ".join(line_review_reasons) or None
 
     tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
@@ -677,7 +682,7 @@ async def create_order_from_quote_lines(
             "processName": "FDM",
             "folderPath": item.get("fileUrl"),
             "infillLabel": f"{item['infillPercent']}%" if item.get("infillPercent") is not None else None,
-            "reviewReason": item.get("reason") or "Needs a quote from our engineers",
+            "reviewReason": item.get("reason") or "Needs a manual review and quote",
         })
 
     # OrderItem.quoteLineId is @unique (added 2026-08-18, closing a real

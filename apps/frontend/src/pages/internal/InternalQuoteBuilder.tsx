@@ -78,11 +78,10 @@ export default function InternalQuoteBuilder() {
   useMaterialsQuery();
   usePrecisionOptionsQuery();
   const queryClient = useQueryClient();
-  const { invalidateQuotes, invalidateProjects, invalidateOrders } = useInvalidateInternalData();
+  const { invalidateQuotes, invalidateOrders } = useInvalidateInternalData();
 
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
-  const projectId = searchParams.get('projectId');
 
   // Reentrancy guard for saveQuoteToBackend — POST /api/quotes/ has no
   // idempotency (a straight `create` per item, no existing-row check), and
@@ -282,78 +281,6 @@ export default function InternalQuoteBuilder() {
     }
   }, [orderId]);
 
-  // Parallel branch: build a quote against a Project (a DFM<30 lead) instead
-  // of an Order — same shape, different source endpoint/fields.
-  useEffect(() => {
-    if (!currentInternalQuote) return;
-    if (!projectId || currentInternalQuote.items.length > 0) return;
-
-    const fetchProjectForQuote = async () => {
-      setIsLoadingOrder(true);
-      try {
-        const res = await fetch(`${BACKEND}/api/projects/${projectId}`, {
-          headers: getAuthHeaders(),
-        });
-        if (!res.ok) throw new Error('Failed to load project');
-        const { project } = await res.json();
-
-        if (project.customerEmail) {
-          updateQuote({
-            customer: {
-              existingCustomerId: '',
-              name: '',
-              email: project.customerEmail,
-              company: '',
-            },
-          });
-        }
-
-        // The parts the customer sent to us. Ordered parts already left the
-        // project at checkout; anything else they're still configuring.
-        const flagged = (project.items || []).filter((i: any) => i.helpRequested);
-        const quoteItems = flagged.length > 0 ? flagged : (project.items || []);
-        if (quoteItems.length > 0) {
-          const mappedFiles: AnalyzedFile[] = quoteItems.map((item: any) => ({
-            id: item.id,
-            name: item.fileName,
-            size: 0,
-            type: '.' + (item.fileName.split('.').pop()?.toLowerCase() || 'stl'),
-            url: item.fileUrl || '',
-            uploadedAt: new Date(),
-            geometryHash: '',
-            volumeMm3: 0,
-            surfaceAreaMm2: 0,
-            boundingBox: [10, 10, 10],
-            triangleCount: 0,
-            isManifold: true,
-            analysisStatus: 'ready' as const,
-          }));
-
-          addItemsToQuote(mappedFiles);
-
-          quoteItems.forEach((item: any) => {
-            const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
-            const matchedMaterial = materials.find((m) => m.name === item.materialName);
-            const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
-            updateItemConfig(item.id, {
-              materialId: matchedMaterial?.id || defaultMaterialId,
-              color: item.color || 'White',
-              infillPercent: item.infillPercent ?? 20,
-              quantity: item.quantity,
-            });
-            calculateItemPricing(item.id);
-          });
-        }
-      } catch (err) {
-        console.error('Error fetching project for quote:', err);
-      } finally {
-        setIsLoadingOrder(false);
-      }
-    };
-
-    fetchProjectForQuote();
-  }, [projectId, currentInternalQuote]);
-
   // Restored 2026-08-19 — the removal ("as requested", per this line's
   // previous comment) left "New Quote" completely unable to start from a
   // fresh STL; the only path was an existing order/project. uploadFiles/
@@ -364,7 +291,7 @@ export default function InternalQuoteBuilder() {
   const [isUploading, setIsUploading] = useState(false);
   // Built from a customer's portal order or request: their details and part
   // list are theirs (#371, #373). Offline quotes are built by staff.
-  const isPortalQuote = Boolean(orderId || projectId);
+  const isPortalQuote = Boolean(orderId);
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
@@ -584,7 +511,7 @@ export default function InternalQuoteBuilder() {
       customerId: customerId,
       customerContact: customerId ? undefined : offlineContact,
       orderId: orderId || undefined,
-      projectId: projectId || orderProjectId || undefined,
+      projectId: orderProjectId || undefined,
       status: 'draft',
       quantity: i.config.quantity,
       folderPath: i.file.url,
@@ -703,21 +630,6 @@ export default function InternalQuoteBuilder() {
         );
       }
 
-      // A "sent" quote against a Project means the lead has been formally
-      // quoted — auto-flip its status so it drops out of the internal team's
-      // needs-review queue without a second manual click.
-      if (projectId) {
-        try {
-          await fetch(`${BACKEND}/api/projects/${projectId}`, {
-            method: 'PATCH',
-            headers: getAuthHeaders(),
-            body: JSON.stringify({ status: 'quoted' }),
-          });
-          invalidateProjects();
-        } catch (err) {
-          console.warn('Quote sent, but failed to auto-flip project status to quoted:', err);
-        }
-      }
     }
 
     // We saved quote line items successfully.

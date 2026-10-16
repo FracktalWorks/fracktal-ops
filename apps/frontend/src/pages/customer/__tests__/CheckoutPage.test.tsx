@@ -119,7 +119,7 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
     expect(mockPost).toHaveBeenCalled();
   });
 
-  it('review mode: parts in engineer review show no price, and the total is an estimate for ready parts', async () => {
+  it('review mode: parts in manual review show no price, and the total is an estimate for ready parts', async () => {
     (globalThis as any).__reviewBeforePayment = true;
     mockGet.mockResolvedValueOnce({ data: {
       id: 'o1', orderNumber: 'FW-1', status: 'model_confirmed', subtotal: 5732.98, reviewBeforePayment: true,
@@ -136,7 +136,7 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
           <CheckoutPage />
         </MemoryRouter>
       );
-      expect(await screen.findByTestId('review-parts-row')).toHaveTextContent('2 parts in engineer review');
+      expect(await screen.findByTestId('review-parts-row')).toHaveTextContent('2 parts in manual review');
       expect(screen.queryByText(/2,341\.10/)).not.toBeInTheDocument();
       expect(screen.getAllByText('Priced in our quote')).toHaveLength(2);
       // Ready parts only: 1,478.35 + 1,913.53, two decimals everywhere.

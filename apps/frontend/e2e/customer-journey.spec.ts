@@ -251,7 +251,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await uploadAndPrice(page);
 
     // The flagged part waits for engineers instead of blocking the project.
-    await expect(page.getByText('Our engineers will review')).toBeVisible();
+    await expect(page.getByText('Needs manual review')).toBeVisible();
     await expect(page.locator('#btn-project-continue')).toHaveText(/Submit for review/);
 
     // Submit for review -> checkout shows an estimate, not a payable price.
@@ -275,6 +275,40 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await page.getByRole('button', { name: /submit for review/i }).last().click();
     await expect(page).toHaveURL(/\/orders/);
     expect(checkoutBody.orderId).toBe('ord-review');
+  });
+
+  test('Ask an engineer: the question goes with the part in the review submission (#379)', async ({ page }) => {
+    await json(page, '**/api/customers/checkout-mode', { reviewBeforePayment: true });
+    await json(page, '**/api/pricing/calculate', priced('quote-line-ok', 'pass', 92));
+    const confirmBodies: any[] = [];
+    await page.route('**/api/customers/confirm-order', async (route) => {
+      confirmBodies.push(route.request().postDataJSON());
+      await route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ orderId: 'ord-ask', orderNumber: 'FW-ASK', status: 'model_confirmed' }) });
+    });
+    await json(page, '**/api/customers/orders/ord-ask', {
+      id: 'ord-ask', orderNumber: 'FW-ASK', status: 'model_confirmed', reviewBeforePayment: true,
+      subtotal: 115, taxAmount: 0, totalAmount: 0, deliveryCost: 0, placedAt: new Date().toISOString(),
+      items: [{ id: 'oi-1', fileName: 'test_box.stl', quantity: 1, unitPrice: 115, totalPrice: 115,
+                reviewReason: 'Customer asked: Can this be printed in nylon?' }],
+    });
+    let helpLeadCalls = 0;
+    await page.route('**/api/projects/**/help**', (route) => { helpLeadCalls++; return route.fulfill({ status: 200, body: '{}' }); });
+
+    await uploadAndPrice(page);
+    // A passing part is ready; the customer still wants an engineer's view.
+    await page.getByRole('button', { name: /ask a question about this part/i }).click();
+    await page.locator('textarea').fill('Can this be printed in nylon?');
+    await page.getByRole('button', { name: /submit request/i }).click();
+
+    await expect(page.getByText('Needs manual review')).toBeVisible();
+    await expect(page.getByText('Your question: Can this be printed in nylon?')).toBeVisible();
+
+    await page.locator('#btn-project-continue').click();
+    await page.locator('#btn-project-continue-confirm').click();
+    await expect(page).toHaveURL(/\/checkout\?orderId=ord-ask/);
+    expect(confirmBodies[0].items).toEqual([{ quoteLineId: 'quote-line-ok', quantity: 1, customerNote: 'Can this be printed in nylon?' }]);
+    expect(helpLeadCalls).toBe(0); // no separate lead: staff see it on the order
   });
 
   test('Instant payment mode: a passing part goes straight to checkout', async ({ page }) => {

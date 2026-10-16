@@ -1,6 +1,5 @@
 import {
   LayoutDashboard,
-  FolderKanban,
   Plus,
   ClipboardList,
   Package,
@@ -42,7 +41,6 @@ export const navSections: NavSection[] = [
     label: 'Sales & BD',
     items: [
       { icon: LayoutDashboard, label: 'Dashboard', path: '/dashboard', allowedRoles: ['internal', 'admin'], end: true },
-      { icon: FolderKanban, label: 'Projects', path: '/dashboard/projects', allowedRoles: ['internal', 'admin'], description: 'Leads needing manual review before becoming an order — DFM failures, consult requests' },
       { icon: Plus, label: 'New Quote', path: '/dashboard/quote/new', allowedRoles: ['internal', 'admin'] },
       { icon: ClipboardList, label: 'All Quotes', path: '/dashboard/quotes', allowedRoles: ['internal', 'admin'] },
       { icon: Package, label: 'Orders', path: '/dashboard/orders', allowedRoles: ['internal', 'admin'] },
@@ -69,7 +67,6 @@ export const navSections: NavSection[] = [
 /** Route → breadcrumb/title label, extending TopNavbar's routeLabels map. */
 export const dashboardRouteLabels: Record<string, string> = {
   '/dashboard': 'Dashboard',
-  '/dashboard/projects': 'Projects',
   '/dashboard/quote/new': 'New Quote',
   '/dashboard/quotes': 'All Quotes',
   '/dashboard/orders': 'Orders',

@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ProjectsPage from '../customer/ProjectsPage';
-import { needsEngineers } from '../internal/InternalProjectsList';
 import { useProjectStore, type SavedProject } from '@/store/projectStore';
 
 const project = (id: string, status: SavedProject['status'], fileName: string): SavedProject => ({
@@ -30,15 +29,5 @@ describe('My Projects after an order', () => {
   it('never shows an empty or numbered project name', () => {
     render(<MemoryRouter><ProjectsPage /></MemoryRouter>);
     expect(screen.queryByText(/^Project \d+$/)).not.toBeInTheDocument();
-  });
-});
-
-describe('staff: which projects need our engineers', () => {
-  it('counts parts customers sent us and server review verdicts, not just legacy "fail"', () => {
-    expect(needsEngineers({ status: 'configuring', items: [{ helpRequested: true }] })).toBe(true);
-    expect(needsEngineers({ status: 'configuring', items: [{ dfmVerdict: 'consult' }] })).toBe(true);
-    expect(needsEngineers({ status: 'configuring', items: [{ dfmVerdict: 'block' }] })).toBe(true);
-    expect(needsEngineers({ status: 'needs_help', items: [] })).toBe(true);
-    expect(needsEngineers({ status: 'configuring', items: [{ dfmVerdict: 'pass' }, { dfmVerdict: 'warn' }] })).toBe(false);
   });
 });
