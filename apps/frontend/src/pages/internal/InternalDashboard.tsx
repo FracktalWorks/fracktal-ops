@@ -14,6 +14,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useQuotesQuery, useOrdersQuery } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
+import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 
 interface QuoteItem {
   id: string;
@@ -31,6 +32,7 @@ interface Order {
   id: string;
   orderNumber: string;
   status: string;
+  reviewStage?: string | null;
   totalAmount: number;
   placedAt: string;
   customer: { name: string; company?: string } | null;
@@ -78,6 +80,8 @@ export default function InternalDashboard() {
   const activeOrders = orders.filter(
     (o) => !['delivered', 'cancelled', 'refunded', 'model_confirmed'].includes(o.status)
   );
+  // Submitted orders waiting on us (no email yet, #395: this is how staff find out).
+  const needsQuote = orders.filter((o) => o.reviewStage === 'needs_quote' || o.reviewStage === 'quote_rejected');
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const quotesThisWeek = quotes.filter(
     (q) => q.status === 'sent' && new Date(q.createdAt).getTime() >= weekAgo
@@ -105,6 +109,19 @@ export default function InternalDashboard() {
             <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
           </Link>
         </div>
+
+        {!loading && needsQuote.length > 0 && (
+          <Link
+            to="/dashboard/orders?filter=needs_quote"
+            data-testid="needs-quote-banner"
+            className="card-industrial flex items-center justify-between gap-4 border-amber-500/30 bg-amber-500/5 p-4 hover:bg-amber-500/10 transition-colors"
+          >
+            <span className="text-sm font-semibold text-foreground">
+              {needsQuote.length} submitted order{needsQuote.length === 1 ? '' : 's'} need{needsQuote.length === 1 ? 's' : ''} a quote
+            </span>
+            <span className="text-sm text-primary flex items-center gap-1">Open <ArrowRight className="h-4 w-4" /></span>
+          </Link>
+        )}
 
         {loading ? (
           <div className="flex items-center justify-center py-16">
@@ -221,7 +238,7 @@ export default function InternalDashboard() {
                   {activeOrders.slice(0, 5).map((order) => (
                     <Link
                       key={order.id}
-                      to={`/dashboard/orders`}
+                      to={`/dashboard/orders/${order.id}`}
                       className="flex items-center gap-4 p-4 hover:bg-muted/30 transition-colors"
                     >
                       <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
@@ -230,12 +247,16 @@ export default function InternalDashboard() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
                           <p className="font-mono text-sm font-medium text-foreground">{order.orderNumber}</p>
-                          <span className={cn(
-                            "px-2 py-0.5 rounded-full text-[10px] font-medium capitalize",
-                            orderStatusColors[order.status] || "bg-muted text-muted-foreground"
-                          )}>
-                            {order.status.replace("_", " ")}
-                          </span>
+                          {order.reviewStage ? (
+                            <ReviewStageBadge stage={order.reviewStage} className="px-2 py-0.5 text-[10px]" />
+                          ) : (
+                            <span className={cn(
+                              "px-2 py-0.5 rounded-full text-[10px] font-medium capitalize",
+                              orderStatusColors[order.status] || "bg-muted text-muted-foreground"
+                            )}>
+                              {order.status.replace("_", " ")}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
                           {order.customer?.name || 'Unknown customer'} • {order.items?.length ?? 0} items

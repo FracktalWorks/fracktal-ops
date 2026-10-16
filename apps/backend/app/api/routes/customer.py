@@ -30,6 +30,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.order_drafts import has_parts, prices_expired_at
+from app.services.review_stage import review_stage
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from pydantic import BaseModel, EmailStr, Field
@@ -1075,11 +1076,19 @@ async def list_orders(
                 lines = await db.quotelineitem.find_many(where={"orderId": {"in": [o.id for o in orders]}})
                 for line in lines:
                     expiry_by_order.setdefault(line.orderId, []).append(line)
+        # Submitted orders: needs a quote / quote sent / quote rejected, so
+        # staff and customers see the hand-off without email (review_stage.py).
+        lines_by_order: dict = {}
+        review_ids = [o.id for o in orders if getattr(o, "reviewBeforePayment", False) is True and o.status == "placed"]
+        if review_ids:
+            for line in await db.quotelineitem.find_many(where={"orderId": {"in": review_ids}}):
+                lines_by_order.setdefault(line.orderId, []).append(line)
         orders_dicts = []
         for o in orders:
             o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
             o_dict["placedAt"] = o_dict.get("createdAt")
             o_dict["projectName"] = order_display_name(o)
+            o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
             if status_filter == "model_confirmed":
                 expired = prices_expired_at(expiry_by_order.get(o.id, []))
                 o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
@@ -1176,6 +1185,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 }
         except Exception as e:
             logger.warning(f"Could not load quote rejection for order {order.id}: {e}")
+        o_dict["reviewStage"] = review_stage(order, order.quoteLineItems or [])
         # What staff may move this order to next (#377); the status menu
         # offers only these, and PATCH .../status enforces the same rule.
         o_dict["allowedNextStatuses"] = allowed_next_order_statuses(

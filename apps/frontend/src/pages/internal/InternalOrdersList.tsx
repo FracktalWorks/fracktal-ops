@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Package, Filter, AlertCircle } from 'lucide-react';
 import { useAwaitingCheckoutOrdersQuery, useOrdersQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
@@ -7,11 +7,14 @@ import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { StatCard } from '@/components/dashboard/StatCard';
 import type { OrderItem } from '@/types/internal';
+import { ReviewStageBadge, NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
 
 interface Order {
   id: string;
   orderNumber: string;
   status: string;
+  /** Submitted for review: needs_quote / quote_sent / quote_rejected (review_stage.py). */
+  reviewStage?: string | null;
   subtotal: number;
   taxAmount: number;
   totalAmount: number;
@@ -57,12 +60,15 @@ export default function InternalOrdersList() {
   } = useAwaitingCheckoutOrdersQuery();
   const orders = useMemo(() => (data || []) as Order[], [data]);
   const awaitingOrders = useMemo(() => (awaitingData || []) as Order[], [awaitingData]);
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [searchParams] = useSearchParams();
+  const [statusFilter, setStatusFilter] = useState<string>(searchParams.get('filter') || 'all');
   const showingAwaiting = statusFilter === AWAITING_CHECKOUT;
 
   const loading = showingAwaiting ? awaitingLoading : ordersLoading;
   const queryError = showingAwaiting ? awaitingError : ordersError;
   const error = queryError ? (queryError as Error).message || 'Failed to load orders' : null;
+
+  const needsQuoteCount = orders.filter((o) => o.reviewStage === NEEDS_QUOTE || o.reviewStage === 'quote_rejected').length;
 
   const statusesPresent = useMemo(
     () => Array.from(new Set(orders.map((o) => o.status))),
@@ -71,6 +77,7 @@ export default function InternalOrdersList() {
 
   const filteredOrders = useMemo(() => {
     if (showingAwaiting) return awaitingOrders;
+    if (statusFilter === NEEDS_QUOTE) return orders.filter((o) => o.reviewStage === NEEDS_QUOTE || o.reviewStage === 'quote_rejected');
     return statusFilter === 'all' ? orders : orders.filter((o) => o.status === statusFilter);
   }, [orders, awaitingOrders, statusFilter, showingAwaiting]);
 
@@ -98,7 +105,8 @@ export default function InternalOrdersList() {
     {
       key: 'status',
       header: 'Status',
-      render: (order) => <StatusBadge domain="order" status={order.status} />,
+      // A submitted order shows where it is in the quote loop instead of a bare "Placed".
+      render: (order) => order.reviewStage ? <ReviewStageBadge stage={order.reviewStage} /> : <StatusBadge domain="order" status={order.status} />,
     },
     {
       key: 'process',
@@ -172,6 +180,7 @@ export default function InternalOrdersList() {
               aria-label="Filter orders by status"
             >
               <option value="all">All statuses</option>
+              <option value={NEEDS_QUOTE}>Needs quote ({needsQuoteCount})</option>
               {statusesPresent.map((status) => (
                 <option key={status} value={status}>
                   {STATUS_LABELS[status] || status}
@@ -187,7 +196,7 @@ export default function InternalOrdersList() {
 
       <div className="grid gap-4 sm:grid-cols-4">
         <StatCard label="Total Orders" value={orders.length} icon={<Package className="h-5 w-5" />} />
-        <StatCard label="Placed" value={orders.filter((o) => o.status === 'placed').length} icon={<Package className="h-5 w-5" />} />
+        <StatCard label="Needs quote" value={needsQuoteCount} icon={<Package className="h-5 w-5" />} />
         <StatCard label="In Production" value={orders.filter((o) => o.status === 'in_production').length} icon={<Package className="h-5 w-5" />} />
         <StatCard
           label="Completed"
