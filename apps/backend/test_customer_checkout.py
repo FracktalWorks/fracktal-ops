@@ -642,3 +642,43 @@ class TestCheckoutExistingOrderPaise(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["deliveryCostPaise"], round(data["deliveryCost"] * 100))
         self.assertEqual(data["subtotalPaise"], 10000)
         self.assertEqual(data["taxAmountPaise"], 1800)
+
+
+class TestCheckoutNotes(unittest.IsolatedAsyncioTestCase):
+    """2026-10-16 DB review: checkout wrote the customer's notes into
+    orders.trackingNumber; they belong in orders.notes."""
+
+    async def test_existing_order_notes_go_to_notes(self):
+        from types import SimpleNamespace
+        existing = SimpleNamespace(id="order-1", userId=None, subtotal=100.0, items=[SimpleNamespace(quantity=1, quoteLine=None)],
+                                   reviewBeforePayment=False, projectId=None)
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=_customer_mock())
+            mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None))
+            body = _checkout_body()
+            body.update({"orderId": "order-1", "cart": [], "notes": "Please deliver after 5 pm"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post("/api/customers/checkout", json=body)
+        self.assertEqual(res.status_code, 201, res.text)
+        data = mock_db.order.update.await_args_list[0].kwargs["data"]
+        self.assertEqual(data["notes"], "Please deliver after 5 pm")
+        self.assertNotIn("trackingNumber", data)
+
+    async def test_legacy_checkout_passes_notes_not_a_tracking_number(self):
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create:
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=_customer_mock())
+            mock_db.quotelineitem.find_many = AsyncMock(return_value=[])
+            mock_create.return_value = {"order": MagicMock(id="o", orderNumber="FW-1", projectId=None), "orderId": "o",
+                                        "orderNumber": "FW-1", "subtotal": 1.0, "taxAmount": 0.18, "totalAmount": 1.18}
+            body = _checkout_body()
+            body["notes"] = "Gift wrap"
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post("/api/customers/checkout", json=body)
+        self.assertEqual(res.status_code, 201, res.text)
+        kwargs = mock_create.await_args.kwargs
+        self.assertEqual(kwargs.get("notes"), "Gift wrap")
+        self.assertIsNone(kwargs.get("tracking_number"))
