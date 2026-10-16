@@ -64,13 +64,6 @@ import {
 // '@/lib/pricingEngine' client-side calculator must not be used for customer
 // prices (no margin/machine rates there; server engine is the source of truth).
 
-/** Maps precision name → pricing-engine precisionId */
-const PRECISION_ID_MAP: Record<string, string> = {
-  '1': 'draft',
-  '2': 'standard',
-  '3': 'high',
-};
-
 export interface InlinePartCardProps {
   id: string;
   name: string;
@@ -1056,7 +1049,10 @@ export function InlinePartCard({
           fileName: rawFile?.name || (/\.[a-z0-9]{2,4}$/i.test(name) ? name : `${name}.stl`),
           materialId,
           infillPercent,
-          precisionId,
+          // The resolution the customer picked (a PrecisionOption id). The
+          // legacy precisionId is a stale '2' code that matched no option, so
+          // every quote was priced at the default 0.2 mm whatever they chose.
+          precisionId: precisionOptionId || precisionId,
           quantity,
           processId: selectedProcessKey ?? undefined,
           rotationXDeg: appliedOrientation ? appliedOrientation[0] : undefined,

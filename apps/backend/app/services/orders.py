@@ -14,7 +14,6 @@ import logging
 from enum import Enum
 import time
 import typing
-import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
@@ -27,6 +26,8 @@ from app.services.money import to_paise, DEFAULT_GST_RATE
 from app.services.provisional_quotes import provisional_review_reason, review_threshold
 from app.services.storage_service import storage_service, key_from_file_url, order_key_for
 from app.services.file_names import resolve_file_names
+from app.services.precision import resolve_precision
+from app.services.reference_cache import get_active_precision_options
 
 logger = logging.getLogger("uvicorn")
 
@@ -617,15 +618,11 @@ async def create_order_from_quote_lines(
         # precisionId, never a UUID, so find_unique against a @db.Uuid
         # column would raise a raw Prisma parsing error here. Cosmetic
         # display label only, not part of the locked-in price.
+        # The same resolution pricing used (id, label or legacy "1"/"2"/"3"),
+        # so staff see the chosen precision on the order (services/precision.py).
         precision_label = None
-        raw_precision_id = config.get("precisionId")
-        if raw_precision_id:
-            try:
-                uuid.UUID(str(raw_precision_id))
-            except ValueError:
-                raw_precision_id = None
-        if raw_precision_id:
-            prec = await db.precisionoption.find_unique(where={"id": raw_precision_id})
+        if config.get("precisionId"):
+            prec = resolve_precision(await get_active_precision_options(), config.get("precisionId"))
             if prec:
                 precision_label = prec.label
 
