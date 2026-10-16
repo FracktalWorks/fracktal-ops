@@ -23,7 +23,6 @@
 
 # ── Track B · Engines ──────────────────────────────────────────────────────
 /apps/backend/app/services/         @fracktal-track-b
-/apps/estimator/                    @fracktal-track-b
 /apps/slicer-service/               @fracktal-track-b
 /apps/dfm/                          @fracktal-track-b
 
