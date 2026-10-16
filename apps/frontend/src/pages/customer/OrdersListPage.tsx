@@ -79,6 +79,8 @@ interface Order {
   items: OrderItem[];
   projectName?: string;
   reviewBeforePayment?: boolean;
+  /** needs_quote / quote_sent / quote_rejected while a submitted order awaits its quote. */
+  reviewStage?: string | null;
   /** Drafts only: when its quoted prices expired, if they have (#397). */
   pricesExpiredAt?: string | null;
 }
@@ -345,8 +347,13 @@ export default function OrdersListPage() {
 
       <div className="space-y-4">
         {orders.map((order) => {
-          // Submitted for review: our engineers are preparing the quote.
-          const status = (order.status === 'placed' && order.reviewBeforePayment)
+          // Submitted for review: being reviewed, then "Quote ready" once staff
+          // send it (no email yet, #395: this is how the customer finds out).
+          const underReview = order.status === 'placed' && order.reviewBeforePayment;
+          const quoteReady = underReview && order.reviewStage === 'quote_sent';
+          const status = quoteReady
+            ? { label: 'Quote ready', icon: CheckCircle, color: 'bg-sky-100 text-sky-800' }
+            : underReview
             ? { label: 'Under review', icon: FileText, color: 'bg-amber-100 text-amber-800' }
             : statusConfig[order.status] ?? {
             label: order.status.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
@@ -410,9 +417,24 @@ export default function OrdersListPage() {
                         : order.status === 'quote_approved' ? 'Pay now' : 'Retry Payment'}
                     </button>
                   )}
+                  {quoteReady && (
+                    <button
+                      onClick={(e) => { e.stopPropagation(); navigate('/quotes'); }}
+                      className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors"
+                      data-testid={`view-quote-${order.id}`}
+                    >
+                      View quote
+                    </button>
+                  )}
+                  {underReview ? (
+                    // The stored total includes estimates for parts still in
+                    // manual review: not a price the customer pays.
+                    <div className="text-sm text-muted-foreground">Priced in your quote</div>
+                  ) : (
                   <div className="text-lg font-bold text-foreground font-mono">
                     ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
                   </div>
+                  )}
                 </div>
               </div>
             </div>
