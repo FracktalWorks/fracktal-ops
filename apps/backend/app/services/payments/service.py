@@ -64,7 +64,12 @@ async def create_payment_intent(order_id: str) -> dict:
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
 
-    if order.status != "pending_payment":
+    # An order whose staff quote the customer accepted (review before
+    # payment) is payable: it becomes pending_payment as they start paying,
+    # so the webhook's pending_payment -> paid applies. Without this, Pay on
+    # an accepted quote was a 409 and no reviewed order could be paid online
+    # (found in the 2026-10-16 flow review).
+    if order.status not in ("pending_payment", "quote_approved"):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"Order '{order_id}' is no longer pending payment."
@@ -83,6 +88,12 @@ async def create_payment_intent(order_id: str) -> dict:
         amount_paise = to_paise(order.totalAmount)
     if not amount_paise or amount_paise <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
+
+    if order.status == "quote_approved":
+        await db.order.update_many(
+            where={"id": order.id, "status": "quote_approved"},
+            data={"status": "pending_payment"},
+        )
 
     provider = get_provider()
 

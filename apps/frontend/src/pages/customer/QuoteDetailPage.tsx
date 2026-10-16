@@ -43,6 +43,11 @@ const REJECTION_REASONS: Array<{ code: string; label: string }> = [
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
+// An accepted quote's order can be paid while it is quote_approved (just
+// accepted) or pending_payment (payment started); see services/payments.
+const PAYABLE_ORDER_STATUSES = new Set(['quote_approved', 'pending_payment']);
+const PAID_ORDER_STATUSES = new Set(['paid', 'confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered']);
+
 const ModelViewer = lazy(() =>
   import('@/components/quote/ModelViewer').then((m) => ({ default: m.ModelViewer }))
 );
@@ -184,7 +189,8 @@ export default function QuoteDetailPage() {
     try {
       setPaying(true);
       const { data: intent } = await axios.post(
-        `${BACKEND}/orders/${orderId}/payment-intent`,
+        // Mounted under /api (main.py); without it Pay was a 404.
+        `${BACKEND}/api/orders/${orderId}/payment-intent`,
         {},
         { headers: getAuthHeaders() }
       );
@@ -195,7 +201,7 @@ export default function QuoteDetailPage() {
         contact: quoteGroup?.items[0]?.customer?.phone,
       });
 
-      const confirmed = await pollForOrderPaid(orderId, BACKEND);
+      const confirmed = await pollForOrderPaid(orderId, `${BACKEND}/api`);
       if (confirmed) {
         toast({ title: 'Payment received', description: 'Your order is confirmed.' });
         await fetchQuote();
@@ -727,17 +733,19 @@ export default function QuoteDetailPage() {
               </DialogContent>
             </Dialog>
 
-            {status === 'accepted' && quote.order?.status === 'paid' && (
+            {status === 'accepted' && quote.order && PAID_ORDER_STATUSES.has(quote.order.status) && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
                 <CheckCircle className="h-6 w-6 text-emerald-500 mx-auto mb-1.5" />
                 <p className="text-sm font-semibold text-emerald-500">Payment Received</p>
                 <p className="text-xs text-emerald-500/80 mt-1">
-                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span> is confirmed and has moved to production!
+                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span> is paid. We'll update its status here as it goes into production.
                 </p>
               </div>
             )}
 
-            {status === 'accepted' && quote.order?.id && quote.order.status !== 'paid' && (
+            {/* Pay only while payment is due: after it, the order moves on to
+                confirmed / in production and must never ask again. */}
+            {status === 'accepted' && quote.order?.id && PAYABLE_ORDER_STATUSES.has(quote.order.status) && (
               <div className="space-y-2.5 pt-1">
                 <button
                   onClick={payForOrder}
