@@ -312,6 +312,7 @@ async def create_order_from_quote_lines(
     payment_method: str = "bank_transfer",
     initial_status: str = "model_confirmed",
     tracking_number: typing.Optional[str] = None,
+    notes: typing.Optional[str] = None,
     reuse_confirmed_order_for_project: bool = True,
     for_review: bool = False,
     review_items: typing.Optional[typing.List[dict]] = None,
@@ -582,6 +583,7 @@ async def create_order_from_quote_lines(
             "totalAmountPaise": to_paise(total_amount),
             "projectName": project_name,
             "trackingNumber": tracking_number,
+            "notes": notes,
             "reviewBeforePayment": for_review,
         }
         if project_id:

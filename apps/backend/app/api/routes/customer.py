@@ -456,7 +456,9 @@ async def place_order(
                 "subtotalPaise":     to_paise(subtotal),
                 "taxAmountPaise":    to_paise(tax_amount),
                 "totalAmountPaise":  to_paise(total_amount),
-                "trackingNumber": body.notes[:500] if body.notes else None,
+                # The customer's order notes go to notes; trackingNumber is the
+                # shipment's (2026-10-16 DB review: notes were written there).
+                "notes": body.notes[:500] if body.notes else None,
             }
             if body.projectName:
                 update_data["projectName"] = body.projectName
@@ -533,7 +535,7 @@ async def place_order(
                 estimated_days=estimated_days,
                 payment_method=payment_method_enum,
                 initial_status=initial_order_status,
-                tracking_number=body.notes[:500] if body.notes else None,
+                notes=body.notes[:500] if body.notes else None,
                 # This flow always wants its own fresh order (it knows the
                 # real delivery/payment choice at creation time) rather
                 # than merging into a stale "confirmed" order from an
