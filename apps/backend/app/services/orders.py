@@ -24,7 +24,7 @@ from prisma.types import OrderWhereInput
 
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
-from app.services.estimator_client import provisional_review_reason, review_threshold
+from app.services.provisional_quotes import provisional_review_reason, review_threshold
 from app.services.storage_service import storage_service, key_from_file_url, order_key_for
 from app.services.file_names import resolve_file_names
 

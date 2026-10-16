@@ -278,37 +278,6 @@ def require_role(allowed_roles: List[str]):
     return role_checker
 
 
-def require_internal_key(request: Request):
-    """
-    Service-to-service authentication for internal endpoints (e.g., estimator
-    calling the backend). Expects X-Internal-Key header to match the backend's
-    configured ESTIMATOR_INTERNAL_KEY.
-    """
-    import hmac
-    
-    expected_key = os.environ.get("ESTIMATOR_INTERNAL_KEY")
-    if not expected_key:
-        logger = logging.getLogger("uvicorn")
-        logger.error("ESTIMATOR_INTERNAL_KEY is not configured on the backend.")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Server configuration error",
-        )
-        
-    provided_key = request.headers.get("X-Internal-Key")
-    if not provided_key:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing internal key",
-        )
-        
-    if not hmac.compare_digest(provided_key.encode("utf-8"), expected_key.encode("utf-8")):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Invalid internal key",
-        )
-
-
 # ──────────────────────────────────────────────
 # Pydantic Models
 # ──────────────────────────────────────────────

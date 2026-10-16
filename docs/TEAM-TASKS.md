@@ -23,6 +23,8 @@ Aniket (@aniketmukherjee-jpg), Naveen (@Naveenthesparrow).
 
 ## 🔴 NEW 2026-09-17 — FDM costing research: work ready to pick up
 
+**Update 2026-10-16 (#391): the Tier 1 estimator (FC-4…FC-8) is retired and deleted — the real slice is the price. FC-1 still applies to the slicer.**
+
 **Decided 2026-09-19 (Pavan): this is the plan — build it.** FC-1 is the
 explicit machine-class settings record (not a formula evaluator), FC-3 and
 FC-4 are decided, FC-5…FC-7 are go.

@@ -4,7 +4,7 @@
 # again against the production URL after the traffic shift; a failure there
 # rolls the service back.
 #
-#   bash scripts/ci/smoke-service.sh <slicer-service|dfm|estimator> <url> [id-token]
+#   bash scripts/ci/smoke-service.sh <slicer-service|dfm> <url> [id-token]
 #
 # Each check is a real request, not just /health: a service can be "up" and
 # still unable to do its one job (e.g. a slicer image whose CuraEngine binary
@@ -43,11 +43,6 @@ case "$service" in
     score=$(echo "$out" | json "d.get('score')")
     echo "[$service] test_box.stl -> score=$score"
     [ -n "$score" ] || fail "DFM returned no score: $(echo "$out" | head -c 400)"
-    ;;
-  estimator)
-    out=$(curl -sS -m 30 "${auth[@]}" "$url/estimator/profiles") || fail "GET /estimator/profiles failed"
-    [ "$(echo "$out" | json "bool(d.get('slicerPrinterIds'))")" = "True" ] || fail "unexpected /estimator/profiles response: $(echo "$out" | head -c 400)"
-    echo "[$service] /estimator/profiles ok"
     ;;
   *)
     fail "unknown service '$service'"

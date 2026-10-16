@@ -1,5 +1,10 @@
 # Fracktal OPS — Geometry & Process Estimation Engine
 
+> **Retired 2026-10-16 (#391).** The Tier 1 estimator was removed from pricing on
+> 2026-10-14 and deleted (code, CI, Cloud Run services, secrets) on 2026-10-16:
+> every FDM price is a real CuraEngine slice. Kept for the record; the measured
+> research stays in `docs/research/fdm-costing/`.
+
 **Date:** 2026-07-30 · **Status:** specification, not yet built
 **Service:** `apps/estimator` (new) · **Demotes:** `apps/slicer-service` to a pluggable backend
 **Companion docs:** [`PRICING-ENGINE-SPEC.md`](./PRICING-ENGINE-SPEC.md) · [`TARGET-ARCHITECTURE.md`](./TARGET-ARCHITECTURE.md)

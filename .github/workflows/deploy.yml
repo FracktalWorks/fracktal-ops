@@ -11,9 +11,9 @@ name: Deploy (production)
 # https://staging.fracktal-quotes.pages.dev (Cloudflare Pages branch).
 #
 # Per push, only the services the push changed are tested and deployed, in
-# dependency order -- slicer-service, dfm, estimator first, then the backend
+# dependency order -- slicer-service and dfm first, then the backend
 # (with its database migrations), then the frontend:
-#   - slicer-service / dfm / estimator: _deploy-service.yml -- build on Cloud
+#   - slicer-service / dfm: _deploy-service.yml -- build on Cloud
 #     Build, deploy with 0% traffic, smoke-test (a real slice / DFM analysis),
 #     shift traffic, re-test production, automatic rollback on failure.
 #   - backend: same pattern via scripts/release-check.sh contract checks.
@@ -81,7 +81,6 @@ jobs:
       backend: ${{ steps.out.outputs.backend }}
       frontend: ${{ steps.out.outputs.frontend }}
       slicer: ${{ steps.out.outputs.slicer }}
-      estimator: ${{ steps.out.outputs.estimator }}
       dfm: ${{ steps.out.outputs.dfm }}
     steps:
       - uses: actions/checkout@v4
@@ -121,9 +120,6 @@ jobs:
               - 'apps/frontend/**'
             slicer:
               - 'apps/slicer-service/**'
-            estimator:
-              - 'apps/estimator/**'
-              - 'apps/slicer-service/resources/**'
             dfm:
               - 'apps/dfm'
       - id: out
@@ -135,7 +131,6 @@ jobs:
             echo "backend=$(pick '${{ steps.filter.outputs.backend }}')"
             echo "frontend=$(pick '${{ steps.filter.outputs.frontend }}')"
             echo "slicer=$(pick '${{ steps.filter.outputs.slicer }}')"
-            echo "estimator=$(pick '${{ steps.filter.outputs.estimator }}')"
             echo "dfm=$(pick '${{ steps.filter.outputs.dfm }}')"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -154,11 +149,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.slicer == 'true'
     uses: ./.github/workflows/slicer-service-tests.yml
-
-  estimator-tests:
-    needs: changes
-    if: needs.changes.outputs.estimator == 'true'
-    uses: ./.github/workflows/estimator-tests.yml
 
   # ---- services the backend depends on ---------------------------------------
   deploy-slicer:
@@ -185,25 +175,11 @@ jobs:
       # Pairs with DFM's own 250k-triangle cap (#203): 3 x 250k fits 4 GiB.
       extra_deploy_flags: --concurrency=3
 
-  deploy-estimator:
-    # After the slicer: Tier 2 estimates call it.
-    needs: [changes, estimator-tests, deploy-slicer]
-    if: >-
-      always() && !cancelled() && needs.changes.outputs.estimator == 'true'
-      && needs.estimator-tests.result == 'success'
-      && contains(fromJSON('["success","skipped"]'), needs.deploy-slicer.result)
-    uses: ./.github/workflows/_deploy-service.yml
-    secrets: inherit
-    with:
-      service: estimator
-      context: .
-      dockerfile: apps/estimator/Dockerfile
-
   # ---- backend + frontend ----------------------------------------------------
   release:
     # Runs when the backend or frontend changed, after every service it depends
     # on has deployed (or had nothing to deploy). Any failure upstream stops it.
-    needs: [changes, backend-tests, frontend-tests, deploy-slicer, deploy-dfm, deploy-estimator]
+    needs: [changes, backend-tests, frontend-tests, deploy-slicer, deploy-dfm]
     if: >-
       always() && !cancelled()
       && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true')
@@ -534,8 +510,8 @@ jobs:
   # one `deploy-failure` issue instead, so everyone watching the repo sees it,
   # with the run link. Close the issue once production is healthy again.
   notify-failure:
-    needs: [changes, backend-tests, frontend-tests, slicer-tests, estimator-tests,
-            deploy-slicer, deploy-dfm, deploy-estimator, release]
+    needs: [changes, backend-tests, frontend-tests, slicer-tests,
+            deploy-slicer, deploy-dfm, release]
     if: failure()
     runs-on: ubuntu-latest
     permissions:

@@ -1,5 +1,5 @@
 name: Deploy one Cloud Run service (reusable)
-# Called by deploy.yml for slicer-service, dfm and estimator. One safe path
+# Called by deploy.yml for slicer-service and dfm. One safe path
 # for every service, so none of them is ever deployed by hand again:
 #   build image (Cloud Build, tagged main-<sha>) -> deploy with 0% traffic
 #   -> smoke-test the new revision -> shift 100% -> smoke-test production
@@ -161,8 +161,7 @@ jobs:
           echo "RC_URL=$url" >> "$GITHUB_ENV"
 
       # An identity token for the service's own URL: works whether the service
-      # is public (sent but ignored) or private (estimator today, slicer after
-      # #199's rollout). The deploy account invokes via roles/run.developer.
+      # is public (sent but ignored) or private (the slicer, since #199). The deploy account invokes via roles/run.developer.
       - name: Identity token for the smoke tests
         id: idtoken
         uses: google-github-actions/auth@v2

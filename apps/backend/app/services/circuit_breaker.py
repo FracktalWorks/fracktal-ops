@@ -112,8 +112,3 @@ class CircuitBreaker:
 # just the one that happened to notice first.
 SLICER_SERVICE_BREAKER = CircuitBreaker(name="slicer-service", failure_threshold=3, cooldown_seconds=30.0)
 DFM_SERVICE_BREAKER = CircuitBreaker(name="DFM service", failure_threshold=3, cooldown_seconds=30.0)
-# apps/estimator — /pricing/calculate's single estimate call (FC-5/E11).
-# A slicer-service outage does NOT trip this: the estimator absorbs it as a
-# contract §4 fallback and still answers 200. Only the estimator itself
-# being unreachable/5xx counts.
-ESTIMATOR_SERVICE_BREAKER = CircuitBreaker(name="estimator", failure_threshold=3, cooldown_seconds=30.0)
