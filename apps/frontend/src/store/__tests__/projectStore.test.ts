@@ -84,6 +84,27 @@ describe('projectStore access token', () => {
   });
 });
 
+describe('projectStore re-create loop (2026-10-05: 5,332 duplicate projects)', () => {
+  beforeEach(() => {
+    mocked.get.mockReset();
+    mocked.post.mockReset();
+    mocked.patch.mockReset();
+  });
+
+  it('a project whose every save is refused is re-created once, not forever', async () => {
+    useProjectStore.setState({ projects: [{ ...base, id: 'loop-1', backendId: 'old', accessToken: 'stale' }], activeSessionProjectId: null });
+    // The 2026-10-05 conditions: the server refuses every PATCH with 404.
+    mocked.patch.mockRejectedValue({ response: { status: 404 } });
+    let created = 0;
+    mocked.post.mockImplementation(async () => ({ data: { project: { id: `backend-${++created}` }, accessToken: `tok-${created}` } }));
+
+    await useProjectStore.getState().patchBackend('loop-1', { status: 'needs_help' });
+    // Give any runaway loop time to spin.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(created).toBe(1);
+  });
+});
+
 describe('projectStore DFM fields (#326)', () => {
   beforeEach(() => {
     mocked.post.mockReset();

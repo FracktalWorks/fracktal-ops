@@ -196,6 +196,24 @@ const _patchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 // concurrent P2028 500s in a direct repro against the real deploy.
 const _inFlightPatches: Record<string, Promise<void>> = {};
 
+// Re-create guard (2026-10-16 DB review). A PATCH/GET answered 404 makes the
+// store re-create the project; if the new one is refused too (e.g. a token
+// the server won't accept), that used to loop create -> 404 -> create with
+// no limit: one tab made 5,332 identical projects on 2026-10-05. Now a
+// project is re-created at most once per session, and never while a create
+// for it is still in flight.
+const _recreatedOnce = new Set<string>();
+const _creating = new Set<string>();
+
+function mayRecreate(id: string): boolean {
+  if (_recreatedOnce.has(id)) {
+    console.error(`Project ${id} was already re-created once this session and is still refused; not re-creating again.`);
+    return false;
+  }
+  _recreatedOnce.add(id);
+  return true;
+}
+
 export const useProjectStore = create<ProjectState & ProjectActions>()(
   persist(
     (set, get) => ({
@@ -294,7 +312,8 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
 
       syncToBackend: async (id) => {
         const project = get().projects.find((p) => p.id === id);
-        if (!project) return;
+        if (!project || _creating.has(id)) return;
+        _creating.add(id);
         try {
           const res = await axios.post(`${BACKEND_BASE_URL}/projects/`, {
             name: project.name,
@@ -319,6 +338,8 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           }
         } catch (err) {
           console.warn('Failed to sync project to backend:', err);
+        } finally {
+          _creating.delete(id);
         }
       },
 
@@ -336,6 +357,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               // Also the answer for a project we no longer hold a valid
               // token for (e.g. saved before tokens existed): re-creating
               // it issues a fresh one.
+              if (!mayRecreate(id)) return;
               console.warn('Project not found on backend. Clearing backendId and re-syncing...');
               set((state) => ({
                 projects: state.projects.map((p) =>
@@ -466,7 +488,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
                   : p
               )
             }));
-            if (localId) {
+            if (localId && mayRecreate(localId)) {
               get().syncToBackend(localId);
             }
           } else {
