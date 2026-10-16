@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from threading import Lock
 from typing import Optional, List
 from fastapi import APIRouter, HTTPException, Request, status, Depends
+from app.api.core.rate_limit import ComputeRateLimit
 from pydantic import BaseModel, EmailStr
 from app.services.project_names import with_display_name
 from app.services.file_links import StoredFileUrl
@@ -152,7 +153,9 @@ async def get_projects(customerEmail: Optional[str] = None):
 
 
 
-@router.post("/", status_code=status.HTTP_201_CREATED)
+# Rate-limited per user / client IP: on 2026-10-05 one browser tab stuck in
+# a create -> 404 -> create loop made 5,332 identical projects in 22 minutes.
+@router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(ComputeRateLimit("project_create", 20))])
 async def create_project(
     body: ProjectCreate,
     current_user: typing.Optional[dict] = Depends(get_current_user_optional),
