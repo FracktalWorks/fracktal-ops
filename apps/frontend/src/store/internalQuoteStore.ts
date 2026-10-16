@@ -311,7 +311,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const updatedQuote = {
         ...latest,
         items: latest.items.map((i) =>
-          i.id === itemId ? { ...i, slicerOutput, pricing } : i
+          i.id === itemId ? { ...i, slicerOutput, pricing, pricingError: undefined } : i
         ),
         updatedAt: new Date(),
       };
@@ -365,8 +365,16 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       let pricing: InternalPricing;
       try {
         pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
-      } catch (err) {
+      } catch (err: any) {
         console.error(`Failed to price "${item.file.name}":`, err);
+        // Keep the reason on the part so staff see it and enter a price by
+        // hand, instead of the part silently staying at ₹0.
+        const detail = err?.response?.data?.detail;
+        const reason = (typeof detail === 'string' ? detail : detail?.message) || err?.message || 'Automatic pricing failed';
+        const failed = get().currentInternalQuote;
+        if (failed) {
+          set({ currentInternalQuote: { ...failed, items: failed.items.map((i) => (i.id === itemId ? { ...i, pricingError: reason } : i)) } });
+        }
         return;
       }
 
@@ -376,7 +384,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const updatedQuote = {
         ...latest,
         items: latest.items.map((i) =>
-          i.id === itemId ? { ...i, slicerOutput, pricing } : i
+          i.id === itemId ? { ...i, slicerOutput, pricing, pricingError: undefined } : i
         ),
         updatedAt: new Date(),
       };
@@ -404,7 +412,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const updatedQuote = {
         ...currentInternalQuote,
         items: currentInternalQuote.items.map((i) =>
-          i.id === itemId ? { ...i, slicerOutput, pricing } : i
+          i.id === itemId ? { ...i, slicerOutput, pricing, pricingError: undefined } : i
         ),
         updatedAt: new Date(),
       };
@@ -431,9 +439,13 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       get().recalculateTotals();
     },
 
+    // Staff set a part's UNIT price by hand (a part that couldn't be priced
+    // automatically, or a price they decided on). calculatedPrice is per
+    // unit and is what the quote line saves; finalPrice is the line total.
     overrideItemPrice: (itemId, price) => {
       const { currentInternalQuote } = get();
       if (!currentInternalQuote) return;
+      const unit = Math.max(0, Math.round(price * 100) / 100);
 
       const updatedQuote = {
         ...currentInternalQuote,
@@ -441,10 +453,12 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           item.id === itemId
             ? {
                 ...item,
+                pricingError: undefined,
                 pricing: {
                   ...item.pricing,
-                  overridePrice: price,
-                  finalPrice: price,
+                  overridePrice: unit,
+                  calculatedPrice: unit,
+                  finalPrice: Math.round(unit * (item.config.quantity || 1) * 100) / 100,
                 },
               }
             : item

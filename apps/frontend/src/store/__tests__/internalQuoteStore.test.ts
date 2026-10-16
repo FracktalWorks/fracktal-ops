@@ -32,3 +32,30 @@ describe('internalQuoteStore: Analyse prices once (#372)', () => {
     expect(useInternalQuoteStore.getState().currentInternalQuote!.items[0].file.volumeMm3).toBe(1234);
   });
 });
+
+describe('internalQuoteStore: a part that could not be priced automatically', () => {
+  it('keeps the reason, and staff can set the unit price by hand', async () => {
+    // Fails from the start, like a part too complex to slice.
+    vi.mocked(calculatePrice).mockRejectedValue({
+      response: { data: { detail: 'This part takes too long to slice automatically with these settings, so it needs a manual review.' } },
+    });
+    useInternalQuoteStore.setState({ currentInternalQuote: null } as any);
+    useInternalQuoteStore.getState().createQuote();
+    useInternalQuoteStore.getState().addItemsToQuote([file]);
+    const itemId = useInternalQuoteStore.getState().currentInternalQuote!.items[0].id;
+    useInternalQuoteStore.getState().updateItemConfig(itemId, { quantity: 3 });
+    await useInternalQuoteStore.getState().calculateItemPricing(itemId);
+
+    let item = useInternalQuoteStore.getState().currentInternalQuote!.items[0];
+    expect(item.pricingError).toMatch(/too long to slice/);
+    expect(item.pricing.calculatedPrice).toBe(0);
+
+    useInternalQuoteStore.getState().overrideItemPrice(itemId, 1250.5);
+    item = useInternalQuoteStore.getState().currentInternalQuote!.items[0];
+    // Unit price is what the quote line saves; the line total follows quantity.
+    expect(item.pricing.calculatedPrice).toBe(1250.5);
+    expect(item.pricing.finalPrice).toBe(3751.5);
+    expect(item.pricingError).toBeUndefined();
+    vi.mocked(calculatePrice).mockResolvedValue({ unit_price: 100, total_price: 100, breakdown: {}, quoteLineId: 'q1' } as any);
+  });
+});
