@@ -163,6 +163,9 @@ async function driveToCalculatedResult(props: InlinePartCardProps) {
   await waitFor(() => {
     expect(mockCalculatePrice).toHaveBeenCalled();
   });
+  // The resolution the customer picked reaches pricing (2026-10-16: a stale
+  // '2' code was sent instead, so every quote priced at the default 0.2 mm).
+  expect(mockCalculatePrice.mock.calls[0][0].config.precisionId).toBe(props.precisionOptionId);
   // Let the resolved promise's state updates flush.
   await waitFor(() => {
     expect(screen.getByRole('button', { name: /confirm/i })).toBeInTheDocument();

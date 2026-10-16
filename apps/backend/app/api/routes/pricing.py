@@ -21,6 +21,7 @@ from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
 from app.services import slice_outcomes
+from app.services.precision import normalize_precision_ref
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.services.resolve import resolve_by_id_or_label
@@ -554,7 +555,8 @@ async def calculate_price_endpoint(
     # PRECISION_FACTORS fallback — an admin editing a precision's multiplier
     # in Admin previously had zero effect on the actual quote.
     resolved_precision: Optional[dict[str, Any]] = None
-    precision_ref = request.config.precisionId
+    # Id, label, or a legacy "1"/"2"/"3" code (services/precision.py).
+    precision_ref = normalize_precision_ref(request.config.precisionId)
     if precision_ref:
         precisions = await reference_cache.get_active_precision_options()
         prec_match = resolve_by_id_or_label(precisions, precision_ref, label_attr="label", allow_substring=True)

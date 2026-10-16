@@ -74,6 +74,12 @@ class ReviewOrderCreation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["order"].items[0]["reviewReason"],
                          "Customer asked: Can this be printed in nylon?; DFM block (score 12)")
 
+    async def test_the_order_item_shows_the_precision_the_quote_was_priced_at(self):
+        from test_precision import OPTIONS
+        with patch.object(orders_mod, "get_active_precision_options", AsyncMock(return_value=OPTIONS)):
+            db, result = await self._create(flagged_quote(configJson={"infillPercent": 20, "precisionId": "2"}), for_review=True)
+        self.assertEqual(result["order"].items[0]["precisionLabel"], "Standard")
+
     async def test_parts_without_a_price_join_the_same_order(self):
         unpriced = {"fileUrl": "https://h/api/files/quote/croc.stl", "fileName": "croc.stl", "quantity": 1,
                     "materialName": "PLA", "color": "Red", "infillPercent": 20,
