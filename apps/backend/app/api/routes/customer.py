@@ -212,7 +212,7 @@ async def confirm_order(
     if body.reviewItems and not for_review:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            "Parts without a price can't be ordered directly. Ask our engineers about them.",
+            "Parts without a price can't be ordered directly. Send them for manual review.",
         )
     if not body.items and not body.reviewItems:
         raise HTTPException(
@@ -661,7 +661,7 @@ async def place_order(
                         f"Hi {customer.name or 'there'},\n\n"
                         f"We've received your {part_count} part{'s' if part_count != 1 else ''} "
                         f"for review (reference {order.orderNumber}).\n\n"
-                        "Our engineers will check each part and email you one quote, usually "
+                        "Each part is checked by hand and you will get one quote, usually "
                         "within 1 business day. Nothing is charged now; you pay only after "
                         "you accept the quote.\n\n"
                         f"Follow your submission here: {frontend_url}/order/{order.id}\n\n"

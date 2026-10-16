@@ -1145,7 +1145,7 @@ export default function CustomerHomePage() {
   const continueLabel = reviewBeforePayment
     ? 'Submit for review'
     : selectedReview.length === 0 ? 'Continue to checkout'
-      : selectedReady.length === 0 ? 'Send to our engineers'
+      : selectedReady.length === 0 ? 'Send for manual review'
         : 'Continue';
   const plural = (n: number) => (n === 1 ? '' : 's');
   const formatInr = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -1204,8 +1204,8 @@ export default function CustomerHomePage() {
           updateItemConfig(item.id, { helpRequested: true } as any);
         }
         toast({
-          title: `${review.length} part${plural(review.length)} sent to our engineers`,
-          description: "You'll get a quote by email, usually within 1 business day.",
+          title: `${review.length} part${plural(review.length)} sent for manual review`,
+          description: 'Your quote will appear in My Quotes, usually within 1 business day.',
         });
       } catch (err: any) {
         console.error('Failed to send parts for engineering review:', err);
@@ -1236,8 +1236,8 @@ export default function CustomerHomePage() {
     updateItemConfig(item.id, { askedEngineer: true, customerNote: note } as any);
     if (expandedItemId === item.id) setExpandedItemId(null);
     toast({
-      title: 'Added to engineer review',
-      description: `${item.file.name.replace(/\.[^/.]+$/, '')} will go to our engineers with your question when you submit this project.`,
+      title: 'Added to manual review',
+      description: `${item.file.name.replace(/\.[^/.]+$/, '')} will be reviewed manually, with your question, when you submit this project.`,
     });
   };
 
@@ -1990,14 +1990,14 @@ export default function CustomerHomePage() {
                                 <AlertTriangle className="w-3.5 h-3.5" />
                               </div>
                               <h3 className="font-semibold text-foreground text-base tracking-tight">
-                                Our engineers will review
+                                Needs manual review
                               </h3>
                               <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-500/10 text-amber-500 border border-amber-500/20">
                                 {reviewItems.length}
                               </span>
                             </div>
                             <p className="text-xs text-muted-foreground hidden sm:block">
-                              Flagged by manufacturing checks • We'll quote these by email
+                              These models are checked by hand before we quote them
                             </p>
                           </div>
                           <div className="space-y-2">
@@ -2079,9 +2079,9 @@ export default function CustomerHomePage() {
                                 <>
                                   <p>
                                     <span className="font-semibold text-foreground">
-                                      Our engineers review all {selectedReady.length + selectedReview.length} part{plural(selectedReady.length + selectedReview.length)}
+                                      All {selectedReady.length + selectedReview.length} part{plural(selectedReady.length + selectedReview.length)} {selectedReady.length + selectedReview.length === 1 ? 'is' : 'are'} checked by hand
                                     </span>{' '}
-                                    and send you one quote, usually within 1 business day.
+                                    and you get one quote in My Quotes, usually within 1 business day.
                                   </p>
                                   <p>You pay only after you accept the quote. Next: your contact and delivery details.</p>
                                 </>
@@ -2097,9 +2097,9 @@ export default function CustomerHomePage() {
                               {!reviewBeforePayment && selectedReview.length > 0 && (
                                 <p>
                                   <span className="font-semibold text-foreground">
-                                    {selectedReview.length} part{plural(selectedReview.length)} go{selectedReview.length === 1 ? 'es' : ''} to our engineers.
+                                    {selectedReview.length} part{plural(selectedReview.length)} need{selectedReview.length === 1 ? 's' : ''} a manual review.
                                   </span>{' '}
-                                  You'll get a quote by email, usually within 1 business day.
+                                  Your quote will appear in My Quotes, usually within 1 business day.
                                 </p>
                               )}
                             </div>

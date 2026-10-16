@@ -183,7 +183,7 @@ describe('Mixed Project DFM Grading & Helpers', () => {
     expect(extractDfmReasons(refused)).toEqual(["Couldn't be priced automatically: the mesh has gaps and is very detailed (309,223 triangles)"]);
     expect(friendlyReviewReason('Slicer failed: bad header. Retry later.')).toBe("Couldn't be priced automatically: Slicer failed: bad header.");
     // #232: a slice that runs out of time goes to engineers with a plain reason.
-    expect(friendlyReviewReason('This part takes too long to slice automatically with these settings. Our engineers will price it.'))
+    expect(friendlyReviewReason('This part takes too long to slice automatically with these settings, so it needs a manual review.'))
       .toBe("Couldn't be priced automatically: slicing it takes too long with these settings");
   });
 
@@ -298,7 +298,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     });
 
   const confirmContinue = async () => {
-    fireEvent.click(screen.getByRole('button', { name: /^(continue|continue to checkout|send to our engineers)$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^(continue|continue to checkout|send for manual review)$/i }));
     fireEvent.click(await screen.findByRole('button', { name: /^confirm$/i }));
   };
 
@@ -331,7 +331,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
       render(<CustomerHomePage />);
 
       fireEvent.click(screen.getByRole('button', { name: /^submit for review$/i }));
-      expect(await screen.findByText(/Our engineers review all 3 parts/)).toBeInTheDocument();
+      expect(await screen.findByText(/All 3 parts are checked by hand/)).toBeInTheDocument();
       expect(screen.getByText(/You pay only after you accept the quote/)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: /^confirm$/i }));
 
@@ -354,7 +354,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     render(<CustomerHomePage />);
 
     expect(screen.getByText('Ready to Order')).toBeInTheDocument();
-    expect(screen.getByText('Our engineers will review')).toBeInTheDocument();
+    expect(screen.getByText('Needs manual review')).toBeInTheDocument();
     expect(screen.getByTestId('part-line-ready-1')).toBeInTheDocument();
     expect(screen.getByTestId('part-line-review-1')).toBeInTheDocument();
     expect(screen.getByText(/Thin walls detected/)).toBeInTheDocument();
@@ -385,7 +385,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-ready-only'));
   });
 
-  it('all flagged: "Send to our engineers" creates no order and no checkout', async () => {
+  it('all flagged: "Send for manual review" creates no order and no checkout', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     setItems([review()]);
     render(<CustomerHomePage />);
@@ -409,7 +409,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     render(<CustomerHomePage />);
 
     fireEvent.click(screen.getByRole('checkbox', { name: /include bracket/i }));
-    expect(screen.getByRole('button', { name: /^send to our engineers$/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^send for manual review$/i })).toBeEnabled();
     await confirmContinue();
 
     await waitFor(() => expect(requestItemHelpSpy).toHaveBeenCalledTimes(1));

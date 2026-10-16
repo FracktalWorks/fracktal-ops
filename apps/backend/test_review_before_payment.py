@@ -88,7 +88,7 @@ class ReviewOrderCreation(unittest.IsolatedAsyncioTestCase):
     async def test_a_submission_of_only_unpriced_parts_is_allowed_for_review(self):
         unpriced = {"fileUrl": "https://h/api/files/quote/croc.stl", "fileName": "croc.stl", "quantity": 1}
         db, result = await self._create(None, for_review=True, review_items=[unpriced])
-        self.assertEqual(result["order"].items[0]["reviewReason"], "Needs a quote from our engineers")
+        self.assertEqual(result["order"].items[0]["reviewReason"], "Needs a manual review and quote")
 
 
 class Resubmission(unittest.IsolatedAsyncioTestCase):

@@ -616,7 +616,7 @@ export function InlinePartCard({
       const detail = err?.response?.data?.detail;
       if (err?.response?.status === 422 && detail?.code === 'DFM_TRIANGLE_LIMIT') {
         const count = typeof detail.triangleCount === 'number' ? ` (${detail.triangleCount.toLocaleString()} triangles)` : '';
-        setDfmV2Error(`Too detailed for automatic checks${count}. Our engineers will review this part.`);
+        setDfmV2Error(`Too detailed for automatic checks${count}. This model needs a manual review.`);
       } else {
         setDfmV2Error(extractErrorMessage(err, 'Full DFM report failed — try again.'));
       }

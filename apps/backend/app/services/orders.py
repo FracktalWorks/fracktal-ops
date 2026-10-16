@@ -682,7 +682,7 @@ async def create_order_from_quote_lines(
             "processName": "FDM",
             "folderPath": item.get("fileUrl"),
             "infillLabel": f"{item['infillPercent']}%" if item.get("infillPercent") is not None else None,
-            "reviewReason": item.get("reason") or "Needs a quote from our engineers",
+            "reviewReason": item.get("reason") or "Needs a manual review and quote",
         })
 
     # OrderItem.quoteLineId is @unique (added 2026-08-18, closing a real

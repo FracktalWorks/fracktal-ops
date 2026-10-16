@@ -251,7 +251,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await uploadAndPrice(page);
 
     // The flagged part waits for engineers instead of blocking the project.
-    await expect(page.getByText('Our engineers will review')).toBeVisible();
+    await expect(page.getByText('Needs manual review')).toBeVisible();
     await expect(page.locator('#btn-project-continue')).toHaveText(/Submit for review/);
 
     // Submit for review -> checkout shows an estimate, not a payable price.
@@ -297,11 +297,11 @@ test.describe('E2E Customer Journey Integration Suite', () => {
 
     await uploadAndPrice(page);
     // A passing part is ready; the customer still wants an engineer's view.
-    await page.getByRole('button', { name: /ask an engineer about this part/i }).click();
+    await page.getByRole('button', { name: /ask a question about this part/i }).click();
     await page.locator('textarea').fill('Can this be printed in nylon?');
     await page.getByRole('button', { name: /submit request/i }).click();
 
-    await expect(page.getByText('Our engineers will review')).toBeVisible();
+    await expect(page.getByText('Needs manual review')).toBeVisible();
     await expect(page.getByText('Your question: Can this be printed in nylon?')).toBeVisible();
 
     await page.locator('#btn-project-continue').click();
