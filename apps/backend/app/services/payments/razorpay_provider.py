@@ -20,6 +20,7 @@ from fastapi import HTTPException, status
 from starlette.concurrency import run_in_threadpool
 
 from .base import PaymentIntent, PaymentProvider, WebhookOutcome
+from app.api.core.errors import server_error
 
 
 class RazorpayProvider(PaymentProvider):
@@ -47,8 +48,8 @@ class RazorpayProvider(PaymentProvider):
                     "payment_capture": 1,
                 },
             )
-        except Exception as e:
-            raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Payment gateway error: {e}")
+        except Exception:
+            raise server_error(502, "Payment gateway error")
 
         return PaymentIntent(
             intent_id=razorpay_order["id"],

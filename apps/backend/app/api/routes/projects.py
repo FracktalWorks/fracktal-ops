@@ -17,6 +17,7 @@ import typing
 import os
 import jwt
 import logging
+from app.api.core.errors import server_error
 
 logger = logging.getLogger("uvicorn")
 
@@ -139,11 +140,8 @@ async def get_projects(customerEmail: Optional[str] = None):
             include={"items": True}
         )
         return {"projects": [with_display_name(p) for p in projects]}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch projects: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch projects")
 
 
 # ──────────────────────────────────────────────
@@ -205,11 +203,8 @@ async def create_project(
             "project": project,
             "accessToken": _issue_project_token(project.id),
         }
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create project: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to create project")
 
 
 # ──────────────────────────────────────────────
@@ -545,11 +540,8 @@ async def update_project(
         return {"message": "Project updated successfully", "project": project}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update project: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to update project")
 
 
 # ──────────────────────────────────────────────
@@ -574,11 +566,8 @@ async def get_project(
         return {"project": with_display_name(project)}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch project: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch project")
 
 
 # ──────────────────────────────────────────────
@@ -602,11 +591,8 @@ async def delete_project(
         return {"message": f"Project '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete project: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to delete project")
 
 
 # ──────────────────────────────────────────────
@@ -694,10 +680,7 @@ async def request_project_quote(
         raise
     except Exception as e:
         logger.error(f"Failed to request project quote for {project_id}: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to request project quote: {str(e)}",
-        )
+        raise server_error(500, "Failed to request project quote")
 
 
 # ──────────────────────────────────────────────
@@ -804,8 +787,5 @@ async def request_project_help(
         raise
     except Exception as e:
         logger.error(f"Failed to record help request for {project_id}: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to record help request: {str(e)}",
-        )
+        raise server_error(500, "Failed to record help request")
 

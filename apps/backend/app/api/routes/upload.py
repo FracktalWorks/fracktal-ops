@@ -16,6 +16,7 @@ from app.api.core.upload_limits import read_upload_capped
 from app.services.storage_service import storage_service
 from app.services import file_links
 from app.api.routes.auth import get_current_user_optional
+from app.api.core.errors import server_error
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -228,11 +229,8 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
         results = await asyncio.gather(*(process_single_file(f, request) for f in files))
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to process uploads: {str(e)}"
-        )
+    except Exception:
+        raise server_error(500, "Failed to process uploads")
 
     return {
         "message": "Files uploaded successfully",
@@ -263,6 +261,10 @@ async def get_file(filename: str, request: Request, exp: Optional[str] = None, s
     # synchronous download call to the threadpool.
     content, err_msg, status_code = await run_in_threadpool(storage_service.get_file_content, filename)
     if err_msg or content is None:
+        if (status_code or 500) >= 500:
+            # A storage provider error: log it, don't send it (H2).
+            logger.error(f"Could not read stored file {filename}: {err_msg}")
+            raise HTTPException(status_code=status_code or 500, detail="Could not read the file. Please try again.")
         raise HTTPException(status_code=status_code, detail=err_msg or "File not found")
 
     from fastapi.responses import StreamingResponse
