@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agentic-harness": {
+      "command": "agentic-harness-mcp",
+      "args": [
+        "--workspace",
+        "${workspaceFolder}"
+      ]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "agentic-harness-gate --host cursor pre"
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "agentic-harness-gate --host cursor pre"
+      }
+    ],
+    "stop": [
+      {
+        "command": "agentic-harness-gate --host cursor stop"
+      }
+    ]
+  }
+}

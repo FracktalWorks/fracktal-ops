@@ -1,0 +1,27 @@
+# Paths codebase-memory-mcp leaves out of the code graph.
+# Vendored: Cura definitions/profiles shipped with CuraEngine (never edited here)
+apps/slicer-service/resources/
+# Vendored binary + extracted AppImage (untracked, on disk after setup)
+apps/slicer-service/bin/
+# Separate repo (FracktalWorks/DFM-Engine), pinned as a git submodule
+apps/dfm/
+# Generated: OpenAPI types (npm run generate:api-types) and Prisma migration SQL
+apps/frontend/src/types/api-schema.d.ts
+apps/backend/prisma/migrations/
+apps/backend/openapi.json
+# Lockfiles
+package-lock.json
+uv.lock
+# Research corpora / binary assets
+docs/research/
+apps/frontend/public/
+# Build output, envs, caches
+node_modules/
+.venv/
+dist/
+test-results/
+playwright-report/
+.wrangler/
+.codegraph/
+.harness/
+graphify-out/
