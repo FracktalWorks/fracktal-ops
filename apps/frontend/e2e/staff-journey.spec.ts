@@ -1,0 +1,218 @@
+import { test, expect, type Page, type Route } from '@playwright/test';
+
+/**
+ * #398, staff half of review before payment, end to end in a browser:
+ * staff find a submitted order -> see why each part needs a manual review ->
+ * build the quote, pricing by hand the part that couldn't be priced -> send;
+ * the customer sees "Quote ready", accepts and pays; staff send it to
+ * production. Every API call is mocked (no backend).
+ */
+
+const ORDER_ID = 'o-review-1';
+const GROUP_ID = 'g-quote-1';
+const PRICED_URL = 'http://localhost:8001/api/files/quote/' + 'aa'.repeat(32) + '.stl';
+const UNPRICED_URL = 'http://localhost:8001/api/files/quote/' + 'bb'.repeat(32) + '.stl';
+
+function order(status: string, extra: Record<string, unknown> = {}) {
+  return {
+    id: ORDER_ID, orderNumber: 'FW-REVIEW', status, reviewBeforePayment: true,
+    reviewStage: status === 'placed' ? 'needs_quote' : null,
+    allowedNextStatuses: status === 'paid' ? ['confirmed', 'in_production', 'cancelled', 'refunded'] : ['pending_payment', 'paid', 'cancelled'],
+    deliveryMethod: 'pickup', deliveryCost: 0, estimatedDays: 3, paymentMethod: 'pay_later',
+    subtotal: 300, taxAmount: 54, totalAmount: 354, placedAt: '2026-10-22T05:00:00Z', updatedAt: '2026-10-22T05:00:00Z',
+    reviewedByStaff: status !== 'placed', sentToProductionAt: null,
+    customer: { id: 'c1', name: 'Asha Rao', email: 'asha@example.com' },
+    items: [
+      { id: 'i1', quantity: 1, unitPrice: 300, totalPrice: 300, fileName: 'bracket.stl', folderPath: PRICED_URL,
+        materialName: 'PLA', color: 'Black', infillLabel: '20%',
+        reviewReason: 'Customer asked: Can this be nylon?; DFM consult (score 61)',
+        dfmFindings: [{ check: 'thin_wall', severity: 'fail', text: 'Thin walls on 12.0% of the part (thinnest 0.60 mm, limit 0.80 mm)' }],
+        quoteLine: { id: 'ql-1', dfmVerdict: 'consult', dfmScore: 61, calculatedPrice: 300, materialId: 'mat-pla',
+          materialCost: 120, machineTimeCost: 100, supportCost: 0, laborCost: 30,
+          slicerJson: { printTimeSeconds: 3600, filamentGrams: 30, filamentMeters: 10, massGrams: 30, layers: 100,
+                        supportVolumeMm3: 0, infillVolumeMm3: 1000, shellVolumeMm3: 3000 },
+          configJson: { infillPercent: 20 } } },
+      { id: 'i2', quantity: 2, unitPrice: 0, totalPrice: 0, fileName: 'croc.stl', folderPath: UNPRICED_URL,
+        materialName: 'PLA', color: 'Red', infillLabel: '20%', quoteLine: null,
+        reviewReason: "Couldn't be priced automatically: the mesh has gaps and is very detailed (309,223 triangles)" },
+    ],
+    quoteLineItems: [],
+    ...extra,
+  };
+}
+
+async function json(page: Page, url: string | RegExp, body: unknown, status = 200) {
+  await page.route(url, (route) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }));
+}
+
+async function signIn(page: Page, storeKey: string, user: Record<string, unknown>) {
+  await page.addInitScript(([key, u]) => {
+    localStorage.setItem(key as string, JSON.stringify({ state: { token: 'e2e-token', isAuthenticated: true, user: u }, version: 0 }));
+  }, [storeKey, user] as const);
+}
+
+async function referenceData(page: Page) {
+  const pla = { id: 'mat-pla', name: 'PLA', colors: ['Black', 'Red'], pricePerGram: 1, isActive: true, family: 'fdm', density: 1.24 };
+  await json(page, /\/api\/(internal\/)?materials\/$/, { materials: [pla] });
+  await json(page, '**/api/internal/machines/', { machines: [] });
+  await json(page, '**/api/internal/processes/', { processes: [{ id: 'fdm', name: 'FDM', family: 'fdm', multiplier: 1, isActive: true }] });
+  await json(page, '**/api/internal/machine-materials/', { machineMaterials: [] });
+  await json(page, '**/api/infill/', { infillOptions: [{ id: 'inf-20', label: 'Standard', percent: 20 }] });
+  await json(page, '**/api/precision/', { precisionLevels: [{ id: 'prec-2', label: 'Standard', layerHeightMm: 0.2 }] });
+  await json(page, '**/api/auth/me', { id: 'u', role: 'internal' });
+  // Model previews aren't under test.
+  await page.route('**/api/files/quote/**', (route) => route.fulfill({ status: 404, body: '' }));
+}
+
+test.describe('Review before payment: staff and customer hand-offs (#398)', () => {
+  test('staff find the submitted order, see why it needs review, price the unpriced part and send the quote', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    await json(page, '**/api/quotes/?limit=200**', { quotes: [] });
+    await page.route('**/api/customers/orders/all**', (route: Route) => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [order('placed')] }),
+    }));
+    await json(page, `**/api/customers/orders/${ORDER_ID}`, order('placed'));
+    // The part too complex to slice fails automatic pricing again for staff.
+    await json(page, '**/api/pricing/calculate', {
+      detail: 'This part takes too long to slice automatically with these settings, so it needs a manual review.',
+    }, 422);
+    let savedQuote: any = null;
+    await page.route('**/api/quotes/', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      savedQuote = route.request().postDataJSON();
+      await route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ items: savedQuote.map((q: any, i: number) => ({ id: `q-${i}`, quoteGroupId: GROUP_ID, ...q })) }) });
+    });
+    let sentGroup = '';
+    await page.route('**/api/quotes/groups/*/send', async (route) => {
+      sentGroup = route.request().url().split('/groups/')[1].split('/')[0];
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ emailSent: false }) });
+    });
+
+    // Dashboard tells staff a submitted order is waiting on them.
+    await page.goto('/dashboard');
+    const banner = page.getByTestId('needs-quote-banner');
+    await expect(banner).toContainText('1 submitted order needs a quote');
+    await banner.click();
+    await expect(page).toHaveURL(/\/dashboard\/orders\?filter=needs_quote/);
+    await expect(page.getByRole('option', { name: 'Needs quote (1)' })).toBeAttached();
+    await expect(page.getByTestId('review-stage-needs_quote')).toBeVisible();
+    await page.getByRole('link', { name: 'View', exact: true }).click();
+
+    // The order: why each part needs a manual review, and only valid next statuses.
+    await expect(page).toHaveURL(new RegExp(`/dashboard/orders/${ORDER_ID}$`));
+    await expect(page.getByText('Customer asked: Can this be nylon?; DFM consult (score 61)')).toBeVisible();
+    await expect(page.getByTestId('dfm-findings-i1')).toContainText('thinnest 0.60 mm, limit 0.80 mm');
+    await expect(page.getByText('Needs a quote')).toBeVisible();
+    await expect(page.getByRole('combobox')).toBeVisible();
+    const statuses = await page.getByRole('combobox').locator('option').allTextContents();
+    expect(statuses.join('|')).not.toMatch(/In Production/);
+
+    // Approve -> quote builder for this order.
+    await page.getByRole('button', { name: /approve & create quote/i }).click();
+    await page.getByRole('button', { name: /approve & build quote/i }).click();
+    await expect(page).toHaveURL(new RegExp(`/dashboard/quote/new\\?orderId=${ORDER_ID}`));
+
+    // The unpriced part says why and blocks sending until staff price it.
+    const croc = page.locator('[data-testid="part-price-i2"]');
+    await expect(croc).toContainText("Couldn't be priced automatically");
+    await expect(croc).toContainText('Needs a price');
+    const send = page.getByRole('button', { name: 'Send to Customer', exact: true });
+    await expect(send).toBeDisabled();
+    await page.getByLabel('Unit price for croc.stl').fill('1250');
+    await page.getByLabel('Unit price for croc.stl').press('Enter');
+    await expect(croc).toContainText('× 2 = ₹2,500.00');
+    await expect(send).toBeEnabled();
+
+    await send.click();
+    await expect(page).toHaveURL(/\/dashboard\/quotes/);
+    expect(sentGroup).toBe(GROUP_ID);
+    // One quote line per part, both on this order; the hand price is the unit price.
+    expect(savedQuote).toHaveLength(2);
+    expect(savedQuote.every((q: any) => q.orderId === ORDER_ID)).toBe(true);
+    const crocLine = savedQuote.find((q: any) => q.folderPath === UNPRICED_URL);
+    expect(crocLine.calculatedPrice).toBe(1250);
+    expect(crocLine.quantity).toBe(2);
+  });
+
+  test('the customer sees "Quote ready", accepts it and pays', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-customer', { id: 'c1', name: 'Asha Rao', email: 'asha@example.com', role: 'customer' });
+    await referenceData(page);
+    await page.addInitScript(() => {
+      (window as any).Razorpay = class {
+        options: any;
+        constructor(options: any) { this.options = options; }
+        open() {
+          setTimeout(() => this.options.handler?.({ razorpay_payment_id: 'pay_1', razorpay_order_id: this.options.order_id, razorpay_signature: 's' }), 50);
+        }
+      };
+    });
+
+    let orderStatus = 'placed';
+    let quoteStatus = 'sent';
+    const myOrder = () => ({ ...order(orderStatus), reviewStage: orderStatus === 'placed' ? 'quote_sent' : null });
+    await page.route('**/api/customers/orders/all**', (route: Route) => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [myOrder()] }),
+    }));
+    await page.route(`**/api/customers/orders/${ORDER_ID}`, (route) => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify(myOrder()) }));
+    const group = () => ({
+      id: GROUP_ID, status: quoteStatus, subtotal: 2800, taxAmount: 504, shippingPrice: 0, createdAt: '2026-10-22T06:00:00Z',
+      items: [{ id: 'q-1', status: quoteStatus, quantity: 2, calculatedPrice: 1250, taxAmount: 450, shippingPrice: 0,
+                fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z',
+                order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } }],
+    });
+    await page.route(`**/api/quotes/groups/${GROUP_ID}`, (route) => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify(group()) }));
+    await page.route(`**/api/quotes/groups/${GROUP_ID}/status`, async (route) => {
+      expect(route.request().postDataJSON()).toEqual({ status: 'accepted' });
+      quoteStatus = 'accepted';
+      orderStatus = 'quote_approved';
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) });
+    });
+    let intentCalls = 0;
+    await page.route(`**/api/orders/${ORDER_ID}/payment-intent`, async (route) => {
+      intentCalls++;
+      orderStatus = 'paid';  // the webhook confirms the payment
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        intentId: 'order_rzp_1', amount: 330400, currency: 'INR', orderId: ORDER_ID, orderNumber: 'FW-REVIEW', keyId: 'rzp_test_key' }) });
+    });
+
+    // Without email (#395) the app says the quote is ready.
+    await page.goto('/orders');
+    await expect(page.getByText('Quote ready')).toBeVisible();
+    await expect(page.getByTestId(`view-quote-${ORDER_ID}`)).toBeVisible();
+
+    await page.goto(`/quote/${GROUP_ID}`);
+    await page.getByRole('button', { name: /approve quote/i }).click();
+    const pay = page.getByRole('button', { name: /pay ₹/i });
+    await expect(pay).toBeVisible();
+    await pay.click();
+    await expect(page.getByText(/is paid/)).toBeVisible();
+    expect(intentCalls).toBe(1);
+    await expect(page.getByRole('button', { name: /pay ₹/i })).toHaveCount(0);
+  });
+
+  test('once paid, staff send it to production', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    await json(page, `**/api/customers/orders/${ORDER_ID}`, order('paid'));
+    let sent = false;
+    await page.route(`**/api/customers/orders/${ORDER_ID}/send-to-production`, async (route) => {
+      sent = true;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ message: 'Sent', emailSent: false }) });
+    });
+
+    await page.goto(`/dashboard/orders/${ORDER_ID}`);
+    await expect(page.getByRole('combobox')).toBeVisible();
+    const statuses = await page.getByRole('combobox').locator('option').allTextContents();
+    expect(statuses.join('|')).toMatch(/In Production/);
+    const toProduction = page.getByRole('button', { name: /send to production/i });
+    await expect(toProduction).toBeEnabled();
+    await toProduction.click();
+    await expect.poll(() => sent, { timeout: 10_000 }).toBe(true);
+  });
+});
